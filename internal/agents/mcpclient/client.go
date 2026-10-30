@@ -297,6 +297,23 @@ func (e *toolResultError) Error() string {
 	return "tool error: " + e.text
 }
 
+// ErrEventNotFound reports that the case has no event with the requested
+// ID: a read tool answered "Event not found" (docs/MCP.md, Errors). A lookup
+// that failed ("Failed to load event") says nothing about the event and is
+// not this error.
+var ErrEventNotFound = errors.New("event not found")
+
+// Is reports whether the tool error is ErrEventNotFound.
+func (e *toolResultError) Is(target error) bool {
+	if target != ErrEventNotFound {
+		return false
+	}
+	var reply struct {
+		Error string `json:"error"`
+	}
+	return json.Unmarshal([]byte(e.text), &reply) == nil && reply.Error == "Event not found"
+}
+
 // snippet shortens body to at most limit bytes, cut at a character boundary,
 // and records the original size, e.g. "<!doctype html>…(973 bytes)".
 func snippet(body []byte, limit int) string {

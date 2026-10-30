@@ -80,6 +80,25 @@ describe('fetchJSON', () => {
     vi.unstubAllGlobals();
   });
 
+  it('repeats a GET once after a network error, and no other request', async () => {
+    vi.useFakeTimers();
+    const send = vi.fn(async (): Promise<Response> => {
+      if (send.mock.calls.length % 2 === 1) throw new TypeError('Failed to fetch');
+      return new Response('{"ok":true}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    vi.stubGlobal('fetch', send);
+
+    const get = fetchJSON('/api/ingest');
+    await vi.advanceTimersByTimeAsync(149);
+    expect(send).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(get).resolves.toEqual({ ok: true });
+    expect(send).toHaveBeenCalledTimes(2);
+
+    await expect(fetchJSON('/api/ingest/finalize', { method: 'POST' })).rejects.toThrow('Failed to fetch');
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
   it('ends a GET at once when it is aborted while it waits to be repeated', async () => {
     vi.useFakeTimers();
     const send = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {

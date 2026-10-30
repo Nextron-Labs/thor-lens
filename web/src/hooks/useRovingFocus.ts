@@ -28,23 +28,23 @@ export function useRovingFocus(bucketCount: number, histogramMode: HistogramMode
     bucketRefs.current[index] = node;
   }, []);
 
-  // Moves the tab stop and the focus on an arrow key, Home or End, and says
-  // whether the key did.
+  // Moves the tab stop and the focus on an arrow key, Home or End, and
+  // returns the bar it moved to, or null when the key did not move them.
   const moveBucketFocus = useCallback((
     event: React.KeyboardEvent<HTMLDivElement>,
     index: number,
-  ) => {
+  ): number | null => {
     let nextIndex = index;
     if (event.key === 'ArrowRight') nextIndex = Math.min(bucketCount - 1, index + 1);
     if (event.key === 'ArrowLeft') nextIndex = Math.max(0, index - 1);
     if (event.key === 'Home') nextIndex = 0;
     if (event.key === 'End') nextIndex = bucketCount - 1;
 
-    if (nextIndex === index) return false;
+    if (nextIndex === index) return null;
     event.preventDefault();
     setFocusedBucketIndex(nextIndex);
     bucketRefs.current[nextIndex]?.focus();
-    return true;
+    return nextIndex;
   }, [bucketCount]);
 
   return { tabbableBucketIndex, setFocusedBucketIndex, registerBucket, moveBucketFocus };

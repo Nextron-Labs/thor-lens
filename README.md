@@ -154,9 +154,14 @@ object field.
 Epoch and other zero/sentinel values in the new audit envelope are excluded
 from timeline placement while the original record is preserved. An epoch date
 can be stored deliberately in archive metadata; it does not by itself prove
-that a timestamp was missing. THOR's unset Windows time,
-`2185-07-21T23:34:33.709551616Z`, is excluded in every format, including
-legacy audit records.
+that a timestamp was missing. THOR's unset times are excluded in every format,
+including legacy audit records: the unset Windows time
+`2185-07-21T23:34:33.709551616Z`, the unset OLE date `1899-12-30T00:00:00Z`,
+which a scheduled task without a next run reports, and the unset DOS date
+`1979-11-30T00:00:00Z` of an archive member whose date fields are zero. The
+earliest DOS date, `1980-01-01T00:00:00Z`, stays on the timeline: archivers
+write it on purpose, and files extracted from such archives keep it as their
+modification time.
 An observation time (`meta.time`, an audit message `time` or
 `timestamps.OBSERVED`) outside 1677-09-22 to 2262-04-11 UTC cannot be stored.
 Lens leaves it out of `observed_at` and reports an `invalid_timestamp` import
@@ -263,6 +268,13 @@ A line that is not a THOR record is kept as an unparsed record, but an import in
 which no line is a THOR record fails with `no THOR records found` and the files
 it read, and publishes nothing: such input is not a THOR log. Next to an input
 with THOR records, a file without any is imported as unparsed records.
+Binary input is rejected, alone or next to other files: a file whose first
+8 KiB, after Gzip or Zstandard decoding, hold a NUL byte between two other bytes
+of a line, such as a ZIP, TAR, 7-Zip, XZ, or Bzip2 archive, an executable, or
+UTF-16 or UTF-32 text without a byte order mark, fails the import with `binary
+input is not supported` and the file. Zero bytes at the start or the end of a
+line, as block padding and torn writes leave them, are not binary data, and a
+NUL byte further on only makes its line an unparsed record.
 Other bytes that are not valid UTF-8 are stored as the Unicode replacement
 character (U+FFFD) in every text column, including `raw_record`, so a stray byte
 cannot make a case unreadable. `source_file` and `source_line` still identify the
@@ -273,6 +285,13 @@ and stores it as one unparsed record that keeps the SHA-256 of the whole line an
 its first and last 1 KiB, with an `oversize_line` import diagnostic that gives the
 line's length. Format detection skips such a line. The other lines keep their
 line numbers and event IDs.
+
+The importer writes events to Parquet one month at a time, in row groups of at
+most 10,000 rows or about 64 MiB of text, whichever comes first. When the months
+it has not written yet hold about 256 MiB together, it writes the largest of
+them out, so logs with wide records or dates spread over many months do not
+need more memory than that for their events. The scan evidence in `meta.json`
+is counted while the lines are read, not kept per record.
 
 Each input must be a regular file or a symbolic link to one. Named pipes,
 `/dev/stdin`, process substitution such as `<(...)`, and devices are rejected,
@@ -430,11 +449,16 @@ directory to store the upload`.
 During the import, the page shows aggregate upload and processing progress as
 well as the current file position. **Cancel upload** ends a transfer that is
 still running: the service deletes what it received, and the selected files
-and settings stay for another attempt. Once the last byte is sent, the service
-may already be importing, so the button is disabled; a running import cannot be
-cancelled. When the service no longer knows the import, for example after a
-restart, the page says so and offers **Back to import**; the case exists only if
-the import finished before the restart. The completion report separates records
+and settings stay for another attempt. Once the last byte is sent, the
+button is disabled until the service reports the import. **Cancel import**
+then stops the import until the service starts to open the new case: no
+case is created, the service deletes the upload and what it imported so
+far, and the form returns with the selected files and settings. A cancel
+that arrives as the case is being created does not undo it: the import
+completes, and the case can be removed under **Open case**. When the
+service no longer knows the import, for example after a restart, the page
+says so and offers **Back to import**; the case exists only if the import
+finished before the restart. The completion report separates records
 imported normally, records imported with warnings, unparsed records, records
 lost, and the total requiring review, with an additional per-file breakdown.
 When diagnostics exist, their source file, line, error, and preserved raw preview
@@ -698,7 +722,7 @@ The web UI is organized around analyst review workflows:
 - Filter panel for object types, time kinds and bases, assessment versus scan activity, detection-bearing evidence, counted hostnames, search, scores, annotations, and exclusions.
 - Evidence table with resizable columns, multi-host visibility, observation-time sorting, source provenance, and infinite scrolling.
 - Detail inspector with timeline and observation-time semantics, source file/line provenance, normalized fields, structured AI assessments, analyst/AI comments, structured subject/reason/reference data, complete raw JSON, reference drill-down, and annotation controls.
-- Context menu and text selection helpers for quick tagging, filtering, and selections.
+- Context menu and text selection helpers for quick tagging, filtering, selections, and copying an event's ID or entity; `Command/Ctrl+C` copies a focused table row.
 - Explicit, separately counted handling for source records, expanded timeline points, untimed assessments, scan activity, and extreme timestamp outliers.
 - Case view with **Actionable**, **Needs review**, **AI-cleared**, and
   **Dismissed** lanes; grouped AI-assessment consensus and provenance; human/AI
@@ -942,7 +966,7 @@ The local HTTP API has these route groups; the web UI uses most of them:
 |-------|--------|
 | Setup and case lifecycle | `GET /api/app-state`, `GET /api/cases`, `GET /api/cases/{name}/system-info`, `POST /api/cases/{name}/activate`, `POST /api/case/close`, `DELETE /api/cases/{name}` |
 | Service operations | `GET /api/operations` |
-| Browser imports | `POST /api/imports`, `GET /api/imports/{id}`, `GET /api/imports/{id}/diagnostics` |
+| Browser imports | `POST /api/imports`, `GET /api/imports/{id}`, `POST /api/imports/{id}/cancel`, `GET /api/imports/{id}/diagnostics` |
 | Network ingestion | `GET /api/ingest`, `POST /api/ingest/finalize`, `POST /api/ingest/scans/{scan_ref}/removal-preview`, `DELETE /api/ingest/scans/{scan_ref}` |
 | Case and counts | `GET /api/meta`, `/api/time-kinds`, `/api/hostname-counts`, `/api/filtered-counts` |
 | Buckets | `GET /api/buckets`, `/api/buckets-by-type`, `/api/buckets-by-score` |
@@ -958,7 +982,9 @@ The local HTTP API has these route groups; the web UI uses most of them:
 
 The API handlers answer an error with its status and the JSON body
 `{"error": "<message>"}`. A response that the server cannot encode as JSON,
-for example one that holds a NaN, answers `500` with such an error.
+for example one that holds a NaN, answers `500` with such an error. A JSON
+request body larger than 1 MiB answers `413`; earlier versions answered `400`
+as for a malformed body.
 
 `POST /api/imports` takes the `case_name` and `log_timezone` fields before the
 `file` parts and refuses as soon as it can, without reading the rest of the
@@ -972,6 +998,16 @@ with curl's default `Expect: 100-continue`, an early refusal can end in
 `Send failure: Broken pipe` instead of the answer. A client that sends the
 whole upload before it reads the answer, such as Python's `urllib`, reports a
 broken pipe or a reset instead of an early refusal.
+
+`POST /api/imports/{id}/cancel` cancels a queued or running import, sent with
+the header `X-THOR-Lens-Request: 1` like the other setup requests. It answers
+`202` with the job, which then has `"cancel_requested": true`; poll
+`GET /api/imports/{id}` for the outcome. The job ends with status `cancelled`
+once the import has stopped and deleted its staging; no case is created, and
+the upload is deleted right after. It ends with `completed` instead when the
+import created its case before it saw the cancel. A job that is already cancelled is answered
+with `200`, one that has created its case or failed with `409`, and an unknown
+job with `404`.
 
 `POST /api/agents/runs` and `POST /api/agents/runs/batch` reject a body with an
 unknown field, such as `dryrun` for `dry_run`, with `400`. A start answers `400`
@@ -1126,6 +1162,16 @@ THOR Lens reads UTF-8 only. A file that starts with a UTF-16 byte order mark is
 rejected with `UTF-16 input is not supported; convert to UTF-8`. Windows
 PowerShell writes such files when it redirects output with `>`. Convert the file
 first, for example with `iconv -f UTF-16 -t UTF-8 in.jsonl > out.jsonl`.
+
+### Import rejects binary input
+
+`detect format for <file>: binary input is not supported: ...` means that the
+first 8 KiB of the file, after Gzip or Zstandard decoding, hold NUL bytes inside
+a line, which a THOR log never does. When the message names an archive or compression
+format, such as `the content is a ZIP archive`, unpack the THOR log and import
+the log itself; `.tar.gz` collections are archives too. Otherwise the file is
+not text, or it is UTF-16 or UTF-32 text without a byte order mark: convert it,
+for example with `iconv -f UTF-16LE -t UTF-8 in.jsonl > out.jsonl`.
 
 ### Import rejects a pipe or device
 

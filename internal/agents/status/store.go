@@ -13,14 +13,14 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 )
 
-// parseTimeString tries multiple time formats to parse a time string
+// parseTimeString parses a stored timestamp. The writers store RFC 3339 in UTC
+// (rows written before they all did may carry a local offset); RFC 3339 parsing
+// accepts fractional seconds too. A time without a zone is UTC.
 func parseTimeString(s string) time.Time {
 	formats := []string{
 		time.RFC3339,
-		time.RFC3339Nano,
-		"2006-01-02 15:04:05",       // SQLite CURRENT_TIMESTAMP format
-		"2006-01-02T15:04:05",       // ISO without timezone
-		"2006-01-02T15:04:05Z07:00", // ISO with timezone
+		"2006-01-02 15:04:05", // SQLite CURRENT_TIMESTAMP
+		"2006-01-02T15:04:05",
 	}
 	for _, format := range formats {
 		if t, err := time.Parse(format, s); err == nil {
@@ -62,7 +62,11 @@ func sqliteDSN(dbPath, params string) string {
 // NewStatusStore creates a new status store
 func NewStatusStore(caseDir string) (*StatusStore, error) {
 	dbPath := filepath.Join(caseDir, "agent_status.sqlite")
-	db, err := sql.Open("sqlite3", sqliteDSN(dbPath, "_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000"))
+	// IMMEDIATE transactions take the write lock when they begin, so one that
+	// reads before it writes (a trace append that assigns the next sequence)
+	// waits for other writers instead of failing with SQLITE_BUSY_SNAPSHOT.
+	// Every transaction of this store writes.
+	db, err := sql.Open("sqlite3", sqliteDSN(dbPath, "_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000&_txlock=immediate"))
 	if err != nil {
 		return nil, fmt.Errorf("failed to open status database: %w", err)
 	}
@@ -316,7 +320,7 @@ func (s *StatusStore) UpdateRunLLM(runID, provider, model string) error {
 
 // UpdateRunStatus updates the status of a run
 func (s *StatusStore) UpdateRunStatus(runID, status, errorMsg string) error {
-	now := time.Now().Format(time.RFC3339)
+	now := time.Now().UTC().Format(time.RFC3339)
 
 	var err error
 	if status == "completed" || status == "partial" || status == "failed" || status == "cancelled" {
@@ -392,41 +396,7 @@ func (s *StatusStore) FinishActiveRun(runID, terminalStatus, errorMsg string) (b
 // cancelled. It returns false when the run does not exist or is already
 // terminal, allowing callers to distinguish a stale worker record safely.
 func (s *StatusStore) CancelActiveRun(runID, message string) (bool, error) {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return false, fmt.Errorf("begin active run cancellation: %w", err)
-	}
-	defer tx.Rollback()
-
-	now := time.Now().UTC().Format(time.RFC3339)
-	result, err := tx.Exec(
-		`UPDATE agent_runs
-		 SET status = 'cancelled', completed_at = ?, error_message = ?
-		 WHERE run_id = ? AND status IN ('pending', 'running')`,
-		now, message, runID,
-	)
-	if err != nil {
-		return false, fmt.Errorf("cancel active run: %w", err)
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("count cancelled runs: %w", err)
-	}
-	if affected == 0 {
-		return false, nil
-	}
-	if _, err := tx.Exec(
-		`UPDATE agent_steps
-		 SET status = 'cancelled', completed_at = ?, error_message = ?
-		 WHERE run_id = ? AND status IN ('pending', 'running')`,
-		now, message, runID,
-	); err != nil {
-		return false, fmt.Errorf("cancel active run steps: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("commit active run cancellation: %w", err)
-	}
-	return true, nil
+	return s.FinishActiveRun(runID, "cancelled", message)
 }
 
 // CancelAllActiveRuns reconciles durable pending/running records left behind
@@ -517,7 +487,7 @@ func (s *StatusStore) AddStep(runID string, stepIndex int, stepName, stepType st
 
 // UpdateStepStatus updates the status of a step
 func (s *StatusStore) UpdateStepStatus(runID string, stepIndex int, status, errorMsg string) error {
-	now := time.Now().Format(time.RFC3339)
+	now := time.Now().UTC().Format(time.RFC3339)
 
 	var err error
 	if status == "running" {
@@ -551,7 +521,7 @@ func (s *StatusStore) UpdateStepStatus(runID string, stepIndex int, status, erro
 
 // UpdateStats updates execution statistics
 func (s *StatusStore) UpdateStats(runID string, stats AgentStats) error {
-	now := time.Now().Format(time.RFC3339)
+	now := time.Now().UTC().Format(time.RFC3339)
 	_, err := s.db.Exec(
 		`UPDATE agent_stats SET 
 			events_analyzed = ?,

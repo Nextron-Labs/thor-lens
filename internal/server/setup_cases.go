@@ -397,6 +397,12 @@ func (h *caseHost) handleActivateCase(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "case is not a regular case directory")
 		return
 	}
+	// The case list leaves out a directory without case metadata: it is not a
+	// case, so it is not found, as a missing directory is.
+	if _, err := os.Lstat(filepath.Join(caseDir, "meta.json")); os.IsNotExist(err) {
+		writeError(w, http.StatusNotFound, "case not found")
+		return
+	}
 	if err := h.activateCase(caseDir); err != nil {
 		var openElsewhere *caseOpenElsewhereError
 		if errors.As(err, &openElsewhere) {

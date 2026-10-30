@@ -127,3 +127,34 @@ func TestScenarioEditorRejectsInvalidYAMLWithoutChangingFile(t *testing.T) {
 		t.Fatal("invalid save changed the scenario file")
 	}
 }
+
+// A save that cannot replace the scenario keeps it and leaves no temporary
+// file in the scenario directory.
+func TestScenarioEditorFailedSaveLeavesTheDirectoryUnchanged(t *testing.T) {
+	root := t.TempDir()
+	// A file cannot replace a directory, so the save fails at the rename, after
+	// the new content has been written to the temporary file.
+	path := filepath.Join(root, "editable.yaml")
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatalf("create scenario directory: %v", err)
+	}
+	kept := filepath.Join(path, "kept.txt")
+	if err := os.WriteFile(kept, []byte("old"), 0o644); err != nil {
+		t.Fatalf("write kept file: %v", err)
+	}
+	service := &AgentService{scenarioDir: root}
+
+	if _, err := service.SaveScenario("editable.yaml", editableScenarioYAML); err == nil {
+		t.Fatal("SaveScenario() replaced a directory")
+	}
+	if got, err := os.ReadFile(kept); err != nil || string(got) != "old" {
+		t.Fatalf("the save changed the destination: kept.txt = %q (err %v)", got, err)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatalf("read scenario directory: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("scenario directory holds %v, want only the destination", entries)
+	}
+}

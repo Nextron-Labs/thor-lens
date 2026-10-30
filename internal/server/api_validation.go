@@ -33,6 +33,17 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, target interface{}) 
 	return nil
 }
 
+// writeBodyError answers a request whose body decodeJSONBody refused: 413
+// when the body is larger than maxRequestBodyBytes, else 400 with message.
+func writeBodyError(w http.ResponseWriter, err error, message string) {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("Request body must not exceed %d bytes", maxRequestBodyBytes))
+		return
+	}
+	writeError(w, http.StatusBadRequest, message)
+}
+
 func parseIntQuery(r *http.Request, name string, fallback, minValue, maxValue int) (int, error) {
 	raw := r.URL.Query().Get(name)
 	if raw == "" {

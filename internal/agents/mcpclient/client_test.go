@@ -612,6 +612,46 @@ func TestCallToolRejectsLegacyErrorPayload(t *testing.T) {
 	}
 }
 
+// Only the reply "Event not found" says that the case has no such event; a
+// failed lookup or any other tool error says nothing about the event.
+func TestEventReadsReportAnUnknownEventAsErrEventNotFound(t *testing.T) {
+	tests := []struct {
+		name  string
+		reply string
+		want  bool
+	}{
+		{name: "event not found", reply: `{"error":"Event not found","event_id":"ffffffffffffffff"}`, want: true},
+		{name: "failed lookup", reply: `{"error":"Failed to load event","event_id":"ffffffffffffffff","details":"context canceled"}`},
+		{name: "other tool error", reply: `{"error":"Event is not a log-line pivot","event_id":"ffffffffffffffff"}`},
+		{name: "not found in a longer message", reply: `{"error":"Selection 7 not found"}`},
+		{name: "plain text error", reply: `Event not found`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := newMCPResultTestServer(t, func(toolCallRequest) ToolCallResult {
+				return ToolCallResult{Content: []ContentItem{{Type: "text", Text: tt.reply}}, IsError: true}
+			})
+			defer server.Close()
+			client := NewClient(server.URL)
+
+			event, err := client.GetEvent(context.Background(), "ffffffffffffffff")
+			if event != nil || err == nil {
+				t.Fatalf("GetEvent() = %+v, %v; want an error", event, err)
+			}
+			if got := errors.Is(err, ErrEventNotFound); got != tt.want {
+				t.Fatalf("errors.Is(%v, ErrEventNotFound) = %t, want %t", err, got, tt.want)
+			}
+			if !strings.Contains(err.Error(), tt.reply) {
+				t.Fatalf("GetEvent() error = %q, want the tool's reply in it", err)
+			}
+			_, err = client.GetLogLineNeighborhood(context.Background(), "ffffffffffffffff", 10, 50)
+			if got := errors.Is(fmt.Errorf("query failed: %w", err), ErrEventNotFound); got != tt.want {
+				t.Fatalf("wrapped GetLogLineNeighborhood() error %v: errors.Is = %t, want %t", err, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestCallToolPinsCaseActivationAndRejectsChangedServer(t *testing.T) {
 	const firstActivation = "11111111111111111111111111111111"
 	const replacementActivation = "22222222222222222222222222222222"

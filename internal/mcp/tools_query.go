@@ -14,20 +14,24 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
+// textSearchDescription describes the query argument of the tools that run
+// search_events' text search.
+const textSearchDescription = "Text search on object IDs, titles, entities, raw object data, and source/reference paths (case-insensitive)"
+
 // registerQueryTools registers event query tools
 func (h *Handler) registerQueryTools() {
 	// search_events - Main search tool with comprehensive filtering
 	h.addTool(mcp.NewTool("search_events",
 		mcp.WithDescription("Search timeline events with filters. Returns paginated results with annotations."),
-		mcp.WithString("query", mcp.Description("Text search on object IDs, titles, entities, raw object data, and source/reference paths (case-insensitive)")),
+		mcp.WithString("query", mcp.Description(textSearchDescription)),
 		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601 format, e.g., 2024-01-15T00:00:00Z)")),
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601 format)")),
-		mcp.WithString("object_type", mcp.Description("Filter by object type (e.g., File, Process, WinEventLog)")),
+		mcp.WithString("object_type", mcp.Description("Filter by THOR object type, ignoring case (e.g., file, process, registry value, log line); get_object_type_counts lists the types of the case")),
 		mcp.WithString("time_kinds", mcp.Description("Comma-separated time_kind filter (e.g., CREATED,MODIFIED)")),
 		mcp.WithNumber("min_score", mcp.Description("Minimum detection score (0-100)"), mcp.Min(0), mcp.Max(100)),
 		mcp.WithNumber("max_score", mcp.Description("Optional inclusive maximum detection score (0-100); use 0 to retrieve unscored evidence"), mcp.Min(0), mcp.Max(100)),
 		mcp.WithBoolean("include_untimed", mcp.Description("Include untimed evidence even when from/to filters are present (default false)")),
-		mcp.WithString("hostname", mcp.Description("Filter by hostname (for multi-host cases)")),
+		mcp.WithString("hostname", mcp.Description("Filter by hostname (for multi-host cases). Matches the stored hostname exactly, case-sensitive and with any blanks, as get_hostname_counts lists hostnames; '(unknown)' matches events without one. get_host and list_scans compare hostnames case-insensitively instead")),
 		mcp.WithString("scan_states", mcp.Description("Comma-separated scan lifecycle filter: receiving, complete, partial, unknown")),
 		mcp.WithString("scan_state_mode", mcp.Description("Scan-state filter mode: include (default) or exclude"), mcp.Enum("include", "exclude")),
 		mcp.WithString("sort_by", mcp.Description("Result order: timestamp (default), score, observation, or discovery (fixed host-diverse forensic relevance order)"), mcp.Enum("timestamp", "score", "observation", "discovery")),
@@ -54,7 +58,7 @@ func (h *Handler) registerQueryTools() {
 
 	// get_events_around_time - Get events within a time window
 	h.addTool(mcp.NewTool("get_events_around_time",
-		mcp.WithDescription("Get events within a time window around a specific timestamp or event ID. Useful for temporal correlation. Saved exclusion filters hide neighbors, never the event_id pivot."),
+		mcp.WithDescription("Get events within a time window around a specific timestamp or event ID. Useful for temporal correlation. Saved exclusion filters hide neighbors, never the event_id pivot. The reply lists the events nearest the center, taken in turn before and after it; total counts the events in the window, and has_more says that some were left out. The window has no pages: narrow window_minutes or raise limit to see the rest, or list the window with search_events (from, to, offset)."),
 		mcp.WithString("timestamp", mcp.Description("Center timestamp (ISO 8601 format)")),
 		mcp.WithString("event_id", mcp.Description("Event ID to use as the center timestamp")),
 		mcp.WithNumber("window_minutes", mcp.Description("Time window in minutes in each direction (default 30, max 5256000 = ten years)"), integerArgument(), mcp.Min(1), mcp.Max(maxWindowMinutes)),
@@ -64,7 +68,7 @@ func (h *Handler) registerQueryTools() {
 
 	// get_hostname_counts - Get event counts by hostname
 	h.addTool(mcp.NewTool("get_hostname_counts",
-		mcp.WithDescription("Get timeline-row counts grouped by hostname, with population_context warning that incomplete scans are not negative evidence."),
+		mcp.WithDescription("Get timeline-row counts grouped by hostname as stored, the spelling the hostname filter of search_events matches, with population_context warning that incomplete scans are not negative evidence."),
 		respectExclusionsArgument(),
 	), h.handleGetHostnameCounts)
 

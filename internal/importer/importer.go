@@ -553,7 +553,8 @@ func (run *importRun) readLines(file inputFile, reader io.Reader, lineChan chan<
 					auditIdentity.Observe(line)
 				}
 				lineChan <- lineWork{
-					lineNum: lineNum, line: line, oversize: oversize, sourceFile: file.path,
+					lineNum: lineNum, position: inputLines - blankLines - 1,
+					line: line, oversize: oversize, sourceFile: file.path,
 					sourceIdentity: file.source.identity, sourceProvenance: file.source.provenance,
 					auditIdentity: auditIdentity,
 				}
@@ -645,7 +646,7 @@ func (c *fileCollector) collect(parsed parsedLine) {
 
 	// The line is counted once all its events are written. A line the
 	// collector failed on is not counted at all: the import fails.
-	c.run.scanEvidence.Record(c.file.index, parsed.work.lineNum, parsed.scanEnvelope)
+	c.run.scanEvidence.Record(c.file.index, parsed.work.position, parsed.scanEnvelope)
 	c.counts.addRecord(parsed)
 	c.run.importAggregates.addRecord(parsed)
 	if parsed.diagnostic != nil {
@@ -722,7 +723,10 @@ func (work lineWork) rawSHA256() string {
 }
 
 type lineWork struct {
-	lineNum          int64
+	lineNum int64
+	// position numbers the lines of the file that readLines sends to the
+	// parse workers, from 0, so that the collector can tell their order.
+	position         int64
 	line             string // the input line, or the preview of an oversize line
 	oversize         *oversizeLine
 	sourceFile       string
@@ -1106,10 +1110,10 @@ func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]t
 	// Explicit v3 audit records share the standard log's unknown-date
 	// sentinels. Keep them in raw_record without placing them on the
 	// timeline. Legacy audit records retain their original event identities,
-	// except for THOR's unset FILETIME, which is never a real time.
+	// except for THOR's unset times, which are never a real time.
 	usable := timestamps[:0]
 	for _, candidate := range timestamps {
-		if isThorUnsetFiletime(candidate.Value) ||
+		if isThorUnsetTime(candidate.Value) ||
 			(record.Type == auditRecordType && isStandardV3SentinelTimestamp(candidate.Value)) {
 			continue
 		}

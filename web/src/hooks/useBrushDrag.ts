@@ -5,6 +5,22 @@ import { bucketIndexAtX } from '../utils/histogramLayout';
 export type BucketIndexRange = { startIdx: number; endIdx: number };
 
 /**
+ * The run of bars between the bars of two buckets, in either order, or null
+ * when a refresh removed either of them.
+ */
+export function bucketKeyRange(
+  buckets: ReadonlyArray<{ bucket: string }>,
+  anchorKey: string,
+  endKey: string,
+): BucketIndexRange | null {
+  const keys = buckets.map((bucket) => bucket.bucket);
+  const anchorIdx = keys.indexOf(anchorKey);
+  const endIdx = keys.indexOf(endKey);
+  if (anchorIdx < 0 || endIdx < 0) return null;
+  return { startIdx: Math.min(anchorIdx, endIdx), endIdx: Math.max(anchorIdx, endIdx) };
+}
+
+/**
  * A brush drag across the timeline histogram's bars. It starts with the main
  * button on the chart, follows the pointer over the whole page while it runs,
  * and ends on a release anywhere, which hands the dragged bars to
@@ -39,14 +55,10 @@ export function useBrushDrag({
 
   // The dragged bars, or null when a refresh removed a bar the drag started
   // or ends on.
-  const dragRange = useMemo(() => {
-    if (!drag) return null;
-    const keys = currentBuckets.map((bucket) => bucket.bucket);
-    const anchorIdx = keys.indexOf(drag.anchorKey);
-    const endIdx = keys.indexOf(drag.endKey);
-    if (anchorIdx < 0 || endIdx < 0) return null;
-    return { startIdx: Math.min(anchorIdx, endIdx), endIdx: Math.max(anchorIdx, endIdx) };
-  }, [currentBuckets, drag]);
+  const dragRange = useMemo(
+    () => (drag ? bucketKeyRange(currentBuckets, drag.anchorKey, drag.endKey) : null),
+    [currentBuckets, drag],
+  );
 
   // A drag starts on the chart.
   const handleContainerMouseDown = useCallback((e: React.MouseEvent) => {

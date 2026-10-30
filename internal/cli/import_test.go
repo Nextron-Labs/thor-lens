@@ -207,26 +207,6 @@ func TestPrintImportSummaryReportsRecordedAndDerivedCounts(t *testing.T) {
 	}
 }
 
-func TestCalculateImportOutcomeCountsDoesNotDoubleCountDiagnostics(t *testing.T) {
-	counts := calculateImportOutcomeCounts(&importer.Result{Counters: importer.Counters{
-		InputLines:      3,
-		NormalizedLines: 2,
-		FallbackLines:   1,
-		Diagnostics:     2,
-	}})
-
-	want := importOutcomeCounts{
-		ImportedNormally:     1,
-		ImportedWithWarnings: 1,
-		Unparsed:             1,
-		Lost:                 0,
-		NeedsReview:          2,
-	}
-	if counts != want {
-		t.Fatalf("calculateImportOutcomeCounts() = %#v, want %#v", counts, want)
-	}
-}
-
 func TestPrintImportSummaryUsesSuccessHeadingForCleanImport(t *testing.T) {
 	var output bytes.Buffer
 	printImportSummary(

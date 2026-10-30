@@ -11,5 +11,7 @@ func (w *ParquetWriter) Abort() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.partitions = make(map[string][]timeline.Event)
+	w.partitionBytes = make(map[string]int64)
+	w.bufferedBytes = 0
 	w.abortOutputs()
 }

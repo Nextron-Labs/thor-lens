@@ -607,6 +607,34 @@ func TestCaseActivationWaitsForImportAdmission(t *testing.T) {
 	}
 }
 
+// The case list leaves out a directory without case metadata, so activating
+// one is a request for a case that does not exist: 404, as for a missing
+// directory, and not a server failure that names the directory's path.
+func TestCaseActivationOfADirectoryWithoutMetadataIsNotFound(t *testing.T) {
+	host, handler := newSetupTestHost(t)
+	caseDir := filepath.Join(host.casesDir, "plain-directory")
+	if err := os.MkdirAll(caseDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	request := httptest.NewRequest(http.MethodPost, "/api/cases/plain-directory/activate", nil)
+	request.Header.Set(setupRequestHeader, "1")
+	response := serveSetupRequest(handler, request)
+	if response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), host.casesDir) {
+		t.Fatalf("activation = %d %s, want 404 without the directory's path", response.Code, response.Body.String())
+	}
+	var body struct {
+		Error string `json:"error"`
+	}
+	decodeSetupResponse(t, response, &body)
+	if body.Error != "case not found" {
+		t.Fatalf("error = %q, want %q", body.Error, "case not found")
+	}
+	if state := host.appState(); state.ActiveCase != nil {
+		t.Fatalf("active case after the refused activation = %#v, want none", state.ActiveCase)
+	}
+}
+
 func TestCaseHostImportsAndActivatesCase(t *testing.T) {
 	host, handler := newSetupTestHost(t)
 	const caseName = "browser-import"
@@ -1316,7 +1344,7 @@ func waitForSetupImport(t *testing.T, handler http.Handler, jobID string) import
 		var job importJobDTO
 		decodeSetupResponse(t, response, &job)
 		switch job.Status {
-		case "completed", "failed":
+		case "completed", "failed", "cancelled":
 			return job
 		}
 		time.Sleep(10 * time.Millisecond)

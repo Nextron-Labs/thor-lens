@@ -27,7 +27,8 @@ Starting `./thorlens serve` without `--case` opens the setup page. It can:
   completion results;
 - set the case name and timezone for zone-less log-line timestamps;
 - show aggregate upload progress, the current file, processing outcomes, and
-  diagnostics, and cancel an upload until its last byte is sent;
+  diagnostics, cancel an upload until its last byte is sent, and cancel the
+  import until the service opens the new case;
 - open a valid case below the configured `--cases-dir`;
 - display receiver configuration, live received-scan state, and scan controls;
 - show MCP availability, client-specific setup snippets, and remote connection
@@ -180,9 +181,13 @@ of the latest evidence in the last bar. Back and forward controls traverse recen
 selections. **Clear Selection**, a double-click on the plot, and `d` remove the
 selected range: the histogram returns to the configured date window or, once
 the whole case range was shown (for example with **Case range**), to the whole
-case range. With the keyboard, `Tab` reaches the bars, the arrow keys, `Home`,
-and `End` move between them, `Enter` or `Space` zooms into the focused bar, and
-`Esc` clears the selection. The histogram height is also resizable.
+case range. With the keyboard, `Tab` reaches the bars, and the arrow keys,
+`Home`, and `End` move between them. With `Shift`, they mark the bars from the
+one where the marking started to the focused one, and the marked range shows
+under the axis. `Enter` or `Space` zooms into the marked bars or, when none are
+marked, the focused bar. `Esc` unmarks the bars or, when none are marked,
+clears the selection. A move without `Shift`, leaving the bars, or a drag
+unmarks them. The histogram height is also resizable.
 
 The automatic bar size fits the range the bars can cover. Without a selected
 range, that is the case's timeline evidence inside the configured date window,
@@ -215,7 +220,9 @@ THOR logs. Time basis, record role, observation time, and source file/line are
 available explicitly. The scope bar reports assessment timestamp coverage and
 offers one-click views for all assessments, detection-bearing assessments,
 assessments without timeline time, and scan messages. Selecting a row opens its detail view; a right
-click opens actions for filtering, annotations, exclusions, and selections.
+click on a row, on the details, or on a Case card opens actions to show related
+events and to copy the event ID or entity. `Command/Ctrl+C` on a focused row
+copies its visible cells, separated by tabs, unless text is selected.
 Selecting useful text also offers quick search/filter actions.
 
 The inspector can follow resolvable references into another event while keeping
@@ -258,7 +265,10 @@ Analyst tags and bookmarks can be changed from the inspector. AI annotations
 are visually distinct and keep their scenario/run provenance. Common annotation
 and exclusion actions expose a short-lived Undo control. Adding a tag or an
 exclusion that already exists changes nothing and offers no Undo, so Undo never
-removes the tag or exclusion that was there before.
+removes the tag or exclusion that was there before. A write the server rejects
+says why: tag and comment text stays in its box with the reason below it, and a
+bookmark, an exclusion, clearing the human tags or an Undo that fails shows the
+reason at the bottom of the page until it is dismissed.
 
 ## Case review
 

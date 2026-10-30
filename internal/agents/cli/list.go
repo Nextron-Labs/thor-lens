@@ -61,7 +61,6 @@ func runList(cmd *cobra.Command, args []string) error {
 			Name:        sc.Name,
 			Description: sc.Description,
 			Version:     sc.Version,
-			Steps:       len(sc.Steps),
 		})
 	}
 
@@ -80,7 +79,6 @@ func runList(cmd *cobra.Command, args []string) error {
 		if sc.Version != "" {
 			fmt.Printf("   Version: %s\n", sc.Version)
 		}
-		fmt.Printf("   Steps: %d\n", sc.Steps)
 		fmt.Println()
 	}
 
@@ -92,5 +90,4 @@ type scenarioInfo struct {
 	Name        string
 	Description string
 	Version     string
-	Steps       int
 }

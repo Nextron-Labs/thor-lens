@@ -551,6 +551,10 @@ func (r *Receiver) remoteAllowed(remote net.Addr) bool {
 	if err != nil {
 		return false
 	}
+	// A link-local sender's address names the interface it came in on
+	// (fe80::1%eth0). A CIDR names none, and Contains never matches a zoned
+	// address, so compare the address alone.
+	address = address.WithZone("")
 	for _, prefix := range r.allowedCIDRs {
 		if prefix.Contains(address) {
 			return true
@@ -1032,16 +1036,11 @@ func (r *Receiver) failLocked(message string, cause error) {
 	r.closeConnections()
 }
 
-func (r *Receiver) addConnectionCount() int {
-	r.connectionsMu.Lock()
-	defer r.connectionsMu.Unlock()
-	return len(r.connections)
-}
-
-// activeConnectionsLocked is called while r.mu is held. addConnection acquires
-// r.mu before registering a connection, so this forms one atomic admission and
-// finalization boundary without exposing peer identities.
-func (r *Receiver) activeConnectionsLocked() int {
+// activeConnections counts the registered sender connections. addConnection
+// acquires r.mu before registering a connection, so a caller that holds r.mu
+// gets one atomic admission and finalization boundary without exposing peer
+// identities.
+func (r *Receiver) activeConnections() int {
 	r.connectionsMu.Lock()
 	defer r.connectionsMu.Unlock()
 	return len(r.connections)

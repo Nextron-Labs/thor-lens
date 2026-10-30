@@ -536,6 +536,62 @@ func TestGetConfigWarnsWhenExistingFileCannotBeLoaded(t *testing.T) {
 	}
 }
 
+// GET /api/agents/config answers for a stored file that does not load with the
+// fallback settings and load_error, naming the file and the reason, so that the
+// settings dialog can say that saving replaces that file. A missing or valid
+// file has no load_error.
+func TestGetAgentConfigReportsAStoredFileThatDoesNotLoad(t *testing.T) {
+	restoreCWD := chdirTemp(t)
+	defer restoreCWD()
+	captureLog(t)
+	handler := &APIHandler{agentService: &AgentService{}}
+
+	get := func() map[string]any {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/agents/config", nil)
+		res := httptest.NewRecorder()
+		handler.HandleGetAgentConfig(res, req)
+		if res.Code != http.StatusOK {
+			t.Fatalf("get config status = %d body=%s", res.Code, res.Body.String())
+		}
+		var body map[string]any
+		if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode config: %v", err)
+		}
+		return body
+	}
+
+	if body := get(); body["load_error"] != nil {
+		t.Fatalf("a missing file has load_error %v", body["load_error"])
+	}
+
+	for _, tc := range []struct {
+		name, content, reason string
+	}{
+		{"value out of range", "llm:\n  timeout_seconds: 99999\n", "timeout_seconds"},
+		{"invalid YAML", "providers: [\n", "parse config YAML"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeAgentConfigFile(t, tc.content)
+			body := get()
+			loadError, _ := body["load_error"].(string)
+			if !strings.Contains(loadError, "agent_config.yaml") || !strings.Contains(loadError, tc.reason) {
+				t.Fatalf("load_error = %q, want the file and %q", loadError, tc.reason)
+			}
+			llm, _ := body["llm"].(map[string]any)
+			if llm["timeout_seconds"] != float64(agentconfig.DefaultLLMTimeoutSeconds) {
+				t.Fatalf("settings are not the fallback: llm = %v", llm)
+			}
+		})
+	}
+
+	// Saving the fallback replaces the file, which then loads.
+	postAgentConfig(t, handler, getAgentConfig(t, handler))
+	if body := get(); body["load_error"] != nil {
+		t.Fatalf("a saved file has load_error %v", body["load_error"])
+	}
+}
+
 func captureLog(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	logs := &bytes.Buffer{}

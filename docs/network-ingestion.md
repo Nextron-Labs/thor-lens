@@ -103,8 +103,10 @@ and only the operator knows which route THOR hosts use.
 TLS authenticates and protects the receiver endpoint; THOR Syslog does not
 provide a Lens bearer token or client identity. Without
 `--ingest-allow-cidr`, any source that can reach the listener may connect over
-either TCP or TCP-TLS. Supply the option repeatedly to allow several networks,
-for example:
+either TCP or TCP-TLS. An IPv4 range admits only IPv4 senders and an IPv6 range
+only IPv6 senders; a link-local IPv6 sender (`fe80::1%eth0`) matches
+`fe80::/10` whatever interface it comes in on. Supply the option repeatedly to
+allow several networks, for example:
 
 ```bash
   --ingest-allow-cidr 192.168.178.0/24 \
@@ -279,6 +281,12 @@ case is available for analysis:
 ```text
 <cases-dir>/.incoming/<ingest-case>/
 ```
+
+One process at a time receives into a session: it holds an advisory lock on
+`.receiver.lock` in that directory, which the operating system releases when the
+process ends. A second `serve` for the same session fails with `ingestion session
+is already open in another process (held by pid=<pid> started=<time>)`, naming
+the process that holds it.
 
 On Linux and macOS, the directory and evidence files use owner-only
 permissions. On Windows they inherit the access rules of the cases directory;
@@ -500,7 +508,11 @@ silently take the same destination.
 
 The browser uses these loopback-only control-plane endpoints:
 
-- `GET /api/ingest` returns the redacted receiver and session status.
+- `GET /api/ingest` returns the redacted receiver and session status, named
+  by an `ETag`. A request whose `If-None-Match` lists that ETag gets
+  `304 Not Modified` without a body while the status is unchanged. The
+  Receiver panel polls this way, so it downloads the scan list again only
+  after the status changed.
 - `POST /api/ingest/finalize` finalizes normally with an `allow_partial`
   decision. It may include previously previewed cleanup confirmations:
 

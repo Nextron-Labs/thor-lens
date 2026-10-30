@@ -648,6 +648,20 @@ func rejectIndividualScoreShadowMutation(provenance AnnotationProvenance) error 
 	return nil
 }
 
+// withWrite runs write in one transaction and commits it. Nothing is written
+// when write fails.
+func (s *AnnotationsStore) withWrite(write func(*sql.Tx) error) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := write(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // withAgentWrite runs write, an agent's change to the annotations of the
 // event, in one transaction that first checks that no analyst dismissed the
 // event, and commits it. Nothing is written when the check or write fails.
@@ -983,19 +997,33 @@ func (s *AnnotationsStore) AddTagIfMissing(eventID, tag, category string) (bool,
 // scenario attribution. The existing AddTag method remains unchanged for
 // human and legacy callers. The tag is stored as TrimTag leaves it.
 func (s *AnnotationsStore) AddTagWithProvenance(eventID, tag string, provenance AnnotationProvenance) error {
+	_, err := s.AddTagWithProvenanceIfMissing(eventID, tag, provenance)
+	return err
+}
+
+// AddTagWithProvenanceIfMissing adds an agent tag like AddTagWithProvenance
+// and reports whether it did. It returns false when the event already carried
+// the agent tag; the run's attribution is recorded either way.
+func (s *AnnotationsStore) AddTagWithProvenanceIfMissing(eventID, tag string, provenance AnnotationProvenance) (bool, error) {
 	if isReservedCaseDispositionTag(tag) {
-		return ErrReservedCaseDispositionTag
+		return false, ErrReservedCaseDispositionTag
 	}
 	if err := validateAgentProvenance(provenance); err != nil {
-		return err
+		return false, err
 	}
 	if err := rejectIndividualScoreShadowMutation(provenance); err != nil {
-		return err
+		return false, err
 	}
 	tag = TrimTag(tag)
-	return s.withAgentWrite(eventID, func(tx *sql.Tx) error {
-		return insertAgentTagTx(tx, eventID, tag, provenance)
+	var created bool
+	err := s.withAgentWrite(eventID, func(tx *sql.Tx) (err error) {
+		created, err = insertAgentTagTx(tx, eventID, tag, provenance)
+		return err
 	})
+	if err != nil {
+		return false, err
+	}
+	return created, nil
 }
 
 // insertTag adds a tag that the event does not carry in that category yet and
@@ -1014,13 +1042,14 @@ func insertTag(db sqlExecutor, eventID, tag, category string) (bool, error) {
 }
 
 // insertAgentTagTx adds an agent tag for the run of provenance and records the
-// run's claim on it, also when the event already carried the tag.
-func insertAgentTagTx(tx *sql.Tx, eventID, tag string, provenance AnnotationProvenance) error {
+// run's claim on it, also when the event already carried the tag. It reports
+// whether it added the tag.
+func insertAgentTagTx(tx *sql.Tx, eventID, tag string, provenance AnnotationProvenance) (bool, error) {
 	created, err := insertTag(tx, eventID, tag, AnnotationCategoryAgent)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return insertAnnotationProvenance(
+	return created, insertAnnotationProvenance(
 		tx, "tag", nil, eventID, tag, AnnotationCategoryAgent, provenance,
 		annotationMutation{recorded: true, created: created},
 	)
@@ -1087,7 +1116,7 @@ func (s *AnnotationsStore) ApplyAgentAnnotationBundleIfMissing(
 		}
 
 		for _, tag := range normalizedTags {
-			if err := insertAgentTagTx(tx, eventID, tag, provenance); err != nil {
+			if _, err := insertAgentTagTx(tx, eventID, tag, provenance); err != nil {
 				return err
 			}
 		}
@@ -1095,7 +1124,7 @@ func (s *AnnotationsStore) ApplyAgentAnnotationBundleIfMissing(
 			return err
 		}
 		if bookmark {
-			if err := upsertAgentBookmarkTx(tx, eventID, bookmarkLabel, provenance); err != nil {
+			if _, err := upsertAgentBookmarkTx(tx, eventID, bookmarkLabel, provenance); err != nil {
 				return err
 			}
 		}
@@ -1459,36 +1488,78 @@ func (s *AnnotationsStore) SetBookmark(eventID, label string) error {
 	return s.SetBookmarkWithCategory(eventID, label, AnnotationCategoryHuman)
 }
 
+// BookmarkChange says what a call that sets a bookmark changed.
+type BookmarkChange int
+
+const (
+	// BookmarkUnchanged: the event already had the bookmark, with this label.
+	BookmarkUnchanged BookmarkChange = iota
+	// BookmarkAdded: the event had no bookmark in this category.
+	BookmarkAdded
+	// BookmarkRelabeled: the event had the bookmark with another label, which
+	// the call replaced.
+	BookmarkRelabeled
+)
+
 // SetBookmarkWithCategory bookmarks an event with explicit provenance. Like
 // every add path, it stores the label without the blanks around it.
 func (s *AnnotationsStore) SetBookmarkWithCategory(eventID, label, category string) error {
+	_, err := s.SetBookmarkWithCategoryChange(eventID, label, category)
+	return err
+}
+
+// SetBookmarkWithCategoryChange bookmarks an event like
+// SetBookmarkWithCategory and reports what it changed.
+func (s *AnnotationsStore) SetBookmarkWithCategoryChange(eventID, label, category string) (BookmarkChange, error) {
 	category, err := normalizeAnnotationCategory(category)
 	if err != nil {
-		return err
+		return BookmarkUnchanged, err
 	}
 	label = strings.TrimSpace(label)
-	if category != AnnotationCategoryAgent {
-		return upsertBookmark(s.db, eventID, label, category)
+	var change BookmarkChange
+	write := func(tx *sql.Tx) (err error) {
+		change, _, err = setBookmarkTx(tx, eventID, label, category)
+		return err
 	}
-	return s.withAgentWrite(eventID, func(tx *sql.Tx) error {
-		return upsertBookmark(tx, eventID, label, category)
-	})
+	if category != AnnotationCategoryAgent {
+		err = s.withWrite(write)
+	} else {
+		err = s.withAgentWrite(eventID, write)
+	}
+	if err != nil {
+		return BookmarkUnchanged, err
+	}
+	return change, nil
 }
 
 // SetBookmarkWithProvenance sets an agent bookmark and records append-only
 // attribution for the run that selected it. The label is stored without the
 // blanks around it.
 func (s *AnnotationsStore) SetBookmarkWithProvenance(eventID, label string, provenance AnnotationProvenance) error {
+	_, err := s.SetBookmarkWithProvenanceChange(eventID, label, provenance)
+	return err
+}
+
+// SetBookmarkWithProvenanceChange sets an agent bookmark like
+// SetBookmarkWithProvenance and reports what it changed. The run's
+// attribution is recorded also when nothing changed.
+func (s *AnnotationsStore) SetBookmarkWithProvenanceChange(eventID, label string, provenance AnnotationProvenance) (BookmarkChange, error) {
 	if err := validateAgentProvenance(provenance); err != nil {
-		return err
+		return BookmarkUnchanged, err
 	}
 	if err := rejectIndividualScoreShadowMutation(provenance); err != nil {
-		return err
+		return BookmarkUnchanged, err
 	}
 	label = strings.TrimSpace(label)
-	return s.withAgentWrite(eventID, func(tx *sql.Tx) error {
-		return upsertAgentBookmarkTx(tx, eventID, label, provenance)
+	var change BookmarkChange
+	err := s.withAgentWrite(eventID, func(tx *sql.Tx) (err error) {
+		change, err = upsertAgentBookmarkTx(tx, eventID, label, provenance)
+		return err
 	})
+	if err != nil {
+		return BookmarkUnchanged, err
+	}
+	return change, nil
 }
 
 // upsertBookmark bookmarks the event in that category, or relabels its
@@ -1502,23 +1573,40 @@ func upsertBookmark(db sqlExecutor, eventID, label, category string) error {
 	return err
 }
 
+// setBookmarkTx bookmarks the event in that category, or relabels its
+// bookmark there. It reports what changed and the label the bookmark had
+// before, nil when the event had no bookmark in that category.
+func setBookmarkTx(tx *sql.Tx, eventID, label, category string) (BookmarkChange, *string, error) {
+	previousLabel, previousExists, err := bookmarkStateTx(tx, eventID, category)
+	if err != nil {
+		return BookmarkUnchanged, nil, err
+	}
+	if err := upsertBookmark(tx, eventID, label, category); err != nil {
+		return BookmarkUnchanged, nil, err
+	}
+	switch {
+	case !previousExists:
+		return BookmarkAdded, nil, nil
+	case *previousLabel != label:
+		return BookmarkRelabeled, previousLabel, nil
+	}
+	return BookmarkUnchanged, previousLabel, nil
+}
+
 // upsertAgentBookmarkTx sets the agent bookmark of the event for the run of
 // provenance and records the label it replaced, which a revert of the run
-// restores.
-func upsertAgentBookmarkTx(tx *sql.Tx, eventID, label string, provenance AnnotationProvenance) error {
-	previousLabel, previousExists, err := bookmarkStateTx(tx, eventID, AnnotationCategoryAgent)
+// restores. It reports what changed.
+func upsertAgentBookmarkTx(tx *sql.Tx, eventID, label string, provenance AnnotationProvenance) (BookmarkChange, error) {
+	change, previousLabel, err := setBookmarkTx(tx, eventID, label, AnnotationCategoryAgent)
 	if err != nil {
-		return err
+		return BookmarkUnchanged, err
 	}
-	if err := upsertBookmark(tx, eventID, label, AnnotationCategoryAgent); err != nil {
-		return err
-	}
-	return insertAnnotationProvenance(
+	return change, insertAnnotationProvenance(
 		tx, "bookmark", nil, eventID, label, AnnotationCategoryAgent, provenance,
 		annotationMutation{
 			recorded:       true,
-			created:        !previousExists,
-			previousExists: previousExists,
+			created:        change == BookmarkAdded,
+			previousExists: change != BookmarkAdded,
 			previousValue:  previousLabel,
 		},
 	)
@@ -1973,6 +2061,33 @@ func (s *AnnotationsStore) CreateSelection(name string) (int64, error) {
 		return 0, err
 	}
 	return result.LastInsertId()
+}
+
+// CreateSelectionIfMissing creates a selection like CreateSelection and
+// returns its ID. A name that is already taken leaves the selections unchanged
+// and returns the ID of the selection that has it; the boolean reports whether
+// this call created the selection.
+func (s *AnnotationsStore) CreateSelectionIfMissing(name string) (int64, bool, error) {
+	var id int64
+	var created bool
+	err := s.withWrite(func(tx *sql.Tx) error {
+		result, err := tx.Exec("INSERT INTO selections (name) VALUES (?) ON CONFLICT(name) DO NOTHING", name)
+		if err != nil {
+			return err
+		}
+		inserted, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		created = inserted > 0
+		// An ignored insert reports the connection's previous insert as its
+		// row ID, so look the selection up by its unique name instead.
+		return tx.QueryRow("SELECT id FROM selections WHERE name = ?", name).Scan(&id)
+	})
+	if err != nil {
+		return 0, false, err
+	}
+	return id, created, nil
 }
 
 // GetSelectionEvents returns all event IDs in a selection

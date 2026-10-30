@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/NextronSystems/thor-lens/internal/importer"
 	mcpprotocol "github.com/NextronSystems/thor-lens/internal/mcp/protocol"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 	"github.com/rs/zerolog/log"
@@ -48,6 +49,10 @@ type caseHost struct {
 	removalTokens   map[string]caseRemovalToken
 	removeCaseTree  func(*os.Root, string) error
 	ingestion       *ingestionService
+
+	// runImporter runs the importer of a browser import: importer.Run,
+	// unless a test replaces it.
+	runImporter func(importer.Config) (*importer.Result, error)
 }
 
 func newCaseHost(cfg Config) (*caseHost, error) {
@@ -72,6 +77,7 @@ func newCaseHost(cfg Config) (*caseHost, error) {
 		removeCaseTree: func(root *os.Root, name string) error {
 			return root.RemoveAll(name)
 		},
+		runImporter: importer.Run,
 	}
 	return host, nil
 }
@@ -109,7 +115,7 @@ func (h *caseHost) beginShutdown() {
 }
 
 // importShutdownGrace is how long a stopping service waits for the browser
-// imports that are still running. An import cannot be cancelled, so one that
+// imports that are still running. A stop does not cancel them, so one that
 // needs longer ends with the process.
 const importShutdownGrace = 2 * time.Second
 
@@ -172,6 +178,7 @@ func (h *caseHost) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/case/close", h.handleCloseCase)
 	mux.HandleFunc("POST /api/imports", h.handleCreateImport)
 	mux.HandleFunc("GET /api/imports/{id}", h.handleGetImport)
+	mux.HandleFunc("POST /api/imports/{id}/cancel", h.handleCancelImport)
 	mux.HandleFunc("GET /api/imports/{id}/diagnostics", h.handleImportDiagnostics)
 	mux.HandleFunc("GET /api/ingest", h.handleIngestionState)
 	mux.HandleFunc("POST /api/ingest/finalize", h.handleFinalizeIngestion)

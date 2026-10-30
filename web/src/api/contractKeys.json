@@ -140,6 +140,7 @@
   ],
   "ImportJob": [
     "assessment_source_records",
+    "cancel_requested",
     "case_name",
     "current_file",
     "current_file_index",

@@ -2,8 +2,12 @@ package filelock
 
 import (
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestAcquireIsExclusiveAndReleasable(t *testing.T) {
@@ -30,6 +34,70 @@ func TestAcquireIsExclusiveAndReleasable(t *testing.T) {
 	}
 	if err := again.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
+	}
+}
+
+// A second Lock names the first one's owner, and each holder writes its own
+// owner text.
+func TestLockedErrorNamesTheHolder(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.lock")
+	for round := range 2 {
+		taking := time.Now()
+		first, err := Acquire(path)
+		if err != nil {
+			t.Fatalf("round %d: Acquire() error = %v", round, err)
+		}
+		taken := time.Now()
+		second, err := Acquire(path)
+		if second != nil {
+			_ = second.Close()
+		}
+		_ = first.Close()
+		var locked *LockedError
+		if !errors.As(err, &locked) {
+			t.Fatalf("round %d: second Acquire() error = %v, want a *LockedError", round, err)
+		}
+		pid, started, _ := strings.Cut(locked.Owner, " ")
+		at, parseErr := time.Parse(time.RFC3339Nano, strings.TrimPrefix(started, "started="))
+		if pid != fmt.Sprintf("pid=%d", os.Getpid()) || parseErr != nil || at.Before(taking) || at.After(taken) {
+			t.Fatalf("round %d: owner = %q, want this process and the time it took the lock", round, locked.Owner)
+		}
+	}
+}
+
+// readOwner returns only a complete owner text, as quoteOwner writes it.
+func TestReadOwnerAcceptsOnlyACompleteOwnerText(t *testing.T) {
+	started := time.Date(2026, 10, 27, 9, 30, 0, 500, time.UTC)
+	owner := quoteOwner(4242, started)
+	for _, test := range []struct {
+		name, contents string
+		offset         int64
+		want           string
+	}{
+		{name: "owner text", contents: owner, want: strings.TrimSuffix(owner, "\n")},
+		{name: "past a locked byte", contents: "\n" + owner, offset: 1, want: strings.TrimSuffix(owner, "\n")},
+		{name: "empty", contents: ""},
+		{name: "cut off", contents: strings.TrimSuffix(owner, "\n")},
+		// An older Windows version wrote the text over the locked byte.
+		{name: "text of an older version", contents: owner, offset: 1},
+		{name: "not a pid", contents: "pid=x started=2026-10-27T09:30:00Z\n"},
+		{name: "not a time", contents: "pid=4242 started=yesterday\n"},
+		{name: "other text", contents: "hello\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "owner")
+			if err := os.WriteFile(path, []byte(test.contents), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			file, err := os.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			if got := readOwner(file, test.offset); got != test.want {
+				t.Fatalf("readOwner(%q, %d) = %q, want %q", test.contents, test.offset, got, test.want)
+			}
+		})
 	}
 }
 

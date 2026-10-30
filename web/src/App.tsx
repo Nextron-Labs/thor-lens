@@ -307,6 +307,7 @@ function App({
     retryFacetCounts,
     loadMoreEvents,
     loadEventDetail,
+    showEventDetail,
     saveSettings,
     addTagToEvent,
     removeTagFromEvent,
@@ -637,56 +638,82 @@ function App({
     setViewMode('timeline');
   }, [resetFilters, selectEvent, setBrushSelection, setForceIncludeOutliers]);
 
-  const showUndo = useCallback((message: string, onUndo: UndoNotice['onUndo']) => {
+  // A write that failed takes the notice slot: it names the write and the
+  // server's reason, and stays until it is dismissed or replaced.
+  const reportFailure = useCallback((write: string, error: unknown) => {
+    console.error(`${write}:`, error);
+    const reason = error instanceof Error ? error.message : String(error);
+    setUndoNotice({ id: Date.now(), message: `${write}: ${reason}` });
+  }, []);
+
+  const showUndo = useCallback((message: string, onUndo: () => Promise<void>) => {
     setUndoNotice({
       id: Date.now(),
       message,
-      onUndo,
+      onUndo: () => onUndo().catch((error: unknown) => reportFailure('Undo failed', error)),
     });
-  }, []);
+  }, [reportFailure]);
+
+  // An annotation write reloads the event's details with one request: the
+  // inspected entries of the event show them, and so does the Timeline when
+  // it is the selected event. The write itself succeeded, so a failed reload
+  // only leaves the details as they were (Refresh loads them again); it is
+  // not reported as a failed write, which an analyst would then repeat.
+  const refreshAnnotatedEvent = useCallback(async (eventId: string) => {
+    try {
+      showEventDetail(await refreshInspectedEvent(eventId));
+    } catch (error) {
+      console.error('Failed to reload the evidence details after an annotation change:', error);
+    }
+  }, [refreshInspectedEvent, showEventDetail]);
 
   const handleToggleBookmark = useCallback(async () => {
-    const change = await toggleBookmark();
+    const change = await toggleBookmark().catch((error: unknown) => {
+      reportFailure('Analyst bookmark could not be changed', error);
+      return undefined;
+    });
     if (!change) return;
+    await refreshAnnotatedEvent(change.eventId);
     setCaseRefreshVersion((version) => version + 1);
     showUndo(
       change.nextState ? 'Analyst bookmark added' : 'Analyst bookmark removed',
       async () => {
         await setHumanBookmark(change.eventId, change.previousState);
+        await refreshAnnotatedEvent(change.eventId);
         setCaseRefreshVersion((version) => version + 1);
       },
     );
-  }, [setHumanBookmark, showUndo, toggleBookmark]);
+  }, [refreshAnnotatedEvent, reportFailure, setHumanBookmark, showUndo, toggleBookmark]);
 
   const handleAddInspectedTag = useCallback(async (tag: string) => {
     const eventId = inspectedEvent?.event_id;
     const normalizedTag = tag.trim();
     if (!eventId || !normalizedTag) return;
     const created = await addTagToEvent(eventId, normalizedTag);
-    await refreshInspectedEvent(eventId);
+    await refreshAnnotatedEvent(eventId);
     setCaseRefreshVersion((version) => version + 1);
     // Re-adding a tag the event already has changes nothing; undoing it would
     // remove the existing tag.
     if (!created) return;
     showUndo(`Tag “${normalizedTag}” added`, async () => {
       await removeTagFromEvent(eventId, normalizedTag);
-      await refreshInspectedEvent(eventId);
+      await refreshAnnotatedEvent(eventId);
       setCaseRefreshVersion((version) => version + 1);
     });
-  }, [addTagToEvent, inspectedEvent?.event_id, refreshInspectedEvent, removeTagFromEvent, showUndo]);
+  }, [addTagToEvent, inspectedEvent?.event_id, refreshAnnotatedEvent, removeTagFromEvent, showUndo]);
 
   const handleRemoveInspectedTag = useCallback(async (tag: string) => {
     const eventId = inspectedEvent?.event_id;
     if (!eventId) return;
     await removeTagFromEvent(eventId, tag);
-    await refreshInspectedEvent(eventId);
+    await refreshAnnotatedEvent(eventId);
     setCaseRefreshVersion((version) => version + 1);
     showUndo(`Tag “${tag}” removed`, async () => {
       await addTagToEvent(eventId, tag);
-      await refreshInspectedEvent(eventId);
+      await refreshAnnotatedEvent(eventId);
       setCaseRefreshVersion((version) => version + 1);
     });
-  }, [addTagToEvent, inspectedEvent?.event_id, refreshInspectedEvent, removeTagFromEvent, showUndo]);
+  }, [addTagToEvent, inspectedEvent?.event_id, refreshAnnotatedEvent, removeTagFromEvent, showUndo]);
 
   const handleAddInspectedComment = useCallback(async (comment: string) => {
     const eventId = inspectedEvent?.event_id;
@@ -694,49 +721,66 @@ function App({
     if (!eventId || !normalizedComment) return;
     await api.addComment(eventId, normalizedComment);
     noteAnnotationsChanged();
-    await refreshInspectedEvent(eventId);
+    await refreshAnnotatedEvent(eventId);
     setCaseRefreshVersion((version) => version + 1);
-  }, [inspectedEvent?.event_id, noteAnnotationsChanged, refreshInspectedEvent]);
+  }, [inspectedEvent?.event_id, noteAnnotationsChanged, refreshAnnotatedEvent]);
 
   const handleToggleInspectedBookmark = useCallback(async () => {
     if (!inspectedEvent) return;
     const eventId = inspectedEvent.event_id;
     const previousState = inspectedEvent.bookmark_categories?.includes('human') || false;
-    await setHumanBookmark(eventId, !previousState);
-    await refreshInspectedEvent(eventId);
+    try {
+      await setHumanBookmark(eventId, !previousState);
+    } catch (error) {
+      reportFailure('Analyst bookmark could not be changed', error);
+      return;
+    }
+    await refreshAnnotatedEvent(eventId);
     setCaseRefreshVersion((version) => version + 1);
     showUndo(
       previousState ? 'Analyst bookmark removed' : 'Analyst bookmark added',
       async () => {
         await setHumanBookmark(eventId, previousState);
-        await refreshInspectedEvent(eventId);
+        await refreshAnnotatedEvent(eventId);
         setCaseRefreshVersion((version) => version + 1);
       },
     );
-  }, [inspectedEvent, refreshInspectedEvent, setHumanBookmark, showUndo]);
+  }, [inspectedEvent, refreshAnnotatedEvent, reportFailure, setHumanBookmark, showUndo]);
 
   const handleClearAllTags = useCallback(async () => {
-    await clearAllTags();
+    try {
+      await clearAllTags();
+    } catch (error) {
+      reportFailure('Tags could not be cleared', error);
+      return;
+    }
     setCaseRefreshVersion((version) => version + 1);
-  }, [clearAllTags]);
+  }, [clearAllTags, reportFailure]);
 
   const handleAddExclusion = useCallback(async (
     pattern: string,
     filterType: 'entity' | 'path' = 'entity',
   ) => {
-    const created = await addExclusionFilter(pattern, filterType);
+    const exclusion = filterType === 'path' ? 'Path exclusion' : 'Entity exclusion';
+    const created = await addExclusionFilter(pattern, filterType).catch((error: unknown) => {
+      reportFailure(`${exclusion} could not be added`, error);
+      return undefined;
+    });
     // undefined when the pattern was already saved: there is nothing to undo.
     if (!created) return;
     showUndo(
-      filterType === 'path' ? 'Path exclusion added' : 'Entity exclusion added',
+      `${exclusion} added`,
       async () => {
         await removeExclusionFilter(created.id);
       },
     );
-  }, [addExclusionFilter, removeExclusionFilter, showUndo]);
+  }, [addExclusionFilter, removeExclusionFilter, reportFailure, showUndo]);
 
   const handleRemoveExclusion = useCallback(async (id: number) => {
-    const removed = await removeExclusionFilter(id);
+    const removed = await removeExclusionFilter(id).catch((error: unknown) => {
+      reportFailure('Exclusion could not be removed', error);
+      return undefined;
+    });
     if (!removed) return;
     showUndo(
       'Exclusion removed',
@@ -744,7 +788,7 @@ function App({
         await addExclusionFilter(removed.pattern, removed.filter_type);
       },
     );
-  }, [addExclusionFilter, removeExclusionFilter, showUndo]);
+  }, [addExclusionFilter, removeExclusionFilter, reportFailure, showUndo]);
 
   const selectionsEqual = useCallback(
     (a: TimelineSelectionSnapshot, b: TimelineSelectionSnapshot) =>

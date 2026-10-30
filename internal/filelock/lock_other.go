@@ -16,11 +16,17 @@ type Lock struct {
 }
 
 // Acquire takes the lock on the file at path without waiting. It creates the
-// file and returns ErrLocked if the file already exists.
+// file and returns a *LockedError, which matches ErrLocked, if the file
+// already exists.
 func Acquire(path string) (*Lock, error) {
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if os.IsExist(err) {
-		return nil, ErrLocked
+		owner := ""
+		if existing, openErr := os.Open(path); openErr == nil {
+			owner = readOwner(existing, 0)
+			_ = existing.Close()
+		}
+		return nil, &LockedError{Owner: owner}
 	}
 	if err != nil {
 		return nil, err

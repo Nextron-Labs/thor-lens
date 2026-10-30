@@ -51,17 +51,17 @@ export function withoutTransportScheme(value: string): string {
   return value.trim().replace(/^(?:tcp|tls):\/\//i, '');
 }
 
+// The bind hosts that stand for every interface: 0.0.0.0, [::] and the empty
+// host of Go's ":9514", which the server reports when the receiver has no
+// bound socket (a sealed case after a restart).
+const wildcardHostPrefixes = ['0.0.0.0:', '[::]:', ':'];
+
 function replaceWildcardHost(value: string): { endpoint: string; usesPlaceholder: boolean } {
   const endpoint = withoutTransportScheme(value);
-  if (endpoint.startsWith('0.0.0.0:')) {
+  const prefix = wildcardHostPrefixes.find((candidate) => endpoint.startsWith(candidate));
+  if (prefix) {
     return {
-      endpoint: `<THOR_LENS_HOST>:${endpoint.slice('0.0.0.0:'.length)}`,
-      usesPlaceholder: true,
-    };
-  }
-  if (endpoint.startsWith('[::]:')) {
-    return {
-      endpoint: `<THOR_LENS_HOST>:${endpoint.slice('[::]:'.length)}`,
+      endpoint: `<THOR_LENS_HOST>:${endpoint.slice(prefix.length)}`,
       usesPlaceholder: true,
     };
   }

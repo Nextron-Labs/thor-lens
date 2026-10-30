@@ -155,6 +155,18 @@ export function useEventList({ listFilter }: Pick<TimelineFilters, 'listFilter'>
     }
   }, []);
 
+  // Shows a detail that App loaded after an annotation write, while its event
+  // is still the selected one. A load still in flight may predate the write:
+  // it is dropped.
+  const showEventDetail = useCallback((detail: EventDetail) => {
+    if (selectedEventRef.current?.event_id !== detail.event_id) return;
+    eventDetailRequestId.current += 1;
+    eventDetailAbortController.current?.abort();
+    eventDetailAbortController.current = null;
+    setEventDetailLoadError(null);
+    setEventDetail(detail);
+  }, []);
+
   // Select an event
   const selectEvent = useCallback((event: EventSummary) => {
     selectedEventRef.current = event;
@@ -195,6 +207,7 @@ export function useEventList({ listFilter }: Pick<TimelineFilters, 'listFilter'>
     setShowDetailPanel,
     loadMoreEvents,
     loadEventDetail,
+    showEventDetail,
     selectEvent,
     selectNext,
     selectPrev,

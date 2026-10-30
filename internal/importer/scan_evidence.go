@@ -2,7 +2,9 @@ package importer
 
 import (
 	"encoding/json"
+	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -25,18 +27,33 @@ const (
 // finite THOR v3 inputs. A closed file is not automatically a
 // completed scan: eligibility still requires an exact finish marker and
 // consistent structured Report counters.
+//
+// It counts each record into its scan as the record arrives and keeps none,
+// so its memory grows with the number of scans, not with the input.
 type fileScanEvidenceTracker struct {
-	records []fileScanEvidenceRecord
+	// file is the input whose records are counted, next the position of its
+	// record to count next, and pending holds the records of file that arrived
+	// before that one, by position. The parse workers finish lines in no fixed
+	// order: pending holds what the other workers finish while one is still
+	// on an earlier line.
+	file    int
+	next    int64
+	pending map[int64]*fileScanEnvelope
+	// auditIdentity is the host and scan the audit messages of file have
+	// named so far.
+	auditIdentity auditSourceIdentity
+
+	// records counts the records counted so far, unidentified those of them
+	// without a host and scan, and trackerDiagnostics the Report totals that
+	// cannot be read and the conflicting finish markers.
+	records            int64
+	unidentified       int64
+	trackerDiagnostics int64
+	scans              map[string]*accumulatedFileScan
 	// localTimeDiagnostics counts ambiguous_local_time diagnostics. They say
 	// how a wall-clock time was read, not that evidence is missing or damaged,
 	// so they do not lower scan health.
 	localTimeDiagnostics int64
-}
-
-type fileScanEvidenceRecord struct {
-	fileOrder int
-	line      int64
-	envelope  fileScanEnvelope
 }
 
 type fileScanEnvelope struct {
@@ -84,13 +101,47 @@ func (t *fileScanEvidenceTracker) Envelope(format LogFormat, raw string) *fileSc
 	return &envelope
 }
 
-// Record keeps envelope, which Envelope decoded from the record on line of
-// input fileOrder. A nil envelope is not kept.
-func (t *fileScanEvidenceTracker) Record(fileOrder int, line int64, envelope *fileScanEnvelope) {
-	if t == nil || envelope == nil {
+// Record counts envelope, which Envelope decoded from the line at position of
+// input fileOrder; a nil envelope, a line that is no evidence, only takes its
+// position. Positions number the lines of an input that are records from 0,
+// in the order of the lines, and the inputs follow each other in fileOrder.
+// Record counts the records of an input in the order of their positions,
+// whatever order it receives them in.
+func (t *fileScanEvidenceTracker) Record(fileOrder int, position int64, envelope *fileScanEnvelope) {
+	if t == nil {
 		return
 	}
-	t.records = append(t.records, fileScanEvidenceRecord{fileOrder: fileOrder, line: line, envelope: *envelope})
+	if fileOrder != t.file {
+		t.countPending()
+		t.file, t.next, t.auditIdentity = fileOrder, 0, auditSourceIdentity{}
+	}
+	if position != t.next {
+		if t.pending == nil {
+			t.pending = make(map[int64]*fileScanEnvelope)
+		}
+		t.pending[position] = envelope
+		return
+	}
+	t.count(envelope)
+	for t.next++; ; t.next++ {
+		envelope, ok := t.pending[t.next]
+		if !ok {
+			return
+		}
+		delete(t.pending, t.next)
+		t.count(envelope)
+	}
+}
+
+// countPending counts the records still waiting for an earlier position, in
+// the order of their positions. An import records every position of an
+// input before the next input, so none are left unless a position was
+// skipped.
+func (t *fileScanEvidenceTracker) countPending() {
+	for _, position := range slices.Sorted(maps.Keys(t.pending)) {
+		t.count(t.pending[position])
+	}
+	clear(t.pending)
 }
 
 // RecordDiagnostic notes the diagnostic kind of an imported record, so Build
@@ -101,117 +152,120 @@ func (t *fileScanEvidenceTracker) RecordDiagnostic(kind string) {
 	}
 }
 
+// count counts envelope, the next record of the input, into its scan. A nil
+// envelope is no evidence.
+func (t *fileScanEvidenceTracker) count(envelope *fileScanEnvelope) {
+	if envelope == nil {
+		return
+	}
+	t.records++
+	record := *envelope
+	auditTrail := isAuditEnvelopeType(record.Type)
+	if auditTrail {
+		message := auditMessage{
+			Type: record.Type, Module: record.Module,
+			Message: record.Message,
+		}
+		// observeMessage reads the fields of Init messages alone.
+		if message.Type == auditMessageType && message.Module == "Init" {
+			_ = json.Unmarshal(record.Fields, &message.Fields)
+		}
+		t.auditIdentity.observeMessage(message)
+		record.Meta = fileScanMeta{
+			Time: record.Time, Level: record.Level, Module: record.Module,
+			Hostname: t.auditIdentity.Hostname, ScanID: t.auditIdentity.ScanID,
+		}
+		if record.Type == auditMessageType {
+			record.Type = "THOR message"
+		} else {
+			record.Type = "THOR assessment"
+		}
+	}
+	hostname := strings.TrimSpace(record.Meta.Hostname)
+	scanID := strings.TrimSpace(record.Meta.ScanID)
+	if hostname == "" || scanID == "" {
+		// Audit identity is introduced during Init; preceding startup
+		// messages are expected to be unscoped. They are retained as rows
+		// but do not indicate an ingestion failure or incomplete scan.
+		if auditTrail && record.Type == "THOR message" &&
+			(record.Meta.Module == "Startup" || record.Meta.Module == "Init") {
+			return
+		}
+		t.unidentified++
+		return
+	}
+	key := strings.ToLower(hostname) + "\x00" + scanID
+	scan := t.scans[key]
+	if scan == nil {
+		scan = &accumulatedFileScan{meta: timeline.IngestionScanMeta{ScanEvidence: timeline.ScanEvidence{
+			Hostname: hostname, ScanID: scanID,
+			Assessments: make(map[string]int64), Messages: make(map[string]int64),
+		}}}
+		if t.scans == nil {
+			t.scans = make(map[string]*accumulatedFileScan)
+		}
+		t.scans[key] = scan
+	}
+	scan.auditTrail = scan.auditTrail || auditTrail
+	finishObserved, observedAt, endTime := fileScanFinishEvidence(record)
+	if scan.meta.FinishObserved && !finishObserved {
+		scan.meta.PostFinishRecords++
+	}
+	scan.meta.Records++
+	switch record.Type {
+	case "THOR assessment", "THOR finding":
+		appendFileScanCount(scan.meta.Assessments, record.Meta.Level)
+	case "THOR message":
+		if fileScanFooterStart(record) {
+			scan.footerStarted = true
+		}
+		if !scan.footerStarted {
+			appendFileScanCount(scan.meta.Messages, record.Meta.Level)
+		}
+	}
+
+	if record.Type == "THOR message" && record.Meta.Module == "Report" {
+		switch record.Message {
+		case "Assessments":
+			if counts, ok := fileScanReportCounts(record.Fields, "assessments"); ok {
+				scan.meta.ReportedAssessments = counts
+			} else {
+				t.trackerDiagnostics++
+			}
+		case "Messages":
+			if counts, ok := fileScanReportCounts(record.Fields, "messages"); ok {
+				scan.meta.ReportedMessages = counts
+			} else {
+				t.trackerDiagnostics++
+			}
+		}
+	}
+	if finishObserved {
+		scan.meta.CompletionMarkerCount++
+		if scan.meta.FinishObserved && scan.meta.FinishEndTime != nil && !scan.meta.FinishEndTime.Equal(endTime) {
+			scan.meta.ConflictingFinish = true
+			t.trackerDiagnostics++
+		}
+		if !scan.meta.FinishObserved {
+			scan.meta.FinishObserved = true
+			scan.meta.FinishObservedAt = timePointerCopy(observedAt)
+			scan.meta.FinishEndTime = timePointerCopy(endTime)
+		}
+	}
+}
+
 func (t *fileScanEvidenceTracker) Build(result *Result, importedAt time.Time) *timeline.IngestionMeta {
-	if t == nil || len(t.records) == 0 {
+	if t == nil {
 		return nil
 	}
-	sort.SliceStable(t.records, func(i, j int) bool {
-		if t.records[i].fileOrder != t.records[j].fileOrder {
-			return t.records[i].fileOrder < t.records[j].fileOrder
-		}
-		return t.records[i].line < t.records[j].line
-	})
-
-	scans := make(map[string]*accumulatedFileScan)
-	auditIdentities := make(map[int]auditSourceIdentity)
-	unidentified := int64(0)
-	trackerDiagnostics := int64(0)
-	for _, record := range t.records {
-		auditTrail := isAuditEnvelopeType(record.envelope.Type)
-		if auditTrail {
-			identity := auditIdentities[record.fileOrder]
-			message := auditMessage{
-				Type: record.envelope.Type, Module: record.envelope.Module,
-				Message: record.envelope.Message,
-			}
-			// observeMessage reads the fields of Init messages alone.
-			if message.Type == auditMessageType && message.Module == "Init" {
-				_ = json.Unmarshal(record.envelope.Fields, &message.Fields)
-			}
-			identity.observeMessage(message)
-			auditIdentities[record.fileOrder] = identity
-			record.envelope.Meta = fileScanMeta{
-				Time: record.envelope.Time, Level: record.envelope.Level, Module: record.envelope.Module,
-				Hostname: identity.Hostname, ScanID: identity.ScanID,
-			}
-			if record.envelope.Type == auditMessageType {
-				record.envelope.Type = "THOR message"
-			} else {
-				record.envelope.Type = "THOR assessment"
-			}
-		}
-		hostname := strings.TrimSpace(record.envelope.Meta.Hostname)
-		scanID := strings.TrimSpace(record.envelope.Meta.ScanID)
-		if hostname == "" || scanID == "" {
-			// Audit identity is introduced during Init; preceding startup
-			// messages are expected to be unscoped. They are retained as rows
-			// but do not indicate an ingestion failure or incomplete scan.
-			if auditTrail && record.envelope.Type == "THOR message" &&
-				(record.envelope.Meta.Module == "Startup" || record.envelope.Meta.Module == "Init") {
-				continue
-			}
-			unidentified++
-			continue
-		}
-		key := strings.ToLower(hostname) + "\x00" + scanID
-		scan := scans[key]
-		if scan == nil {
-			scan = &accumulatedFileScan{meta: timeline.IngestionScanMeta{ScanEvidence: timeline.ScanEvidence{
-				Hostname: hostname, ScanID: scanID,
-				Assessments: make(map[string]int64), Messages: make(map[string]int64),
-			}}}
-			scans[key] = scan
-		}
-		scan.auditTrail = scan.auditTrail || auditTrail
-		finishObserved, observedAt, endTime := fileScanFinishEvidence(record.envelope)
-		if scan.meta.FinishObserved && !finishObserved {
-			scan.meta.PostFinishRecords++
-		}
-		scan.meta.Records++
-		switch record.envelope.Type {
-		case "THOR assessment", "THOR finding":
-			appendFileScanCount(scan.meta.Assessments, record.envelope.Meta.Level)
-		case "THOR message":
-			if fileScanFooterStart(record.envelope) {
-				scan.footerStarted = true
-			}
-			if !scan.footerStarted {
-				appendFileScanCount(scan.meta.Messages, record.envelope.Meta.Level)
-			}
-		}
-
-		if record.envelope.Type == "THOR message" && record.envelope.Meta.Module == "Report" {
-			switch record.envelope.Message {
-			case "Assessments":
-				if counts, ok := fileScanReportCounts(record.envelope.Fields, "assessments"); ok {
-					scan.meta.ReportedAssessments = counts
-				} else {
-					trackerDiagnostics++
-				}
-			case "Messages":
-				if counts, ok := fileScanReportCounts(record.envelope.Fields, "messages"); ok {
-					scan.meta.ReportedMessages = counts
-				} else {
-					trackerDiagnostics++
-				}
-			}
-		}
-		if finishObserved {
-			scan.meta.CompletionMarkerCount++
-			if scan.meta.FinishObserved && scan.meta.FinishEndTime != nil && !scan.meta.FinishEndTime.Equal(endTime) {
-				scan.meta.ConflictingFinish = true
-				trackerDiagnostics++
-			}
-			if !scan.meta.FinishObserved {
-				scan.meta.FinishObserved = true
-				scan.meta.FinishObservedAt = timePointerCopy(observedAt)
-				scan.meta.FinishEndTime = timePointerCopy(endTime)
-			}
-		}
+	t.countPending()
+	if t.records == 0 {
+		return nil
 	}
+	unidentified, trackerDiagnostics := t.unidentified, t.trackerDiagnostics
 
-	ordered := make([]timeline.IngestionScanMeta, 0, len(scans))
-	for _, scan := range scans {
+	ordered := make([]timeline.IngestionScanMeta, 0, len(t.scans))
+	for _, scan := range t.scans {
 		if scan.auditTrail {
 			// Audit trails contain referenced objects as well as assessed
 			// elements. Report counters describe standard-log assessments and

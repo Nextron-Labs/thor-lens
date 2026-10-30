@@ -1662,6 +1662,7 @@ describe('useAppState requests', () => {
         'setShowSettings',
         'setSortMode',
         'showDetailPanel',
+        'showEventDetail',
         'showSettings',
         'sortMode',
         'submitSearch',
@@ -1730,7 +1731,9 @@ describe('useAppState requests', () => {
   });
 
   describe('annotation actions', () => {
-    it('adds and removes a tag, and reloads the tag counts and the detail of the selected event', async () => {
+    // The caller reloads the event's detail (App's refreshAnnotatedEvent), so
+    // that a write fetches it once.
+    it('adds and removes a tag, and reloads the tag counts but not the detail of the selected event', async () => {
       let created = true;
       server.route('GET /api/events', () => page([event('e1'), event('e2')]));
       server.route('POST /api/event/*', () => ({ created }));
@@ -1747,7 +1750,6 @@ describe('useAppState requests', () => {
       expect(await added).toBe(true);
       expect(server.take()).toEqual([
         { method: 'POST', path: '/api/event/e1/tags', params: {}, body: { tag: 'seen' } },
-        detail('e1'),
         get('/api/tags'),
       ]);
 
@@ -1770,7 +1772,6 @@ describe('useAppState requests', () => {
       await run(() => result.current.removeTagFromEvent('e1', 'a b'));
       expect(server.take()).toEqual([
         { method: 'DELETE', path: '/api/event/e1/tags/a%20b', params: {} },
-        detail('e1'),
         get('/api/tags'),
       ]);
     });
@@ -1826,7 +1827,6 @@ describe('useAppState requests', () => {
       expect(await toggled).toEqual({ eventId: 'e1', previousState: true, nextState: false });
       expect(server.take()).toEqual([
         { method: 'DELETE', path: '/api/event/e1/bookmark', params: {} },
-        detail('e1'),
       ]);
     });
 
@@ -1844,13 +1844,28 @@ describe('useAppState requests', () => {
       });
       expect(server.take()).toEqual([
         { method: 'DELETE', path: '/api/event/e1/bookmark', params: {} },
-        detail('e1'),
       ]);
-      // The reload aborted the detail that was loading.
-      const pending = server.pending('GET /api/event/*');
-      expect(pending).toHaveLength(1);
-      await answer(pending[0], eventDetail('e1'));
       expect(await toggled).toEqual({ eventId: 'e1', previousState: true, nextState: false });
+    });
+
+    // The detail App loads after a write replaces the one still loading,
+    // which may predate the write; another event's detail changes nothing.
+    it('shows a detail loaded after a write in place of the one loading', async () => {
+      server.route('GET /api/events', () => page([event('e1'), event('e2')]));
+      const { result } = await mount();
+      server.rejectAborted = false;
+      server.hold('GET /api/event/*');
+      await run(() => result.current.selectEvent(result.current.events[0]));
+      const [loading] = server.pending('GET /api/event/*');
+
+      const written = { ...eventDetail('e1'), tags: ['seen'] };
+      act(() => result.current.showEventDetail(eventDetail('e2')));
+      expect(result.current.eventDetail).toBeNull();
+      act(() => result.current.showEventDetail(written));
+      expect(loading.signal?.aborted).toBe(true);
+
+      await answer(loading, eventDetail('e1'));
+      expect(result.current.eventDetail).toBe(written);
     });
 
     it('returns only the exclusion filter a call created, and the one it removed', async () => {
