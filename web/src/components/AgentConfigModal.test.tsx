@@ -240,3 +240,35 @@ describe('AgentConfigModal load failures', () => {
     expect(savedBodies[0].llm.timeout_seconds).toBe(300);
   });
 });
+
+describe('AgentConfigModal unreadable stored file', () => {
+  const loadError = 'config/agent_config.yaml: invalid agent config: llm.timeout_seconds must be between 1 and 3600';
+
+  // GET /api/agents/config answers with the fallback settings and the reason
+  // the stored file was skipped. Saving replaces that file.
+  it('warns and saves only after the analyst confirms replacing the file', async () => {
+    getResponses.push(() => jsonResponse({ ...storedConfig(), load_error: loadError }));
+    await openModal();
+
+    const warning = screen.getByRole('alert');
+    expect(warning.textContent).toContain(loadError);
+    expect(warning.textContent).toContain('agent_config.yaml.bak');
+    const save = screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Replace the unreadable configuration file' }));
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+    await waitFor(() => expect(savedBodies).toHaveLength(1));
+    // The server decodes the body strictly: the reason is not a setting.
+    expect(savedBodies[0]).not.toHaveProperty('load_error');
+    expect(savedBodies[0].llm.timeout_seconds).toBe(300);
+  });
+
+  it('shows no warning for a file that loads', async () => {
+    await openModal();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('checkbox', { name: 'Replace the unreadable configuration file' })).toBeNull();
+    expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+});
