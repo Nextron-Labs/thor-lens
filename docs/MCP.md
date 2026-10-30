@@ -789,7 +789,7 @@ Earlier versions answered every call with "Event ... bookmarked".
 | Tool | Parameters | Result or effect |
 |---|---|---|
 | `list_selections` | none | Named selections and their IDs. |
-| `create_selection` | `name` | Creates a uniquely named selection. |
+| `create_selection` | `name` | Creates a uniquely named selection. A name that is taken (compared after trimming, case-sensitively) is a tool error that carries the existing selection's `selection_id` and `name`; nothing is created. Earlier versions returned the database's `UNIQUE constraint failed` message instead. |
 | `get_selection_events` | `selection_id` | Event IDs in a selection. |
 | `add_to_selection` | `selection_id, event_id` | Adds one event. The reply's `added` and `status` (`applied` or `unchanged`) say whether it was already a member. |
 | `remove_from_selection` | `selection_id, event_id` | Removes one event; see [Remove results](#remove-results). |

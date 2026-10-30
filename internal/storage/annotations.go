@@ -2063,6 +2063,33 @@ func (s *AnnotationsStore) CreateSelection(name string) (int64, error) {
 	return result.LastInsertId()
 }
 
+// CreateSelectionIfMissing creates a selection like CreateSelection and
+// returns its ID. A name that is already taken leaves the selections unchanged
+// and returns the ID of the selection that has it; the boolean reports whether
+// this call created the selection.
+func (s *AnnotationsStore) CreateSelectionIfMissing(name string) (int64, bool, error) {
+	var id int64
+	var created bool
+	err := s.withWrite(func(tx *sql.Tx) error {
+		result, err := tx.Exec("INSERT INTO selections (name) VALUES (?) ON CONFLICT(name) DO NOTHING", name)
+		if err != nil {
+			return err
+		}
+		inserted, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		created = inserted > 0
+		// An ignored insert reports the connection's previous insert as its
+		// row ID, so look the selection up by its unique name instead.
+		return tx.QueryRow("SELECT id FROM selections WHERE name = ?", name).Scan(&id)
+	})
+	if err != nil {
+		return 0, false, err
+	}
+	return id, created, nil
+}
+
 // GetSelectionEvents returns all event IDs in a selection
 func (s *AnnotationsStore) GetSelectionEvents(selectionID int64) ([]string, error) {
 	return queryStrings(s.db, "SELECT event_id FROM selection_events WHERE selection_id = ?", selectionID)
