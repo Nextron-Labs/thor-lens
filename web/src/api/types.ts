@@ -168,6 +168,8 @@ export interface NetworkIngestSnapshot {
   allow_partial?: boolean;
   error?: string;
   listen_address?: string;
+  // GET /api/ingest always sends both lists. GET /api/app-state leaves them
+  // out unless include=scans or include=sources asks for them.
   sources?: IngestSourceSummary[];
   scans?: IngestScanSummary[];
   case_available?: boolean;
@@ -380,6 +382,9 @@ export interface MCPInfo {
 
 export interface ServerAppState {
   mode: 'setup' | 'ready';
+  // Without hostnames, source_files, ingestion.scans and ingestion.sources,
+  // and ingestion below without session.scans and session.sources, unless
+  // include on GET /api/app-state asks for them.
   active_case?: CaseSummary;
   active_import?: ImportJob;
   ingestion?: NetworkIngestResponse;

@@ -5,6 +5,7 @@ import {
   Button,
   Collapse,
   Group,
+  Loader,
   Paper,
   Stack,
   Text,
@@ -279,6 +280,19 @@ export function NetworkIngestPanel({
               A session will appear here after the first THOR record arrives.
             </Text>
           </Box>
+        ) : !snapshot.scans ? (
+          // The launcher's status from /api/app-state leaves out the scan
+          // list. The case is shown once the panel's own poll brings it.
+          <Group justify="center" py="lg" gap="xs" role="status">
+            {refreshError ? (
+              <Text size="sm" c="dimmed">The received case appears once THOR Lens can load its scans.</Text>
+            ) : (
+              <>
+                <Loader size="sm" />
+                <Text size="sm" c="dimmed">Loading the received case…</Text>
+              </>
+            )}
+          </Group>
         ) : (
           <ReceivedCaseCard
             view={view}

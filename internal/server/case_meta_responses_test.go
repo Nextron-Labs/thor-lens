@@ -152,6 +152,77 @@ func TestPolledCaseSummariesCarryIngestionListsOnlyWhereTheUIReadsThem(t *testin
 	}
 }
 
+// The setup page and the case workspace read only the name of the active case
+// from /api/app-state. Its hostnames and source files, an entry per host and
+// per received scan, are left out unless include asks for them; the case list
+// and the case metadata, which the web UI reads them from, keep them.
+func TestAppStateLeavesTheActiveCaseListsOut(t *testing.T) {
+	mux := newFleetCaseHost(t, 3)
+	activeCase := func(body []byte) (map[string]json.RawMessage, error) {
+		var state struct {
+			ActiveCase map[string]json.RawMessage `json:"active_case"`
+		}
+		err := json.Unmarshal(body, &state)
+		return state.ActiveCase, err
+	}
+	listedCase := func(body []byte) (map[string]json.RawMessage, error) {
+		var cases []map[string]json.RawMessage
+		if err := json.Unmarshal(body, &cases); err != nil || len(cases) != 1 {
+			return nil, fmt.Errorf("want one listed case, got %d (%v)", len(cases), err)
+		}
+		return cases[0], nil
+	}
+	caseMeta := func(body []byte) (map[string]json.RawMessage, error) {
+		var meta map[string]json.RawMessage
+		err := json.Unmarshal(body, &meta)
+		return meta, err
+	}
+	tests := []struct {
+		path            string
+		summary         func([]byte) (map[string]json.RawMessage, error)
+		wantHostnames   bool
+		wantSourceFiles bool
+	}{
+		{"/api/app-state", activeCase, false, false},
+		{"/api/app-state?include=hostnames", activeCase, true, false},
+		{"/api/app-state?include=source_files", activeCase, false, true},
+		{"/api/app-state?include=scans,hostnames,source_files", activeCase, true, true},
+		{"/api/cases", listedCase, true, true},
+		{"/api/cases?include=hostnames", listedCase, true, true},
+		{"/api/meta", caseMeta, true, true},
+	}
+	for _, test := range tests {
+		t.Run(test.path, func(t *testing.T) {
+			response := serveSetupRequest(mux, httptest.NewRequest(http.MethodGet, test.path, nil))
+			if response.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200: %s", response.Code, response.Body.String())
+			}
+			summary, err := test.summary(response.Body.Bytes())
+			if err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if string(summary["timeline_rows"]) == "" || string(summary["ingestion"]) == "" {
+				t.Fatalf("summary without its counters: %s", response.Body.String())
+			}
+			checkList := func(key string, minimum int, want bool) {
+				var list []string
+				encoded, sent := summary[key]
+				if sent {
+					if err := json.Unmarshal(encoded, &list); err != nil {
+						t.Fatalf("decode %s %s: %v", key, encoded, err)
+					}
+				}
+				if sent != want || (want && len(list) < minimum) {
+					t.Errorf("%s sent = %v (%.60s), want sent = %v, with at least %d entries when sent",
+						key, sent, encoded, want, minimum)
+				}
+			}
+			checkList("hostnames", 3, test.wantHostnames)
+			checkList("source_files", 1, test.wantSourceFiles)
+		})
+	}
+}
+
 func TestPolledCaseSummariesRejectUnknownIncludeValues(t *testing.T) {
 	mux := newFleetCaseHost(t, 1)
 	for _, path := range []string{"/api/app-state?include=hosts", "/api/cases?include=scans,hosts", "/api/meta?include=hosts"} {

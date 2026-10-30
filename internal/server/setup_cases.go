@@ -336,7 +336,7 @@ func (h *caseHost) listCasesWithLists(lists ingestionLists) ([]caseSummary, erro
 
 func summaryFromMeta(directoryName string, meta *timeline.CaseMeta, lists ingestionLists) caseSummary {
 	normalized := meta.NormalizedSourceCounts()
-	return caseSummary{
+	summary := caseSummary{
 		// The directory name is the stable launcher identifier. Metadata can be
 		// older than a manually renamed case directory.
 		Name:                          directoryName,
@@ -350,10 +350,15 @@ func summaryFromMeta(directoryName string, meta *timeline.CaseMeta, lists ingest
 		AssessmentSourceRecords:       meta.AssessmentSourceRecords,
 		TimedAssessmentRecords:        meta.TimedAssessmentRecords,
 		DetectionBearingSourceRecords: meta.DetectionBearingSourceRecords,
-		SourceFiles:                   append([]string(nil), meta.SourceFiles...),
-		Hostnames:                     append([]string(nil), meta.Hostnames...),
 		Ingestion:                     lists.apply(meta.Ingestion),
 	}
+	if lists.sourceFiles {
+		summary.SourceFiles = append([]string(nil), meta.SourceFiles...)
+	}
+	if lists.hostnames {
+		summary.Hostnames = append([]string(nil), meta.Hostnames...)
+	}
+	return summary
 }
 
 func (h *caseHost) handleActivateCase(w http.ResponseWriter, r *http.Request) {

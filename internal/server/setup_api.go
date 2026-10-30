@@ -64,7 +64,7 @@ func (h *caseHost) appState() serverAppState {
 func (h *caseHost) appStateWithLists(lists ingestionLists) serverAppState {
 	state := serverAppState{
 		Mode:      "setup",
-		Ingestion: h.ingestionState(),
+		Ingestion: lists.applyToReceiver(h.ingestionState()),
 		MCP:       mcpSetupState(h.cfg),
 	}
 
