@@ -1,5 +1,4 @@
 import {
-  memo,
   useRef,
   useCallback,
   useEffect,
@@ -7,7 +6,6 @@ import {
   useMemo,
   useState,
   type ComponentProps,
-  type ReactNode,
 } from 'react';
 import { Box, Alert, Group, Button, CloseButton, Drawer, Loader, Stack, Text } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
@@ -27,9 +25,12 @@ import { CaseWarnings } from './components/CaseWarnings';
 import { EvidenceScopeBar } from './components/EvidenceScopeBar';
 import { PageShell, type UndoNotice } from './components/PageShell';
 import { ServiceOperationsView } from './components/ServiceOperationsView';
+import { ViewRouter, WhileShown } from './components/ViewRouter';
 import * as api from './api/client';
 import type { EventDetail, EventSummary, MCPInfo, ServerAppState } from './api/types';
 import { useAppState, type EventSortMode, type Filters } from './hooks/useAppState';
+import { useHostComparison } from './hooks/useHostComparison';
+import { useInspectorStack } from './hooks/useInspectorStack';
 import { useKeyboard, extractParentPath } from './hooks/useKeyboard';
 import { shallowEqual } from './utils/shallowEqual';
 import { hasMeaningfulFacetValue } from './utils/facets';
@@ -42,11 +43,6 @@ type TimelineSelectionSnapshot = {
   from: string | null;
   to: string | null;
   includeOutliers: boolean;
-};
-
-type InspectorEntry = {
-  event: EventDetail;
-  referenceTarget?: string;
 };
 
 type FilterPreset = {
@@ -66,10 +62,7 @@ const FULL_CASE_TIMELINE_SELECTION: TimelineSelectionSnapshot = {
   includeOutliers: true,
 };
 const MAX_TIMELINE_SELECTION_HISTORY = 50;
-const MAX_INSPECTOR_DEPTH = 25;
 const TAG_FACET_REFRESH_INTERVAL_MS = 5000;
-const MAX_COMPARED_HOSTS = 4;
-const HOST_COMPARISON_STORAGE_PREFIX = 'thor-lens:timeline-host-comparison:v1';
 
 function PendingDetailPane({
   event,
@@ -143,49 +136,6 @@ function PendingDetailPane({
   );
 }
 
-// A view that stays mounted while another one is shown. Hidden, it keeps its
-// scroll positions and component state.
-function ViewPane({ shown, children }: { shown: boolean; children: ReactNode }) {
-  return (
-    <Box style={{ display: shown ? 'flex' : 'none', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-      {children}
-    </Box>
-  );
-}
-
-// Renders its children again only while they are shown. Hidden, it keeps
-// what it rendered last and skips App's renders until it is shown again.
-const WhileShown = memo(
-  function WhileShown({ children }: { shown: boolean; children: ReactNode }) {
-    return <>{children}</>;
-  },
-  (_previous, next) => !next.shown,
-);
-
-function hostComparisonStorageKey(caseName: string, importTime: string): string {
-  return [
-    HOST_COMPARISON_STORAGE_PREFIX,
-    encodeURIComponent(caseName),
-    encodeURIComponent(importTime),
-  ].join(':');
-}
-
-function validateComparedHostnames(
-  hostnames: string[],
-  availableHostnames: string[],
-): string[] {
-  if (availableHostnames.length <= 1) return [];
-  const available = new Set(availableHostnames);
-  return [...new Set(hostnames)]
-    .filter((hostname) => available.has(hostname))
-    .slice(0, MAX_COMPARED_HOSTS);
-}
-
-function comparedHostnamesEqual(left: string[], right: string[]): boolean {
-  return left.length === right.length
-    && left.every((hostname, index) => hostname === right[index]);
-}
-
 interface AppProps {
   activeCaseName: string;
   caseActivationID: string;
@@ -204,13 +154,6 @@ function App({
   const [viewMode, setViewMode] = useState<ViewMode>(initialView);
   const timelineShown = viewMode === 'timeline';
   const caseShown = viewMode === 'case';
-  // The Timeline and the Case view mount when they are first shown and then
-  // stay mounted, so that returning to them finds the rows, cards, scroll
-  // positions, filter sections and lane where the analyst left them.
-  const [timelineMounted, setTimelineMounted] = useState(timelineShown);
-  const [caseMounted, setCaseMounted] = useState(false);
-  if (timelineShown && !timelineMounted) setTimelineMounted(true);
-  if (caseShown && !caseMounted) setCaseMounted(true);
   const compactLayout = useMediaQuery('(max-width: 68.75em)') ?? false;
   const [filtersDrawerOpen, setFiltersDrawerOpen] = useState(false);
   // `/` opens the compact layout's filter drawer with the search box focused,
@@ -223,17 +166,6 @@ function App({
   const [ingestionWarningDismissed, setIngestionWarningDismissed] = useState(false);
   const [mcpInfo, setMCPInfo] = useState<MCPInfo | undefined>();
   const serviceStateRequestIDRef = useRef(0);
-  const inspectorRequestIDRef = useRef(0);
-  const [comparedHostnames, setComparedHostnamesState] = useState<string[]>([]);
-  const hostComparisonCaseRef = useRef<{
-    key: string | null;
-    hydrated: boolean;
-    autoFollow: boolean;
-  }>({
-    key: null,
-    hydrated: false,
-    autoFollow: true,
-  });
   const [timelineSelectionHistory, setTimelineSelectionHistory] = useState<{
     entries: TimelineSelectionSnapshot[];
     index: number;
@@ -330,34 +262,45 @@ function App({
     if (timelineShownRef.current) setHistogramMaxBuckets(maxBuckets);
   }, [setHistogramMaxBuckets]);
 
+  const {
+    inspectorMatchesSelection,
+    inspectedEntry,
+    inspectedEvent,
+    inspectorParent,
+    invalidateInspection,
+    refreshInspectedEvent,
+    inspectRelatedEvent,
+    inspectPreviousEvent,
+  } = useInspectorStack(selectedEvent, eventDetail, setDetailPanelVisible);
+
   // Invalidate pending drill-downs at the start of a navigation action, even
   // before React commits the new row or panel visibility.
   const selectEvent = useCallback((event: EventSummary) => {
-    inspectorRequestIDRef.current += 1;
+    invalidateInspection();
     selectTimelineEvent(event);
-  }, [selectTimelineEvent]);
+  }, [invalidateInspection, selectTimelineEvent]);
 
   const selectNext = useCallback(() => {
-    inspectorRequestIDRef.current += 1;
+    invalidateInspection();
     selectNextTimelineEvent();
-  }, [selectNextTimelineEvent]);
+  }, [invalidateInspection, selectNextTimelineEvent]);
 
   const selectPrev = useCallback(() => {
-    inspectorRequestIDRef.current += 1;
+    invalidateInspection();
     selectPrevTimelineEvent();
-  }, [selectPrevTimelineEvent]);
+  }, [invalidateInspection, selectPrevTimelineEvent]);
 
   const setShowDetailPanel = useCallback((visible: boolean) => {
-    if (!visible) inspectorRequestIDRef.current += 1;
+    if (!visible) invalidateInspection();
     setDetailPanelVisible(visible);
-  }, [setDetailPanelVisible]);
+  }, [invalidateInspection, setDetailPanelVisible]);
 
   // Selection can also be cleared by a data refresh. Invalidate those changes
   // before asynchronous work can attach to the newly committed inspector.
   useLayoutEffect(() => {
-    inspectorRequestIDRef.current += 1;
-    return () => { inspectorRequestIDRef.current += 1; };
-  }, [selectedEvent?.event_id, showDetailPanel, viewMode]);
+    invalidateInspection();
+    return invalidateInspection;
+  }, [invalidateInspection, selectedEvent?.event_id, showDetailPanel, viewMode]);
 
   const refreshMCPInfo = useCallback(async (signal?: AbortSignal) => {
     const requestID = serviceStateRequestIDRef.current + 1;
@@ -410,90 +353,7 @@ function App({
   const observedHostCount = useMemo(() => new Set(
     availableHostnames.map((hostname) => hostname.toLowerCase()),
   ).size, [availableHostnames]);
-  const comparisonStorageKey = meta?.case_name
-    ? hostComparisonStorageKey(meta.case_name, meta.import_time || '')
-    : null;
-
-  useEffect(() => {
-    const currentCase = hostComparisonCaseRef.current;
-    if (currentCase.key !== comparisonStorageKey) {
-      hostComparisonCaseRef.current = {
-        key: comparisonStorageKey,
-        hydrated: false,
-        autoFollow: true,
-      };
-      setComparedHostnamesState([]);
-    }
-
-    if (!comparisonStorageKey || availableHostnames.length === 0) return;
-
-    if (!hostComparisonCaseRef.current.hydrated) {
-      let storedSelection: string[] | null = null;
-      try {
-        const storedValue = window.localStorage.getItem(comparisonStorageKey);
-        if (storedValue !== null) {
-          const parsedValue: unknown = JSON.parse(storedValue);
-          if (Array.isArray(parsedValue) && parsedValue.every((value) => typeof value === 'string')) {
-            storedSelection = parsedValue;
-          }
-        }
-      } catch (storageError) {
-        console.warn('Could not restore the timeline host comparison:', storageError);
-      }
-
-      const initialSelection = validateComparedHostnames(
-        storedSelection ?? (
-          availableHostnames.length > 1 && availableHostnames.length <= MAX_COMPARED_HOSTS
-            ? availableHostnames
-            : []
-        ),
-        availableHostnames,
-      );
-      hostComparisonCaseRef.current = {
-        key: comparisonStorageKey,
-        hydrated: true,
-        autoFollow: storedSelection === null,
-      };
-      setComparedHostnamesState(initialSelection);
-      return;
-    }
-
-    // A live receiver case commonly starts with one host and discovers more
-    // while it is already open. Keep the default comparison in sync up to the
-    // four-host visual limit, but stop doing so as soon as the analyst makes an
-    // explicit selection (which is persisted below).
-    if (hostComparisonCaseRef.current.autoFollow) {
-      const automaticSelection = availableHostnames.length > 1
-        && availableHostnames.length <= MAX_COMPARED_HOSTS
-        ? availableHostnames
-        : [];
-      if (!comparedHostnamesEqual(automaticSelection, comparedHostnames)) {
-        setComparedHostnamesState(automaticSelection);
-      }
-      return;
-    }
-
-    const validatedSelection = validateComparedHostnames(comparedHostnames, availableHostnames);
-    if (comparedHostnamesEqual(validatedSelection, comparedHostnames)) return;
-    setComparedHostnamesState(validatedSelection);
-    try {
-      window.localStorage.setItem(comparisonStorageKey, JSON.stringify(validatedSelection));
-    } catch (storageError) {
-      console.warn('Could not save the timeline host comparison:', storageError);
-    }
-  }, [availableHostnames, comparedHostnames, comparisonStorageKey]);
-
-  const setComparedHostnames = useCallback((hostnames: string[]) => {
-    const validatedSelection = validateComparedHostnames(hostnames, availableHostnames);
-    hostComparisonCaseRef.current.autoFollow = false;
-    setComparedHostnamesState(validatedSelection);
-    if (!comparisonStorageKey) return;
-    try {
-      window.localStorage.setItem(comparisonStorageKey, JSON.stringify(validatedSelection));
-    } catch (storageError) {
-      console.warn('Could not save the timeline host comparison:', storageError);
-    }
-  }, [availableHostnames, comparisonStorageKey]);
+  const { comparedHostnames, setComparedHostnames } = useHostComparison(meta, availableHostnames);
 
   const searchInputRef = useRef<HTMLInputElement>(null!);
   const tagInputRef = useRef<HTMLInputElement>(null!);
@@ -502,59 +362,6 @@ function App({
     x: number;
     y: number;
   } | null>(null);
-  const [inspectorStack, setInspectorStack] = useState<InspectorEntry[]>([]);
-  const inspectorMatchesSelection = Boolean(
-    selectedEvent && inspectorStack[0]?.event.event_id === selectedEvent.event_id,
-  );
-  const inspectedEntry = inspectorMatchesSelection
-    ? inspectorStack[inspectorStack.length - 1]
-    : undefined;
-  const inspectedEvent = inspectedEntry?.event;
-  const inspectorParent = inspectorStack.length > 1
-    ? inspectorStack[inspectorStack.length - 2].event
-    : undefined;
-
-  // A table selection starts a new inspection. Refreshes of the root event
-  // update it in place without discarding any reference drill-down above it.
-  useEffect(() => {
-    if (!selectedEvent || !eventDetail || selectedEvent.event_id !== eventDetail.event_id) return;
-    setInspectorStack((current) => {
-      if (current[0]?.event.event_id !== eventDetail.event_id) {
-        return [{ event: eventDetail }];
-      }
-      return current.map((entry, index) => index === 0 ? { ...entry, event: eventDetail } : entry);
-    });
-  }, [eventDetail, selectedEvent]);
-
-  const refreshInspectedEvent = useCallback(async (eventId: string) => {
-    const detail = await api.getEventDetail(eventId);
-    setInspectorStack((current) => current.map((entry) => (
-      entry.event.event_id === eventId ? { ...entry, event: detail } : entry
-    )));
-    return detail;
-  }, []);
-
-  const inspectRelatedEvent = useCallback(async (
-    event: EventSummary,
-    referenceTarget?: string,
-  ) => {
-    const requestID = ++inspectorRequestIDRef.current;
-    const detail = await api.getEventDetail(event.event_id);
-    if (requestID !== inspectorRequestIDRef.current) return;
-    setInspectorStack((current) => {
-      if (requestID !== inspectorRequestIDRef.current) return current;
-      if (current[current.length - 1]?.event.event_id === detail.event_id) return current;
-      const next = [...current, { event: detail, referenceTarget }];
-      if (next.length <= MAX_INSPECTOR_DEPTH) return next;
-      return [next[0], ...next.slice(-(MAX_INSPECTOR_DEPTH - 1))];
-    });
-    setShowDetailPanel(true);
-  }, [setShowDetailPanel]);
-
-  const inspectPreviousEvent = useCallback(() => {
-    inspectorRequestIDRef.current += 1;
-    setInspectorStack((current) => current.length > 1 ? current.slice(0, -1) : current);
-  }, []);
 
   const openContextMenu = useCallback((event: EventSummary, x: number, y: number) => {
     setContextMenuState({ event, x, y });
@@ -1382,69 +1189,67 @@ function App({
   const detailsShown = timelineShown || caseShown;
   const filtersDrawerShown = compactLayout && timelineShown && filtersDrawerOpen;
 
+  const timelineView = (
+    <>
+      <WhileShown shown={timelineShown}>{histogramPanel}</WhileShown>
+
+      {/* Main content area with resizable panels. Only the shown view
+          holds the details. */}
+      {compactLayout ? (
+        <Box style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
+          <WhileShown shown={timelineShown}>{centerPanel}</WhileShown>
+        </Box>
+      ) : (
+        <ResizableLayout
+          leftPanel={<WhileShown shown={timelineShown}>{leftPanel}</WhileShown>}
+          centerPanel={<WhileShown shown={timelineShown}>{centerPanel}</WhileShown>}
+          rightPanel={timelineShown ? rightPanel : undefined}
+          defaultLeftWidth={240}
+          defaultRightWidth={390}
+          minLeftWidth={190}
+          maxLeftWidth={420}
+          minRightWidth={320}
+          maxRightWidth={720}
+        />
+      )}
+
+      {/* Keyboard hints - hidden when detail pane is shown to avoid covering tags */}
+      <WhileShown shown={timelineShown}>
+        <KeyboardHints visible={!showDetailPanel} />
+      </WhileShown>
+    </>
+  );
+
+  const caseView = compactLayout ? (
+    <Box style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
+      <WhileShown shown={caseShown}>{casePanel}</WhileShown>
+    </Box>
+  ) : (
+    <ResizableLayout
+      centerPanel={<WhileShown shown={caseShown}>{casePanel}</WhileShown>}
+      rightPanel={caseShown ? rightPanel : undefined}
+      defaultRightWidth={430}
+      minRightWidth={340}
+      maxRightWidth={720}
+    />
+  );
+
   return (
     <PageShell currentView={viewMode} {...shellProps}>
-      {timelineMounted ? (
-        <ViewPane shown={timelineShown}>
-          <WhileShown shown={timelineShown}>{histogramPanel}</WhileShown>
-
-          {/* Main content area with resizable panels. Only the shown view
-              holds the details. */}
-          {compactLayout ? (
-            <Box style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
-              <WhileShown shown={timelineShown}>{centerPanel}</WhileShown>
-            </Box>
-          ) : (
-            <ResizableLayout
-              leftPanel={<WhileShown shown={timelineShown}>{leftPanel}</WhileShown>}
-              centerPanel={<WhileShown shown={timelineShown}>{centerPanel}</WhileShown>}
-              rightPanel={timelineShown ? rightPanel : undefined}
-              defaultLeftWidth={240}
-              defaultRightWidth={390}
-              minLeftWidth={190}
-              maxLeftWidth={420}
-              minRightWidth={320}
-              maxRightWidth={720}
-            />
-          )}
-
-          {/* Keyboard hints - hidden when detail pane is shown to avoid covering tags */}
-          <WhileShown shown={timelineShown}>
-            <KeyboardHints visible={!showDetailPanel} />
-          </WhileShown>
-        </ViewPane>
-      ) : null}
-
-      {caseMounted ? (
-        <ViewPane shown={caseShown}>
-          {compactLayout ? (
-            <Box style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
-              <WhileShown shown={caseShown}>{casePanel}</WhileShown>
-            </Box>
-          ) : (
-            <ResizableLayout
-              centerPanel={<WhileShown shown={caseShown}>{casePanel}</WhileShown>}
-              rightPanel={caseShown ? rightPanel : undefined}
-              defaultRightWidth={430}
-              minRightWidth={340}
-              maxRightWidth={720}
-            />
-          )}
-        </ViewPane>
-      ) : null}
-
-      {viewMode === 'agents' ? (
-        <AgentManagementPage onAnnotationsChanged={handleAgentAnnotationsChanged} />
-      ) : null}
-
-      {viewMode === 'operations' ? (
-        <ServiceOperationsView
-          meta={meta}
-          mcpInfo={mcpInfo}
-          observedHostCount={observedHostCount}
-          onRefreshServiceState={refreshMCPInfo}
-        />
-      ) : null}
+      <ViewRouter
+        view={viewMode}
+        timeline={timelineView}
+        caseView={caseView}
+        agents={<AgentManagementPage onAnnotationsChanged={handleAgentAnnotationsChanged} />}
+        operations={(
+          <ServiceOperationsView
+            meta={meta}
+            mcpInfo={mcpInfo}
+            observedHostCount={observedHostCount}
+            onRefreshServiceState={refreshMCPInfo}
+          />
+        )}
+      />
 
       <Drawer
         opened={filtersDrawerShown}

@@ -102,6 +102,8 @@ interface FakeServer {
   // The object an event's details reference, by event ID. A reference
   // resolves to the events whose object ID is its target.
   references: Map<string, string>;
+  // Holds an event's details back until the promise resolves, by event ID.
+  detailGates: Map<string, Promise<void>>;
   requests: Array<{ method: string; url: URL }>;
 }
 
@@ -201,6 +203,7 @@ async function respond(method: string, url: URL, body?: string): Promise<Respons
     }
     const detail = path.match(/^\/api\/event\/([0-9a-f]{16})$/);
     if (detail) {
+      await server.detailGates.get(detail[1]);
       const event = server.events.find((candidate) => candidate.event_id === detail[1]);
       if (event) {
         return json({
@@ -279,6 +282,7 @@ beforeEach(() => {
     dismissedCaseEvents: new Set(),
     eventTags: new Map(),
     references: new Map(),
+    detailGates: new Map(),
     requests: [],
   };
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -473,6 +477,36 @@ describe('App page shell', () => {
     expect(currentViews()).toEqual(['Operations']);
     expect(timelineParts()).toEqual(NO_TIMELINE_PARTS);
     expect(server.requests.some(({ url }) => url.pathname === '/api/events')).toBe(false);
+  });
+
+  // The Timeline and the Case view mount when first shown and then stay
+  // mounted, hidden; Agents and Operations mount only while shown.
+  it('mounts each view when first shown and keeps only the Timeline and the Case view', { timeout: 15_000 }, async () => {
+    const mounted = () => ({
+      timeline: screen.queryAllByLabelText('Search evidence').length,
+      case: screen.queryAllByLabelText('Case assessment lane').length,
+      agents: screen.queryAllByText('Agent Management').length,
+      operations: screen.queryAllByRole('heading', { name: 'Operations', hidden: true }).length,
+    });
+    renderApp({ initialView: 'operations' });
+    await screen.findByRole('heading', { name: 'Operations' });
+    expect(mounted()).toEqual({ timeline: 0, case: 0, agents: 0, operations: 1 });
+
+    await navigate('Timeline');
+    await screen.findByText('Event 0 title');
+    expect(mounted()).toEqual({ timeline: 1, case: 0, agents: 0, operations: 0 });
+
+    await navigate('Case');
+    await screen.findByLabelText('Case assessment lane');
+    expect(mounted()).toEqual({ timeline: 1, case: 1, agents: 0, operations: 0 });
+
+    await navigate('Agents');
+    await screen.findByText('Agent Management');
+    expect(mounted()).toEqual({ timeline: 1, case: 1, agents: 1, operations: 0 });
+
+    await navigate('Operations');
+    await screen.findByRole('heading', { name: 'Operations' });
+    expect(mounted()).toEqual({ timeline: 1, case: 1, agents: 0, operations: 1 });
   });
 
   it('returns to the Timeline from every view', async () => {
@@ -1992,5 +2026,295 @@ describe('App shortcuts for closed panels', () => {
         expect(document.activeElement).toBe(screen.getByLabelText('Search evidence'));
       }
     });
+  });
+});
+
+describe('App host comparison', { timeout: 15_000 }, () => {
+  const STORAGE_KEY = `thor-lens:timeline-host-comparison:v1:${CASE_NAME}:${encodeURIComponent('2026-01-01T00:00:00Z')}`;
+  const hosts = (count: number) => Array.from({ length: count }, (_, index) => `host${index + 1}`);
+  const liveMeta = (dataRevision: number, hostnames: string[]) => caseMeta({
+    hostnames,
+    ingestion: { network_received: true, lifecycle: 'open', data_revision: dataRevision },
+  });
+
+  // The histogram's host picker names how many hosts it compares; a case
+  // with one host has none.
+  const picker = () => screen.queryByRole('button', { name: /^Choose hosts for breakdown\./ });
+  const pickerName = (compared: number, available: number) => (
+    `Choose hosts for breakdown. ${compared} of ${available} hosts selected.`
+  );
+  const storedComparison = () => window.localStorage.getItem(STORAGE_KEY);
+
+  async function renderCase() {
+    renderApp();
+    await screen.findByText('Event 0 title');
+    await screen.findByRole('button', { name: `Active service case ${CASE_NAME}. Open case actions` });
+  }
+
+  // The hosts the open picker shows checked, in its order.
+  function checkedHosts() {
+    const dropdown = screen.getByRole('dialog');
+    return within(dropdown).getAllByRole<HTMLInputElement>('checkbox')
+      .filter((checkbox) => checkbox.checked)
+      .map((checkbox) => checkbox.closest('.mantine-Checkbox-root')?.textContent);
+  }
+
+  function openPicker() {
+    fireEvent.click(picker()!);
+    return screen.findByRole('dialog');
+  }
+
+  // A live case polls its metadata at once when the page is shown again.
+  async function pollLiveMeta(meta: CaseMeta) {
+    server.meta = meta;
+    const metaLoads = requestsTo('GET', '/api/meta').length;
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    await waitFor(() => expect(requestsTo('GET', '/api/meta').length).toBeGreaterThan(metaLoads));
+  }
+
+  it.each<[number, number | null]>([
+    [1, null],
+    [2, 2],
+    [4, 4],
+    [5, 0],
+  ])('starts a case with %i hosts with %s compared', async (available, compared) => {
+    server.meta = caseMeta({ hostnames: hosts(available) });
+    await renderCase();
+
+    await waitFor(() => expect(picker()?.getAttribute('aria-label') ?? null)
+      .toBe(compared === null ? null : pickerName(compared, available)));
+    expect(storedComparison()).toBeNull();
+  });
+
+  it.each<[string, number, string[], string[]]>([
+    ['each known host once', 6, ['host3', 'ghost', 'host3', 'host1'], ['host1', 'host3']],
+    ['at most four hosts', 6, hosts(5), hosts(4)],
+    ['no host', 3, [], []],
+  ])('restores the stored comparison with %s', async (_, available, stored, expected) => {
+    server.meta = caseMeta({ hostnames: hosts(available) });
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
+    await renderCase();
+
+    await waitFor(() => expect(picker()?.getAttribute('aria-label')).toBe(pickerName(expected.length, available)));
+    await openPicker();
+    expect(checkedHosts()).toEqual(expected);
+    // Restoring it does not store it again.
+    expect(storedComparison()).toBe(JSON.stringify(stored));
+  });
+
+  it.each(['not json', '{"host1":true}', '[1,2]'])('ignores the stored comparison %s', async (stored) => {
+    server.meta = caseMeta({ hostnames: hosts(3) });
+    window.localStorage.setItem(STORAGE_KEY, stored);
+    await renderCase();
+
+    await waitFor(() => expect(picker()?.getAttribute('aria-label')).toBe(pickerName(3, 3)));
+  });
+
+  it('stores the hosts the analyst compares', async () => {
+    server.meta = caseMeta({ hostnames: hosts(3) });
+    await renderCase();
+    await waitFor(() => expect(picker()?.getAttribute('aria-label')).toBe(pickerName(3, 3)));
+    const dropdown = await openPicker();
+
+    fireEvent.click(within(dropdown).getByRole('checkbox', { name: 'host2' }));
+    await waitFor(() => expect(picker()?.getAttribute('aria-label')).toBe(pickerName(2, 3)));
+    expect(checkedHosts()).toEqual(['host1', 'host3']);
+    expect(storedComparison()).toBe('["host1","host3"]');
+
+    fireEvent.click(within(dropdown).getByRole('button', { name: 'Clear' }));
+    await waitFor(() => expect(picker()?.getAttribute('aria-label')).toBe(pickerName(0, 3)));
+    expect(storedComparison()).toBe('[]');
+  });
+
+  it('follows the hosts a live case discovers until the analyst chooses', async () => {
+    server.meta = liveMeta(1, hosts(2));
+    await renderCase();
+    await waitFor(() => expect(picker()?.getAttribute('aria-label')).toBe(pickerName(2, 2)));
+
+    await pollLiveMeta(liveMeta(2, hosts(3)));
+    await waitFor(() => expect(picker()?.getAttribute('aria-label')).toBe(pickerName(3, 3)));
+    expect(storedComparison()).toBeNull();
+
+    const dropdown = await openPicker();
+    fireEvent.click(within(dropdown).getByRole('checkbox', { name: 'host1' }));
+    await waitFor(() => expect(picker()?.getAttribute('aria-label')).toBe(pickerName(2, 3)));
+
+    await pollLiveMeta(liveMeta(3, hosts(4)));
+    await waitFor(() => expect(picker()?.getAttribute('aria-label')).toBe(pickerName(2, 4)));
+    expect(checkedHosts()).toEqual(['host2', 'host3']);
+    expect(storedComparison()).toBe('["host2","host3"]');
+  });
+
+  it('drops a compared host that leaves a live case and stores the rest', async () => {
+    server.meta = liveMeta(1, ['host1', 'host2', 'host3']);
+    window.localStorage.setItem(STORAGE_KEY, '["host2","host3"]');
+    await renderCase();
+    await waitFor(() => expect(picker()?.getAttribute('aria-label')).toBe(pickerName(2, 3)));
+
+    await pollLiveMeta(liveMeta(2, ['host1', 'host3', 'host4']));
+    await waitFor(() => expect(picker()?.getAttribute('aria-label')).toBe(pickerName(1, 3)));
+    expect(storedComparison()).toBe('["host3"]');
+  });
+});
+
+describe('App reference inspection', { timeout: 15_000 }, () => {
+  const eventId = (index: number) => server.events[index].event_id;
+  // The titles the evidence details show; the table rows show the others.
+  const shownInDetails = () => screen.queryAllByText(/^Event \d+ title$/)
+    .filter((node) => !node.closest('tr'))
+    .map((node) => node.textContent);
+  // The histogram's "Back to previous selection" is not one of them.
+  const backButton = () => screen.queryByRole('button', { name: /^Back to Event / });
+  const selectedTitles = () => screen.getAllByRole('row')
+    .filter((row) => row.getAttribute('aria-current') === 'true')
+    .map((row) => within(row).getByText(/^Event \d+ title$/).textContent);
+  const pressOnPage = (key: string) => {
+    act(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+    fireEvent.keyDown(document.body, { key });
+  };
+  const settle = () => act(() => new Promise<void>((resolve) => { window.setTimeout(resolve, 50); }));
+
+  // Event `from` references the object of Event `to`.
+  function reference(from: number, to: number) {
+    server.references.set(eventId(from), `object-${eventId(to)}`);
+  }
+
+  // Holds the details of an event back until the returned function runs.
+  function holdDetails(index: number) {
+    let release = () => {};
+    server.detailGates.set(eventId(index), new Promise((resolve) => { release = resolve; }));
+    return () => release();
+  }
+
+  async function openEvent(index: number) {
+    await renderTimeline();
+    fireEvent.click(screen.getByText(`Event ${index} title`));
+    await waitFor(() => expect(shownInDetails()).toEqual([`Event ${index} title`]));
+  }
+
+  // Opens the reference of the event the details show to Event `index`.
+  function openReference(index: number) {
+    fireEvent.click(screen.getByRole('tab', { name: 'Refs' }));
+    fireEvent.click(screen.getByRole('button', { name: `Open referenced object object-${eventId(index)}` }));
+  }
+
+  it('goes back through each opened reference to the selected event', async () => {
+    reference(0, 1);
+    reference(1, 2);
+    await openEvent(0);
+
+    openReference(1);
+    await screen.findByRole('button', { name: 'Back to Event 0 title' });
+    expect(shownInDetails()).toEqual(['Event 1 title']);
+    openReference(2);
+    await screen.findByRole('button', { name: 'Back to Event 1 title' });
+    expect(shownInDetails()).toEqual(['Event 2 title']);
+
+    fireEvent.click(backButton()!);
+    expect(backButton()?.textContent).toBe('Back to Event 0 title');
+    expect(shownInDetails()).toEqual(['Event 1 title']);
+    fireEvent.click(backButton()!);
+    expect(backButton()).toBeNull();
+    expect(shownInDetails()).toEqual(['Event 0 title']);
+    expect(selectedTitles()).toEqual(['Event 0 title']);
+  });
+
+  // The selected event and the 24 newest references stay: after 26
+  // references, going back 23 times reaches the selected event's child.
+  // It opens 26 events: about 4 s, and over 10 s on a busy machine.
+  it('keeps the selected event and the newest references beyond 25 levels', { timeout: 40_000 }, async () => {
+    server.events = makeEvents(27);
+    for (let index = 0; index < 26; index += 1) reference(index, index + 1);
+    await openEvent(0);
+    for (let index = 1; index <= 26; index += 1) {
+      openReference(index);
+      await screen.findByRole('button', { name: `Back to Event ${index - 1} title` });
+    }
+
+    for (let step = 0; step < 23; step += 1) fireEvent.click(backButton()!);
+    expect(shownInDetails()).toEqual(['Event 3 title']);
+    expect(backButton()?.textContent).toBe('Back to Event 0 title');
+    fireEvent.click(backButton()!);
+    expect(shownInDetails()).toEqual(['Event 0 title']);
+    expect(backButton()).toBeNull();
+  });
+
+  it('drops a reference that loads after the selection moved on', async () => {
+    reference(0, 2);
+    const release = holdDetails(2);
+    await openEvent(0);
+    openReference(2);
+    await waitFor(() => expect(requestsTo('GET', `/api/event/${eventId(2)}`)).toHaveLength(1));
+
+    pressOnPage('j');
+    await waitFor(() => expect(shownInDetails()).toEqual(['Event 1 title']));
+    release();
+    await settle();
+    expect(shownInDetails()).toEqual(['Event 1 title']);
+    expect(backButton()).toBeNull();
+  });
+
+  it('keeps the details closed when a reference loads after they closed', async () => {
+    reference(0, 2);
+    const release = holdDetails(2);
+    await openEvent(0);
+    openReference(2);
+    await waitFor(() => expect(requestsTo('GET', `/api/event/${eventId(2)}`)).toHaveLength(1));
+
+    pressOnPage('Escape');
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Close evidence details' })).toBeNull());
+    release();
+    await settle();
+    expect(screen.queryByRole('button', { name: 'Close evidence details' })).toBeNull();
+    expect(selectedTitles()).toEqual(['Event 0 title']);
+  });
+
+  it('tags the referenced event it shows and offers to undo it', async () => {
+    reference(0, 2);
+    await openEvent(0);
+    openReference(2);
+    await screen.findByRole('button', { name: 'Back to Event 0 title' });
+
+    const tagInput = screen.getByPlaceholderText('Add tag...');
+    fireEvent.change(tagInput, { target: { value: 'dropper' } });
+    fireEvent.keyDown(tagInput, { key: 'Enter' });
+    await screen.findByRole('button', { name: 'Remove tag dropper' });
+    expect(requestsTo('POST', `/api/event/${eventId(2)}/tags`)).toHaveLength(1);
+    expect(requestsTo('POST', `/api/event/${eventId(0)}/tags`)).toHaveLength(0);
+    expect(shownInDetails()).toEqual(['Event 2 title']);
+    expect(backButton()?.textContent).toBe('Back to Event 0 title');
+    expect(screen.getByText('Tag “dropper” added')).toBeTruthy();
+  });
+
+  it('refreshes the selected event below an opened reference', async () => {
+    reference(0, 2);
+    await openEvent(0);
+    openReference(2);
+    await screen.findByRole('button', { name: 'Back to Event 0 title' });
+    server.eventTags.set(eventId(0), ['reviewed']);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh evidence and annotations' }));
+    await waitFor(() => expect(requestsTo('GET', `/api/event/${eventId(0)}`)).toHaveLength(2));
+    await settle();
+    expect(shownInDetails()).toEqual(['Event 2 title']);
+    expect(backButton()?.textContent).toBe('Back to Event 0 title');
+
+    fireEvent.click(backButton()!);
+    expect(shownInDetails()).toEqual(['Event 0 title']);
+    expect(screen.getByRole('button', { name: 'Remove tag reviewed' })).toBeTruthy();
+  });
+
+  it('reveals a referenced event in the Timeline as a new selection', async () => {
+    reference(0, 2);
+    await openEvent(0);
+    openReference(2);
+    await screen.findByRole('button', { name: 'Back to Event 0 title' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reveal inspected event in timeline' }));
+    await waitFor(() => expect(latestEventQuery().q).toBe(`object-${eventId(2)}`));
+    await waitFor(() => expect(selectedTitles()).toEqual(['Event 2 title']));
+    await settle();
+    expect(shownInDetails()).toEqual(['Event 2 title']);
+    expect(backButton()).toBeNull();
   });
 });
