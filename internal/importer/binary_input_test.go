@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"errors"
 	"math/rand/v2"
 	"strings"
 	"testing"
@@ -91,6 +92,9 @@ func TestImportRefusesBinaryInput(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := writeLogFile(t, test.file, string(test.content))
+			if _, err := DetectFormat(path); !errors.Is(err, ErrBinaryInput) {
+				t.Errorf("DetectFormat() error = %v, want ErrBinaryInput", err)
+			}
 			valid := writeLogFile(t, "valid.jsonl", auditTrailLine+"\n")
 			for _, run := range []struct {
 				label  string
