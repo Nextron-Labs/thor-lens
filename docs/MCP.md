@@ -664,7 +664,10 @@ buckets, `peak_activity` considers only rows dated from `2000-01-01` on.
 
 The three activity tools page like `search_events`, in timeline order, but
 report no total and no data or exclusion version. Earlier versions took no
-`offset`, so no more than the first 500 matching events could be read.
+`offset`, so no more than the first 500 matching events could be read. Their
+`query` is the text search of `search_events`: it covers object IDs and
+references too, not only titles, entities, and raw objects as their
+descriptions said before.
 
 `find_related_events` can correlate references for untimed evidence. It
 searches at most 64 of the pivot's distinct reference target IDs, the first 64

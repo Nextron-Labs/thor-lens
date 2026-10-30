@@ -14,15 +14,19 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
+// textSearchDescription describes the query argument of the tools that run
+// search_events' text search.
+const textSearchDescription = "Text search on object IDs, titles, entities, raw object data, and source/reference paths (case-insensitive)"
+
 // registerQueryTools registers event query tools
 func (h *Handler) registerQueryTools() {
 	// search_events - Main search tool with comprehensive filtering
 	h.addTool(mcp.NewTool("search_events",
 		mcp.WithDescription("Search timeline events with filters. Returns paginated results with annotations."),
-		mcp.WithString("query", mcp.Description("Text search on object IDs, titles, entities, raw object data, and source/reference paths (case-insensitive)")),
+		mcp.WithString("query", mcp.Description(textSearchDescription)),
 		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601 format, e.g., 2024-01-15T00:00:00Z)")),
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601 format)")),
-		mcp.WithString("object_type", mcp.Description("Filter by object type (e.g., File, Process, WinEventLog)")),
+		mcp.WithString("object_type", mcp.Description("Filter by THOR object type, ignoring case (e.g., file, process, registry value, log line); get_object_type_counts lists the types of the case")),
 		mcp.WithString("time_kinds", mcp.Description("Comma-separated time_kind filter (e.g., CREATED,MODIFIED)")),
 		mcp.WithNumber("min_score", mcp.Description("Minimum detection score (0-100)"), mcp.Min(0), mcp.Max(100)),
 		mcp.WithNumber("max_score", mcp.Description("Optional inclusive maximum detection score (0-100); use 0 to retrieve unscored evidence"), mcp.Min(0), mcp.Max(100)),

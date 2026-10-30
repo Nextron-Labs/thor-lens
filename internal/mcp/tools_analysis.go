@@ -60,7 +60,7 @@ func (h *Handler) registerAnalysisTools() {
 
 	h.addTool(mcp.NewTool("get_file_activity",
 		mcp.WithDescription("Search file events with optional text, time range, and score filters."),
-		mcp.WithString("query", mcp.Description("Text search across title, entity, and raw object")),
+		mcp.WithString("query", mcp.Description(textSearchDescription)),
 		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601)")),
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
 		mcp.WithNumber("min_score", mcp.Description("Optional minimum score threshold"), mcp.Min(0), mcp.Max(100)),
@@ -71,7 +71,7 @@ func (h *Handler) registerAnalysisTools() {
 
 	h.addTool(mcp.NewTool("get_process_activity",
 		mcp.WithDescription("Search process and process start events with optional text, time range, and score filters."),
-		mcp.WithString("query", mcp.Description("Text search across title, entity, and raw object")),
+		mcp.WithString("query", mcp.Description(textSearchDescription)),
 		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601)")),
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
 		mcp.WithNumber("min_score", mcp.Description("Optional minimum score threshold"), mcp.Min(0), mcp.Max(100)),
@@ -82,7 +82,7 @@ func (h *Handler) registerAnalysisTools() {
 
 	h.addTool(mcp.NewTool("get_registry_activity",
 		mcp.WithDescription("Search registry key/value events with optional text, time range, and score filters."),
-		mcp.WithString("query", mcp.Description("Text search across title, entity, and raw object")),
+		mcp.WithString("query", mcp.Description(textSearchDescription)),
 		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601)")),
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
 		mcp.WithNumber("min_score", mcp.Description("Optional minimum score threshold"), mcp.Min(0), mcp.Max(100)),
