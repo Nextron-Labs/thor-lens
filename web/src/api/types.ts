@@ -379,6 +379,9 @@ export interface MCPInfo {
 
 export interface ServerAppState {
   mode: 'setup' | 'ready';
+  // Without hostnames, source_files, ingestion.scans and ingestion.sources,
+  // and ingestion below without session.scans and session.sources, unless
+  // include on GET /api/app-state asks for them.
   active_case?: CaseSummary;
   active_import?: ImportJob;
   ingestion?: NetworkIngestResponse;
