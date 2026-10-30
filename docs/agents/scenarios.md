@@ -180,7 +180,10 @@ does not fit the remaining `max_total_actions` budget writes nothing and ends
 the run at the limit, so the limit never separates a tag from its comment.
 A follow-up request with an invalid argument, such as an empty search query, is
 rejected with a trace entry when it is proposed instead of being queued and
-retried. An event ID is always read as text, so an all-digit ID is never
+retried. A follow-up for an event the case does not have, which the server
+answers with `Event not found`, is skipped with a trace entry; a read that
+failed for any other reason is retried once and then counts as failed.
+An event ID is always read as text, so an all-digit ID is never
 replaced by the analyzed event. From the mission plan, the engine keeps at most
 three executable initial tasks, lowest priority number first, and drops the
 others with a trace entry; the run fails only when no executable task remains.
