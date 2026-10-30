@@ -958,7 +958,9 @@ The local HTTP API has these route groups; the web UI uses most of them:
 
 The API handlers answer an error with its status and the JSON body
 `{"error": "<message>"}`. A response that the server cannot encode as JSON,
-for example one that holds a NaN, answers `500` with such an error.
+for example one that holds a NaN, answers `500` with such an error. A JSON
+request body larger than 1 MiB answers `413`; earlier versions answered `400`
+as for a malformed body.
 
 `POST /api/imports` takes the `case_name` and `log_timezone` fields before the
 `file` parts and refuses as soon as it can, without reading the rest of the

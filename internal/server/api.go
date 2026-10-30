@@ -608,7 +608,7 @@ func (h *APIHandler) HandleAddTag(w http.ResponseWriter, r *http.Request) {
 		Category string `json:"category,omitempty"`
 	}
 	if err := decodeJSONBody(w, r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "Invalid request body")
+		writeBodyError(w, err, "Invalid request body")
 		return
 	}
 	if !h.requireEvent(w, eventID) {
@@ -672,7 +672,7 @@ func (h *APIHandler) HandleDismissCaseEvent(w http.ResponseWriter, r *http.Reque
 		Note        string `json:"note,omitempty"`
 	}
 	if err := decodeJSONBody(w, r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "Invalid request body")
+		writeBodyError(w, err, "Invalid request body")
 		return
 	}
 	if !h.requireEvent(w, eventID) {
@@ -729,7 +729,7 @@ func (h *APIHandler) HandleAddComment(w http.ResponseWriter, r *http.Request) {
 		Comment string `json:"comment"`
 	}
 	if err := decodeJSONBody(w, r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "Invalid request body")
+		writeBodyError(w, err, "Invalid request body")
 		return
 	}
 	if !h.requireEvent(w, eventID) {
@@ -758,7 +758,7 @@ func (h *APIHandler) HandleSetBookmark(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.ContentLength != 0 {
 		if err := decodeJSONBody(w, r, &req); err != nil {
-			writeError(w, http.StatusBadRequest, "Invalid request body")
+			writeBodyError(w, err, "Invalid request body")
 			return
 		}
 	}
@@ -801,7 +801,7 @@ func (h *APIHandler) HandleCreateSelection(w http.ResponseWriter, r *http.Reques
 		Name string `json:"name"`
 	}
 	if err := decodeJSONBody(w, r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "Invalid request body")
+		writeBodyError(w, err, "Invalid request body")
 		return
 	}
 	name, err := storage.NormalizeSelectionName(req.Name)
@@ -847,7 +847,7 @@ func (h *APIHandler) HandleAddToSelection(w http.ResponseWriter, r *http.Request
 		EventID string `json:"event_id"`
 	}
 	if err := decodeJSONBody(w, r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "Invalid request body")
+		writeBodyError(w, err, "Invalid request body")
 		return
 	}
 	if !h.requireEvent(w, req.EventID) {
@@ -918,7 +918,7 @@ func (h *APIHandler) HandleGetConfig(w http.ResponseWriter, r *http.Request) {
 func (h *APIHandler) HandleSetConfig(w http.ResponseWriter, r *http.Request) {
 	var cfg config.UIConfig
 	if err := decodeJSONBody(w, r, &cfg); err != nil {
-		writeError(w, http.StatusBadRequest, "Invalid request body")
+		writeBodyError(w, err, "Invalid request body")
 		return
 	}
 	if err := config.SaveUIConfig(h.caseDir, cfg); err != nil {
@@ -950,7 +950,7 @@ func (h *APIHandler) HandleAddExclusionFilter(w http.ResponseWriter, r *http.Req
 		FilterType string `json:"filter_type"`
 	}
 	if err := decodeJSONBody(w, r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "Invalid request body")
+		writeBodyError(w, err, "Invalid request body")
 		return
 	}
 	pattern, err := storage.NormalizeExclusionPattern(req.Pattern)
