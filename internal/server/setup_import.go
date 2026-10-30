@@ -640,7 +640,7 @@ func (h *caseHost) runImport(job *importJobState) {
 		current.Status = "importing"
 		current.Phase = string(importer.ProgressPhaseStarting)
 	})
-	result, err := importer.Run(importer.Config{
+	result, err := h.runImporter(importer.Config{
 		LogPaths:    append([]string(nil), job.sourcePaths...),
 		CaseName:    job.job.CaseName,
 		CaseDir:     job.caseDir,

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/NextronSystems/thor-lens/internal/importer"
 	mcpprotocol "github.com/NextronSystems/thor-lens/internal/mcp/protocol"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 	"github.com/rs/zerolog/log"
@@ -48,6 +49,10 @@ type caseHost struct {
 	removalTokens   map[string]caseRemovalToken
 	removeCaseTree  func(*os.Root, string) error
 	ingestion       *ingestionService
+
+	// runImporter runs the importer of a browser import: importer.Run,
+	// unless a test replaces it.
+	runImporter func(importer.Config) (*importer.Result, error)
 }
 
 func newCaseHost(cfg Config) (*caseHost, error) {
@@ -72,6 +77,7 @@ func newCaseHost(cfg Config) (*caseHost, error) {
 		removeCaseTree: func(root *os.Root, name string) error {
 			return root.RemoveAll(name)
 		},
+		runImporter: importer.Run,
 	}
 	return host, nil
 }
