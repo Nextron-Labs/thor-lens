@@ -11,7 +11,9 @@ import { UndoToast } from './UndoToast';
 export type UndoNotice = {
   id: number;
   message: string;
-  onUndo: () => void | Promise<void>;
+  // Absent on the notice for a write that failed: there is nothing to undo,
+  // and it stays until it is dismissed or replaced.
+  onUndo?: () => void | Promise<void>;
 };
 
 interface PageShellProps {

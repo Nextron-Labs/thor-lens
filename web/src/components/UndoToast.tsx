@@ -4,11 +4,14 @@ import { Box, Button, CloseButton, Group, Text } from '@mantine/core';
 interface UndoToastProps {
   id: number;
   message: string;
-  onUndo: () => void | Promise<void>;
+  // Absent when the notice reports a write that failed: it is an alert, has
+  // no Undo and stays until it is dismissed or replaced.
+  onUndo?: () => void | Promise<void>;
   onDismiss: () => void;
 }
 
 export function UndoToast({ id, message, onUndo, onDismiss }: UndoToastProps) {
+  const failure = !onUndo;
   // Callers pass a new onDismiss on every render, and App re-renders at least
   // every 5 s, so the timer must not depend on it or it restarts before it fires.
   const dismissRef = useRef(onDismiss);
@@ -17,14 +20,15 @@ export function UndoToast({ id, message, onUndo, onDismiss }: UndoToastProps) {
   }, [onDismiss]);
 
   useEffect(() => {
+    if (failure) return undefined;
     const timeout = window.setTimeout(() => dismissRef.current(), 6000);
     return () => window.clearTimeout(timeout);
-  }, [id]);
+  }, [id, failure]);
 
   return (
     <Box
-      role="status"
-      aria-live="polite"
+      role={failure ? 'alert' : 'status'}
+      aria-live={failure ? undefined : 'polite'}
       pos="fixed"
       bottom={16}
       left="50%"
@@ -33,25 +37,32 @@ export function UndoToast({ id, message, onUndo, onDismiss }: UndoToastProps) {
       style={{
         zIndex: 500,
         transform: 'translateX(-50%)',
+        maxWidth: 'calc(100vw - 32px)',
         background: 'var(--mantine-color-dark-5)',
-        border: '1px solid var(--mantine-color-dark-3)',
+        border: failure
+          ? '1px solid var(--mantine-color-forensicRed-7)'
+          : '1px solid var(--mantine-color-dark-3)',
         borderRadius: 'var(--mantine-radius-md)',
         boxShadow: 'var(--mantine-shadow-lg)',
       }}
     >
       <Group gap="md" wrap="nowrap">
-        <Text size="sm" style={{ whiteSpace: 'nowrap' }}>{message}</Text>
-        <Button
-          size="compact-sm"
-          variant="light"
-          color="forensicBlue"
-          onClick={() => {
-            void onUndo();
-            onDismiss();
-          }}
-        >
-          Undo
-        </Button>
+        {/* A failure carries the server's reason, which can be long. */}
+        <Text size="sm" style={{ whiteSpace: failure ? 'normal' : 'nowrap' }}>{message}</Text>
+        {onUndo ? (
+          <Button
+            size="compact-sm"
+            variant="light"
+            color="forensicBlue"
+            onClick={() => {
+              // The caller reports an undo that fails (App's showUndo).
+              void onUndo();
+              onDismiss();
+            }}
+          >
+            Undo
+          </Button>
+        ) : null}
         <CloseButton size="sm" aria-label="Dismiss notification" onClick={onDismiss} />
       </Group>
     </Box>
