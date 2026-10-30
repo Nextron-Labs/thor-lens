@@ -1456,6 +1456,187 @@ describe('App keyboard shortcuts', () => {
   });
 });
 
+// An annotation write reloads the event's details once.
+describe('App annotation writes', { timeout: 15_000 }, () => {
+  const settle = () => act(() => new Promise<void>((resolve) => { window.setTimeout(resolve, 50); }));
+  const eventId = () => server.events[0].event_id;
+  const detailRequests = () => requestsTo('GET', `/api/event/${eventId()}`).length;
+  const rejected = () => json({ error: 'database is locked' }, 500, 'Internal Server Error');
+  const REJECTION = 'API error: 500 Internal Server Error: database is locked';
+
+  // Answers the requests that match with answer, and the others as before.
+  function route(method: string, path: RegExp, answer: (url: URL) => Response) {
+    const answerBefore = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), window.location.origin);
+      const requestMethod = (init?.method || 'GET').toUpperCase();
+      if (requestMethod !== method || !path.test(url.pathname)) return answerBefore(input, init);
+      server.requests.push({ method, url });
+      return answer(url);
+    });
+  }
+
+  // The fake API answers neither removing a tag nor adding a comment.
+  beforeEach(() => {
+    route('DELETE', /^\/api\/event\/[0-9a-f]{16}\/tags\/[^/]+$/, (url) => {
+      const [, , , id, , tag] = url.pathname.split('/');
+      server.eventTags.set(id, (server.eventTags.get(id) || []).filter((name) => name !== decodeURIComponent(tag)));
+      return json({ status: 'ok' });
+    });
+    route('POST', /^\/api\/event\/[0-9a-f]{16}\/comments$/, () => json({ status: 'ok' }));
+  });
+
+  async function openDetails() {
+    await renderTimeline();
+    fireEvent.click(screen.getByText('Event 0 title'));
+    await screen.findByPlaceholderText('Add tag...');
+    await settle();
+  }
+
+  async function addTag(tag: string) {
+    fireEvent.change(screen.getByPlaceholderText('Add tag...'), { target: { value: tag } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await screen.findByText(`Tag “${tag}” added`);
+  }
+
+  function openCommentBox() {
+    fireEvent.click(screen.getByRole('tab', { name: /Comments/ }));
+    return screen.getByPlaceholderText<HTMLTextAreaElement>('Add a comment (markdown supported)...');
+  }
+
+  it('reloads the details once after adding a tag', async () => {
+    await openDetails();
+    const before = detailRequests();
+
+    await addTag('dropper');
+    await settle();
+
+    expect(detailRequests() - before).toBe(1);
+    expect(screen.getByRole('button', { name: 'Remove tag dropper' })).toBeTruthy();
+  });
+
+  it('reloads the details once after removing a tag', async () => {
+    server.eventTags.set(eventId(), ['dropper']);
+    await openDetails();
+    const before = detailRequests();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove tag dropper' }));
+    await screen.findByText('Tag “dropper” removed');
+    await settle();
+
+    expect(detailRequests() - before).toBe(1);
+    expect(screen.queryByRole('button', { name: 'Remove tag dropper' })).toBeNull();
+  });
+
+  it('reloads the details once after undoing a tag', async () => {
+    await openDetails();
+    await addTag('dropper');
+    await settle();
+    const before = detailRequests();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove tag dropper' })).toBeNull());
+    await settle();
+
+    expect(detailRequests() - before).toBe(1);
+  });
+
+  it('reloads the details once after bookmarking from them', async () => {
+    await openDetails();
+    const before = detailRequests();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add human bookmark' }));
+    await screen.findByText('Analyst bookmark added');
+    await settle();
+
+    expect(detailRequests() - before).toBe(1);
+  });
+
+  it('reloads the selected event once after a bookmark with the details closed', async () => {
+    await openDetails();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Close evidence details' })).toBeNull());
+    const before = detailRequests();
+
+    fireEvent.keyDown(document.body, { key: 'b' });
+    await screen.findByText('Analyst bookmark added');
+    await settle();
+
+    expect(detailRequests() - before).toBe(1);
+  });
+
+  it('reloads the details once after a comment', async () => {
+    await openDetails();
+    const before = detailRequests();
+
+    const comment = openCommentBox();
+    fireEvent.change(comment, { target: { value: 'Seen on host1 before.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add Comment' }));
+    await waitFor(() => expect(comment.value).toBe(''));
+    await settle();
+
+    expect({
+      comments: requestsTo('POST', `/api/event/${eventId()}/comments`).length,
+      details: detailRequests() - before,
+    }).toEqual({ comments: 1, details: 1 });
+  });
+
+  // The Timeline's detail of the selected event takes the comment too: a
+  // list reload shows its selected row's detail again.
+  it('keeps a comment in the details after the event list reloads', async () => {
+    let comments: unknown[] = [];
+    route('POST', /^\/api\/event\/[0-9a-f]{16}\/comments$/, (url) => {
+      comments = [{
+        id: 1,
+        event_id: url.pathname.split('/')[3],
+        comment: 'Seen on host1 before.',
+        category: 'human',
+        created_at: '2026-01-01T00:00:00Z',
+      }];
+      return json({ status: 'ok' });
+    });
+    route('GET', new RegExp(`^/api/event/${eventId()}$`), () => json({
+      ...server.events[0],
+      object_id: `object-${eventId()}`,
+      raw_object: '{}',
+      raw_reasons: '[]',
+      raw_references: '[]',
+      comments,
+    }));
+    await openDetails();
+
+    const comment = openCommentBox();
+    fireEvent.change(comment, { target: { value: 'Seen on host1 before.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add Comment' }));
+    await screen.findByText('Seen on host1 before.');
+    const searchBox = screen.getByLabelText<HTMLInputElement>('Search evidence');
+    fireEvent.change(searchBox, { target: { value: 'file' } });
+    fireEvent.keyDown(searchBox, { key: 'Enter' });
+    await waitFor(() => expect(latestEventQuery().q).toBe('file'));
+    await settle();
+
+    expect(screen.queryByText('Seen on host1 before.')).not.toBeNull();
+  });
+
+  // The comment is saved: keeping it in the box for another Add would save
+  // it twice.
+  it('keeps a saved comment out of the box when only the reload of the details fails', async () => {
+    await openDetails();
+    route('GET', new RegExp(`^/api/event/${eventId()}$`), rejected);
+
+    const comment = openCommentBox();
+    fireEvent.change(comment, { target: { value: 'Seen on host1 before.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add Comment' }));
+    await waitFor(() => expect(requestsTo('GET', `/api/event/${eventId()}`).length).toBeGreaterThan(1));
+    await settle();
+
+    expect({
+      draft: comment.value,
+      error: screen.queryByText(REJECTION),
+    }).toEqual({ draft: '', error: null });
+  });
+});
+
 describe('App search box', { timeout: 15_000 }, () => {
   const settle = () => act(() => new Promise<void>((resolve) => { window.setTimeout(resolve, 50); }));
   const searchedTexts = (path: string) => requestsTo('GET', path)
