@@ -161,3 +161,54 @@ func TestDetailBatchesFallBackToSingleReads(t *testing.T) {
 		t.Errorf("queued %d candidates, want the 28 readable ones", len(ids))
 	}
 }
+
+// cancellingBatchClient cancels the run during its first detail batch.
+type cancellingBatchClient struct {
+	*batchingClient
+	cancel context.CancelFunc
+}
+
+func (c *cancellingBatchClient) GetEventsByIDs(ctx context.Context, ids []string) ([]mcpclient.Event, error) {
+	c.batches = append(c.batches, append([]string(nil), ids...))
+	c.cancel()
+	return nil, ctx.Err()
+}
+
+func TestDetailBatchesStopWhenTheRunIsCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	hits, details := compactRegistryHits("run", 30)
+	inner := &deterministicDiscoveryForensicClient{searchResults: map[string][]mcpclient.Event{"run": hits}, events: details}
+	client := &cancellingBatchClient{batchingClient: &batchingClient{deterministicDiscoveryForensicClient: inner}, cancel: cancel}
+	engine := newDeterministicDiscoveryTestEngine(client, &lineageRecordingLLM{}, registryDiscoveryPolicy(100, 1, "run"))
+
+	if err := engine.executeDeterministicDiscovery(ctx, &TodoItem{ID: "discovery"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("executeDeterministicDiscovery() error = %v, want context.Canceled", err)
+	}
+	if len(client.batches) != 1 || totalGetEventCalls(inner.getEventCalls) != 0 {
+		t.Errorf("detail batches %v and GetEvent calls %v, want no read after the cancelled batch", batchSizes(client.batches), inner.getEventCalls)
+	}
+	if got := engine.state.GetStats().MCPCalls; got != 2 {
+		t.Errorf("MCP calls = %d, want the search and the cancelled batch", got)
+	}
+	if ids := queuedEventIDs(engine); len(ids) != 0 {
+		t.Errorf("queued %v from a cancelled discovery", ids)
+	}
+}
+
+func TestASingleCompactRowIsReadOnItsOwn(t *testing.T) {
+	hits, details := compactRegistryHits("run", 2)
+	hits[0] = details[hits[0].EventID]
+	inner := &deterministicDiscoveryForensicClient{searchResults: map[string][]mcpclient.Event{"run": hits}, events: details}
+	client := &batchingClient{deterministicDiscoveryForensicClient: inner}
+	engine := newDeterministicDiscoveryTestEngine(client, &lineageRecordingLLM{}, registryDiscoveryPolicy(100, 1, "run"))
+
+	if err := engine.executeDeterministicDiscovery(context.Background(), &TodoItem{ID: "discovery"}); err != nil {
+		t.Fatalf("executeDeterministicDiscovery() error = %v", err)
+	}
+	// The row with a raw object needs no read; the one compact row is read
+	// with GetEvent, not in a batch of one.
+	if len(client.batches) != 0 || !maps.Equal(inner.getEventCalls, map[string]int{"run01": 1}) {
+		t.Errorf("detail batches %v and GetEvent calls %v, want one GetEvent call for run01", batchSizes(client.batches), inner.getEventCalls)
+	}
+}

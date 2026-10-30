@@ -71,8 +71,8 @@ func TestScoreShadowHarvestPaginatesHydratesAndInterleavesFamilies(t *testing.T)
 	if err != nil {
 		t.Fatalf("harvestScoreShadowCandidates() error = %v", err)
 	}
-	if calls != 9 {
-		t.Fatalf("MCP calls = %d, want 5 paginated searches + 4 detail hydrations", calls)
+	if calls != 11 {
+		t.Fatalf("MCP calls = %d, want 5 paginated searches + 2 empty detail batches + 4 detail hydrations", calls)
 	}
 	if len(selected) != 4 {
 		t.Fatalf("selected candidates = %#v, want four", selected)

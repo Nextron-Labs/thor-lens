@@ -28,6 +28,10 @@ func (emptyCaseClient) GetEvent(context.Context, string) (*mcpclient.Event, erro
 	return nil, nil
 }
 
+func (emptyCaseClient) GetEventsByIDs(context.Context, []string) ([]mcpclient.Event, error) {
+	return nil, nil
+}
+
 func (emptyCaseClient) GetEventsAroundTimeWithLimit(context.Context, string, int, int) ([]mcpclient.Event, error) {
 	return nil, nil
 }

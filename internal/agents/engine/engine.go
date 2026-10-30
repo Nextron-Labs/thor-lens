@@ -53,6 +53,7 @@ type forensicClient interface {
 	SearchEventsPage(context.Context, mcpclient.SearchParams) (*mcpclient.SearchEventsPage, error)
 	GetHighScoreEventsUpTo(context.Context, int, int, int) (*mcpclient.HighScoreEventsResult, error)
 	GetEvent(context.Context, string) (*mcpclient.Event, error)
+	GetEventsByIDs(context.Context, []string) ([]mcpclient.Event, error)
 	GetEventsAroundTimeWithLimit(context.Context, string, int, int) ([]mcpclient.Event, error)
 	FindRelatedEvents(context.Context, string, string, int) ([]mcpclient.Event, error)
 	FindRelatedEventsWithWindow(context.Context, string, int, int) ([]mcpclient.Event, error)

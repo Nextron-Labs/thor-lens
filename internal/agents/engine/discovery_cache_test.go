@@ -54,17 +54,18 @@ func TestDeterministicDiscoveryRetryRepeatsOnlyFailedWork(t *testing.T) {
 	if want := map[string]int{"run-1": 1, "run-2": 1, "flaky": 2}; !maps.Equal(client.getEventCalls, want) {
 		t.Errorf("GetEvent calls = %v, want %v", client.getEventCalls, want)
 	}
-	// Both attempts report the same hits, each with the calls it made.
+	// Both attempts report the same hits, each with the calls it made: the
+	// first one also an empty detail batch for its three compact rows.
 	metadata := traceMetadata(engine, "deterministic_discovery",
 		"search_hits", "classified_candidates", "mcp_calls", "search_failures", "hydration_failures")
 	if want := []string{
-		"search_hits=3 classified_candidates=2 mcp_calls=5 search_failures=1 hydration_failures=1",
+		"search_hits=3 classified_candidates=2 mcp_calls=6 search_failures=1 hydration_failures=1",
 		"search_hits=3 classified_candidates=2 mcp_calls=2 search_failures=1 hydration_failures=1",
 	}; !slices.Equal(metadata, want) {
 		t.Errorf("deterministic_discovery metadata = %q\nwant %q", metadata, want)
 	}
-	if got := engine.state.GetStats().MCPCalls; got != 7 {
-		t.Errorf("MCP calls = %d, want 7", got)
+	if got := engine.state.GetStats().MCPCalls; got != 8 {
+		t.Errorf("MCP calls = %d, want 8", got)
 	}
 }
 

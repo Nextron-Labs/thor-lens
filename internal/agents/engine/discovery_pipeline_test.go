@@ -256,19 +256,19 @@ func TestDeterministicDiscoveryHydratesOnlyCompactRows(t *testing.T) {
 		strings.Join(ids, ",") != "compact,raw-record-only" {
 		t.Fatalf("queued = %v, want the two classified rows", ids)
 	}
-	if got := engine.state.GetStats().MCPCalls; got != 4 {
-		t.Fatalf("MCP calls = %d, want one search and three details", got)
+	if got := engine.state.GetStats().MCPCalls; got != 5 {
+		t.Fatalf("MCP calls = %d, want one search, one empty detail batch and three details", got)
 	}
 }
 
 // cancellationPoints maps where cancellingClient cancels to the MCP calls
 // made by then over two matching rows: the cancelled search, the first of two
-// one-row pages, or one ten-row page and one detail.
+// one-row pages, or one ten-row page, an empty detail batch and one detail.
 var cancellationPoints = []struct {
 	at        string
 	pageSize  int
 	wantCalls int
-}{{"search", 1, 1}, {"page", 1, 1}, {"detail", 10, 2}}
+}{{"search", 1, 1}, {"page", 1, 1}, {"detail", 10, 3}}
 
 func TestDeterministicDiscoveryStopsWhenTheRunIsCancelled(t *testing.T) {
 	for _, point := range cancellationPoints {
@@ -399,8 +399,8 @@ func TestScoreShadowHarvestStopsAtShortPageAndSkipsRepeatedRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("harvestScoreShadowCandidates() error = %v", err)
 	}
-	if len(inner.searchParams) != 3 || calls != 6 {
-		t.Fatalf("search calls = %d, total calls = %d; want 3 pages (stop after the short one) and 3 details", len(inner.searchParams), calls)
+	if len(inner.searchParams) != 3 || calls != 7 {
+		t.Fatalf("search calls = %d, total calls = %d; want 3 pages (stop after the short one), an empty detail batch and 3 details", len(inner.searchParams), calls)
 	}
 	if inner.getEventCalls["a"] != 1 || totalGetEventCalls(inner.getEventCalls) != 3 {
 		t.Fatalf("GetEvent calls = %v, want one per distinct event", inner.getEventCalls)
@@ -587,9 +587,10 @@ func TestScoreShadowSeedsAreHydratedBeforeTheHarvest(t *testing.T) {
 	if ids := queuedEventIDs(engine); len(ids) != 2 {
 		t.Fatalf("queued = %v, want both seeds, the unhydrated one in its compact form", ids)
 	}
-	// One seed query, two seed details and one harvest search.
-	if got := engine.state.GetStats().MCPCalls; got != 4 {
-		t.Fatalf("MCP calls = %d, want 4", got)
+	// One seed query, an empty seed detail batch, two seed details and one
+	// harvest search.
+	if got := engine.state.GetStats().MCPCalls; got != 5 {
+		t.Fatalf("MCP calls = %d, want 5", got)
 	}
 }
 
@@ -623,8 +624,8 @@ func TestScoreShadowHarvestReportsSearchAndHydrationFailures(t *testing.T) {
 	if got := selectedEventIDs(selected); got != "good" {
 		t.Fatalf("selected = %s, want the surviving candidate kept", got)
 	}
-	if calls != 5 {
-		t.Fatalf("calls = %d, want two searches and three details", calls)
+	if calls != 6 {
+		t.Fatalf("calls = %d, want two searches, an empty detail batch and three details", calls)
 	}
 	entries := traceEntries(engine, "candidate_harvest")
 	if len(entries) != 1 || entries[0].Metadata["search_failures"] != 1 || entries[0].Metadata["hydration_failures"] != 2 {
@@ -948,10 +949,11 @@ func TestScoreShadowHarvestOfTwoFamiliesSharingAQuery(t *testing.T) {
 		t.Errorf("error = %v, want %q", err, want)
 	}
 	// The repeated query is searched once; each family probes its own rows,
-	// and a row both families probe is read once.
+	// and a row both families probe is read once. The first family's three
+	// compact rows also cost an empty detail batch.
 	wantDetails := map[string]int{"anydesk-1": 1, "anydesk-2": 1, "payload-1": 1, "teamviewer-1": 1}
-	if calls != 8 || len(inner.searchParams) != 4 || !maps.Equal(inner.getEventCalls, wantDetails) {
-		t.Errorf("calls = %d with %d searches and details %v; want 8 with 4 searches and details %v",
+	if calls != 9 || len(inner.searchParams) != 4 || !maps.Equal(inner.getEventCalls, wantDetails) {
+		t.Errorf("calls = %d with %d searches and details %v; want 9 with 4 searches and details %v",
 			calls, len(inner.searchParams), inner.getEventCalls, wantDetails)
 	}
 	metadata := traceMetadata(engine, "candidate_harvest", "family", "quota", "search_candidates", "eligible_candidates",
@@ -1029,16 +1031,18 @@ func TestDeterministicDiscoveryOfTwoFamiliesSharingAQuery(t *testing.T) {
 	if want := "deterministic discovery incomplete: 1 search failure(s), 0 hydration failure(s); 4 surviving candidate(s) were queued"; err == nil || err.Error() != want {
 		t.Errorf("error = %v, want %q", err, want)
 	}
-	// The repeated query is searched once and every event is hydrated once.
+	// The repeated query is searched once and every event is hydrated once,
+	// after an empty detail batch for each of the two queries with several
+	// unread rows.
 	wantDetails := map[string]int{"evil-a": 1, "once-a": 1, "run-a": 1, "run-a2": 1, "run-b": 1, "spooler-b": 1, "unmatched": 1}
-	if calls := engine.state.GetStats().MCPCalls; calls != 11 || len(client.searchParams) != 4 || !maps.Equal(client.getEventCalls, wantDetails) {
-		t.Errorf("MCP calls = %d with %d searches and details %v; want 11 with 4 searches and details %v",
+	if calls := engine.state.GetStats().MCPCalls; calls != 13 || len(client.searchParams) != 4 || !maps.Equal(client.getEventCalls, wantDetails) {
+		t.Errorf("MCP calls = %d with %d searches and details %v; want 13 with 4 searches and details %v",
 			calls, len(client.searchParams), client.getEventCalls, wantDetails)
 	}
 	metadata := traceMetadata(engine, "deterministic_discovery", "families", "search_hits", "classified_candidates",
 		"selected_candidates", "mcp_calls", "search_failures", "hydration_failures", "truncated_queries")
 	if want := []string{
-		"families=2 search_hits=12 classified_candidates=8 selected_candidates=4 mcp_calls=11 search_failures=1 hydration_failures=0 truncated_queries=0",
+		"families=2 search_hits=12 classified_candidates=8 selected_candidates=4 mcp_calls=13 search_failures=1 hydration_failures=0 truncated_queries=0",
 	}; !slices.Equal(metadata, want) {
 		t.Errorf("deterministic_discovery metadata = %q\nwant %q", metadata, want)
 	}
