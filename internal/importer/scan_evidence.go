@@ -2,7 +2,9 @@ package importer
 
 import (
 	"encoding/json"
+	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -25,15 +27,26 @@ const (
 // finite THOR v3 inputs. A closed file is not automatically a
 // completed scan: eligibility still requires an exact finish marker and
 // consistent structured Report counters.
+//
+// It counts each record into its scan as the record arrives and keeps none,
+// so its memory grows with the number of scans, not with the input.
 type fileScanEvidenceTracker struct {
-	records []fileScanEvidenceRecord
-	// auditIdentity is the host and scan the audit messages of the input
-	// being counted have named so far.
+	// file is the input whose records are counted, next the position of its
+	// record to count next, and pending holds the records of file that arrived
+	// before that one, by position. The parse workers finish lines in no fixed
+	// order: pending holds what the other workers finish while one is still
+	// on an earlier line.
+	file    int
+	next    int64
+	pending map[int64]*fileScanEnvelope
+	// auditIdentity is the host and scan the audit messages of file have
+	// named so far.
 	auditIdentity auditSourceIdentity
 
-	// unidentified counts the records counted without a host and scan, and
-	// trackerDiagnostics the Report totals that cannot be read and the
-	// conflicting finish markers.
+	// records counts the records counted so far, unidentified those of them
+	// without a host and scan, and trackerDiagnostics the Report totals that
+	// cannot be read and the conflicting finish markers.
+	records            int64
 	unidentified       int64
 	trackerDiagnostics int64
 	scans              map[string]*accumulatedFileScan
@@ -41,12 +54,6 @@ type fileScanEvidenceTracker struct {
 	// how a wall-clock time was read, not that evidence is missing or damaged,
 	// so they do not lower scan health.
 	localTimeDiagnostics int64
-}
-
-type fileScanEvidenceRecord struct {
-	fileOrder int
-	line      int64
-	envelope  fileScanEnvelope
 }
 
 type fileScanEnvelope struct {
@@ -94,13 +101,47 @@ func (t *fileScanEvidenceTracker) Envelope(format LogFormat, raw string) *fileSc
 	return &envelope
 }
 
-// Record keeps envelope, which Envelope decoded from the record on line of
-// input fileOrder. A nil envelope is not kept.
-func (t *fileScanEvidenceTracker) Record(fileOrder int, line int64, envelope *fileScanEnvelope) {
-	if t == nil || envelope == nil {
+// Record counts envelope, which Envelope decoded from the line at position of
+// input fileOrder; a nil envelope, a line that is no evidence, only takes its
+// position. Positions number the lines of an input that are records from 0,
+// in the order of the lines, and the inputs follow each other in fileOrder.
+// Record counts the records of an input in the order of their positions,
+// whatever order it receives them in.
+func (t *fileScanEvidenceTracker) Record(fileOrder int, position int64, envelope *fileScanEnvelope) {
+	if t == nil {
 		return
 	}
-	t.records = append(t.records, fileScanEvidenceRecord{fileOrder: fileOrder, line: line, envelope: *envelope})
+	if fileOrder != t.file {
+		t.countPending()
+		t.file, t.next, t.auditIdentity = fileOrder, 0, auditSourceIdentity{}
+	}
+	if position != t.next {
+		if t.pending == nil {
+			t.pending = make(map[int64]*fileScanEnvelope)
+		}
+		t.pending[position] = envelope
+		return
+	}
+	t.count(envelope)
+	for t.next++; ; t.next++ {
+		envelope, ok := t.pending[t.next]
+		if !ok {
+			return
+		}
+		delete(t.pending, t.next)
+		t.count(envelope)
+	}
+}
+
+// countPending counts the records still waiting for an earlier position, in
+// the order of their positions. An import records every position of an
+// input before the next input, so none are left unless a position was
+// skipped.
+func (t *fileScanEvidenceTracker) countPending() {
+	for _, position := range slices.Sorted(maps.Keys(t.pending)) {
+		t.count(t.pending[position])
+	}
+	clear(t.pending)
 }
 
 // RecordDiagnostic notes the diagnostic kind of an imported record, so Build
@@ -117,6 +158,7 @@ func (t *fileScanEvidenceTracker) count(envelope *fileScanEnvelope) {
 	if envelope == nil {
 		return
 	}
+	t.records++
 	record := *envelope
 	auditTrail := isAuditEnvelopeType(record.Type)
 	if auditTrail {
@@ -213,22 +255,12 @@ func (t *fileScanEvidenceTracker) count(envelope *fileScanEnvelope) {
 }
 
 func (t *fileScanEvidenceTracker) Build(result *Result, importedAt time.Time) *timeline.IngestionMeta {
-	if t == nil || len(t.records) == 0 {
+	if t == nil {
 		return nil
 	}
-	sort.SliceStable(t.records, func(i, j int) bool {
-		if t.records[i].fileOrder != t.records[j].fileOrder {
-			return t.records[i].fileOrder < t.records[j].fileOrder
-		}
-		return t.records[i].line < t.records[j].line
-	})
-
-	t.scans, t.unidentified, t.trackerDiagnostics = nil, 0, 0
-	for index := range t.records {
-		if index == 0 || t.records[index].fileOrder != t.records[index-1].fileOrder {
-			t.auditIdentity = auditSourceIdentity{}
-		}
-		t.count(&t.records[index].envelope)
+	t.countPending()
+	if t.records == 0 {
+		return nil
 	}
 	unidentified, trackerDiagnostics := t.unidentified, t.trackerDiagnostics
 

@@ -13,21 +13,22 @@ import (
 	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/timeline"
+	"github.com/NextronSystems/thor-lens/internal/types"
 )
 
 func TestFileScanEvidenceTrackerOnlyParsesStandardThorLogs(t *testing.T) {
 	const record = `{"log_version":"v3.0.0","type":"THOR assessment","meta":{"time":"2026-08-22T10:00:00Z","hostname":"HOST-A","scan_id":"scan-a","level":"Alert","module":"NamedPipe"},"message":"assessment","score":80,"subject":{"type":"named pipe","pipe":"test"},"reasons":[{"signature":{"score":80}}]}`
 
 	tracker := &fileScanEvidenceTracker{}
-	tracker.Record(0, 1, tracker.Envelope(FormatAuditTrail, record))
-	tracker.Record(0, 2, tracker.Envelope(FormatUnknown, record))
-	if len(tracker.records) != 0 {
-		t.Fatalf("non-standard formats produced scan evidence: %#v", tracker.records)
+	tracker.Record(0, 0, tracker.Envelope(FormatAuditTrail, record))
+	tracker.Record(0, 1, tracker.Envelope(FormatUnknown, record))
+	if tracker.records != 0 {
+		t.Fatalf("non-standard formats produced %d scan evidence records", tracker.records)
 	}
 
-	tracker.Record(0, 3, tracker.Envelope(FormatThorLog, record))
-	if len(tracker.records) != 1 {
-		t.Fatalf("standard v3 format produced %d scan evidence records, want 1", len(tracker.records))
+	tracker.Record(0, 2, tracker.Envelope(FormatThorLog, record))
+	if tracker.records != 1 {
+		t.Fatalf("standard v3 format produced %d scan evidence records, want 1", tracker.records)
 	}
 }
 
@@ -139,6 +140,45 @@ func TestFileScanEvidenceTrackerKeepsNoRecord(t *testing.T) {
 	meta := tracker.Build(&Result{}, time.Date(2026, 8, 22, 13, 0, 0, 0, time.UTC))
 	if meta == nil || len(meta.Scans) != 1 || meta.Scans[0].Records != records {
 		t.Fatalf("scan evidence = %#v, want one scan of %d records", meta, records)
+	}
+}
+
+// importFile gives the tracker every record of a file with its position
+// among the records, blank lines left out, so that the tracker counts each
+// record as soon as the ones before it are counted and holds none back once
+// the file is imported, however the parse workers order them.
+func TestImportFileGivesTheTrackerEveryPosition(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "thor.jsonl")
+	var content strings.Builder
+	lines := benchmarkThorLogLines(2000)
+	for index, line := range lines {
+		if index%100 == 1 {
+			content.WriteString("\n  \n")
+		}
+		content.WriteString(line + "\n")
+	}
+	if err := os.WriteFile(path, []byte(content.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tracker := &fileScanEvidenceTracker{}
+	run := &importRun{
+		cfg:              Config{CaseName: "positions", Workers: 8},
+		writer:           &stubEventWriter{},
+		registry:         types.NewRegistryWithLogLocation(time.UTC),
+		parseReporter:    newParseErrorReporter(filepath.Join(dir, importDiagnosticReportName)),
+		scanEvidence:     tracker,
+		sources:          describeInputSources([]string{path}),
+		totals:           &Result{},
+		importAggregates: newImportAggregates(),
+	}
+	defer run.parseReporter.Close()
+	if _, err := run.importFile(inputFile{path: path, source: run.sources[0], format: FormatThorLog}); err != nil {
+		t.Fatal(err)
+	}
+	if tracker.next != int64(len(lines)) || len(tracker.pending) != 0 {
+		t.Fatalf("after the file the tracker is at position %d with %d records pending, want %d and none",
+			tracker.next, len(tracker.pending), len(lines))
 	}
 }
 

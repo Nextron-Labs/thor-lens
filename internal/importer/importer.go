@@ -553,7 +553,8 @@ func (run *importRun) readLines(file inputFile, reader io.Reader, lineChan chan<
 					auditIdentity.Observe(line)
 				}
 				lineChan <- lineWork{
-					lineNum: lineNum, line: line, oversize: oversize, sourceFile: file.path,
+					lineNum: lineNum, position: inputLines - blankLines - 1,
+					line: line, oversize: oversize, sourceFile: file.path,
 					sourceIdentity: file.source.identity, sourceProvenance: file.source.provenance,
 					auditIdentity: auditIdentity,
 				}
@@ -645,7 +646,7 @@ func (c *fileCollector) collect(parsed parsedLine) {
 
 	// The line is counted once all its events are written. A line the
 	// collector failed on is not counted at all: the import fails.
-	c.run.scanEvidence.Record(c.file.index, parsed.work.lineNum, parsed.scanEnvelope)
+	c.run.scanEvidence.Record(c.file.index, parsed.work.position, parsed.scanEnvelope)
 	c.counts.addRecord(parsed)
 	c.run.importAggregates.addRecord(parsed)
 	if parsed.diagnostic != nil {
@@ -722,7 +723,10 @@ func (work lineWork) rawSHA256() string {
 }
 
 type lineWork struct {
-	lineNum          int64
+	lineNum int64
+	// position numbers the lines of the file that readLines sends to the
+	// parse workers, from 0, so that the collector can tell their order.
+	position         int64
 	line             string // the input line, or the preview of an oversize line
 	oversize         *oversizeLine
 	sourceFile       string

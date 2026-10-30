@@ -74,7 +74,7 @@ func TestFileScanPopulationEligibilityFollowsTheRule(t *testing.T) {
 		t.Run(scenario.name, func(t *testing.T) {
 			tracker := &fileScanEvidenceTracker{}
 			for index, line := range scenario.lines {
-				tracker.Record(0, int64(index+1), tracker.Envelope(FormatThorLog, line))
+				tracker.Record(0, int64(index), tracker.Envelope(FormatThorLog, line))
 			}
 			for index := range scenario.diagnostics {
 				kind := diagnosticInvalidTimestamp
