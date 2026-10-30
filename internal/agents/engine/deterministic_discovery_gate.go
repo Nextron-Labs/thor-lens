@@ -95,9 +95,6 @@ func (e *Engine) queueDeterministicDiscoveryRoot(
 	if !e.addTodo(item) {
 		return false
 	}
-	if e.discoveryAdmissions == nil {
-		e.discoveryAdmissions = make(map[string]discoveryAdmission)
-	}
 	e.discoveryAdmissions[discoveryAdmissionKey(event.EventID)] = admission
 	return true
 }
@@ -230,9 +227,6 @@ func (e *Engine) storeDiscoveryAdmission(eventID string, admission discoveryAdmi
 	key := discoveryAdmissionKey(eventID)
 	if key == "" {
 		return
-	}
-	if e.discoveryAdmissions == nil {
-		e.discoveryAdmissions = make(map[string]discoveryAdmission)
 	}
 	current, exists := e.discoveryAdmissions[key]
 	if exists && (current.Root || current.Strength >= admission.Strength) {
