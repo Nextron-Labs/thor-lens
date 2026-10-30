@@ -964,6 +964,12 @@ Tools that return event rows fail with `Failed to load event annotations` when
 the annotation store cannot be read, instead of returning rows without their
 tags, bookmarks and comment counts.
 
+A write that the store failed names the cause in `details` and carries no
+`hint`. Earlier versions added "Selection names must be unique" to every
+failed `create_selection` and "Pattern may already exist" to every failed
+`add_exclusion_filter`, although a taken name and a saved pattern have their
+own answers.
+
 A rejected argument adds `argument` and, where they apply, `minimum`,
 `maximum`, `allowed_values`, or `unknown_arguments` with `allowed_arguments`:
 

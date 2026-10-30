@@ -78,10 +78,7 @@ func (h *Handler) handleCreateSelection(ctx context.Context, request mcp.CallToo
 
 	id, created, err := h.annotations.CreateSelectionIfMissing(name)
 	if err != nil {
-		return toolError("Failed to create selection", map[string]interface{}{
-			"details": err.Error(),
-			"hint":    "Selection names must be unique",
-		}), nil
+		return toolError("Failed to create selection", map[string]interface{}{"details": err.Error()}), nil
 	}
 	if !created {
 		return toolError("Failed to create selection", map[string]interface{}{
