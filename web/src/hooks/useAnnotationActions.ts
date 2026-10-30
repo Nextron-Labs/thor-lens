@@ -12,12 +12,14 @@ type AnnotationActionsOptions = Pick<FacetCounts, 'refreshTags'>
   & Pick<TimelineFilters, 'filters' | 'setFilters' | 'listFilter'>
   & Pick<
     EventList,
-    'selectedEvent' | 'selectedEventRef' | 'eventDetail' | 'loadEventDetail' | 'loadEvents' | 'updateEvents'
+    'selectedEvent' | 'eventDetail' | 'loadEventDetail' | 'loadEvents' | 'updateEvents'
   >
   & Pick<LiveCaseRefresh, 'noteAnnotationsChanged' | 'timelineShownRef'>;
 
 // The tags, bookmarks and exclusion filters the analyst adds and removes on
-// the Timeline.
+// the Timeline. The writes to one event leave its detail to the caller, which
+// reloads it once for the Timeline and the inspected references alike
+// (App's refreshAnnotatedEvent).
 export function useAnnotationActions({
   refreshTags,
   exclusionFilters,
@@ -26,7 +28,6 @@ export function useAnnotationActions({
   setFilters,
   listFilter,
   selectedEvent,
-  selectedEventRef,
   eventDetail,
   loadEventDetail,
   loadEvents,
@@ -41,21 +42,15 @@ export function useAnnotationActions({
     if (!normalizedTag) return false;
     const created = await api.addTag(eventId, normalizedTag);
     if (created) noteAnnotationsChanged();
-    if (selectedEventRef.current?.event_id === eventId) {
-      await loadEventDetail(eventId);
-    }
     await refreshTags();
     return created;
-  }, [loadEventDetail, noteAnnotationsChanged, refreshTags, selectedEventRef]);
+  }, [noteAnnotationsChanged, refreshTags]);
 
   const removeTagFromEvent = useCallback(async (eventId: string, tag: string) => {
     await api.removeTag(eventId, tag);
     noteAnnotationsChanged();
-    if (selectedEventRef.current?.event_id === eventId) {
-      await loadEventDetail(eventId);
-    }
     await refreshTags();
-  }, [loadEventDetail, noteAnnotationsChanged, refreshTags, selectedEventRef]);
+  }, [noteAnnotationsChanged, refreshTags]);
 
   const clearAllTags = useCallback(async () => {
     const hadTagFilter = filters.selectedTags.length > 0 || filters.taggedBy.length > 0;
@@ -137,10 +132,7 @@ export function useAnnotationActions({
         bookmark_categories: bookmarkCategories,
       };
     }));
-    if (selectedEventRef.current?.event_id === eventId) {
-      await loadEventDetail(eventId);
-    }
-  }, [loadEventDetail, noteAnnotationsChanged, updateEvents, selectedEventRef]);
+  }, [noteAnnotationsChanged, updateEvents]);
 
   const toggleBookmark = useCallback(async () => {
     if (!selectedEvent) return;
