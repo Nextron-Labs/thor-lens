@@ -210,7 +210,16 @@ func TestRunKeepsCaseQueryableWhenInputIsNotValidUTF8(t *testing.T) {
 			name:     "gzip stream in a file without a .gz suffix",
 			file:     "mislabeled.jsonl",
 			content:  string(gzipBytes(t, []byte(strings.Repeat(auditTrailLine+"\n", 20)))),
-			wantRows: -1,
+			wantRows: 20,
+			check: func(t *testing.T, _ *storage.DuckDBEngine, events []storage.EventRow) {
+				// The content is decoded as Gzip, so every line is a record
+				// and none is a binary unparsed row.
+				for _, event := range events {
+					if event.ObjectType == unparsedObjectType {
+						t.Fatalf("line %d is an unparsed row; want the decoded records", event.SourceLine)
+					}
+				}
+			},
 		},
 	}
 
