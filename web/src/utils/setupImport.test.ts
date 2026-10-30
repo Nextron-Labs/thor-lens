@@ -139,6 +139,7 @@ describe('displayPhase', () => {
     ['activating', 'Preparing the Timeline'],
     ['completed', 'Import completed'],
     ['failed', 'Import failed'],
+    ['cancelled', 'Import cancelled'],
   ] as const)('names a blank %s phase by its status', (status, expected) => {
     expect(displayPhase(job({ status, phase: '  ' }))).toBe(expected);
   });

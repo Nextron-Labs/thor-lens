@@ -42,6 +42,10 @@ type importJobDTO struct {
 	Diagnostics int64         `json:"diagnostics"`
 	Error       string        `json:"error,omitempty"`
 	Result      *importResult `json:"result,omitempty"`
+	// CancelRequested is set once the import was asked to cancel. It may
+	// still complete: a cancel that arrives after its case was published
+	// changes nothing.
+	CancelRequested bool `json:"cancel_requested,omitempty"`
 }
 
 type importResult struct {
@@ -116,6 +120,10 @@ type importJobState struct {
 	caseDir     string
 	logTimezone string
 	startedAt   time.Time
+
+	// ctx stops the importer; cancel is called by requestCancel.
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 func (s *importJobState) snapshot() importJobDTO {
@@ -135,6 +143,36 @@ func (s *importJobState) update(update func(*importJobDTO)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	update(&s.job)
+}
+
+// requestCancel cancels an import that has not yet created its case. It
+// returns the status of the answer and, for a refusal, its message.
+func (s *importJobState) requestCancel() (int, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch s.job.Status {
+	case "queued", "importing":
+		if !s.job.CancelRequested {
+			s.job.CancelRequested = true
+			if s.cancel != nil {
+				s.cancel()
+			}
+			log.Info().Str("case", s.job.CaseName).Str("phase", s.job.Phase).Msg("Browser import cancel requested")
+		}
+		return http.StatusAccepted, ""
+	case "cancelled":
+		return http.StatusOK, ""
+	case "activating", "completed":
+		return http.StatusConflict, "the import has already created its case"
+	default:
+		return http.StatusConflict, "the import has already failed"
+	}
+}
+
+func (s *importJobState) cancelRequested() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.job.CancelRequested
 }
 
 func (s *importJobState) applyProgress(progress importer.Progress) {
@@ -400,6 +438,7 @@ func (h *caseHost) registerImportJob(upload *uploadedImport) (*importJobState, *
 	if err != nil {
 		return nil, internalError("could not create import job")
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	job := &importJobState{
 		job: importJobDTO{
 			ID:         jobID,
@@ -417,6 +456,8 @@ func (h *caseHost) registerImportJob(upload *uploadedImport) (*importJobState, *
 		caseDir:     upload.caseDir,
 		logTimezone: upload.logTimezone,
 		startedAt:   time.Now(),
+		ctx:         ctx,
+		cancel:      cancel,
 	}
 	h.jobsMu.Lock()
 	if h.shutdownContext().Err() != nil {
@@ -651,7 +692,20 @@ func (h *caseHost) runImport(job *importJobState) {
 		Progress: func(progress importer.Progress) {
 			job.applyProgress(progress)
 		},
+		Context: job.ctx,
 	})
+	// An import that fails after a cancel created no case either, so it ends
+	// as cancelled whatever stopped it.
+	if err != nil && job.cancelRequested() {
+		job.update(func(current *importJobDTO) {
+			current.Status = "cancelled"
+			current.Phase = "cancelled"
+			current.CurrentFile = ""
+			current.CurrentFileIndex = 0
+		})
+		log.Info().Err(err).Str("case", job.job.CaseName).Msg("Browser import cancelled; no case was created")
+		return
+	}
 	if err != nil {
 		job.update(func(current *importJobDTO) {
 			current.Status = "failed"
@@ -770,6 +824,29 @@ func (h *caseHost) handleGetImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, job.snapshot())
+}
+
+// handleCancelImport cancels a running import and answers 202 with the job,
+// still running: it ends as cancelled once the importer has stopped and
+// removed its staging, or as completed if it published its case before it saw
+// the cancel. A job that is already cancelled is answered with 200.
+func (h *caseHost) handleCancelImport(w http.ResponseWriter, r *http.Request) {
+	if !requireSetupRequest(w, r) {
+		return
+	}
+	job := h.importJob(r.PathValue("id"))
+	if job == nil {
+		writeError(w, http.StatusNotFound, "import job not found")
+		return
+	}
+	status, refusal := job.requestCancel()
+	if refusal != "" {
+		writeError(w, status, refusal)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(job.snapshot())
 }
 
 func (h *caseHost) importJob(id string) *importJobState {

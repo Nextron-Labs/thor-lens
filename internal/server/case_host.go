@@ -115,7 +115,7 @@ func (h *caseHost) beginShutdown() {
 }
 
 // importShutdownGrace is how long a stopping service waits for the browser
-// imports that are still running. An import cannot be cancelled, so one that
+// imports that are still running. A stop does not cancel them, so one that
 // needs longer ends with the process.
 const importShutdownGrace = 2 * time.Second
 
@@ -178,6 +178,7 @@ func (h *caseHost) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/case/close", h.handleCloseCase)
 	mux.HandleFunc("POST /api/imports", h.handleCreateImport)
 	mux.HandleFunc("GET /api/imports/{id}", h.handleGetImport)
+	mux.HandleFunc("POST /api/imports/{id}/cancel", h.handleCancelImport)
 	mux.HandleFunc("GET /api/imports/{id}/diagnostics", h.handleImportDiagnostics)
 	mux.HandleFunc("GET /api/ingest", h.handleIngestionState)
 	mux.HandleFunc("POST /api/ingest/finalize", h.handleFinalizeIngestion)

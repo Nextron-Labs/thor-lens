@@ -102,6 +102,8 @@ export function displayPhase(job: ImportJob): string {
       return 'Import completed';
     case 'failed':
       return 'Import failed';
+    case 'cancelled':
+      return 'Import cancelled';
   }
 }
 
