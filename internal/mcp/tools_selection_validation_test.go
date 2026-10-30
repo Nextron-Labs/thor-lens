@@ -86,3 +86,42 @@ func TestBulkAddToSelectionRejectsUnknownSelectionAndIDs(t *testing.T) {
 		t.Fatalf("selection events = %v, want %v", stored, want)
 	}
 }
+
+// TestCreateSelectionNamesTheTakenSelection pins what create_selection answers
+// for a name that is taken: a tool error that names the existing selection and
+// its ID, which add_to_selection takes, not the store's constraint message.
+func TestCreateSelectionNamesTheTakenSelection(t *testing.T) {
+	handler := newContractHandler(t)
+	existingID, err := handler.annotations.CreateSelection("focus")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{"focus", " focus "} {
+		result := dispatchTool(t, handler, "create_selection", map[string]any{"name": name})
+		if problem := jsonToolErrorProblem(handler, result); problem != "" {
+			t.Fatalf("create_selection %q: %s", name, problem)
+		}
+		reply := decodeJSONObject(t, result.Text)
+		assertJSONSubset(t, "create_selection "+name, reply, map[string]any{
+			"error": "Failed to create selection", "selection_id": float64(existingID), "name": "focus",
+		})
+		details, _ := reply["details"].(string)
+		if strings.Contains(strings.ToLower(result.Text), "constraint") || !strings.Contains(details, "focus") || !strings.Contains(details, "already exists") {
+			t.Errorf("create_selection %q: details %q, want them to say that selection 'focus' already exists, without the store's constraint message", name, details)
+		}
+	}
+
+	// A name that differs in case is another name.
+	result := dispatchTool(t, handler, "create_selection", map[string]any{"name": "Focus"})
+	if result.IsError || result.RPCError != "" {
+		t.Fatalf("create_selection Focus failed: %#v", result)
+	}
+	selections, err := handler.annotations.ListSelections()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(selections) != 2 {
+		t.Fatalf("selections = %#v, want focus and Focus", selections)
+	}
+}
