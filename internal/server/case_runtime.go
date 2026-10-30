@@ -262,7 +262,6 @@ func newCaseAPIHandler(api *APIHandler, agentsAvailable bool) http.Handler {
 func registerCaseAPIRoutes(mux *http.ServeMux, api *APIHandler, agentsAvailable bool) {
 	// Case data.
 	mux.HandleFunc("GET /api/meta", api.HandleMeta)
-	mux.HandleFunc("GET /api/operations", api.HandleOperations)
 	mux.HandleFunc("GET /api/buckets", api.HandleBuckets)
 	mux.HandleFunc("GET /api/buckets-by-type", api.HandleBucketsByType)
 	mux.HandleFunc("GET /api/buckets-by-score", api.HandleBucketsByScore)
