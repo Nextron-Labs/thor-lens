@@ -155,3 +155,30 @@ func compactJSONText(t *testing.T, text string) string {
 	}
 	return compact.String()
 }
+
+// TestWriteFailuresDoNotGuessACause pins that a write tool whose store fails
+// names the failure and does not offer a cause it has not checked:
+// create_selection answers a taken name apart, and add_exclusion_filter
+// answers a saved pattern with created: false, so neither name nor pattern
+// explains a failed write.
+func TestWriteFailuresDoNotGuessACause(t *testing.T) {
+	handler := newContractHandler(t)
+	if err := handler.annotations.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range []toolCall{
+		{"create_selection", map[string]any{"name": "fresh"}},
+		{"add_exclusion_filter", map[string]any{"pattern": "fresh pattern"}},
+	} {
+		result := dispatchTool(t, handler, call.tool, call.args)
+		if problem := jsonToolErrorProblem(handler, result); problem != "" {
+			t.Fatalf("%s: %s", call.tool, problem)
+		}
+		if !strings.Contains(result.Text, "database is closed") {
+			t.Errorf("%s: answer does not name the failure: %s", call.tool, result.Text)
+		}
+		if hint, present := decodeJSONObject(t, result.Text)["hint"]; present {
+			t.Errorf("%s: a failed write carries the hint %q, which guesses a cause", call.tool, hint)
+		}
+	}
+}
