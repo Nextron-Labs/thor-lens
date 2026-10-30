@@ -264,7 +264,10 @@ Analyst tags and bookmarks can be changed from the inspector. AI annotations
 are visually distinct and keep their scenario/run provenance. Common annotation
 and exclusion actions expose a short-lived Undo control. Adding a tag or an
 exclusion that already exists changes nothing and offers no Undo, so Undo never
-removes the tag or exclusion that was there before.
+removes the tag or exclusion that was there before. A write the server rejects
+says why: tag and comment text stays in its box with the reason below it, and a
+bookmark, an exclusion, clearing the human tags or an Undo that fails shows the
+reason at the bottom of the page until it is dismissed.
 
 ## Case review
 
