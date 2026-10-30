@@ -221,6 +221,13 @@ whose matches continue past `max_pages_per_query` pages is named in a
 `search_page_cap` trace entry and counted as `truncated_queries`; that cap alone
 does not make the run partial.
 
+Search hits are hydrated up to 25 per `get_events_by_ids` call; an event that a
+batch does not return is read with `get_event`. A run keeps the search pages
+and event details it has read: a query repeated in another family is searched
+once, and a failed discovery is retried with only its failed searches and
+detail reads. The retry therefore sees the evidence as its first attempt read
+it.
+
 This policy changes scenario orchestration, not the ordinary MCP contract:
 interactive and model-issued `search_events` queries remain literal substring
 searches. `deterministic_discovery` and `score_shadow` are mutually exclusive.
@@ -279,7 +286,11 @@ deterministic discovery's: the surviving candidates and every seed are still
 queued, but the seed query fails after its retry and the run ends partial. Each
 family's `candidate_harvest` trace entry counts its `search_failures`,
 `hydration_failures` and `truncated_queries`, and queries cut off at
-`max_pages_per_query` pages are named in a `search_page_cap` entry.
+`max_pages_per_query` pages are named in a `search_page_cap` entry. Seeds and
+candidates are hydrated in batches, and harvest searches and details are kept
+for the run as in deterministic discovery: the retried seed query searches
+again only the harvest queries that failed and reads again only the details
+that could not be read.
 
 ## Compatibility-only fields
 

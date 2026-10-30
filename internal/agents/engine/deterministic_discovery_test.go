@@ -40,6 +40,9 @@ func TestBuiltInPersistenceDiscoveryMatchesAuditTrailEventsWithoutModule(t *test
 	}
 }
 
+// deterministicDiscoveryForensicClient reads details only with GetEvent: its
+// GetEventsByIDs is emptyCaseClient's, whose batches find nothing, so the
+// engine reads every compact row again on its own.
 type deterministicDiscoveryForensicClient struct {
 	emptyCaseClient
 	searchResults     map[string][]mcpclient.Event
@@ -475,8 +478,8 @@ func TestDeterministicDiscoveryInterleavesFamiliesAndQueriesWithExactEventDedupe
 			t.Fatalf("unexpected bounded search params: %#v", params)
 		}
 	}
-	if got := engine.state.GetStats().MCPCalls; got != 10 {
-		t.Fatalf("MCP calls = %d, want 10 (4 versioned search pages + 6 hydrations)", got)
+	if got := engine.state.GetStats().MCPCalls; got != 12 {
+		t.Fatalf("MCP calls = %d, want 12 (4 versioned search pages + 2 empty detail batches + 6 hydrations)", got)
 	}
 }
 

@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -133,15 +134,165 @@ func pinSearchVersions(params *mcpclient.SearchParams, page *mcpclient.SearchEve
 	return nil
 }
 
+// discoveryReads keeps what score-shadow candidate harvest and deterministic
+// discovery read during one run: each feature's page walks by query, and the
+// event details by lower-cased event ID. Within a pass, a query that several
+// families send is walked once and a row that several queries return is read
+// once. A retried pass reuses them too, so it repeats only the searches and
+// detail reads that failed. Every run starts with empty ones.
+type discoveryReads struct {
+	harvestWalks   map[string]searchWalk
+	discoveryWalks map[deterministicDiscoverySearchKey]searchWalk
+	details        map[string]mcpclient.Event
+}
+
+func newDiscoveryReads() discoveryReads {
+	return discoveryReads{
+		harvestWalks:   make(map[string]searchWalk),
+		discoveryWalks: make(map[deterministicDiscoverySearchKey]searchWalk),
+		details:        make(map[string]mcpclient.Event),
+	}
+}
+
+// forgetFailedWalks drops the walks that failed, so that the pass about to
+// start searches their queries again. Within a pass, a failed walk is reused
+// like any other.
+func forgetFailedWalks[K comparable](walks map[K]searchWalk) {
+	maps.DeleteFunc(walks, func(_ K, walk searchWalk) bool { return walk.err != nil })
+}
+
+// hydration is the detail row of one event, or the error that kept it from
+// being read.
+type hydration struct {
+	event mcpclient.Event
+	err   error
+}
+
+// eventDetailBatchSize is the most event details one get_events_by_ids call
+// asks for. The server accepts 50 IDs but fails a result larger than
+// 256 KiB, and with complete raw fields one THOR event detail is mostly 2 to
+// 10 KiB.
+const eventDetailBatchSize = 25
+
+// hydrateAll returns the detail row of each of events, in order, and the
+// MCP calls it took. A detail this run already read is reused without a
+// call. The other compact rows are read eventDetailBatchSize at a time;
+// whatever a batch does not return, because the batch failed or did not find
+// the event, is read as hydrateIfCompact reads it. A detail
+// read is kept for the rest of the run, a failed read is not, so a later
+// pass tries it again. Once the run is cancelled, the rows not yet read fail
+// with its error.
+func (e *Engine) hydrateAll(ctx context.Context, events []mcpclient.Event) ([]hydration, int) {
+	results := make([]hydration, len(events))
+	details := e.discoveryReads.details
+	unread := make([]int, 0, len(events))
+	for index, event := range events {
+		if detailed, ok := details[detailKey(event)]; ok {
+			e.cacheEvent(detailed)
+			results[index] = hydration{event: detailed}
+			continue
+		}
+		unread = append(unread, index)
+	}
+	unread, calls := e.readDetailBatches(ctx, events, unread, results)
+	for position, index := range unread {
+		event := events[index]
+		detailed, eventCalls, err := e.hydrateIfCompact(ctx, event)
+		calls += eventCalls
+		results[index] = hydration{event: detailed, err: err}
+		if err == nil {
+			details[detailKey(event)] = detailed
+			continue
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			for _, rest := range unread[position+1:] {
+				results[rest] = hydration{event: events[rest], err: ctxErr}
+			}
+			break
+		}
+	}
+	return results, calls
+}
+
+// readDetailBatches reads the compact rows among the unread rows of events in
+// batches, when there are at least two, and fills in their results. It
+// returns the rows still unread, in order, and the calls it took.
+func (e *Engine) readDetailBatches(ctx context.Context, events []mcpclient.Event, unread []int, results []hydration) ([]int, int) {
+	compact := make([]int, 0, len(unread))
+	for _, index := range unread {
+		if !carriesRawFields(events[index]) {
+			compact = append(compact, index)
+		}
+	}
+	if len(compact) < 2 {
+		return unread, 0
+	}
+	read := make(map[int]bool, len(compact))
+	calls := 0
+	for start := 0; start < len(compact); start += eventDetailBatchSize {
+		batch := compact[start:min(start+eventDetailBatchSize, len(compact))]
+		ids := make([]string, len(batch))
+		for position, index := range batch {
+			ids[position] = events[index].EventID
+		}
+		batchDetails, err := e.mcpClient.GetEventsByIDs(ctx, ids)
+		calls++
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				for _, index := range unread {
+					if !read[index] {
+						results[index] = hydration{event: events[index], err: ctxErr}
+					}
+				}
+				return nil, calls
+			}
+			e.debugLog("Reading %d event details in one call failed; reading them one at a time: %v", len(ids), err)
+			continue
+		}
+		byID := make(map[string]mcpclient.Event, len(batchDetails))
+		for _, detailed := range batchDetails {
+			byID[detailed.EventID] = detailed
+		}
+		for _, index := range batch {
+			detailed, found := byID[events[index].EventID]
+			if !found {
+				continue
+			}
+			e.cacheEvent(detailed)
+			e.discoveryReads.details[detailKey(events[index])] = detailed
+			results[index] = hydration{event: detailed}
+			read[index] = true
+		}
+	}
+	remaining := make([]int, 0, len(unread)-len(read))
+	for _, index := range unread {
+		if !read[index] {
+			remaining = append(remaining, index)
+		}
+	}
+	return remaining, calls
+}
+
+// detailKey is the key of event's detail in discoveryReads.
+func detailKey(event mcpclient.Event) string {
+	return strings.ToLower(strings.TrimSpace(event.EventID))
+}
+
+// carriesRawFields reports whether event came from a detail response: search
+// list rows omit every raw field.
+func carriesRawFields(event mcpclient.Event) bool {
+	return strings.TrimSpace(event.RawObject) != "" ||
+		strings.TrimSpace(event.RawReasons) != "" ||
+		strings.TrimSpace(event.RawReferences) != "" ||
+		strings.TrimSpace(event.RawRecord) != ""
+}
+
 // hydrateIfCompact returns event's detail row and the MCP calls it took.
 // Search list rows omit the raw fields that classification and lineage
 // proofs read. A row that already carries one came from a detail response,
 // so it is returned as it is instead of being fetched again.
 func (e *Engine) hydrateIfCompact(ctx context.Context, event mcpclient.Event) (mcpclient.Event, int, error) {
-	if strings.TrimSpace(event.RawObject) != "" ||
-		strings.TrimSpace(event.RawReasons) != "" ||
-		strings.TrimSpace(event.RawReferences) != "" ||
-		strings.TrimSpace(event.RawRecord) != "" {
+	if carriesRawFields(event) {
 		e.cacheEvent(event)
 		return event, 0, nil
 	}

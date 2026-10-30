@@ -53,6 +53,7 @@ type forensicClient interface {
 	SearchEventsPage(context.Context, mcpclient.SearchParams) (*mcpclient.SearchEventsPage, error)
 	GetHighScoreEventsUpTo(context.Context, int, int, int) (*mcpclient.HighScoreEventsResult, error)
 	GetEvent(context.Context, string) (*mcpclient.Event, error)
+	GetEventsByIDs(context.Context, []string) ([]mcpclient.Event, error)
 	GetEventsAroundTimeWithLimit(context.Context, string, int, int) ([]mcpclient.Event, error)
 	FindRelatedEvents(context.Context, string, string, int) ([]mcpclient.Event, error)
 	FindRelatedEventsWithWindow(context.Context, string, int, int) ([]mcpclient.Event, error)
@@ -155,6 +156,7 @@ type runState struct {
 	shadowChildren      map[string]map[string]struct{}
 	shadowFollowUps     map[string]int
 	discoveryAdmissions map[string]discoveryAdmission
+	discoveryReads      discoveryReads
 
 	completionReason string
 	limitReached     bool
@@ -168,6 +170,7 @@ func newRunState() runState {
 		shadowChildren:      make(map[string]map[string]struct{}),
 		shadowFollowUps:     make(map[string]int),
 		discoveryAdmissions: make(map[string]discoveryAdmission),
+		discoveryReads:      newDiscoveryReads(),
 	}
 }
 

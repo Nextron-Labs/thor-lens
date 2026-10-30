@@ -359,6 +359,41 @@ func TestGetEventsAroundTimeSendsWindowAndLimitAndReadsTheEventList(t *testing.T
 	}
 }
 
+func TestGetEventsByIDsAsksForCompleteRawFieldsAndReadsTheEvents(t *testing.T) {
+	var calls []toolCallRequest
+	server := newMCPTestServer(t, func(req toolCallRequest) string {
+		calls = append(calls, req)
+		return `{"events":[{"event_id":"b","raw_object":"{\"path\":\"/b\"}","tags":[{"name":"seen","category":"human"}]},` +
+			`{"event_id":"a","score":12.5}],"count":2,"not_found":["missing"]}`
+	})
+	defer server.Close()
+
+	events, err := NewClient(server.URL).GetEventsByIDs(context.Background(), []string{"b", "missing", "a"})
+	if err != nil {
+		t.Fatalf("GetEventsByIDs() error = %v", err)
+	}
+	if got := eventIDs(events); fmt.Sprint(got) != "[b a]" || events[0].RawObject != `{"path":"/b"}` ||
+		len(events[0].Tags) != 1 || events[1].Score != 12.5 {
+		t.Fatalf("events = %#v, want b with its raw object and tag, then a", events)
+	}
+	want := map[string]interface{}{"event_ids": []interface{}{"b", "missing", "a"}, "max_raw_bytes": 0.0}
+	if len(calls) != 1 || calls[0].Params.Name != "get_events_by_ids" || fmt.Sprint(calls[0].Params.Arguments) != fmt.Sprint(want) {
+		t.Fatalf("calls = %#v, want one get_events_by_ids call with %v", calls, want)
+	}
+}
+
+func TestGetEventsByIDsReturnsTheToolError(t *testing.T) {
+	server := newMCPResultTestServer(t, func(toolCallRequest) ToolCallResult {
+		return ToolCallResult{IsError: true, Content: []ContentItem{{Type: "text", Text: `{"error":"Tool result exceeds the safe MCP response bound"}`}}}
+	})
+	defer server.Close()
+
+	events, err := NewClient(server.URL).GetEventsByIDs(context.Background(), []string{"a", "b"})
+	if err == nil || !strings.Contains(err.Error(), "exceeds the safe MCP response bound") || events != nil {
+		t.Fatalf("GetEventsByIDs() = %v, %v; want the tool error", events, err)
+	}
+}
+
 // A neighborhood cut at the limit must not look complete: the result keeps
 // the window's total and has_more.
 func TestGetEventsAroundTimeResultReportsATruncatedWindow(t *testing.T) {

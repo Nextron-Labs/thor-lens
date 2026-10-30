@@ -46,11 +46,12 @@ func (e *Engine) harvestScoreShadowCandidates(
 	harvest := policy.CandidateHarvest
 	pageSize, maxPages := discoveryPaging(harvest.PageSize, harvest.MaxPagesPerQuery)
 
-	// Repeated pivots are intentionally shared across families. Cache their
+	// Repeated pivots are intentionally shared across families. Keep their
 	// complete bounded page set so deterministic coverage does not multiply MCP
-	// traffic. Search hits classify candidates; they never constitute a verified
+	// traffic, and a retry searches again only the queries whose walk failed.
+	// Search hits classify candidates; they never constitute a verified
 	// relationship proof by themselves.
-	searchCache := make(map[string]searchWalk)
+	forgetFailedWalks(e.discoveryReads.harvestWalks)
 	seedFeatures := make([]scoreShadowEventFeatures, len(seeds))
 	for index := range seeds {
 		seedFeatures[index] = newScoreShadowEventFeatures(&seeds[index])
@@ -60,7 +61,7 @@ func (e *Engine) harvestScoreShadowCandidates(
 	for familyIndex, family := range harvest.Families {
 		before := stats
 		queries := scoreShadowFamilyQueries(seeds, family)
-		pool, err := e.collectScoreShadowFamilyPool(ctx, family, queries, policy.ChildMaxScore, pageSize, maxPages, searchCache, &stats)
+		pool, err := e.collectScoreShadowFamilyPool(ctx, family, queries, policy.ChildMaxScore, pageSize, maxPages, &stats)
 		if err != nil {
 			return nil, stats.calls, err
 		}
@@ -102,30 +103,30 @@ func (e *Engine) harvestScoreShadowCandidates(
 }
 
 // collectScoreShadowFamilyPool walks each of a family's queries below
-// childMaxScore, reusing the walk of a query an earlier family already sent,
-// and keeps per source object the row to probe first. A failed search is
-// logged and counted; only a cancelled run ends it early.
+// childMaxScore, reusing the walk of a query this run already sent, and keeps
+// per source object the row to probe first. A failed search is logged and
+// counted; only a cancelled run ends it early.
 func (e *Engine) collectScoreShadowFamilyPool(
 	ctx context.Context,
 	family scenario.ScoreShadowCandidateFamily,
 	queries []string,
 	childMaxScore int,
 	pageSize, maxPages int,
-	searchCache map[string]searchWalk,
 	stats *discoveryStats,
 ) (map[string]scoreShadowHarvestCandidate, error) {
+	walks := e.discoveryReads.harvestWalks
 	pool := make(map[string]scoreShadowHarvestCandidate)
 	for queryIndex, query := range queries {
 		// Search backends may distinguish literal URL-encoded and decoded
 		// strings. Cache exactly what is sent rather than merging queries that
 		// merely normalize to similar display text.
 		cacheKey := strings.TrimSpace(query)
-		walk, cached := searchCache[cacheKey]
+		walk, cached := walks[cacheKey]
 		if !cached {
 			walk = e.walkSearchPages(ctx, mcpclient.SearchParams{
 				Query: cacheKey, MaxScore: &childMaxScore, IncludeUntimed: true,
 			}, pageSize, maxPages)
-			searchCache[cacheKey] = walk
+			walks[cacheKey] = walk
 			stats.calls += walk.calls
 			if walk.err != nil {
 				if ctx.Err() != nil {
@@ -177,10 +178,15 @@ func (e *Engine) assignScoreShadowProbes(
 	family scenario.ScoreShadowCandidateFamily,
 	stats *discoveryStats,
 ) (map[string]scoreShadowHarvestCandidate, error) {
+	events := make([]mcpclient.Event, len(probes))
+	for index, probe := range probes {
+		events[index] = probe.Event
+	}
+	results, calls := e.hydrateAll(ctx, events)
+	stats.calls += calls
 	eligible := make(map[string]scoreShadowHarvestCandidate)
-	for _, probe := range probes {
-		hydrated, calls, err := e.hydrateIfCompact(ctx, probe.Event)
-		stats.calls += calls
+	for index, probe := range probes {
+		hydrated, err := results[index].event, results[index].err
 		stats.hydration(err)
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
@@ -246,12 +252,10 @@ func interleaveScoreShadowFamilies(
 }
 
 func (e *Engine) hydrateScoreShadowEvents(ctx context.Context, events []mcpclient.Event) ([]mcpclient.Event, int) {
+	results, calls := e.hydrateAll(ctx, events)
 	hydrated := make([]mcpclient.Event, 0, len(events))
-	calls := 0
-	for _, event := range events {
-		detailed, eventCalls, err := e.hydrateIfCompact(ctx, event)
-		calls += eventCalls
-		if err != nil {
+	for index, event := range events {
+		if err := results[index].err; err != nil {
 			e.thinkingLog.AddStructured(ThinkingEntry{
 				Phase: PhaseError, Kind: "candidate_hydration_error",
 				Summary: fmt.Sprintf("Could not hydrate seed %s", event.EventID), Details: err.Error(),
@@ -259,7 +263,7 @@ func (e *Engine) hydrateScoreShadowEvents(ctx context.Context, events []mcpclien
 			hydrated = append(hydrated, event)
 			continue
 		}
-		hydrated = append(hydrated, detailed)
+		hydrated = append(hydrated, results[index].event)
 	}
 	return hydrated, calls
 }

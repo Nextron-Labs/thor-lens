@@ -49,17 +49,17 @@ func (e *Engine) executeDeterministicDiscovery(ctx context.Context, todo *TodoIt
 		todo.ID,
 	)
 
-	// Identical configured queries share one bounded page walk. The cache key
+	// Identical configured queries share one bounded page walk. The walk key
 	// retains the exact literal and object-type filter sent to the MCP server;
-	// it never normalizes different forensic strings into one query.
-	searchCache := make(map[deterministicDiscoverySearchKey]searchWalk)
-	hydrated := make(map[string]mcpclient.Event)
+	// it never normalizes different forensic strings into one query. A retry
+	// searches again only the queries whose walk failed.
+	forgetFailedWalks(e.discoveryReads.discoveryWalks)
 	familyQueryPools := make([][][]deterministicDiscoveryCandidate, len(policy.Families))
 	var stats discoveryStats
 	classified := 0
 
 	for familyIndex, family := range policy.Families {
-		pools, err := e.collectDeterministicDiscoveryPools(ctx, family, pageSize, maxPages, searchCache, hydrated, &stats)
+		pools, err := e.collectDeterministicDiscoveryPools(ctx, family, pageSize, maxPages, &stats)
 		if err != nil {
 			e.incrementMCPCalls(stats.calls)
 			return err
@@ -116,27 +116,27 @@ func (e *Engine) executeDeterministicDiscovery(ctx context.Context, todo *TodoIt
 }
 
 // collectDeterministicDiscoveryPools walks each of a family's configured
-// queries, reusing the walk of an identical earlier query, and returns per
-// query the hits that match the family, in discovery order. A failed search
-// is counted and leaves its pool empty; only a cancelled run ends it early.
+// queries, reusing the walk of an identical query this run already sent, and
+// returns per query the hits that match the family, in discovery order. A
+// failed search is counted and leaves its pool empty; only a cancelled run
+// ends it early.
 func (e *Engine) collectDeterministicDiscoveryPools(
 	ctx context.Context,
 	family scenario.DeterministicDiscoveryFamily,
 	pageSize, maxPages int,
-	searchCache map[deterministicDiscoverySearchKey]searchWalk,
-	hydrated map[string]mcpclient.Event,
 	stats *discoveryStats,
 ) ([][]deterministicDiscoveryCandidate, error) {
+	walks := e.discoveryReads.discoveryWalks
 	pools := make([][]deterministicDiscoveryCandidate, len(family.Queries))
 	for queryIndex, query := range family.Queries {
 		key := deterministicDiscoverySearchKey{
 			text:       strings.TrimSpace(query.Text),
 			objectType: strings.TrimSpace(query.ObjectType),
 		}
-		walk, cached := searchCache[key]
+		walk, cached := walks[key]
 		if !cached {
 			walk = e.searchDeterministicDiscoveryPages(ctx, query, pageSize, maxPages)
-			searchCache[key] = walk
+			walks[key] = walk
 			stats.calls += walk.calls
 		}
 		stats.searched(key.text, len(walk.hits), walk.truncated, walk.err)
@@ -147,7 +147,7 @@ func (e *Engine) collectDeterministicDiscoveryPools(
 			e.debugLog("Deterministic discovery family %q query %q failed: %v", family.ID, query.Text, walk.err)
 			continue
 		}
-		candidates, err := e.classifyDeterministicDiscoveryHits(ctx, walk.hits, family, query, hydrated, stats)
+		candidates, err := e.classifyDeterministicDiscoveryHits(ctx, walk.hits, family, query, stats)
 		if err != nil {
 			return nil, err
 		}
@@ -162,38 +162,33 @@ func (e *Engine) collectDeterministicDiscoveryPools(
 }
 
 // classifyDeterministicDiscoveryHits hydrates one query's hits, reusing the
-// details an earlier query already loaded, and returns those that match
-// family. Only a cancelled run ends it early.
+// details this run already read, and returns those that match family. Only a
+// cancelled run ends it early.
 func (e *Engine) classifyDeterministicDiscoveryHits(
 	ctx context.Context,
 	hits []searchHit,
 	family scenario.DeterministicDiscoveryFamily,
 	query scenario.DeterministicDiscoveryQuery,
-	hydrated map[string]mcpclient.Event,
 	stats *discoveryStats,
 ) ([]deterministicDiscoveryCandidate, error) {
+	events := make([]mcpclient.Event, len(hits))
+	for index, hit := range hits {
+		events[index] = hit.event
+	}
+	hydrated, calls := e.hydrateAll(ctx, events)
+	stats.calls += calls
 	var candidates []deterministicDiscoveryCandidate
-	for _, hit := range hits {
-		eventID := strings.TrimSpace(hit.event.EventID)
-		eventKey := strings.ToLower(eventID)
-		detailed, exists := hydrated[eventKey]
-		if !exists {
-			var calls int
-			var err error
-			detailed, calls, err = e.hydrateIfCompact(ctx, hit.event)
-			stats.calls += calls
-			stats.hydration(err)
-			if err != nil {
-				if ctxErr := ctx.Err(); ctxErr != nil {
-					return nil, ctxErr
-				}
-				e.debugLog("Deterministic discovery could not hydrate event %s: %v", eventID, err)
-				continue
+	for index, result := range hydrated {
+		stats.hydration(result.err)
+		if result.err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
 			}
-			hydrated[eventKey] = detailed
+			e.debugLog("Deterministic discovery could not hydrate event %s: %v", strings.TrimSpace(events[index].EventID), result.err)
+			continue
 		}
-		if matchesDeterministicDiscoveryFamily(detailed, family) {
-			candidates = append(candidates, deterministicDiscoveryCandidate{event: detailed, family: family, query: query})
+		if matchesDeterministicDiscoveryFamily(result.event, family) {
+			candidates = append(candidates, deterministicDiscoveryCandidate{event: result.event, family: family, query: query})
 		}
 	}
 	return candidates, nil

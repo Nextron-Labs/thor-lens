@@ -602,6 +602,30 @@ func (c *Client) GetEvent(ctx context.Context, eventID string) (*Event, error) {
 	return &event, nil
 }
 
+// GetEventsByIDs gets the full detail of each event eventIDs names in one
+// get_events_by_ids call, in request order, with complete raw fields as
+// GetEvent gets them. An ID the server does not find is left out. The server
+// accepts at most 50 IDs and fails a result larger than 256 KiB.
+func (c *Client) GetEventsByIDs(ctx context.Context, eventIDs []string) ([]Event, error) {
+	args := map[string]interface{}{
+		"event_ids":     eventIDs,
+		"max_raw_bytes": completeRawFields,
+	}
+
+	result, err := c.CallTool(ctx, "get_events_by_ids", args)
+	if err != nil {
+		return nil, err
+	}
+
+	var response struct {
+		Events []Event `json:"events"`
+	}
+	if err := json.Unmarshal(result, &response); err != nil {
+		return nil, fmt.Errorf("failed to parse events: %w", err)
+	}
+	return response.Events, nil
+}
+
 // GetEventsAroundTime gets events around a specific event's timestamp
 func (c *Client) GetEventsAroundTime(ctx context.Context, eventID string, windowMins int) ([]Event, error) {
 	return c.GetEventsAroundTimeWithLimit(ctx, eventID, windowMins, 0)
