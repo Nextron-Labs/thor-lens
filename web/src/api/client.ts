@@ -105,11 +105,12 @@ export async function fetchOK(input: RequestInfo | URL, options?: RequestInit): 
   return response;
 }
 
-export async function fetchJSON<T>(url: string, options?: RequestInit): Promise<T> {
+// Sends a request with the case binding and repeats a GET once after a
+// network error.
+async function fetchRepeatingGET(url: string, options?: RequestInit): Promise<Response> {
   const method = (options?.method || 'GET').toUpperCase();
-  let res: Response;
   try {
-    res = await fetchWithCaseBinding(url, options);
+    return await fetchWithCaseBinding(url, options);
   } catch (error) {
     const canRetry = method === 'GET'
       && error instanceof TypeError
@@ -119,8 +120,12 @@ export async function fetchJSON<T>(url: string, options?: RequestInit): Promise<
     // A filter change can briefly race a closing keep-alive connection. GETs
     // are safe to repeat, so absorb that one transport-level interruption.
     await waitBeforeRetry(options?.signal);
-    res = await fetchWithCaseBinding(url, options);
+    return fetchWithCaseBinding(url, options);
   }
+}
+
+export async function fetchJSON<T>(url: string, options?: RequestInit): Promise<T> {
+  const res = await fetchRepeatingGET(url, options);
   if (!res.ok) {
     throw await apiResponseError(res);
   }
@@ -154,6 +159,29 @@ export async function getNetworkIngest(signal?: AbortSignal): Promise<NetworkIng
     cache: 'no-store',
     signal,
   });
+}
+
+// The receiver status unless it is still the one etag names: the status and
+// its ETag, or null when the server answers 304 Not Modified.
+export async function getNetworkIngestIfChanged(
+  etag: string | null,
+  signal?: AbortSignal,
+): Promise<{ response: NetworkIngestResponse; etag: string | null } | null> {
+  const res = await fetchRepeatingGET(`${API_BASE}/ingest`, {
+    cache: 'no-store',
+    headers: etag ? { 'If-None-Match': etag } : undefined,
+    signal,
+  });
+  if (etag && res.status === 304) {
+    // Read the empty body: a browser cancels a request whose body is left
+    // unread, and a cancelled request can close its connection.
+    await res.text();
+    return null;
+  }
+  if (!res.ok) {
+    throw await apiResponseError(res);
+  }
+  return { response: await res.json(), etag: res.headers.get('ETag') };
 }
 
 export async function finalizeNetworkIngest(

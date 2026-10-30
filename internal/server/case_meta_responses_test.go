@@ -162,9 +162,10 @@ func TestPolledCaseSummariesRejectUnknownIncludeValues(t *testing.T) {
 	}
 }
 
-// BenchmarkPolledCaseRequests times one cheap case API request and the three
-// summaries the web UI polls, for a receiver case with many scans. The numbers
-// in the change that introduced this benchmark used:
+// BenchmarkPolledCaseRequests times one cheap case API request, the three
+// summaries the web UI polls and the Operations metrics, for a receiver case
+// with many scans. The numbers in the change that introduced this benchmark
+// used:
 //
 //	THOR_LENS_BENCH_SCANS=10000 go test ./internal/server -run '^$' -bench PolledCaseRequests -benchtime=20x
 func BenchmarkPolledCaseRequests(b *testing.B) {
@@ -175,6 +176,7 @@ func BenchmarkPolledCaseRequests(b *testing.B) {
 		{"meta", "/api/meta"},
 		{"app_state", "/api/app-state"},
 		{"cases", "/api/cases"},
+		{"operations", "/api/operations"},
 	} {
 		b.Run(request.name, func(b *testing.B) {
 			var size int
