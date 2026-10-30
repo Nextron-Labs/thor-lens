@@ -10,15 +10,13 @@ import (
 	"github.com/NextronSystems/thor-lens/internal/ingest"
 )
 
-// BenchmarkIngestionStatePoll times GET /api/ingest for a receiver with many
-// scans, as the Receiver panel polls it: without a validator, and with the
-// ETag of the previous answer in If-None-Match. Every scan and source copies
-// the golden one, so the numbers cover the handler and its answer, not the
-// receiver snapshot (BenchmarkReceiverSnapshot in internal/ingest):
-//
-//	THOR_LENS_BENCH_SCANS=10000 go test ./internal/server -run '^$' -bench IngestionStatePoll -benchtime=20x
-func BenchmarkIngestionStatePoll(b *testing.B) {
-	scans := benchSize(b, "THOR_LENS_BENCH_SCANS", 2000)
+// newManyScanReceiverRoutes serves the routes of a host without an active
+// case whose receiver reports scans scans and as many sources. Every scan and
+// source copies the golden one, so the numbers of a benchmark cover the
+// handler and its answer, not the receiver snapshot
+// (BenchmarkReceiverSnapshot in internal/ingest).
+func newManyScanReceiverRoutes(b *testing.B, scans int) http.Handler {
+	b.Helper()
 	host, err := newCaseHost(Config{
 		CasesDir: filepath.Join(b.TempDir(), "cases"), Port: 8080,
 		ScenarioDir: filepath.Join(b.TempDir(), "scenarios"),
@@ -45,6 +43,16 @@ func BenchmarkIngestionStatePoll(b *testing.B) {
 	}
 	mux := http.NewServeMux()
 	host.registerRoutes(mux)
+	return mux
+}
+
+// BenchmarkIngestionStatePoll times GET /api/ingest for a receiver with many
+// scans, as the Receiver panel polls it: without a validator, and with the
+// ETag of the previous answer in If-None-Match:
+//
+//	THOR_LENS_BENCH_SCANS=10000 go test ./internal/server -run '^$' -bench IngestionStatePoll -benchtime=20x
+func BenchmarkIngestionStatePoll(b *testing.B) {
+	mux := newManyScanReceiverRoutes(b, benchSize(b, "THOR_LENS_BENCH_SCANS", 2000))
 	get := func(etag string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodGet, "/api/ingest", nil)
 		if etag != "" {
@@ -72,6 +80,32 @@ func BenchmarkIngestionStatePoll(b *testing.B) {
 			}
 			b.ReportMetric(float64(response.Code), "status")
 			b.ReportMetric(float64(response.Body.Len()), "response-bytes")
+		})
+	}
+}
+
+// BenchmarkAppStatePoll times GET /api/app-state for a receiver with many
+// scans, as the setup page and the case workspace poll it every 5 s, and the
+// same request with include=scans,sources:
+//
+//	THOR_LENS_BENCH_SCANS=10000 go test ./internal/server -run '^$' -bench AppStatePoll -benchtime=20x
+func BenchmarkAppStatePoll(b *testing.B) {
+	mux := newManyScanReceiverRoutes(b, benchSize(b, "THOR_LENS_BENCH_SCANS", 2000))
+	for _, request := range []struct{ name, target string }{
+		{"default", "/api/app-state"},
+		{"include_lists", "/api/app-state?include=scans,sources"},
+	} {
+		b.Run(request.name, func(b *testing.B) {
+			var size int
+			for b.Loop() {
+				response := httptest.NewRecorder()
+				mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, request.target, nil))
+				if response.Code != http.StatusOK {
+					b.Fatalf("GET %s: status = %d", request.target, response.Code)
+				}
+				size = response.Body.Len()
+			}
+			b.ReportMetric(float64(size), "response-bytes")
 		})
 	}
 }
