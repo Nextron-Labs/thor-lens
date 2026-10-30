@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -131,6 +132,74 @@ func pinSearchVersions(params *mcpclient.SearchParams, page *mcpclient.SearchEve
 		return fmt.Errorf("exclusion filters changed during search_events pagination")
 	}
 	return nil
+}
+
+// discoveryReads keeps what score-shadow candidate harvest and deterministic
+// discovery read during one run: each feature's page walks by query, and the
+// event details by lower-cased event ID. Within a pass, a query that several
+// families send is walked once and a row that several queries return is read
+// once. A retried pass reuses them too, so it repeats only the searches and
+// detail reads that failed. Every run starts with empty ones.
+type discoveryReads struct {
+	harvestWalks   map[string]searchWalk
+	discoveryWalks map[deterministicDiscoverySearchKey]searchWalk
+	details        map[string]mcpclient.Event
+}
+
+func newDiscoveryReads() discoveryReads {
+	return discoveryReads{
+		harvestWalks:   make(map[string]searchWalk),
+		discoveryWalks: make(map[deterministicDiscoverySearchKey]searchWalk),
+		details:        make(map[string]mcpclient.Event),
+	}
+}
+
+// forgetFailedWalks drops the walks that failed, so that the pass about to
+// start searches their queries again. Within a pass, a failed walk is reused
+// like any other.
+func forgetFailedWalks[K comparable](walks map[K]searchWalk) {
+	maps.DeleteFunc(walks, func(_ K, walk searchWalk) bool { return walk.err != nil })
+}
+
+// hydration is the detail row of one event, or the error that kept it from
+// being read.
+type hydration struct {
+	event mcpclient.Event
+	err   error
+}
+
+// hydrateAll returns the detail row of each of events, in order, and the
+// MCP calls it took. A detail this run already read is reused without a
+// call; the others are read as hydrateIfCompact reads them and kept for the
+// rest of the run. A failed read is not kept, so a later pass tries it
+// again. Once the run is cancelled, the rows not yet read fail with its
+// error.
+func (e *Engine) hydrateAll(ctx context.Context, events []mcpclient.Event) ([]hydration, int) {
+	results := make([]hydration, len(events))
+	details := e.discoveryReads.details
+	calls := 0
+	for index, event := range events {
+		key := strings.ToLower(strings.TrimSpace(event.EventID))
+		if detailed, ok := details[key]; ok {
+			e.cacheEvent(detailed)
+			results[index] = hydration{event: detailed}
+			continue
+		}
+		detailed, eventCalls, err := e.hydrateIfCompact(ctx, event)
+		calls += eventCalls
+		results[index] = hydration{event: detailed, err: err}
+		if err == nil {
+			details[key] = detailed
+			continue
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			for rest := index + 1; rest < len(events); rest++ {
+				results[rest] = hydration{event: events[rest], err: ctxErr}
+			}
+			break
+		}
+	}
+	return results, calls
 }
 
 // hydrateIfCompact returns event's detail row and the MCP calls it took.

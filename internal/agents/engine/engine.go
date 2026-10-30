@@ -155,6 +155,7 @@ type runState struct {
 	shadowChildren      map[string]map[string]struct{}
 	shadowFollowUps     map[string]int
 	discoveryAdmissions map[string]discoveryAdmission
+	discoveryReads      discoveryReads
 
 	completionReason string
 	limitReached     bool
@@ -168,6 +169,7 @@ func newRunState() runState {
 		shadowChildren:      make(map[string]map[string]struct{}),
 		shadowFollowUps:     make(map[string]int),
 		discoveryAdmissions: make(map[string]discoveryAdmission),
+		discoveryReads:      newDiscoveryReads(),
 	}
 }
 

@@ -947,10 +947,11 @@ func TestScoreShadowHarvestOfTwoFamiliesSharingAQuery(t *testing.T) {
 	if want := "score-shadow candidate harvest incomplete: 1 search failure(s), 0 hydration failure(s); 4 surviving candidate(s) were queued"; err == nil || err.Error() != want {
 		t.Errorf("error = %v, want %q", err, want)
 	}
-	// The repeated query is searched once; each family probes its own rows.
-	wantDetails := map[string]int{"anydesk-1": 2, "anydesk-2": 2, "payload-1": 1, "teamviewer-1": 1}
-	if calls != 10 || len(inner.searchParams) != 4 || !maps.Equal(inner.getEventCalls, wantDetails) {
-		t.Errorf("calls = %d with %d searches and details %v; want 10 with 4 searches and details %v",
+	// The repeated query is searched once; each family probes its own rows,
+	// and a row both families probe is read once.
+	wantDetails := map[string]int{"anydesk-1": 1, "anydesk-2": 1, "payload-1": 1, "teamviewer-1": 1}
+	if calls != 8 || len(inner.searchParams) != 4 || !maps.Equal(inner.getEventCalls, wantDetails) {
+		t.Errorf("calls = %d with %d searches and details %v; want 8 with 4 searches and details %v",
 			calls, len(inner.searchParams), inner.getEventCalls, wantDetails)
 	}
 	metadata := traceMetadata(engine, "candidate_harvest", "family", "quota", "search_candidates", "eligible_candidates",
