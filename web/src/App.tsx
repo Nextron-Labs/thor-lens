@@ -254,6 +254,7 @@ function App({
     histogramRangeReady,
     caseRangeMinDate,
     caseRangeMaxDate,
+    presetAnchorTimestamp,
     facetCountsLoadError,
     loading,
     histogramLoading,
@@ -1558,6 +1559,7 @@ function App({
         onNavigateSelectionForward={() => navigateTimelineSelectionHistory(1)}
         caseMinDate={meta ? caseRangeMinDate : null}
         caseMaxDate={caseRangeMaxDate || null}
+        latestEvidenceTimestamp={presetAnchorTimestamp}
         fullCaseRange={fullCaseRange}
         configuredRangeExcludedCount={configuredRangeExcludedCount}
         configuredRangeCountLoading={

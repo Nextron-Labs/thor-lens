@@ -477,6 +477,9 @@ export function EventTable({
               textTransform: 'uppercase',
               color: 'var(--mantine-color-dark-2)',
               borderBottom: '1px solid var(--mantine-color-dark-5)',
+              // Rows are clickable; headers are not (sorting uses the Sort
+              // control), so they must not inherit the row pointer cursor.
+              cursor: 'default',
             },
             td: {
               borderBottom: '1px solid var(--mantine-color-dark-5)',

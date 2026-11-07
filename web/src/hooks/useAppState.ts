@@ -103,6 +103,9 @@ export const DEFAULT_FILTERS: Filters = {
 };
 
 const OUTLIER_MIN_DATE = '1970-01-01T00:00:00Z';
+// Time kinds that describe a planned future run rather than observed activity.
+// Mirrors the scheduled time basis assigned in internal/importer/thorlog_v3_time.go.
+const SCHEDULED_TIME_KINDS = ['NEXTRUN'];
 const TIMESTAMP_NS_SAFE_MIN_DATE = '1678-01-01T00:00:00Z';
 const DEFAULT_HISTOGRAM_MAX_BUCKETS = 400;
 const LIVE_CASE_REFRESH_INTERVAL_MS = 5_000;
@@ -352,6 +355,46 @@ export function useAppState() {
     ? metadataMinDate
     : TIMESTAMP_NS_SAFE_MIN_DATE;
   const caseRangeMaxDate = meta?.max_ts || undefined;
+
+  // "Last N days" range presets count back from the latest timeline evidence
+  // inside the configured window. Scheduled future times (THOR NEXTRUN) are
+  // excluded because they can lie weeks after the scan and would move every
+  // preset past the observed activity. Older imports have no time_basis, so
+  // the NEXTRUN time kind is excluded by name as well.
+  const [presetAnchorTimestamp, setPresetAnchorTimestamp] = useState<string | null>(null);
+  const presetAnchorMinDate = uiConfig.timeline_min_date || OUTLIER_MIN_DATE;
+  const presetAnchorMaxDate = uiConfig.timeline_future_days < 0 ? undefined : maxDate;
+  const presetAnchorDataKey = meta
+    ? `${meta.timeline_rows}|${meta.max_ts}|${meta.ingestion?.data_revision ?? meta.data_version ?? ''}`
+    : null;
+  useEffect(() => {
+    if (!presetAnchorDataKey) {
+      setPresetAnchorTimestamp(null);
+      return undefined;
+    }
+    const controller = new AbortController();
+    api.getEvents({
+      minDate: presetAnchorMinDate,
+      maxDate: presetAnchorMaxDate,
+      timeKinds: [...SCHEDULED_TIME_KINDS, 'UNTIMED'],
+      timeKindMode: 'exclude',
+      timeBases: ['scheduled', 'none'],
+      timeBasisMode: 'exclude',
+      sortBy: 'timestamp',
+      sortDescending: true,
+      limit: 1,
+    }, controller.signal)
+      .then((response) => {
+        if (controller.signal.aborted) return;
+        setPresetAnchorTimestamp(response.events[0]?.ts ?? null);
+      })
+      .catch((err) => {
+        if (isAbortError(err)) return;
+        console.error('Failed to load the range preset anchor:', err);
+        setPresetAnchorTimestamp(null);
+      });
+    return () => controller.abort();
+  }, [presetAnchorDataKey, presetAnchorMinDate, presetAnchorMaxDate]);
 
   // Table filters can deliberately include matching outliers without changing
   // the timeline domain. The explicit full-case action is the exception: it
@@ -1248,6 +1291,7 @@ export function useAppState() {
     histogramRangeReady,
     caseRangeMinDate,
     caseRangeMaxDate,
+    presetAnchorTimestamp,
     facetCountsLoadError,
     bucketSize,
     bucketSizeOverride,

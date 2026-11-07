@@ -1,0 +1,345 @@
+# Usability review
+
+A task-based review of THOR Lens v0.7 (`4ba2e87e`, branch
+`fix/ui-visual-consistency`). It covers workflow friction, clarity, and
+behavior. Spacing, sizing, and other visual consistency are covered separately
+in [`../visual-review/`](../visual-review/README.md).
+
+## Method
+
+- Built the branch with `make build` and served it against scratch copies of
+  four cases, so no repository case data was modified:
+  - a single-host Windows audit trail: 1.8 M timeline points, 528 AI
+    assessments, about 1,000 tags, and 4 agent runs;
+  - a small THOR v11 audit;
+  - a sealed network-receiver case;
+  - a two-host standard THOR log.
+- Worked through the main analyst tasks at 1440×900, then repeated them at a
+  375×812 touch viewport:
+  - open a case and find the most important evidence;
+  - inspect a detection and understand why it fired;
+  - pivot to surrounding activity;
+  - bookmark the evidence and undo the bookmark;
+  - review and dismiss AI findings in Case;
+  - start an agent and read its run results;
+  - switch to another case;
+  - check Operations and Settings.
+- Each finding was confirmed in the running UI and traced to the code.
+
+## What works well
+
+- The no-results state lists the active filters that caused it.
+- `j`/`k`/`b` keyboard triage works, and actions show an Undo control.
+- The **Reasons** tab is clear: the rule, its description, the sub-score, and
+  the matched strings with their field paths.
+- The deactivate dialog explains what will stop (MCP requests, AI workers,
+  other tabs) and what is kept.
+- **Connect AI** gives copy-ready commands for each client, including an SSH
+  tunnel.
+- Dismissing a Case item takes one click, shows an inline Undo, and updates the
+  lane counts.
+
+## Findings
+
+Priority reflects analyst impact × frequency. **Bug** marks behavior that is
+clearly unintended.
+
+### High
+
+#### H1 · "Last N days" presets land on an empty window (bug)
+
+> **Fixed.** The presets now anchor to the latest timeline evidence in the
+> configured window, ignoring `scheduled` time-basis rows and `NEXTRUN`. The
+> button tooltip names the anchor day. Verified: the Windows case now gives
+> `2026-07-31 → 2026-08-06` (492,987 results); the two-host case gives
+> `2026-08-16 → 2026-08-22`.
+
+**Repro:** On the Windows case (scanned 2026-08-06), choose **Last 7 days**.
+The range becomes `2026-08-25 → 2026-08-31`, which contains 1 timeline point.
+**Last 2 days** is empty as well.
+
+**Cause:** The presets anchor to the end of the *last histogram bucket*
+(`getBucketRangeEnd(lastBucket)`). At the default monthly bucket size, that is
+the end of the month. Future-dated evidence such as scheduled-task `NEXTRUN`
+moves the anchor further out.
+
+**Where:** `web/src/components/TimelineHistogram.tsx:630-655`
+
+**Fix:** Anchor the presets to the latest non-future evidence time, or to the
+scan or observation end. Show the anchor in the button tooltip.
+
+#### H2 · The first screen of a case shows noise, not findings
+
+On opening a case:
+
+- **Time · newest first** puts future scheduled-task `NEXTRUN` rows with no
+  score at the top. This happened in both the single-host and the multi-host
+  case.
+- The histogram spans 2000–2026, so the incident occupies a sliver at the right
+  edge. With **Min score 70+**, the 350 matching points are nearly invisible.
+- **Case range** widens the axis to 1899–2106, because outliers are included,
+  which squashes the real evidence further.
+
+**Fix:**
+
+- Open on **Score · highest first** or on the detection-bearing view.
+- Alternatively, sort newest-first but anchor it to scan time and exclude
+  future scheduled kinds.
+- Auto-fit the histogram to the filtered result.
+- Make **Case range** mean the configured window, and keep **Show full case**
+  as the only way to include outliers.
+
+#### H3 · Pivots silently wipe the analyst's filters
+
+Several pivots call `resetFilters(...)`:
+
+- the inspector's **Location**, **±30 min**, and **Entity** buttons;
+- every context-menu action.
+
+These clear min score, types, hosts, tags, and annotation filters without
+warning. After **±30 min**, the score sort is kept, so the 9,461 results are
+score-ordered and the seed event is neither selected nor in view.
+
+**Where:** `web/src/App.tsx:755-790`
+
+**Fix:**
+
+- For time pivots, switch to chronological order, select the seed event, and
+  scroll to it.
+- Add a filter history (Back restores the full filter state), or offer *add to
+  filters* next to *replace filters*.
+
+#### H4 · The inspector gives evidence about a third of the screen and hides key tabs
+
+At 1440×900:
+
+- The inspector starts below the full-width histogram.
+- The tag footer (input, AI tags, and 8 quick-tag chips) takes about 135 px.
+- That leaves about 315 px of scrollable content.
+- The tab list is 547 px wide inside a 364 px container, so **Reasons**,
+  **Refs**, and **Raw JSON** are off-screen, with no overflow indicator.
+- **Overview** shows neither the AI verdict nor the key subject fields. For a
+  4688 process-creation event, seeing the command line takes three steps:
+  **Subject** → expand **Entry** → scroll.
+
+**Where:** `web/src/components/DetailPane.tsx:593`
+
+**Fix:**
+
+- Let the inspector span the full height and keep the histogram above the
+  table only.
+- Collapse the tag footer to one row, with quick tags in a popover.
+- Wrap the tabs, or move the overflow into a "More" menu.
+- In **Overview**, show the verdict plus the 3–5 most relevant subject fields
+  (command line, parent, user, hash, path).
+
+#### H5 · The Undo toast never auto-dismisses and stays live across views (bug)
+
+> **Fixed.** `UndoToast` keeps the latest `onDismiss` in a ref, and its timer
+> depends only on the notice `id`. Verified: the toast stays visible 3 s after
+> a bookmark while the selection changes, and is gone by about 7 s.
+
+**Observed:** After bookmarking one event, the "Analyst bookmark added · Undo"
+toast stayed on screen for more than 5 minutes. It followed the analyst through
+Case, Agents, and Operations. Clicking Undo there reverts a bookmark made in
+another view. The toast also covers table rows at the bottom center.
+
+**Cause:** `UndoToast` restarts its 6 s timer whenever `onDismiss` changes.
+`App` passes `onDismiss` as an inline arrow function, so every re-render
+restarts the timer.
+
+**Where:**
+
+- `web/src/components/UndoToast.tsx:12-15`
+- `web/src/App.tsx:1427, 1465, 1508, 1654`
+
+**Fix:** Pass a stable `onDismiss` with `useCallback`, or key the effect on
+`id` only. Clear the toast when the view changes.
+
+### Medium
+
+#### M1 · Case review has no positive human verdict
+
+The only disposition is **Remove from case as…**. To confirm an AI "malicious"
+call, or to escalate a "Needs review" item, the analyst has to bookmark, tag, or
+comment, which moves the item to Actionable as a side effect.
+
+There is also a parallel verdict system: the inspector's quick tags
+(`suspicious`, `benign`, `false-positive`) overlap with the dismiss reasons
+(*False positive*, *Benign / expected*).
+
+**Where:** `web/src/components/CaseView.tsx:608-640`
+
+**Fix:**
+
+- Add **Confirm** (malicious / suspicious) dispositions next to Remove.
+- Retire the verdict-like quick tags, or map them onto dispositions.
+
+#### M2 · The Case view is low-density and duplicates items
+
+- About 2 cards fit on a 900 px screen, so the 304 Actionable items need about
+  150 screens.
+- Each timeline point is its own card. `System.evtx` ACCESSED and MODIFIED
+  appear separately and must be dismissed separately.
+- Every card shows its full provenance: scenario, run, assessment number,
+  provider/model, scenario/worker/schema versions, and timestamp.
+- Single-worker cards still carry a "Highest confidence" badge.
+- The Evidence Snapshot repeats what the inspector already shows.
+
+**Fix:**
+
+- Add a compact list mode.
+- Group cards by object or source record.
+- Collapse provenance behind **Details**.
+- Show the confidence badge only when two or more workers contribute.
+
+#### M3 · Three score scales and colliding colors
+
+Three different threshold sets are in use:
+
+| Use | Thresholds | Where |
+|---|---|---|
+| Color bands | 21 / 40 / 60 / 81 | `web/src/utils/thorScore.ts` |
+| Labels Low / Moderate / Elevated / High / Critical | 30 / 50 / 70 / 81 | `web/src/components/StructuredEventData.tsx:614` |
+| Filter shortcuts | 30+ / 50+ / 70+ | Min score filter |
+
+For example, a score of 55 is labeled "Elevated", drawn blue, and passes 50+.
+
+Color problems:
+
+- The palette is not ordered: gray → green → blue → yellow → red.
+- In multi-host cases, the host-breakdown strip also uses blue and yellow, so
+  the same hues encode score and host in the same bar.
+
+**Fix:**
+
+- Use one band definition for colors, labels, and shortcuts.
+- Use an ordered score palette.
+- Give hosts a categorical palette that shares no hues with the score palette.
+
+#### M4 · Tag sprawl and the tag filter
+
+Agents created more than 80 tags, many of them near-duplicates:
+
+- `cobalt-strike` (140), `cobaltstrike` (10), `cobaltstrike-indicator` (1);
+- `web-shell` (34), `webshell` (2);
+- `compromised-host` (9), `host-compromised` (8).
+
+The filter list has these problems:
+
+- It is flat and always expanded.
+- It has no search.
+- It does not show whether a tag came from a human or an AI.
+- It pushes Exclusions about 1,400 px down the panel.
+
+**Where:** `web/src/components/FiltersPanel.tsx:850`
+
+**Fix:**
+
+- Normalize agent tags against a controlled vocabulary on the MCP tool side.
+- In the filter, add search, make the section collapsible, and add an origin
+  facet.
+
+#### M5 · Too many unreconciled counts on the first screen
+
+The first screen of the Windows case shows four totals:
+
+- 1,773,546 timeline points;
+- 1,862,784 table results;
+- 764,338 records → 1,775,352 timeline points;
+- 90,130 no timeline time.
+
+The Time Kind facet separately shows `UNTIMED` = 89,238, which is a second,
+different "untimed" number.
+
+**Fix:**
+
+- Show one primary count with a breakdown popover.
+- Reconcile or rename the two untimed definitions.
+
+#### M6 · The context menu is thin, extracts the wrong element, and disagrees with the docs
+
+**Thin menu:** Right-click offers only **Show related events** (location, time,
+element). `docs/timeline-ui.md` promises actions for filtering, annotations,
+exclusions, and selections.
+
+**Wrong element:** For a `ctfmon.exe /QuitInfo:` entity, the element offered is
+"Filename: QuitInfo:". The path regex treats `/switch` tokens as POSIX paths.
+
+**Where:** `web/src/components/EventContextMenu.tsx:58`
+
+**Fix:**
+
+- Add Bookmark, Tag, Exclude entity/path, and Copy value to the menu.
+- Ignore command-line switches when extracting a filename.
+- Update the docs, or remove the claim.
+
+#### M7 · Agents: launching is blind and results are telemetry, not outcomes
+
+**Start Agent dialog** (`web/src/components/AgentTaskModal.tsx:220, 312`):
+
+- It shows only the scenario name: no description, goal, limits, or cost
+  guidance. Three of the four past runs ended **Partial**; two of them hit
+  1080/1080 LLM calls after about 3 M tokens.
+- "X agents run in parallel" is placeholder text.
+- "0 = use scenario default" is a magic number.
+
+**Run cards:**
+
+- They show 14 counters, and "LLM calls" appears twice.
+- Finished runs say "Steps: No steps yet".
+- There is no outcome summary and no link to the run's findings.
+- Delete and rollback use `window.confirm` (`web/src/components/AgentRunCard.tsx:292`).
+
+**Fix:**
+
+- Show the scenario description, its limits, and a token estimate before
+  starting.
+- Give each run a summary (malicious / suspicious / benign counts and the top
+  items) and a **View in Case** link filtered by run.
+- Use the app's own confirm modals.
+
+#### M8 · Terminology
+
+- "Service case", "active service case", and "Deactivate service case" are
+  internal concepts shown to analysts.
+- **Remove from case** means *dismiss* in Case view, while removing a case on
+  the setup page permanently deletes it.
+- The docs call the disposition "Dismissed".
+
+**Fix:**
+
+- Use "case", "open case", and "close case".
+- Use **Dismiss** for the disposition.
+- Reserve "Delete" for permanent removal.
+
+### Low
+
+| # | Issue | Suggestion |
+|---|---|---|
+| L1 | **Fixed:** headers now use the default cursor; rows keep the pointer. Previously, column headers showed a pointer cursor but did not sort, because the `tr` cursor applied to `thead` (`web/src/components/EventTable.tsx:487`). | Header-click sorting remains a possible enhancement. |
+| L2 | Active-filter chips cannot be removed individually; only Clear all works. | Add × to each chip. |
+| L3 | When the receiver is OFF, the Network receiver tab hides the enable instructions behind a collapsed **Setup details**. | Auto-expand when the receiver is not configured. |
+| L4 | Switching cases requires **Deactivate** (with an MCP/AI interruption warning), then reopening. The Open case list scrolls inside the page, has no search or sort, does not show last-opened, annotation, or AI-run state, and uses a different headline metric for each case type. | Add a **Switch case…** list of recent cases to the header menu, and use consistent case cards. |
+| L5 | Timestamps are mixed: the Timeline uses ISO UTC; Agents shows `28/08/2026, 11:13:16` in local time without a zone; Setup and Operations show local time without a zone. | Use UTC everywhere, or label the zone. |
+| L6 | Settings puts the destructive **Clear human tags** under General time settings. **Show All** only clears two fields until Save is pressed. | Move tag clearing to a danger zone, and rename the button to "Reset time window". |
+| L7 | Mobile: the keyboard-shortcut bar appears on touch devices (`pointer: coarse`); it is 434 px wide in a 375 px viewport and covers about 92 px of the table. The histogram fills the first screen. 27 of 43 visible controls are smaller than 24 px. | Hide the hints on coarse pointers, collapse the histogram on narrow screens, and enlarge touch targets. |
+| L8 | The Host column truncates at the end ("EC2AMAZ-KD…") although the hosts share a prefix. | Truncate in the middle. |
+| L9 | The **Workspace** header badge looks like a button but is static. | Restyle it as plain text. |
+| L10 | The range chip shows only dates (`2026-08-06 → 2026-08-06`) for a 1-hour window. | Include times when the range is shorter than a day. |
+| L11 | The Time Kind facet shows raw identifiers (`IMAGE_ACCESSED`, `LINK_INFO_CREATED`), and lists `LASTRUN` and `LAST_RUN` separately. | Use friendly labels with the raw value on hover, and merge the aliases. |
+
+## Suggested order
+
+1. **H1, H5, L1.** Small, contained bug fixes (done).
+2. **H3 and H4.** These have the biggest effect on the core inspect-and-pivot
+   loop.
+3. **H2 and M5.** Make the first screen of a case useful.
+4. **M1–M3.** Case-review workflow and score semantics.
+5. **M4, M7, M8,** then the Low items.
+
+## Side note
+
+The committed embedded bundle (`internal/server/static/`) was last updated in
+`c9f90482`, before the UI commit `4ba2e87e`. A plain `go build` therefore ships
+the frontend from before `4ba2e87e`. `make build` regenerates the bundle.

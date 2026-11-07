@@ -52,6 +52,8 @@ interface TimelineHistogramProps {
   onNavigateSelectionForward: () => void;
   caseMinDate: string | null;
   caseMaxDate: string | null;
+  /** Latest non-scheduled timeline evidence; anchors the "Last N" presets. */
+  latestEvidenceTimestamp: string | null;
   fullCaseRange: boolean;
   configuredRangeExcludedCount: number | null;
   configuredRangeCountLoading: boolean;
@@ -439,6 +441,7 @@ export function TimelineHistogram({
   onNavigateSelectionForward,
   caseMinDate,
   caseMaxDate,
+  latestEvidenceTimestamp,
   fullCaseRange,
   configuredRangeExcludedCount,
   configuredRangeCountLoading,
@@ -628,16 +631,23 @@ export function TimelineHistogram({
     setHistogramHeight((height) => Math.max(40, Math.min(300, height + delta)));
   }, [setHistogramHeight]);
 
+  // Fallback only: the end of the last visible bucket can lie up to a bucket
+  // width after the newest evidence, so it is used just when the evidence
+  // anchor is unavailable.
   useEffect(() => {
     if (from || to || currentBuckets.length === 0) return;
     const lastBucket = currentBuckets[currentBuckets.length - 1];
     setPresetAnchorTimestamp(getBucketRangeEnd(lastBucket.bucket, bucketSize).toISOString());
   }, [bucketSize, currentBuckets, from, to]);
 
-  const presetAnchor = useMemo(
-    () => presetAnchorTimestamp ? new Date(presetAnchorTimestamp) : new Date(),
-    [presetAnchorTimestamp],
-  );
+  const presetAnchor = useMemo(() => {
+    const evidenceAnchor = latestEvidenceTimestamp ? new Date(latestEvidenceTimestamp) : null;
+    if (evidenceAnchor && !Number.isNaN(evidenceAnchor.getTime())) return evidenceAnchor;
+    return presetAnchorTimestamp ? new Date(presetAnchorTimestamp) : new Date();
+  }, [latestEvidenceTimestamp, presetAnchorTimestamp]);
+  const presetAnchorDescription = latestEvidenceTimestamp
+    ? `Counts back from the latest timeline evidence on ${presetAnchor.toISOString().slice(0, 10)} UTC (scheduled future run times are ignored)`
+    : undefined;
 
   // Presets use complete UTC calendar days relative to the latest case evidence.
   const setLastDays = (days: number) => {
@@ -1652,6 +1662,7 @@ export function TimelineHistogram({
               variant="subtle"
               size="xs"
               color="gray"
+              title={presetAnchorDescription}
               onClick={() => setLastDays(2)}
             >
               Last 2 days
@@ -1660,6 +1671,7 @@ export function TimelineHistogram({
               variant="subtle"
               size="xs"
               color="gray"
+              title={presetAnchorDescription}
               onClick={() => setLastDays(7)}
             >
               Last 7 days
@@ -1668,6 +1680,7 @@ export function TimelineHistogram({
               variant="subtle"
               size="xs"
               color="gray"
+              title={presetAnchorDescription}
               onClick={() => setLastDays(30)}
             >
               Last 30 days
@@ -1676,6 +1689,7 @@ export function TimelineHistogram({
               variant="subtle"
               size="xs"
               color="gray"
+              title={presetAnchorDescription}
               onClick={setLast3Months}
             >
               Last 3 months

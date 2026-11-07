@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { Box, Button, Group, Text } from '@mantine/core';
 
 interface UndoToastProps {
@@ -9,10 +9,18 @@ interface UndoToastProps {
 }
 
 export function UndoToast({ id, message, onUndo, onDismiss }: UndoToastProps) {
+  // Callers may pass a new onDismiss on every render. Keep the latest one in a
+  // ref so the auto-dismiss timer restarts only for a new notice (id), not on
+  // every parent re-render.
+  const onDismissRef = useRef(onDismiss);
   useEffect(() => {
-    const timeout = window.setTimeout(onDismiss, 6000);
+    onDismissRef.current = onDismiss;
+  }, [onDismiss]);
+
+  useEffect(() => {
+    const timeout = window.setTimeout(() => onDismissRef.current(), 6000);
     return () => window.clearTimeout(timeout);
-  }, [id, onDismiss]);
+  }, [id]);
 
   return (
     <Box
