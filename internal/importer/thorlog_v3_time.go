@@ -270,7 +270,7 @@ func extractStandardV3Timestamps(
 				}
 				continue
 			}
-			parsed, err := parseTimestamp(valueText)
+			parsed, err := parseStatedTimestamp(valueText)
 			if err != nil {
 				invalidSources = append(invalidSources, source)
 				continue
@@ -396,9 +396,14 @@ var thorUnsetTimes = []time.Time{
 
 // isThorUnsetTime reports one of THOR's unset times. Unlike the other
 // sentinels they are never a plausible time, so every log format drops them.
+// It holds for the instant and, as THOR decodes some of them in local time
+// (the zero DOS date of a CAB member is 1979-11-30T00:00:00+01:00), for the
+// wall clock value shows.
 func isThorUnsetTime(value time.Time) bool {
+	_, offset := value.Zone()
+	wallClock := value.Add(time.Duration(offset) * time.Second)
 	for _, unset := range thorUnsetTimes {
-		if value.Equal(unset) {
+		if value.Equal(unset) || wallClock.Equal(unset) {
 			return true
 		}
 	}
@@ -406,10 +411,10 @@ func isThorUnsetTime(value time.Time) bool {
 }
 
 func isStandardV3SentinelTimestamp(value time.Time) bool {
-	value = value.UTC()
 	if value.IsZero() || isThorUnsetTime(value) {
 		return true
 	}
+	value = value.UTC()
 	if value.Hour() != 0 || value.Minute() != 0 || value.Second() != 0 || value.Nanosecond() != 0 {
 		return false
 	}

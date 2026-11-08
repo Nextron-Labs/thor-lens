@@ -317,6 +317,9 @@ func (run *importRun) caseMeta(importTime time.Time) *timeline.CaseMeta {
 		Hostnames:              hostnames,
 		SkippedFiles:           result.SkippedFiles,
 		Ingestion:              ingestionMeta,
+
+		LegacyEnvelopeTimesMoved:     run.legacyEnvelope.moved,
+		LegacyEnvelopeTimesUnchecked: run.legacyEnvelope.unchecked,
 	}
 	result.fillMeta(meta)
 	if !run.minTs.IsZero() {
@@ -371,6 +374,8 @@ type importRun struct {
 	sources []sourceDescriptor
 	// logTimezone is the effective Config.LogTimezone.
 	logTimezone string
+	// legacyEnvelope adds up the files with a moved legacy envelope time.
+	legacyEnvelope legacyEnvelopeTimes
 
 	// sourceFiles and sourceFormat describe the files imported so far, in
 	// the case metadata's terms.
@@ -507,6 +512,18 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 		Int64("diagnostics", counts.Diagnostics).
 		Msg("File imported")
 
+	// A file without a moved time reports nothing: an envelope time no field
+	// confirms is then one of a UTC host or of a THOR that writes UTC.
+	if envelope := collector.legacyEnvelope; envelope.moved > 0 {
+		run.legacyEnvelope.moved += envelope.moved
+		run.legacyEnvelope.unchecked += envelope.unchecked
+		log.Warn().
+			Str("file", filepath.Base(file.path)).
+			Int64("moved", envelope.moved).
+			Int64("unchecked", envelope.unchecked).
+			Msg("Legacy audit envelope times hold local time marked as UTC: moved them to the instant their object states; unchecked times keep their value")
+	}
+
 	return fr, nil
 }
 
@@ -590,6 +607,7 @@ type fileCollector struct {
 	baseCounters Counters
 
 	counts         Counters
+	legacyEnvelope legacyEnvelopeTimes
 	processedLines int64
 	// err is why the collector failed. It then only counts the lines it
 	// receives as processed, and the import fails.
@@ -648,6 +666,8 @@ func (c *fileCollector) collect(parsed parsedLine) {
 	// collector failed on is not counted at all: the import fails.
 	c.run.scanEvidence.Record(c.file.index, parsed.work.position, parsed.scanEnvelope)
 	c.counts.addRecord(parsed)
+	c.legacyEnvelope.moved += parsed.legacyEnvelope.moved
+	c.legacyEnvelope.unchecked += parsed.legacyEnvelope.unchecked
 	c.run.importAggregates.addRecord(parsed)
 	if parsed.diagnostic != nil {
 		c.run.scanEvidence.RecordDiagnostic(parsed.diagnostic.kind)
@@ -788,6 +808,8 @@ type parsedLine struct {
 	events     []timeline.Event
 	diagnostic *lineDiagnostic
 	fallback   bool
+	// legacyEnvelope counts the envelope times of a legacy audit record.
+	legacyEnvelope legacyEnvelopeTimes
 
 	// Set by importRun.parseLine, for the collector of importFile.
 	detectionBearing bool
@@ -845,12 +867,13 @@ func parseInputLine(caseName string, format LogFormat, work lineWork, registry *
 	var (
 		events     []timeline.Event
 		diagnostic *lineDiagnostic
+		envelope   legacyEnvelopeTimes
 		err        error
 	)
 
 	switch format {
 	case FormatAuditTrail:
-		events, diagnostic, err = processAuditTrailLine(caseName, work.line, registry)
+		events, diagnostic, err = processAuditTrailLine(caseName, work.line, registry, &envelope)
 	case FormatThorLog:
 		events, diagnostic, err = processThorLogLineDetailed(caseName, work.line, registry)
 	default:
@@ -882,7 +905,7 @@ func parseInputLine(caseName string, format LogFormat, work lineWork, registry *
 			events[index].ScanID = work.auditIdentity.ScanID
 		}
 	}
-	return parsedLine{work: work, events: events, diagnostic: diagnostic}
+	return parsedLine{work: work, events: events, diagnostic: diagnostic, legacyEnvelope: envelope}
 }
 
 func classifyDiagnostic(err error) string {
@@ -1019,7 +1042,9 @@ func sourceProvenanceForWork(work lineWork) string {
 	return filepath.Base(work.sourceFile)
 }
 
-func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]timeline.Event, *lineDiagnostic, error) {
+// processAuditTrailLine returns the events of an audit trail record. It counts
+// the envelope times of a legacy record in envelope.
+func processAuditTrailLine(caseName, line string, registry *types.Registry, envelope *legacyEnvelopeTimes) ([]timeline.Event, *lineDiagnostic, error) {
 	if registry == nil {
 		registry = types.NewRegistry()
 	}
@@ -1107,10 +1132,14 @@ func processAuditTrailLine(caseName, line string, registry *types.Registry) ([]t
 			timestamps = types.ExtractObjectTimestamps(object)
 		}
 	}
+	if record.Type != auditRecordType {
+		*envelope = correctLegacyEnvelopeTimes(objectType, object, timestamps)
+	}
 	// Explicit v3 audit records share the standard log's unknown-date
 	// sentinels. Keep them in raw_record without placing them on the
 	// timeline. Legacy audit records retain their original event identities,
-	// except for THOR's unset times, which are never a real time.
+	// except for the times corrected above and THOR's unset times, which are
+	// never a real time.
 	usable := timestamps[:0]
 	for _, candidate := range timestamps {
 		if isThorUnsetTime(candidate.Value) ||

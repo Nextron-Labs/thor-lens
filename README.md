@@ -158,10 +158,26 @@ that a timestamp was missing. THOR's unset times are excluded in every format,
 including legacy audit records: the unset Windows time
 `2185-07-21T23:34:33.709551616Z`, the unset OLE date `1899-12-30T00:00:00Z`,
 which a scheduled task without a next run reports, and the unset DOS date
-`1979-11-30T00:00:00Z` of an archive member whose date fields are zero. The
-earliest DOS date, `1980-01-01T00:00:00Z`, stays on the timeline: archivers
-write it on purpose, and files extracted from such archives keep it as their
-modification time.
+`1979-11-30T00:00:00Z` of an archive member whose date fields are zero, also
+where THOR decoded them in local time (`1979-11-30T00:00:00+01:00` for a CAB
+member). The earliest DOS date, `1980-01-01T00:00:00Z`, stays on the timeline:
+archivers write it on purpose, and files extracted from such archives keep it as
+their modification time.
+
+In some logs of hosts that are not on UTC, the `timestamps` of a legacy audit
+record hold the local wall clock of a time marked `Z`, while the object states
+the same time with its real offset: `"LASTRUN":"2026-06-02T18:24:07Z"` next to
+`"last_run":"2026-06-02T18:24:07-07:00"`. The importer compares each such time
+with the object field that holds it. If the envelope has the field's
+wall clock, the row sits at the instant the field states
+(`2026-06-03T01:24:07Z`), to the second as in the envelope; `raw_record` keeps
+both values. If the envelope has the field's instant, nothing changes. A time
+without such a field, or whose field shows another time, keeps its value: nothing
+proves it wrong. `meta.json` reports `legacy_envelope_times_moved` and, for the
+same input files, `legacy_envelope_times_unchecked`; a file with no moved time
+adds nothing to either, and a live case does not count them. The offset is never
+guessed: one file holds several (daylight saving time) as well as times that are
+UTC in the object too, and `--log-timezone` plays no part.
 An observation time (`meta.time`, an audit message `time` or
 `timestamps.OBSERVED`) outside 1677-09-22 to 2262-04-11 UTC cannot be stored.
 Lens leaves it out of `observed_at` and reports an `invalid_timestamp` import
