@@ -1007,7 +1007,9 @@ and logged nothing; a client should read the status, not the wording of a
 `500`. A response that the server cannot encode as JSON,
 for example one that holds a NaN, answers `500` with such an error. A JSON
 request body larger than 1 MiB answers `413`; earlier versions answered `400`
-as for a malformed body.
+as for a malformed body. `POST /api/selections` answers a name that is already
+taken with `409` and a message that gives the selection's ID; earlier versions
+answered `500` with the database's constraint message.
 
 `POST /api/imports` takes the `case_name` and `log_timezone` fields before the
 `file` parts and refuses as soon as it can, without reading the rest of the

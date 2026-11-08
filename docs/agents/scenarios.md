@@ -180,9 +180,10 @@ does not fit the remaining `max_total_actions` budget writes nothing and ends
 the run at the limit, so the limit never separates a tag from its comment.
 A follow-up request with an invalid argument, such as an empty search query, is
 rejected with a trace entry when it is proposed instead of being queued and
-retried. A follow-up for an event the case does not have, which the server
-answers with `Event not found`, is skipped with a trace entry; a read that
-failed for any other reason is retried once and then counts as failed.
+retried. A follow-up or an event to investigate that the case does not have,
+which the server answers with `Event not found`, is skipped with a trace entry;
+a read that failed for any other reason is retried once and then counts as
+failed.
 An event ID is always read as text, so an all-digit ID is never
 replaced by the analyzed event. From the mission plan, the engine keeps at most
 three executable initial tasks, lowest priority number first, and drops the
@@ -213,7 +214,9 @@ before general model assessment. It:
 
 If a harvest search or event-detail read fails, the surviving candidates and
 every seed are still analyzed, while the run remains partial unless a retry of
-the seed query completes the missing harvest work.
+the seed query completes the missing harvest work. A candidate or seed whose
+event the case no longer has, for example because a scan was removed during the
+run, is not a failed read: it is dropped with a trace entry.
 
 The built-in
 [`score-shadow-correlation.yaml`](../../scenarios/built-in/score-shadow-correlation.yaml)
@@ -250,7 +253,8 @@ a configured discovery family. Mere temporal proximity, cross-host
 commonness, or a model-asserted relationship remains read-only context.
 If one configured search or event-detail read fails, surviving candidates are
 still analyzed, while the run remains partial unless a retry completes the
-missing discovery work.
+missing discovery work. A hit whose event the case no longer has is not a failed
+read: it is dropped with a trace entry.
 
 Use `deterministic_discovery` for fixed artifact-family sweeps and
 `score_shadow` for high-score-rooted low-score correlation. A scenario cannot
