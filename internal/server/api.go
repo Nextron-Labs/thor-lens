@@ -810,7 +810,7 @@ func (h *APIHandler) HandleCreateSelection(w http.ResponseWriter, r *http.Reques
 	}
 	id, err := h.annotations.CreateSelection(name)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to create selection", err)
 		return
 	}
 	writeJSON(w, map[string]int64{"id": id})
