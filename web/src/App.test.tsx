@@ -1129,6 +1129,40 @@ describe('App untimed evidence shortcut', () => {
   });
 });
 
+describe('App details column', { timeout: 15_000 }, () => {
+  let matchMedia: typeof window.matchMedia;
+  beforeEach(() => {
+    matchMedia = window.matchMedia;
+  });
+  afterEach(() => {
+    window.matchMedia = matchMedia;
+  });
+
+  const columnWithBoth = (first: Element, second: Element) => {
+    let column = first.parentElement!;
+    while (!column.contains(second)) column = column.parentElement!;
+    return column;
+  };
+
+  it.each([
+    ['takes the full height on a wide screen', '(min-width: 90em)', false],
+    ['starts below the histogram on a narrower screen', '', true],
+  ])('%s and keeps the stored widths', async (_, matchingQuery, belowHistogram) => {
+    window.matchMedia = (query: string) => ({ ...matchMedia(query), matches: query === matchingQuery });
+    window.localStorage.setItem('thor-lens:left-panel-width:v1', '300');
+    window.localStorage.setItem('thor-lens:right-panel-width:v1', '500');
+    await renderTimeline();
+
+    fireEvent.click(screen.getByText('Event 0 title'));
+    const details = await screen.findByPlaceholderText('Add tag...');
+    const filtersHandle = screen.getByRole('separator', { name: 'Resize filters panel' });
+
+    expect(columnWithBoth(screen.getByText('Evidence over time'), filtersHandle).contains(details)).toBe(belowHistogram);
+    expect(filtersHandle.getAttribute('aria-valuenow')).toBe('300');
+    expect(screen.getByRole('separator', { name: 'Resize evidence detail panel' }).getAttribute('aria-valuenow')).toBe('500');
+  });
+});
+
 describe('App right-click menus', () => {
   afterEach(() => {
     window.getSelection()?.removeAllRanges();
@@ -2305,6 +2339,8 @@ describe('App reference inspection', { timeout: 15_000 }, () => {
 
     fireEvent.click(backButton()!);
     expect(shownInDetails()).toEqual(['Event 0 title']);
+    // Back returns to the Refs tab; the tags are on Overview.
+    fireEvent.click(screen.getByRole('tab', { name: 'Overview' }));
     expect(screen.getByRole('button', { name: 'Remove tag reviewed' })).toBeTruthy();
   });
 
