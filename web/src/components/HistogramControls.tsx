@@ -200,6 +200,8 @@ export function RangePresets({
     onDateRangeChange(range.from, range.to);
   };
 
+  const anchorDescription = `Whole UTC days ending on ${presetAnchor.toISOString().slice(0, 10)}`;
+
   return (
     <Stack gap={2}>
       <Text size="xs" c="dimmed">Range</Text>
@@ -209,6 +211,7 @@ export function RangePresets({
           size="xs"
           color="gray"
           onClick={() => setLastDays(2)}
+          title={anchorDescription}
         >
           Last 2 days
         </Button>
@@ -217,6 +220,7 @@ export function RangePresets({
           size="xs"
           color="gray"
           onClick={() => setLastDays(7)}
+          title={anchorDescription}
         >
           Last 7 days
         </Button>
@@ -225,6 +229,7 @@ export function RangePresets({
           size="xs"
           color="gray"
           onClick={() => setLastDays(30)}
+          title={anchorDescription}
         >
           Last 30 days
         </Button>
@@ -233,6 +238,7 @@ export function RangePresets({
           size="xs"
           color="gray"
           onClick={setLast3Months}
+          title={anchorDescription}
         >
           Last 3 months
         </Button>

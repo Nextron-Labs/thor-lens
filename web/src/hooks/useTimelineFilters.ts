@@ -299,12 +299,9 @@ export function useTimelineFilters({ caseName, meta, initialMetaSettled, uiConfi
   // Table filters can deliberately include matching outliers without changing
   // the timeline domain. The explicit full-case action is the exception: it
   // uses the authoritative case bounds from metadata for both views.
-  const histogramMinDate = forceIncludeOutliers
-    ? caseRangeMinDate
-    : uiConfig.timeline_min_date || OUTLIER_MIN_DATE;
-  const histogramMaxDate = forceIncludeOutliers
-    ? caseRangeMaxDate
-    : uiConfig.timeline_future_days < 0 ? undefined : maxDate;
+  const configuredMinDate = uiConfig.timeline_min_date || OUTLIER_MIN_DATE;
+  const histogramMinDate = forceIncludeOutliers ? caseRangeMinDate : configuredMinDate;
+  const histogramMaxDate = forceIncludeOutliers ? caseRangeMaxDate : maxDate;
   // The bar size fits the range the bars can cover: an open side of the range
   // ends at the case's evidence inside the configured window, so a short case
   // opens with day or hour bars instead of the window's months or years. The
@@ -446,6 +443,8 @@ export function useTimelineFilters({ caseName, meta, initialMetaSettled, uiConfi
     setHistogramMaxBuckets,
     caseRangeMinDate,
     caseRangeMaxDate,
+    configuredMinDate,
+    configuredMaxDate: maxDate,
     // The requests, and what the query effects and Enter in the search box
     // read besides.
     histogramQuery,
