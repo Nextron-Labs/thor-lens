@@ -921,7 +921,7 @@ func (h *APIHandler) HandleSetConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := config.SaveUIConfig(h.caseDir, cfg); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to save UI configuration", err)
 		return
 	}
 	writeJSON(w, map[string]string{"status": "ok"})
@@ -933,7 +933,7 @@ func (h *APIHandler) HandleSetConfig(w http.ResponseWriter, r *http.Request) {
 func (h *APIHandler) HandleGetExclusionFilters(w http.ResponseWriter, r *http.Request) {
 	filters, err := h.annotations.GetExclusionFilters()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to load exclusion filters", err)
 		return
 	}
 	if filters == nil {
@@ -967,7 +967,7 @@ func (h *APIHandler) HandleAddExclusionFilter(w http.ResponseWriter, r *http.Req
 	}
 	id, created, err := h.annotations.AddExclusionFilter(pattern, req.FilterType)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to add exclusion filter", err)
 		return
 	}
 	// created is false when the pattern was already saved; id is then the
@@ -983,7 +983,7 @@ func (h *APIHandler) HandleRemoveExclusionFilter(w http.ResponseWriter, r *http.
 		return
 	}
 	if err := h.annotations.RemoveExclusionFilter(id); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to remove exclusion filter", err)
 		return
 	}
 	writeJSON(w, map[string]string{"status": "ok"})
