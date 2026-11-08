@@ -46,12 +46,12 @@ func writeAgentError(w http.ResponseWriter, r *http.Request, msg string, err err
 	writeError(w, code, err.Error())
 }
 
-// writeAgentConfigLoadError answers a start without a config when the stored
-// file does not load. The file and what is wrong with it are the analyst's to
-// fix, so the answer keeps err's text.
-func writeAgentConfigLoadError(w http.ResponseWriter, r *http.Request, err error) {
-	logInternalError(r, "Failed to load agent configuration", err)
-	writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to load config: %v", err))
+// writeAgentConfigFileError answers a stored configuration file that does not
+// load or cannot be saved. The file and what is wrong with it are the analyst's
+// to fix, and no driver is involved, so the answer keeps err's text.
+func writeAgentConfigFileError(w http.ResponseWriter, r *http.Request, msg string, err error) {
+	logInternalError(r, msg, err)
+	writeError(w, http.StatusInternalServerError, fmt.Sprintf("%s: %v", msg, err))
 }
 
 // HandleListAgentRuns lists agent runs
@@ -152,7 +152,7 @@ func (h *APIHandler) HandleStartAgentRun(w http.ResponseWriter, r *http.Request)
 		var err error
 		agentConfig, err = h.agentService.GetConfig()
 		if err != nil {
-			writeAgentConfigLoadError(w, r, err)
+			writeAgentConfigFileError(w, r, "Failed to load config", err)
 			return
 		}
 	} else {
@@ -198,7 +198,7 @@ func (h *APIHandler) HandleStartBatchAgentRuns(w http.ResponseWriter, r *http.Re
 		var err error
 		agentConfig, err = h.agentService.GetConfig()
 		if err != nil {
-			writeAgentConfigLoadError(w, r, err)
+			writeAgentConfigFileError(w, r, "Failed to load config", err)
 			return
 		}
 	} else {
@@ -437,7 +437,7 @@ type agentConfigResponse struct {
 func (h *APIHandler) HandleGetAgentConfig(w http.ResponseWriter, r *http.Request) {
 	cfg, err := h.agentService.GetConfigRaw()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to load agent configuration", err)
 		return
 	}
 
@@ -467,7 +467,7 @@ func (h *APIHandler) HandleSaveAgentConfig(w http.ResponseWriter, r *http.Reques
 	}
 	existing, err := h.agentService.GetConfigRaw()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Failed to load existing configuration")
+		writeInternalError(w, r, "Failed to load existing configuration", err)
 		return
 	}
 	if cfg.Providers.OpenAI.APIKey == "" {
@@ -487,7 +487,7 @@ func (h *APIHandler) HandleSaveAgentConfig(w http.ResponseWriter, r *http.Reques
 	}
 
 	if err := h.agentService.SaveConfig(&cfg); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeAgentConfigFileError(w, r, "Failed to save agent configuration", err)
 		return
 	}
 
@@ -500,8 +500,7 @@ func (h *APIHandler) HandleListScenarios(w http.ResponseWriter, r *http.Request)
 
 	result, err := h.agentService.ListScenarios()
 	if err != nil {
-		log.Error().Err(err).Msg("ListScenarios failed")
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to list scenarios", err)
 		return
 	}
 
@@ -531,7 +530,7 @@ func (h *APIHandler) HandleGetScenario(w http.ResponseWriter, r *http.Request) {
 	}
 	document, err := h.agentService.ReadScenario(scenarioPath)
 	if err != nil {
-		writeError(w, agentErrorStatus(err), err.Error())
+		writeAgentError(w, r, "Failed to read scenario", err)
 		return
 	}
 	writeJSON(w, document)
@@ -553,7 +552,7 @@ func (h *APIHandler) HandleSaveScenario(w http.ResponseWriter, r *http.Request) 
 	}
 	parsed, err := h.agentService.SaveScenario(scenarioPath, request.Content)
 	if err != nil {
-		writeError(w, agentErrorStatus(err), err.Error())
+		writeAgentError(w, r, "Failed to save scenario", err)
 		return
 	}
 	writeJSON(w, map[string]interface{}{

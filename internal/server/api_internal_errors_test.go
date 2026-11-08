@@ -276,12 +276,13 @@ func TestInternalErrorsOfTheAgentAPI(t *testing.T) {
 	})
 
 	t.Run("configuration file", func(t *testing.T) {
-		// A file where the configuration's directory belongs.
+		// A file where the configuration's directory belongs. No driver is
+		// involved and the file is the analyst's: the answer keeps the reason.
 		if err := os.WriteFile("config", nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
 		requireInternalErrors(t, routes, "", "config", []internalErrorRoute{
-			{method: http.MethodPost, target: "/api/agents/config", body: `{}`, want: "Failed to save agent configuration"},
+			{method: http.MethodPost, target: "/api/agents/config", body: `{}`, want: "Failed to save agent configuration: failed to create config directory: mkdir config: not a directory"},
 		})
 		if err := os.Remove("config"); err != nil {
 			t.Fatal(err)
