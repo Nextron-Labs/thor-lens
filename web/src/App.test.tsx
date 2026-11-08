@@ -880,6 +880,119 @@ describe('App case warnings', () => {
   });
 });
 
+describe('App first screen', () => {
+  const bucketQueries = () => requestsTo('GET', '/api/buckets-by-type')
+    .map(({ url }) => Object.fromEntries(url.searchParams));
+  const latestBucketQuery = () => bucketQueries()[bucketQueries().length - 1];
+  // The event table's newest query: the query for the latest evidence that
+  // the range presets count back from has a limit of one row.
+  const latestTableQuery = () => eventQueries().filter((query) => query.limit !== '1').pop();
+  // One month of bars, all inside the configured window. The case's metadata
+  // knows one more timeline point: it lies before the window.
+  const BARS = [
+    { bucket: '2024-01-10T00:00:00Z', total: 2, type_counts: { file: 2 }, max_score: 50 },
+    { bucket: '2024-01-11T00:00:00Z', total: 2, type_counts: { file: 2 }, max_score: 50 },
+  ];
+  const WIDE_META = caseMeta({
+    timeline_rows: 8,
+    source_records: 4,
+    timeline_timed_rows: 5,
+    untimed_rows: 3,
+    fully_untimed_rows: 3,
+    min_ts: '1899-12-30T00:00:00Z',
+    max_ts: '2106-01-21T05:21:39Z',
+  });
+
+  beforeEach(() => {
+    server.meta = WIDE_META;
+    const fakeApi = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), window.location.origin);
+      if (url.pathname === '/api/buckets-by-type') {
+        await fakeApi(input, init);
+        return json(BARS);
+      }
+      return fakeApi(input, init);
+    });
+  });
+
+  it('sorts by the highest score until the analyst chooses another order', async () => {
+    await renderTimeline();
+
+    expect(latestTableQuery()).toMatchObject({ sort_by: 'score', sort_direction: 'desc' });
+    expect(screen.getByDisplayValue('Score · highest first')).toBeTruthy();
+  });
+
+  it('"Case range" shows the configured date window, without the outliers', async () => {
+    await renderTimeline();
+    await waitFor(() => expect(bucketQueries().length).toBeGreaterThan(0));
+
+    fireEvent.click(screen.getByRole('button', { name: /^Show the configured date window/ }));
+
+    await waitFor(() => expect(latestBucketQuery()).toMatchObject({ min_date: '2000-01-01T00:00:00Z' }));
+    expect(latestBucketQuery().to).not.toBe('2106-01-21T05:21:39Z');
+    expect(latestTableQuery()).toMatchObject({ min_date: '2000-01-01T00:00:00Z', include_untimed: 'true' });
+    expect(screen.queryByText('Full case range')).toBeNull();
+  });
+
+  it('"Show full case" is what includes the outliers', async () => {
+    await renderTimeline();
+
+    fireEvent.click(await screen.findByRole('button', { name: /outside the configured date window\. Show full case range\.$/ }));
+
+    await waitFor(() => expect(latestBucketQuery()).toMatchObject({
+      min_date: '1899-12-30T00:00:00Z',
+      to: '2106-01-21T05:21:39Z',
+    }));
+    expect(await screen.findByText('Full case range')).toBeTruthy();
+  });
+
+  it('shows one count on the first screen and breaks it down on request', async () => {
+    server.filteredCounts = {
+      ...server.filteredCounts,
+      time_kinds: { MODIFIED: 2, UNTIMED: 1 },
+    };
+    await renderTimeline();
+
+    expect(screen.getByText('3 table results')).toBeTruthy();
+    expect(screen.queryByText(/records →/)).toBeNull();
+    expect(screen.queryByText(/^\d[\d,]* timeline points?$/)).toBeNull();
+    expect(screen.getByText('Evidence over time').parentElement!.textContent).not.toMatch(/timeline point/);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open case summary' }));
+    const summary = within(await screen.findByRole('dialog'));
+    const value = (label: string) => summary.getByText(label).parentElement!.lastElementChild!.textContent;
+    expect({
+      results: value('Table results'),
+      onTimeline: value('On the timeline'),
+      untimedInView: value('Without timeline time'),
+      records: value('Source records'),
+      rows: value('Rows'),
+      points: value('Timeline points'),
+      untimed: value('No timeline time'),
+    }).toEqual({
+      results: '3',
+      onTimeline: '2',
+      untimedInView: '1',
+      records: '4',
+      rows: '8',
+      points: '5',
+      untimed: '3',
+    });
+  });
+
+  it('"No timeline time" lists every row it stands for', async () => {
+    await renderTimeline();
+
+    fireEvent.click(screen.getByRole('button', { name: 'No timeline time' }));
+
+    await waitFor(() => expect(latestEventQuery()).toMatchObject({
+      time_kinds: 'UNTIMED,INVALID_OUT_OF_RANGE',
+      time_kind_mode: 'include',
+    }));
+  });
+});
+
 describe('App filter presets', () => {
   const PRESET_META = caseMeta({
     record_kind_counts: { assessment: 10, message: 5 },
