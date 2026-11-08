@@ -89,6 +89,10 @@ interface FakeServer {
   metaGate: Promise<void> | null;
   metaFails: boolean;
   events: EventSummary[];
+  // Lists server.events as the real server does: oldest first when asked to,
+  // newest first otherwise, and a first page in the oldest-first order centered
+  // on the selected event.
+  ordersEventsByTime: boolean;
   hiddenByTimeRange: number;
   eventsFail: boolean;
   filteredCounts: FilteredCounts;
@@ -151,13 +155,22 @@ async function respond(method: string, url: URL, body?: string): Promise<Respons
         if (server.eventsFail) {
           return json({ error: 'database is locked' }, 500, 'Internal Server Error');
         }
-        const offset = Number(url.searchParams.get('offset') || 0);
+        let offset = Number(url.searchParams.get('offset') || 0);
         const limit = Number(url.searchParams.get('limit') || 100);
+        const oldestFirst = url.searchParams.get('sort_by') === 'timestamp'
+          && url.searchParams.get('sort_direction') === 'asc';
+        const events = server.ordersEventsByTime && !oldestFirst
+          ? [...server.events].reverse()
+          : server.events;
+        const selected = events.findIndex((event) => event.event_id === url.searchParams.get('selected_event_id'));
+        if (server.ordersEventsByTime && oldestFirst && selected >= 0) {
+          offset = Math.max(0, Math.min(selected - Math.floor(limit / 2), events.length - limit));
+        }
         return json({
-          events: server.events.slice(offset, offset + limit).map(withTags),
-          total: server.events.length,
+          events: events.slice(offset, offset + limit).map(withTags),
+          total: events.length,
           hidden_by_time_range: server.hiddenByTimeRange,
-          has_more: offset + limit < server.events.length,
+          has_more: offset + limit < events.length,
           offset,
         });
       }
@@ -274,6 +287,7 @@ beforeEach(() => {
     metaGate: null,
     metaFails: false,
     events: makeEvents(3),
+    ordersEventsByTime: false,
     hiddenByTimeRange: 0,
     eventsFail: false,
     filteredCounts: { object_types: { file: 3 }, time_kinds: { MODIFIED: 3 } },
@@ -2320,5 +2334,347 @@ describe('App reference inspection', { timeout: 15_000 }, () => {
     await settle();
     expect(shownInDetails()).toEqual(['Event 2 title']);
     expect(backButton()).toBeNull();
+  });
+});
+
+describe('App pivots', { timeout: 15_000 }, () => {
+  // Event 200 is at 15:20. On the newest-first first page, which ends at Event
+  // 150, it is row 50.
+  const SEED = 200;
+  const SEED_WINDOW = { from: '2024-01-10T14:50:00', to: '2024-01-10T15:50:00' };
+  const SEED_QUERY = { ...SEED_WINDOW, sort_by: 'timestamp', sort_direction: 'asc' };
+  const eventId = (index: number) => server.events[index].event_id;
+  let scrolled: Array<{ row: Element; options: unknown }>;
+
+  beforeEach(() => {
+    server.events = makeEvents(250);
+    server.ordersEventsByTime = true;
+    scrolled = [];
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function record(this: Element, options) {
+      scrolled.push({ row: this, options });
+    });
+  });
+
+  async function renderEvents() {
+    renderApp();
+    await screen.findByText('Event 249 title');
+  }
+
+  // What the newest event list query asks for, without the page, the selection
+  // and the end of the date window, which follows the clock.
+  function shownQuery(): Record<string, string> {
+    const queries = eventQueries();
+    return Object.fromEntries(Object.entries(queries[queries.length - 1])
+      .filter(([key]) => !['limit', 'max_date', 'selected_event_id', 'selected_event_ts'].includes(key)));
+  }
+
+  function seedOfNewestQuery() {
+    const queries = eventQueries();
+    return queries[queries.length - 1].selected_event_id;
+  }
+
+  async function settledQuery(expected: Record<string, string>) {
+    await waitFor(() => expect(shownQuery()).toEqual(expected));
+    await waitFor(() => expect(screen.queryByText('Updating…')).toBeNull());
+  }
+
+  async function setMinScore(score: 50 | 70) {
+    fireEvent.click(screen.getByRole('button', { name: `${score}+` }));
+    await waitFor(() => expect(shownQuery().min_score).toBe(String(score)));
+  }
+
+  async function openEvent(index: number) {
+    fireEvent.click(await screen.findByText(`Event ${index} title`));
+    await screen.findByRole('button', { name: 'Close evidence details' });
+  }
+
+  const openMenuAction = async (index: number, action: string) => {
+    fireEvent.contextMenu(screen.getByText(`Event ${index} title`));
+    fireEvent.click(await screen.findByRole('menuitem', { name: action }));
+  };
+
+  // The filters and the order an analyst works in: the state a pivot replaces.
+  const WORKING_QUERY = {
+    include_untimed: 'true',
+    min_score: '70',
+    q: 'payload',
+    sort_by: 'score',
+    sort_direction: 'desc',
+  };
+
+  async function renderWorkingFilters() {
+    window.localStorage.setItem(SORT_STORAGE_KEY, JSON.stringify('score-desc'));
+    await renderEvents();
+    const search = screen.getByLabelText('Search evidence');
+    fireEvent.change(search, { target: { value: 'payload' } });
+    fireEvent.keyDown(search, { key: 'Enter' });
+    await setMinScore(70);
+    await settledQuery(WORKING_QUERY);
+  }
+
+  const selectedRow = () => screen.getByRole('table', { name: 'Evidence' }).querySelector('tr[aria-current="true"]');
+  const rowTitles = () => within(screen.getByRole('table', { name: 'Evidence' }))
+    .getAllByText(/^Event \d+ title$/)
+    .map((node) => node.textContent);
+  // A Select's dropdown carries the label of its input.
+  const inputOf = (label: string) => screen.getAllByLabelText<HTMLInputElement>(label)
+    .find((element) => element.tagName === 'INPUT')!;
+  const inputValue = (label: string) => inputOf(label).value;
+  const historyBack = () => screen.getByRole('button', { name: 'Back to previous selection' });
+  const historyForward = () => screen.getByRole('button', { name: 'Forward to next selection' });
+  const viewport = () => screen.getByRole('table', { name: 'Evidence' }).closest('.mantine-ScrollArea-viewport')!;
+
+  // The seed is the selected row, and the table moved to it after the list of
+  // the pivot came in.
+  async function expectSeedInView(index: number) {
+    await waitFor(() => expect(selectedRow()?.textContent).toContain(`Event ${index} title`));
+    await waitFor(() => expect(scrolled[scrolled.length - 1]).toEqual({ row: selectedRow(), options: { block: 'center' } }));
+  }
+
+  describe('in time', () => {
+    it('±30 min shows the window oldest first and brings the seed into view', async () => {
+      await renderWorkingFilters();
+      await openEvent(SEED);
+      scrolled = [];
+
+      fireEvent.click(screen.getByRole('button', { name: '±30 min' }));
+
+      await settledQuery(SEED_QUERY);
+      expect(seedOfNewestQuery()).toBe(eventId(SEED));
+      await expectSeedInView(SEED);
+      // The first page the server centered on the seed. Asked from the first
+      // row, the oldest-first list would not reach the seed on its first page.
+      expect(rowTitles()[0]).toBe('Event 150 title');
+      expect(inputValue('Sort evidence')).toBe('Time · oldest first');
+    });
+
+    it('"Based on time" selects the event of the menu and brings it into view', async () => {
+      await renderEvents();
+      await openEvent(240);
+      scrolled = [];
+
+      await openMenuAction(SEED, 'Based on time');
+
+      await settledQuery(SEED_QUERY);
+      expect(seedOfNewestQuery()).toBe(eventId(SEED));
+      await expectSeedInView(SEED);
+    });
+
+    it('selects the referenced event the details show', async () => {
+      server.references.set(eventId(249), `object-${eventId(SEED)}`);
+      await renderEvents();
+      await openEvent(249);
+      fireEvent.click(screen.getByRole('tab', { name: 'Refs' }));
+      fireEvent.click(screen.getByRole('button', { name: `Open referenced object object-${eventId(SEED)}` }));
+      await screen.findByRole('button', { name: 'Back to Event 249 title' });
+      scrolled = [];
+
+      fireEvent.click(screen.getByRole('button', { name: '±30 min' }));
+
+      await settledQuery(SEED_QUERY);
+      await expectSeedInView(SEED);
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Back to Event 249 title' })).toBeNull());
+    });
+
+    it('leaves the stored order alone, and a reset returns to it', async () => {
+      await renderWorkingFilters();
+      await openEvent(SEED);
+      fireEvent.click(screen.getByRole('button', { name: '±30 min' }));
+      await settledQuery(SEED_QUERY);
+      expect(JSON.parse(window.localStorage.getItem(SORT_STORAGE_KEY) || 'null')).toBe('score-desc');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Reset table filters' }));
+      await settledQuery({
+        min_date: '2000-01-01T00:00:00Z',
+        include_untimed: 'true',
+        sort_by: 'score',
+        sort_direction: 'desc',
+      });
+    });
+
+    it('stores an order the analyst chooses during the pivot', async () => {
+      await renderEvents();
+      await openEvent(SEED);
+      fireEvent.click(screen.getByRole('button', { name: '±30 min' }));
+      await settledQuery(SEED_QUERY);
+
+      fireEvent.click(inputOf('Sort evidence'));
+      fireEvent.click(await screen.findByRole('option', { name: 'Score · highest first' }));
+
+      await settledQuery({ ...SEED_WINDOW, sort_by: 'score', sort_direction: 'desc' });
+      expect(JSON.parse(window.localStorage.getItem(SORT_STORAGE_KEY) || 'null')).toBe('score-desc');
+    });
+
+    it('loads the rows before the page centered on the seed when scrolled up', async () => {
+      // Only the first page is centered: the rows around it follow both ways.
+      server.events = makeEvents(400);
+      renderApp();
+      await screen.findByText('Event 399 title');
+      await openMenuAction(350, 'Based on time');
+      await waitFor(() => expect(rowTitles()[0]).toBe('Event 300 title'));
+      await expectSeedInView(350);
+
+      fireEvent.scroll(viewport());
+      await waitFor(() => expect(rowTitles()[0]).toBe('Event 200 title'));
+      const pages = requestsTo('GET', '/api/events');
+      expect(pages[pages.length - 1].url.searchParams.get('offset')).toBe('200');
+      expect(selectedRow()?.textContent).toContain('Event 350 title');
+
+      fireEvent.scroll(viewport());
+      await waitFor(() => expect(rowTitles()[0]).toBe('Event 100 title'));
+      fireEvent.scroll(viewport());
+      await waitFor(() => expect(rowTitles()[0]).toBe('Event 0 title'));
+      expect(rowTitles()).toEqual(Array.from({ length: 400 }, (_, index) => `Event ${index} title`));
+    });
+  });
+
+  describe('by search', () => {
+    it.each<[string, string]>([
+      ['Location', 'C:\\Users\\Admin\\'],
+      ['Entity', `C:\\Users\\Admin\\file${SEED}.exe`],
+    ])('%s replaces the filters, keeps the order, says so and goes back', async (button, search) => {
+      await renderWorkingFilters();
+      await openEvent(SEED);
+
+      fireEvent.click(screen.getByRole('button', { name: button }));
+
+      await settledQuery({ include_untimed: 'true', q: search, sort_by: 'score', sort_direction: 'desc' });
+      expect(await screen.findByText(/Minimum score: 70\+/)).toBeTruthy();
+
+      fireEvent.click(historyBack());
+      await settledQuery(WORKING_QUERY);
+      expect(selectedRow()?.textContent).toContain(`Event ${SEED} title`);
+    });
+
+    it('"Based on location" goes back as well', async () => {
+      await renderWorkingFilters();
+
+      await openMenuAction(SEED, 'Based on location');
+      await settledQuery({ include_untimed: 'true', q: 'C:\\Users\\Admin\\', sort_by: 'score', sort_direction: 'desc' });
+
+      fireEvent.click(historyBack());
+      await settledQuery(WORKING_QUERY);
+    });
+  });
+
+  describe('the way back', () => {
+    async function pivotInTime() {
+      await renderWorkingFilters();
+      await openEvent(SEED);
+      fireEvent.click(screen.getByRole('button', { name: '±30 min' }));
+      await settledQuery(SEED_QUERY);
+    }
+
+    it('the history restores every filter and the order, and goes forward again', async () => {
+      await pivotInTime();
+      expect(inputValue('Search evidence')).toBe('');
+      scrolled = [];
+
+      fireEvent.click(historyBack());
+
+      await settledQuery(WORKING_QUERY);
+      expect(inputValue('Search evidence')).toBe('payload');
+      expect(inputValue('Sort evidence')).toBe('Score · highest first');
+      expect(historyBack().hasAttribute('disabled')).toBe(true);
+      await expectSeedInView(SEED);
+
+      scrolled = [];
+      fireEvent.click(historyForward());
+      await settledQuery(SEED_QUERY);
+      await expectSeedInView(SEED);
+
+      fireEvent.click(historyBack());
+      await settledQuery(WORKING_QUERY);
+    });
+
+    it.each<[string, () => Promise<HTMLElement>]>([
+      ['the history', async () => historyBack()],
+      ['Undo', () => screen.findByRole('button', { name: 'Undo' })],
+    ])('%s returns to the event selected before the pivot', async (_way, button) => {
+      await renderEvents();
+      await openEvent(240);
+      await openMenuAction(SEED, 'Based on time');
+      await settledQuery(SEED_QUERY);
+      await waitFor(() => expect(selectedRow()?.textContent).toContain(`Event ${SEED} title`));
+
+      fireEvent.click(await button());
+
+      await waitFor(() => expect(selectedRow()?.textContent).toContain('Event 240 title'));
+    });
+
+    it('the notice says what the pivot cleared, and Undo restores it', async () => {
+      await pivotInTime();
+      const notice = (await screen.findByText(/Minimum score: 70\+/)).closest<HTMLElement>('[role="status"]')!;
+      expect(notice.textContent).toContain('±30 min');
+      expect(notice.textContent).toContain('payload');
+
+      fireEvent.click(within(notice).getByRole('button', { name: 'Undo' }));
+
+      await settledQuery(WORKING_QUERY);
+      expect(historyBack().hasAttribute('disabled')).toBe(true);
+      expect(historyForward().hasAttribute('disabled')).toBe(false);
+    });
+
+    it('a step over a later selection keeps the filters changed since the pivot', async () => {
+      await pivotInTime();
+      await setMinScore(50);
+      fireEvent.click(screen.getByRole('button', { name: 'Clear Selection' }));
+      await waitFor(() => expect(shownQuery().from).toBeUndefined());
+
+      fireEvent.click(historyBack());
+      await settledQuery({ ...SEED_WINDOW, min_score: '50', sort_by: 'timestamp', sort_direction: 'asc' });
+
+      fireEvent.click(historyBack());
+      await settledQuery(WORKING_QUERY);
+    });
+
+    it('the same pivot again adds no step to the history', async () => {
+      await pivotInTime();
+      scrolled = [];
+
+      fireEvent.click(screen.getByRole('button', { name: '±30 min' }));
+      await expectSeedInView(SEED);
+
+      fireEvent.click(historyBack());
+      await settledQuery(WORKING_QUERY);
+    });
+
+    it('leaves the Back keys to the details', async () => {
+      await pivotInTime();
+      act(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Close evidence details' })).toBeNull());
+      expect(shownQuery()).toEqual(SEED_QUERY);
+    });
+  });
+
+  describe('in the compact layout', () => {
+    let matchMedia: typeof window.matchMedia;
+    beforeEach(() => {
+      matchMedia = window.matchMedia;
+      window.matchMedia = (query: string) => ({
+        ...matchMedia(query),
+        matches: query === '(max-width: 68.75em)',
+      });
+    });
+    afterEach(() => {
+      window.matchMedia = matchMedia;
+    });
+
+    it('closes the details, which cover the table, and keeps the seed selected', async () => {
+      await renderEvents();
+      fireEvent.click(screen.getByText(`Event ${SEED} title`));
+      const dialog = await screen.findByRole('dialog', { name: 'Evidence details' });
+      await within(dialog).findByPlaceholderText('Add tag...');
+      scrolled = [];
+
+      fireEvent.click(within(dialog).getByRole('button', { name: '±30 min' }));
+
+      await settledQuery(SEED_QUERY);
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Evidence details' })).toBeNull());
+      await expectSeedInView(SEED);
+    });
   });
 });
