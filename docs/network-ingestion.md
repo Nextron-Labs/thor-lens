@@ -416,8 +416,11 @@ the setup page keeps its seal button disabled until the last connection ends.
 Lens does not close a connection because it is idle, so a sender or Syslog
 relay that keeps its connection open must be stopped before the case can be
 sealed. Once Lens accepts a seal request, the seal runs to completion even if the
-browser tab is closed or reloaded; it is bounded at 30 minutes. A seal that
-fails is shown as **Sealing failed** and can be tried again. A seal request that
+browser tab is closed or reloaded; it is bounded at 30 minutes. Stopping the
+service does not cancel a running seal either: the stop waits for it, unlike a
+browser import, which it cancels. A seal that fails is shown as **Sealing
+failed** and can be tried again, as can one that a crash or `kill -9`
+interrupted, after the next start. A seal request that
 arrives once the service has begun to stop is refused with `409 Conflict` and
 changes nothing; the session can be sealed after the next start. So is a seal
 while a browser upload or import is running: receipt goes on, no scan is

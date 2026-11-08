@@ -1007,7 +1007,9 @@ once the import has stopped and deleted its staging; no case is created, and
 the upload is deleted right after. It ends with `completed` instead when the
 import created its case before it saw the cancel. A job that is already cancelled is answered
 with `200`, one that has created its case or failed with `409`, and an unknown
-job with `404`.
+job with `404`. Stopping the service cancels a running import the same way. Such
+a job ends with status `failed` and an `error` that says THOR Lens is stopping,
+which a client sees only if its request arrives before the server closes.
 
 `POST /api/agents/runs` and `POST /api/agents/runs/batch` reject a body with an
 unknown field, such as `dryrun` for `dry_run`, with `400`. A start answers `400`
@@ -1230,10 +1232,15 @@ Imports, browser uploads, and case removals work in hidden directories next to
 the cases: `.uploads/upload-*`, `.<name>.import-*`, and `.thorlens-removing-*`.
 Each is deleted when its work finishes or fails. Ctrl-C or `SIGTERM` stops a
 `thorlens import` and deletes its `.<name>.import-*` directory; a second signal
-exits at once and leaves it. Stopping `thorlens serve` with Ctrl-C ends a
-browser upload and deletes it. A browser import that is still running is
-abandoned: the log reports `Browser import interrupted by shutdown`, and its
-`.<name>.import-*` directory stays. A crash or `kill -9` can leave all three.
+exits at once and leaves it. Stopping `thorlens serve` with Ctrl-C or `SIGTERM`
+ends a browser upload and deletes it. It also cancels a browser import that is
+still running: the log reports `Browser import interrupted by shutdown`, the
+import deletes its `.<name>.import-*` directory and its upload, and no case is
+created. The stop waits 2 seconds for this. An import that is still writing or
+syncing a large file by then ends with the process, and its `.<name>.import-*`
+directory stays. An import that has started to move its finished case into place
+is not undone: the case is complete and listed after the next start. A crash or
+`kill -9` can leave all three.
 
 `thorlens serve` deletes these directories when it starts, once nothing has
 written to them for 24 hours. It waits that long because another THOR Lens
