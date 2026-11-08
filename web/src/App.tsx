@@ -155,6 +155,11 @@ function App({
   const timelineShown = viewMode === 'timeline';
   const caseShown = viewMode === 'case';
   const compactLayout = useMediaQuery('(max-width: 68.75em)') ?? false;
+  // From this width the histogram's controls stay on one row beside the details
+  // at their default width, so the details can take the full height without
+  // pushing the event list down. Read at once: a change of layout remounts the
+  // panels.
+  const fullHeightDetails = useMediaQuery('(min-width: 90em)', false, { getInitialValueInEffect: false }) ?? false;
   const [filtersDrawerOpen, setFiltersDrawerOpen] = useState(false);
   // `/` opens the compact layout's filter drawer with the search box focused,
   // and `t` opens closed details with the tag field focused.
@@ -1191,28 +1196,47 @@ function App({
   const detailsShown = timelineShown || caseShown;
   const filtersDrawerShown = compactLayout && timelineShown && filtersDrawerOpen;
 
+  const timelineHistogram = <WhileShown shown={timelineShown}>{histogramPanel}</WhileShown>;
+  // Only the shown view holds the details.
+  const timelineDetails = {
+    rightPanel: timelineShown ? rightPanel : undefined,
+    defaultRightWidth: 390,
+    minRightWidth: 320,
+    maxRightWidth: 720,
+  };
+  const timelineFiltersAndEvents = {
+    leftPanel: <WhileShown shown={timelineShown}>{leftPanel}</WhileShown>,
+    centerPanel: <WhileShown shown={timelineShown}>{centerPanel}</WhileShown>,
+    defaultLeftWidth: 240,
+    minLeftWidth: 190,
+    maxLeftWidth: 420,
+  };
+
   const timelineView = (
     <>
-      <WhileShown shown={timelineShown}>{histogramPanel}</WhileShown>
-
-      {/* Main content area with resizable panels. Only the shown view
-          holds the details. */}
+      {/* Main content area with resizable panels. */}
       {compactLayout ? (
-        <Box style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
-          <WhileShown shown={timelineShown}>{centerPanel}</WhileShown>
-        </Box>
-      ) : (
+        <>
+          {timelineHistogram}
+          <Box style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
+            <WhileShown shown={timelineShown}>{centerPanel}</WhileShown>
+          </Box>
+        </>
+      ) : fullHeightDetails ? (
         <ResizableLayout
-          leftPanel={<WhileShown shown={timelineShown}>{leftPanel}</WhileShown>}
-          centerPanel={<WhileShown shown={timelineShown}>{centerPanel}</WhileShown>}
-          rightPanel={timelineShown ? rightPanel : undefined}
-          defaultLeftWidth={240}
-          defaultRightWidth={390}
-          minLeftWidth={190}
-          maxLeftWidth={420}
-          minRightWidth={320}
-          maxRightWidth={720}
+          centerPanel={(
+            <>
+              {timelineHistogram}
+              <ResizableLayout {...timelineFiltersAndEvents} />
+            </>
+          )}
+          {...timelineDetails}
         />
+      ) : (
+        <>
+          {timelineHistogram}
+          <ResizableLayout {...timelineFiltersAndEvents} {...timelineDetails} />
+        </>
       )}
 
       {/* Keyboard hints - hidden when detail pane is shown to avoid covering tags */}

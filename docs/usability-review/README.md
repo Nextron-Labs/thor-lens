@@ -121,7 +121,18 @@ row 46, off-screen. The table does not scroll to it.
 
 #### H4 · The inspector gives evidence about a third of the screen and hides key tabs
 
-At 1440×900:
+> **Fixed.** The tabs wrap, so all of them stay on screen. The tag footer is one
+> row (51 px), with the quick tags in a popover and the event's tags on
+> **Overview**, which also leads with the AI verdict and shows the subject's
+> command line, parent, user, path, and hash. From 1440 px wide, the inspector
+> takes the full height. The histogram then spans the filters and the table,
+> not the table alone, so its controls stay on one row and Auto keeps its bar
+> size on this case. Below 1440 px it stays above the inspector. Verified on the
+> Windows case at 1440×900 on an annotated 4688 event: the inspector grows from
+> 605 to 858 px, its scrollable content from 284 to 645 px, and the table keeps
+> its position.
+
+**Observed before the fix,** at 1440×900:
 
 - The inspector starts below the full-width histogram.
 - The tag footer (input, AI tags, and 8 quick-tag chips) takes 125–185 px.
