@@ -257,12 +257,22 @@ func readAnnotationSchemaVersion(db sqlExecutor) (int, error) {
 		return 0, fmt.Errorf("read annotations schema version: %w", err)
 	}
 	if version < 0 || version > len(annotationMigrations) {
-		return 0, fmt.Errorf(
-			"annotations.sqlite has schema version %d, but this THOR Lens build supports versions 0 to %d: open the case with the newer THOR Lens build that wrote it",
-			version, len(annotationMigrations),
-		)
+		return 0, &annotationSchemaTooNewError{version: version, supported: len(annotationMigrations)}
 	}
 	return version, nil
+}
+
+// annotationSchemaTooNewError refuses a database with a schema this build does
+// not know. Its text tells the analyst what to do (see FailureReason).
+type annotationSchemaTooNewError struct {
+	version, supported int
+}
+
+func (e *annotationSchemaTooNewError) Error() string {
+	return fmt.Sprintf(
+		"annotations.sqlite has schema version %d, but this THOR Lens build supports versions 0 to %d: open the case with the newer THOR Lens build that wrote it",
+		e.version, e.supported,
+	)
 }
 
 // isReadOnlyDatabase reports whether err is SQLite refusing to write a
