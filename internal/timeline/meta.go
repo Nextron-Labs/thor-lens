@@ -45,6 +45,14 @@ type CaseMeta struct {
 	Hostnames                     []string         `json:"hostnames,omitempty"`
 	SkippedFiles                  []string         `json:"skipped_files,omitempty"`
 	Ingestion                     *IngestionMeta   `json:"ingestion,omitempty"`
+
+	// LegacyEnvelopeTimesMoved counts the envelope times of legacy audit records
+	// that held local time marked as UTC and now sit at the instant their object
+	// states, unset ones included. LegacyEnvelopeTimesUnchecked counts those of
+	// the same input files that no object field confirms and that keep their
+	// value. Both stay zero in a live case: batch metadata is hashed.
+	LegacyEnvelopeTimesMoved     int64 `json:"legacy_envelope_times_moved,omitempty"`
+	LegacyEnvelopeTimesUnchecked int64 `json:"legacy_envelope_times_unchecked,omitempty"`
 }
 
 // SourceCounts are the source records of a case and the timeline rows that

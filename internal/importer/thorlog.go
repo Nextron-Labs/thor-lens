@@ -51,7 +51,8 @@ func processThorLogLineDetailed(caseName, line string, registry *types.Registry)
 		return nil, nil, err
 	}
 	if isAuditEnvelopeType(tl.Type) {
-		return processAuditTrailLine(caseName, line, registry)
+		// A line with an audit type is not a legacy record: nothing to count.
+		return processAuditTrailLine(caseName, line, registry, &legacyEnvelopeTimes{})
 	}
 	if tl.LogVersion == "" && tl.Module == "" && !isRecognizedV3Line(tl) {
 		return nil, nil, fmt.Errorf("%w: JSON object is not a recognized THOR log record", errUnsupportedRecordSchema)
@@ -364,6 +365,12 @@ func generateObjectID(line string) string {
 
 // parseTimestamp parses various ISO 8601 formats used by THOR
 func parseTimestamp(s string) (time.Time, error) {
+	t, err := parseStatedTimestamp(s)
+	return t.UTC(), err
+}
+
+// parseStatedTimestamp is parseTimestamp with the time in the offset it states.
+func parseStatedTimestamp(s string) (time.Time, error) {
 	if s == "" {
 		return time.Time{}, fmt.Errorf("empty timestamp")
 	}
@@ -377,7 +384,7 @@ func parseTimestamp(s string) (time.Time, error) {
 
 	for _, f := range formats {
 		if t, err := time.Parse(f, s); err == nil {
-			return t.UTC(), nil
+			return t, nil
 		}
 	}
 

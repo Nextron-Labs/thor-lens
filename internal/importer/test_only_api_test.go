@@ -11,7 +11,7 @@ import (
 
 // processLine parses a single audit trail JSONL line and extracts timeline events
 func processLine(caseName, line string, registry *types.Registry) ([]timeline.Event, error) {
-	events, _, err := processAuditTrailLine(caseName, line, registry)
+	events, _, err := processAuditTrailLine(caseName, line, registry, &legacyEnvelopeTimes{})
 	return events, err
 }
 
