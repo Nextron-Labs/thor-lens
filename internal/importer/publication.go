@@ -1,6 +1,7 @@
 package importer
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -104,7 +105,7 @@ func runWithWriterFactory(cfg Config, writerFactory eventWriterFactory) (*Result
 	if err != nil {
 		return nil, err
 	}
-	if err := syncStagedCase(stageDir); err != nil {
+	if err := syncStagedCase(cfg.Context, stageDir); err != nil {
 		return nil, fmt.Errorf("sync imported case to disk: %w", err)
 	}
 	// Publishing is the commit point: a cancellation after it is ignored.
@@ -296,9 +297,13 @@ func lockCaseForReplacement(caseDir string) (*filelock.Lock, error) {
 // diagnostics are written without a sync, and a crash soon after the
 // publishing rename could otherwise leave a published case with empty or
 // truncated files. Directories are synced where the platform supports it (see
-// syncLiveImportDirectory).
-func syncStagedCase(stageDir string) error {
+// syncLiveImportDirectory). This can take as long as the rest of a small
+// import, so a cancelled ctx stops it before the next file.
+func syncStagedCase(ctx context.Context, stageDir string) error {
 	return filepath.WalkDir(stageDir, func(path string, entry fs.DirEntry, walkErr error) error {
+		if err := importCancelled(ctx); err != nil {
+			return err
+		}
 		switch {
 		case walkErr != nil:
 			return walkErr

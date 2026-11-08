@@ -7,11 +7,17 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/NextronSystems/thor-lens/internal/importer"
+	"github.com/NextronSystems/thor-lens/internal/ingest"
+	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
 
 // TestShutdownDuringUploadRemovesStaging stops the service while a browser
@@ -193,6 +199,277 @@ func TestWaitForImportsRemovesUploadOfInterruptedImport(t *testing.T) {
 	}
 	if _, err := os.Stat(uploadDir); !os.IsNotExist(err) {
 		t.Fatalf("upload of the interrupted import was kept: stat error = %v", err)
+	}
+}
+
+// importStopWait stands in for importShutdownGrace in tests, on machines that
+// can be slower than the grace. An import that is not cancelled is held for as
+// long as the test waits.
+const importStopWait = 10 * time.Second
+
+// TestStopCancelsARunningImport stops the service while an import reads its
+// first file. The stop cancels the import, which removes its staging and its
+// upload, publishes no case and says why it ended.
+func TestStopCancelsARunningImport(t *testing.T) {
+	host, handler := newSetupTestHost(t)
+	const caseName = "stopped"
+	waiting, goOn := holdImportUntilItsContextEnds(t, host)
+
+	accepted := startSetupImport(t, handler, caseName)
+	waitForSignal(t, waiting, "the import to read its first file")
+	if staged := importStaging(t, host, caseName); len(staged) == 0 {
+		t.Fatal("the running import has no staging; the test does not measure anything")
+	}
+
+	host.beginShutdown()
+	host.waitForImports(importStopWait)
+	afterTheStop := host.importJob(accepted.ID).snapshot()
+	stagedAfterTheStop := importStaging(t, host, caseName)
+	goOn()
+
+	if afterTheStop.Status != "failed" || !strings.Contains(afterTheStop.Error, "THOR Lens is stopping") {
+		t.Errorf("import after the stop: status %q, phase %q, error %q; want it failed because THOR Lens is stopping",
+			afterTheStop.Status, afterTheStop.Phase, afterTheStop.Error)
+	}
+	if len(stagedAfterTheStop) != 0 {
+		t.Errorf("staging left after the stop: %v", stagedAfterTheStop)
+	}
+	if _, err := os.Lstat(filepath.Join(host.casesDir, caseName)); !os.IsNotExist(err) {
+		t.Errorf("the stopped import created its case: stat error = %v", err)
+	}
+	requireNoUploads(t, host)
+}
+
+// TestStopDuringPublication stops the service on either side of the importer's
+// last check of its context. Before it, the import ends without a case. After
+// it, the case is published and stays, whole: a stop never undoes a published
+// case, and it does not open it either.
+func TestStopDuringPublication(t *testing.T) {
+	for _, test := range []struct {
+		phase     importer.ProgressPhase
+		published bool
+	}{
+		{phase: importer.ProgressPhaseFinalizing, published: false},
+		{phase: importer.ProgressPhasePersisting, published: false},
+		{phase: importer.ProgressPhasePublishing, published: true},
+		{phase: importer.ProgressPhaseCompleted, published: true},
+	} {
+		t.Run(string(test.phase), func(t *testing.T) {
+			host, handler := newSetupTestHost(t)
+			const caseName = "publishing"
+			stopServiceAtPhase(host, test.phase)
+
+			accepted := startSetupImport(t, handler, caseName)
+			ended := waitForSetupImport(t, handler, accepted.ID)
+			host.waitForImports(importStopWait)
+
+			if staged := importStaging(t, host, caseName); len(staged) != 0 {
+				t.Errorf("staging left after the stop: %v", staged)
+			}
+			requireNoUploads(t, host)
+			host.runtimeMu.RLock()
+			opened := host.runtime != nil
+			host.runtimeMu.RUnlock()
+			if opened {
+				t.Error("the stopping service opened the case")
+			}
+			caseDir := filepath.Join(host.casesDir, caseName)
+			if !test.published {
+				if ended.Status != "failed" || !strings.Contains(ended.Error, "THOR Lens is stopping") {
+					t.Errorf("import after the stop: status %q, error %q; want it failed because THOR Lens is stopping", ended.Status, ended.Error)
+				}
+				if _, err := os.Lstat(caseDir); !os.IsNotExist(err) {
+					t.Errorf("the stopped import created its case: stat error = %v", err)
+				}
+				return
+			}
+			if ended.Status != "completed" || ended.Result == nil || ended.Result.TimelineRows == 0 {
+				t.Fatalf("import after the stop = %#v, want it completed with its result", ended)
+			}
+			host.deactivateCase(false)
+			requireCaseOpensAfterRestart(t, host.casesDir, caseName, ended.Result.TimelineRows)
+		})
+	}
+}
+
+// TestStopDuringASealWaitsForTheSeal stops the service while a seal runs.
+// Unlike a browser import, a seal is not cancelled: it has stopped receipt
+// already, so the stop waits for it and the case ends up sealed.
+func TestStopDuringASealWaitsForTheSeal(t *testing.T) {
+	casesDir := filepath.Join(t.TempDir(), "cases")
+	host, err := newCaseHost(Config{
+		CasesDir: casesDir, IngestCase: projectionReconcileCase, IngestLogTimezone: "UTC",
+		MCPPort: 0, ScenarioDir: filepath.Join(t.TempDir(), "scenarios"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealing := make(chan context.Context, 1)
+	release := make(chan struct{})
+	finishSeal := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(finishSeal)
+	receiver, err := ingest.Open(ingest.Config{
+		CasesDir: casesDir, CaseName: projectionReconcileCase, ListenAddress: "127.0.0.1:0",
+		Finalize: func(ctx context.Context, request ingest.FinalizeRequest) error {
+			sealing <- ctx
+			<-release
+			return host.finalizeReceivedCase(ctx, request)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := newIngestionService(host, receiver, projectionReconcileCase, receiver.Snapshot().ListenAddress, "", "tcp")
+	if err != nil {
+		_ = receiver.Close()
+		t.Fatal(err)
+	}
+	host.ingestion = service
+	serveContext, stopServe := context.WithCancel(context.Background())
+	t.Cleanup(stopServe)
+	go func() { _ = receiver.Serve(serveContext) }()
+	stack := &projectionReconcileStack{host: host, receiver: receiver, service: service}
+	sendReceivedScanTestRecords(t, receiver.Snapshot().ListenAddress, receivedCompleteScanTestRecords("HOST-A", "scan-a"))
+	stack.waitForCommittedRecords(t, 5)
+
+	answers := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answers <- sealReceivedCase(host, true, nil) }()
+	var sealContext context.Context
+	select {
+	case sealContext = <-sealing:
+	case <-time.After(testWaitTimeout):
+		t.Fatal("the seal did not reach the host")
+	}
+
+	stopped := make(chan struct{})
+	go func() {
+		host.Close()
+		close(stopped)
+	}()
+	waitForCondition(t, "the stop to begin", func() bool { return host.shutdownContext().Err() != nil })
+	select {
+	case <-stopped:
+		t.Fatal("the stop did not wait for the seal")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := sealContext.Err(); err != nil {
+		t.Fatalf("the stop cancelled the seal: %v", err)
+	}
+
+	finishSeal()
+	select {
+	case response := <-answers:
+		if response.Code != http.StatusOK {
+			t.Errorf("seal during a stop = %d %s, want 200", response.Code, response.Body.String())
+		}
+	case <-time.After(testWaitTimeout):
+		t.Fatal("the seal did not end")
+	}
+	select {
+	case <-stopped:
+	case <-time.After(testWaitTimeout):
+		t.Fatal("the stop did not end after the seal")
+	}
+	if lifecycle := receiver.Snapshot().Lifecycle; lifecycle != ingest.LifecyclePublished {
+		t.Errorf("receiver lifecycle after the stop = %s, want published", lifecycle)
+	}
+	meta, err := timeline.LoadCaseMeta(service.caseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.Ingestion == nil || meta.Ingestion.Lifecycle != string(ingest.LifecyclePublished) {
+		t.Errorf("case after the stop = %#v, want it sealed", meta.Ingestion)
+	}
+}
+
+// holdImportUntilItsContextEnds makes the next browser import of host wait
+// when it starts to read its first file, until its context ends. The returned
+// channel is closed once it waits. The returned function lets it go on anyway,
+// as does the end of the test.
+func holdImportUntilItsContextEnds(t *testing.T, host *caseHost) (<-chan struct{}, func()) {
+	t.Helper()
+	waiting := make(chan struct{})
+	proceed := make(chan struct{})
+	goOn := sync.OnceFunc(func() { close(proceed) })
+	t.Cleanup(goOn)
+	run := host.runImporter
+	host.runImporter = func(cfg importer.Config) (*importer.Result, error) {
+		report := cfg.Progress
+		var hold sync.Once
+		cfg.Progress = func(progress importer.Progress) {
+			report(progress)
+			if progress.Phase == importer.ProgressPhaseProcessing {
+				hold.Do(func() {
+					close(waiting)
+					select {
+					case <-cfg.Context.Done():
+					case <-proceed:
+					}
+				})
+			}
+		}
+		return run(cfg)
+	}
+	return waiting, goOn
+}
+
+// stopServiceAtPhase makes the service begin to stop when the next browser
+// import of host reports phase.
+func stopServiceAtPhase(host *caseHost, phase importer.ProgressPhase) {
+	run := host.runImporter
+	host.runImporter = func(cfg importer.Config) (*importer.Result, error) {
+		report := cfg.Progress
+		cfg.Progress = func(progress importer.Progress) {
+			report(progress)
+			if progress.Phase == phase {
+				host.beginShutdown()
+			}
+		}
+		return run(cfg)
+	}
+}
+
+// importStaging returns the staging directories of an import of caseName.
+func importStaging(t *testing.T, host *caseHost, caseName string) []string {
+	t.Helper()
+	staged, err := filepath.Glob(filepath.Join(host.casesDir, "."+caseName+".import-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return staged
+}
+
+func requireNoUploads(t *testing.T, host *caseHost) {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(host.casesDir, uploadStagingDir))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("uploads left after the stop: %v", entries)
+	}
+}
+
+// requireCaseOpensAfterRestart opens caseName with a new service on casesDir,
+// as a restart would, and checks that it holds timelineRows rows.
+func requireCaseOpensAfterRestart(t *testing.T, casesDir, caseName string, timelineRows int64) {
+	t.Helper()
+	restarted, err := newCaseHost(Config{
+		CasesDir: casesDir, MCPPort: 0, ScenarioDir: filepath.Join(t.TempDir(), "scenarios"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restarted.Close)
+	if err := restarted.activateCase(filepath.Join(casesDir, caseName)); err != nil {
+		t.Fatalf("open the case after a restart: %v", err)
+	}
+	meta, err := timeline.LoadCaseMeta(filepath.Join(casesDir, caseName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.TimelineRows != timelineRows {
+		t.Errorf("case holds %d timeline rows, want %d", meta.TimelineRows, timelineRows)
 	}
 }
 

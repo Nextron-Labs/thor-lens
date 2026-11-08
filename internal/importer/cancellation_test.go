@@ -197,6 +197,24 @@ func TestRunCancelledReplacementLeavesPreviousCaseUntouched(t *testing.T) {
 	_ = lock.Close()
 }
 
+// Syncing a staged case takes seconds, as long as the rest of a small import.
+// A cancel does not wait for it to finish.
+func TestSyncStagedCaseStopsWhenCancelled(t *testing.T) {
+	stageDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(stageDir, "meta.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := syncStagedCase(ctx, stageDir); err != nil {
+		t.Fatalf("syncStagedCase() = %v, want the case synced", err)
+	}
+	cancel()
+	if err := syncStagedCase(ctx, stageDir); !errors.Is(err, context.Canceled) {
+		t.Fatalf("syncStagedCase() after a cancel = %v, want it cancelled", err)
+	}
+}
+
 // An import cancelled after it has read a file stops before it detects the
 // next one.
 func TestRunCancelledBetweenFilesStopsBeforeTheNextFile(t *testing.T) {

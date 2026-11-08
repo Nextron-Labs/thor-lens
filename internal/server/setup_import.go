@@ -121,7 +121,8 @@ type importJobState struct {
 	logTimezone string
 	startedAt   time.Time
 
-	// ctx stops the importer; cancel is called by requestCancel.
+	// ctx stops the importer. requestCancel calls cancel, and it also ends
+	// once the service begins to stop.
 	ctx    context.Context
 	cancel context.CancelFunc
 }
@@ -438,7 +439,7 @@ func (h *caseHost) registerImportJob(upload *uploadedImport) (*importJobState, *
 	if err != nil {
 		return nil, internalError("could not create import job")
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(h.shutdownContext())
 	job := &importJobState{
 		job: importJobDTO{
 			ID:         jobID,
@@ -572,6 +573,10 @@ func (h *caseHost) uploadStorageError(err error, message string) *apiError {
 // uploadDiscardedOnShutdown answers an upload that a stopping service cut off.
 const uploadDiscardedOnShutdown = "THOR Lens is stopping; the upload was discarded"
 
+// importDiscardedOnShutdown is the error of an import that a stopping service
+// cancelled.
+const importDiscardedOnShutdown = "THOR Lens is stopping; the import was discarded and created no case"
+
 // interruptReadsOnShutdown makes reads of the request body fail once the
 // service begins to stop, including a read that is waiting for the client. The
 // returned function ends this and must be called before the handler returns,
@@ -671,6 +676,7 @@ func (h *caseHost) runningImports() []*importJobState {
 }
 
 func (h *caseHost) runImport(job *importJobState) {
+	defer job.cancel()
 	defer func() {
 		if err := os.RemoveAll(job.uploadDir); err != nil {
 			log.Warn().Err(err).Str("upload_dir", job.uploadDir).Msg("Could not remove completed upload staging directory")
@@ -704,6 +710,18 @@ func (h *caseHost) runImport(job *importJobState) {
 			current.CurrentFileIndex = 0
 		})
 		log.Info().Err(err).Str("case", job.job.CaseName).Msg("Browser import cancelled; no case was created")
+		return
+	}
+	// The same goes for a stop, but nobody asked for it, so the job says why
+	// it ended if a poll still reaches the service.
+	if err != nil && h.shutdownContext().Err() != nil {
+		job.update(func(current *importJobDTO) {
+			current.Status = "failed"
+			current.Phase = "failed"
+			current.Error = importDiscardedOnShutdown
+		})
+		log.Warn().Err(err).Str("case", job.job.CaseName).
+			Msg("Browser import interrupted by shutdown; the case was not created and has to be imported again")
 		return
 	}
 	if err != nil {
@@ -770,7 +788,13 @@ func (h *caseHost) publishImportedCase(job *importJobState, webResult *importRes
 	h.importAdmission.Lock()
 	defer h.importAdmission.Unlock()
 
-	if err := h.activateCase(job.caseDir); err != nil {
+	// A stop that came after the importer's last check does not undo the case.
+	// There is no use in opening it, though, which could outlast the grace of
+	// the stop: the next start lists it.
+	if h.shutdownContext().Err() != nil {
+		log.Info().Str("case", job.job.CaseName).
+			Msg("Browser import published its case as the service stopped; it can be opened from the case list after the next start")
+	} else if err := h.activateCase(job.caseDir); err != nil {
 		job.update(func(current *importJobDTO) {
 			current.Status = "failed"
 			current.Phase = "activation_failed"
