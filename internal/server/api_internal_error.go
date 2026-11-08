@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"net/http"
+	"syscall"
 
 	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/rs/zerolog/log"
@@ -36,6 +37,8 @@ func internalErrorReason(err error) string {
 	switch {
 	case isDiskFull(err):
 		return storage.ReasonDiskFull
+	case errors.Is(err, syscall.EROFS):
+		return "the disk is read-only"
 	case errors.Is(err, fs.ErrPermission):
 		return "permission denied"
 	case errors.Is(err, fs.ErrNotExist):

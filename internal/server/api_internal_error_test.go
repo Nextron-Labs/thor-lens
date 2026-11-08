@@ -29,6 +29,7 @@ func TestWriteInternalError(t *testing.T) {
 	}{
 		{"no reason for the analyst", errors.New("sql: database is closed"), "Failed to add tag"},
 		{"full disk", pathError(syscall.ENOSPC), "Failed to add tag: the disk is full"},
+		{"read-only disk", pathError(syscall.EROFS), "Failed to add tag: the disk is read-only"},
 		{"permission", pathError(fs.ErrPermission), "Failed to add tag: permission denied"},
 		{"missing file", pathError(fs.ErrNotExist), "Failed to add tag: a file or folder is missing"},
 		{"damaged JSON", fmt.Errorf("load case metadata: %w", jsonErr), "Failed to add tag: a case file is damaged"},
