@@ -108,7 +108,7 @@ func writeJSON(w http.ResponseWriter, data interface{}) {
 	var body bytes.Buffer
 	if err := json.NewEncoder(&body).Encode(data); err != nil {
 		log.Error().Err(err).Msg("Failed to encode JSON response")
-		writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to encode response: %v", err))
+		writeError(w, http.StatusInternalServerError, "Failed to encode response")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -205,7 +205,7 @@ func (h *APIHandler) HandleMeta(w http.ResponseWriter, r *http.Request) {
 func (h *APIHandler) HandleTimeKinds(w http.ResponseWriter, r *http.Request) {
 	counts, err := h.query.GetTimeKindCounts()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to count events by time kind", err)
 		return
 	}
 	writeJSON(w, counts)
@@ -215,7 +215,7 @@ func (h *APIHandler) HandleTimeKinds(w http.ResponseWriter, r *http.Request) {
 func (h *APIHandler) HandleHostnameCounts(w http.ResponseWriter, r *http.Request) {
 	counts, err := h.query.GetHostnameCounts()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to count events by host", err)
 		return
 	}
 	writeJSON(w, counts)
@@ -250,7 +250,7 @@ func (h *APIHandler) HandleFilteredCounts(w http.ResponseWriter, r *http.Request
 		if r.Context().Err() != nil {
 			return
 		}
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to count the filtered events", err)
 		return
 	}
 	writeJSON(w, result)
@@ -300,7 +300,7 @@ func serveHistogram[T any](
 		if r.Context().Err() != nil {
 			return
 		}
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to load the timeline histogram", err)
 		return
 	}
 
@@ -543,8 +543,7 @@ func (h *APIHandler) HandleEventDetail(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Err() != nil {
 			return
 		}
-		log.Error().Err(err).Str("event_id", eventID).Msg("Failed to load event")
-		writeError(w, http.StatusInternalServerError, "Failed to load event: "+err.Error())
+		writeInternalError(w, r, "Failed to load event", err)
 		return
 	}
 
