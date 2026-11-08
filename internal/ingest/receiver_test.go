@@ -660,15 +660,20 @@ func TestServeReturnsPromptlyWhenStoppedDuringAcceptBackoff(t *testing.T) {
 					t.Fatalf("accept call %d followed call %d after %v, want a backoff of at least %v", index+1, index, gap, want)
 				}
 			}
-			start := time.Now()
-			test.stop(receiver, cancel)
+			// Close returns only after it has synced the manifest, which can take
+			// most of a second on a busy disk, so it runs beside the wait and only
+			// Serve's return is timed. The Close in the cleanup waits for this one.
+			go test.stop(receiver, cancel)
 			select {
 			case err := <-serveDone:
 				if err != nil {
 					t.Fatalf("Serve after stop = %v, want nil", err)
 				}
-				if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
-					t.Fatalf("Serve returned %v after stop, want it to interrupt the 1 s backoff", elapsed)
+				// A Serve that waited out the backoff would return
+				// maxAcceptRetryDelay after the latest failure at the earliest.
+				if elapsed := time.Since(times[len(times)-1]); elapsed >= maxAcceptRetryDelay {
+					t.Fatalf("Serve returned %s after the latest accept failure, want it to interrupt the %s backoff",
+						elapsed.Round(time.Millisecond), maxAcceptRetryDelay)
 				}
 			case <-time.After(testWaitTimeout):
 				t.Fatal("Serve did not return after stop")
