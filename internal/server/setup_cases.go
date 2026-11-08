@@ -48,7 +48,7 @@ func (h *caseHost) handleListCases(w http.ResponseWriter, r *http.Request) {
 	}
 	cases, err := h.listCasesWithLists(lists)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "could not open cases directory", err)
 		return
 	}
 	writeJSON(w, cases)
@@ -395,7 +395,7 @@ func (h *caseHost) handleActivateCase(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "case not found")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "could not inspect case", err)
 		return
 	}
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
@@ -414,7 +414,7 @@ func (h *caseHost) handleActivateCase(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, err.Error())
 			return
 		}
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "could not open case "+name, err)
 		return
 	}
 	writeJSON(w, h.appState())
