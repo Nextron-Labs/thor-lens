@@ -103,10 +103,10 @@ func (h *caseHost) shutdownContext() context.Context {
 	return h.shutdownCtx
 }
 
-// beginShutdown cuts off the uploads that are still being received and keeps
-// new browser imports from starting. It holds jobsMu, under which an import is
-// added to importWorkers, so every import is either counted before shutdown
-// begins or refused.
+// beginShutdown cuts off the uploads that are still being received, cancels the
+// browser imports that are running and keeps new ones from starting. It holds
+// jobsMu, under which an import is added to importWorkers, so every import is
+// either counted before shutdown begins or refused.
 func (h *caseHost) beginShutdown() {
 	h.shutdownContext()
 	h.jobsMu.Lock()
@@ -115,14 +115,19 @@ func (h *caseHost) beginShutdown() {
 }
 
 // importShutdownGrace is how long a stopping service waits for the browser
-// imports that are still running. A stop does not cancel them, so one that
-// needs longer ends with the process.
+// imports it cancelled. An import that sees the cancel removes its staging, and
+// it sees it in a moment unless it is in the last Parquet flush or one file
+// sync. One that is past its last check goes on: renaming the synced staging
+// into place publishes the case in one step, and opening it is left to the next
+// start. An import that needs longer ends with the process. That publishes at
+// most a whole case, and leaves its staging to sweepStaleStaging otherwise.
 const importShutdownGrace = 2 * time.Second
 
 // waitForImports waits up to grace for the browser imports running in the
 // background. An import that is still running afterwards is reported as
 // interrupted and its upload is removed. Its case staging (.<case>.import-*)
-// is still being written to and is left to sweepStaleStaging.
+// is left to sweepStaleStaging: the import may be renaming it into place, so
+// removing it here could publish half a case.
 func (h *caseHost) waitForImports(grace time.Duration) {
 	finished := make(chan struct{})
 	go func() {
@@ -137,10 +142,14 @@ func (h *caseHost) waitForImports(grace time.Duration) {
 	for _, job := range h.runningImports() {
 		snapshot := job.snapshot()
 		event := log.Warn().Str("case", snapshot.CaseName).Str("phase", snapshot.Phase)
-		if snapshot.Status == "activating" {
+		staging := filepath.Join(filepath.Dir(job.caseDir), "."+filepath.Base(job.caseDir)+".import-*")
+		switch snapshot.Phase {
+		case "activating":
 			event.Msg("Shutdown interrupted opening a browser-imported case; the case was imported and can be opened from the case list")
-		} else {
-			staging := filepath.Join(filepath.Dir(job.caseDir), "."+filepath.Base(job.caseDir)+".import-*")
+		case string(importer.ProgressPhasePublishing), string(importer.ProgressPhaseCompleted):
+			event.Str("staging", staging).
+				Msg("Shutdown interrupted publishing a browser import; a case listed after the next start is complete, otherwise it has to be imported again")
+		default:
 			event.Str("staging", staging).
 				Msg("Browser import interrupted by shutdown; the case was not created and has to be imported again")
 		}
