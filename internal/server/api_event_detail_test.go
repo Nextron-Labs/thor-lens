@@ -15,13 +15,14 @@ import (
 
 // TestHandleEventDetailDistinguishesMissingEventFromFailedLookup pins that
 // only a missing row is "404 Event not found". A lookup that fails says
-// nothing about the event: the client must get a 500 that names the cause, so
-// the detail pane does not tell the analyst that the evidence is gone.
+// nothing about the event: the client must get a 500, with the cause when the
+// analyst can fix it, so the detail pane does not tell the analyst that the
+// evidence is gone.
 func TestHandleEventDetailDistinguishesMissingEventFromFailedLookup(t *testing.T) {
 	tests := []struct {
-		name  string
-		fail  func(t *testing.T, handler *APIHandler)
-		cause string
+		name string
+		fail func(t *testing.T, handler *APIHandler)
+		want string
 	}{
 		{
 			name: "closed engine",
@@ -30,7 +31,7 @@ func TestHandleEventDetailDistinguishesMissingEventFromFailedLookup(t *testing.T
 					t.Fatal(err)
 				}
 			},
-			cause: "database is closed",
+			want: `{"error":"Failed to load event"}`,
 		},
 		{
 			name: "unreadable evidence file",
@@ -41,7 +42,7 @@ func TestHandleEventDetailDistinguishesMissingEventFromFailedLookup(t *testing.T
 					}
 				}
 			},
-			cause: "parquet",
+			want: `{"error":"Failed to load event: a case evidence file cannot be read"}`,
 		},
 	}
 	for _, test := range tests {
@@ -62,8 +63,8 @@ func TestHandleEventDetailDistinguishesMissingEventFromFailedLookup(t *testing.T
 			if failed.Code != http.StatusInternalServerError {
 				t.Fatalf("failed lookup: status = %d, want 500: %s", failed.Code, failed.Body.String())
 			}
-			if body := failed.Body.String(); strings.Contains(body, "not found") || !strings.Contains(strings.ToLower(body), test.cause) {
-				t.Fatalf("failed lookup: body = %s, want an error naming %q and not \"not found\"", body, test.cause)
+			if body := strings.TrimSpace(failed.Body.String()); body != test.want {
+				t.Fatalf("failed lookup: body = %s, want %s", body, test.want)
 			}
 		})
 	}

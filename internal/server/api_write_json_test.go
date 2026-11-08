@@ -52,8 +52,10 @@ func TestWriteJSONAnswersServerErrorWhenEncodingFails(t *testing.T) {
 			var body struct {
 				Error string `json:"error"`
 			}
-			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || body.Error == "" {
-				t.Errorf("body = %q, want a JSON error (decode error %v)", response.Body.String(), err)
+			// The encoder's text is nothing an analyst can act on. writeJSON logs
+			// it.
+			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || body.Error != "Failed to encode response" {
+				t.Errorf("body = %q, want the JSON error %q (decode error %v)", response.Body.String(), "Failed to encode response", err)
 			}
 		})
 	}

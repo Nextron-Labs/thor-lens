@@ -108,7 +108,7 @@ func writeJSON(w http.ResponseWriter, data interface{}) {
 	var body bytes.Buffer
 	if err := json.NewEncoder(&body).Encode(data); err != nil {
 		log.Error().Err(err).Msg("Failed to encode JSON response")
-		writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to encode response: %v", err))
+		writeError(w, http.StatusInternalServerError, "Failed to encode response")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -205,7 +205,7 @@ func (h *APIHandler) HandleMeta(w http.ResponseWriter, r *http.Request) {
 func (h *APIHandler) HandleTimeKinds(w http.ResponseWriter, r *http.Request) {
 	counts, err := h.query.GetTimeKindCounts()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to count events by time kind", err)
 		return
 	}
 	writeJSON(w, counts)
@@ -215,7 +215,7 @@ func (h *APIHandler) HandleTimeKinds(w http.ResponseWriter, r *http.Request) {
 func (h *APIHandler) HandleHostnameCounts(w http.ResponseWriter, r *http.Request) {
 	counts, err := h.query.GetHostnameCounts()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to count events by host", err)
 		return
 	}
 	writeJSON(w, counts)
@@ -250,7 +250,7 @@ func (h *APIHandler) HandleFilteredCounts(w http.ResponseWriter, r *http.Request
 		if r.Context().Err() != nil {
 			return
 		}
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to count the filtered events", err)
 		return
 	}
 	writeJSON(w, result)
@@ -300,7 +300,7 @@ func serveHistogram[T any](
 		if r.Context().Err() != nil {
 			return
 		}
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to load the timeline histogram", err)
 		return
 	}
 
@@ -543,8 +543,7 @@ func (h *APIHandler) HandleEventDetail(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Err() != nil {
 			return
 		}
-		log.Error().Err(err).Str("event_id", eventID).Msg("Failed to load event")
-		writeError(w, http.StatusInternalServerError, "Failed to load event: "+err.Error())
+		writeInternalError(w, r, "Failed to load event", err)
 		return
 	}
 
@@ -591,7 +590,7 @@ func (h *APIHandler) HandleGetTags(w http.ResponseWriter, r *http.Request) {
 	}
 	tags, err := h.annotations.GetTags(eventID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to load event tags", err)
 		return
 	}
 	if tags == nil {
@@ -633,7 +632,7 @@ func (h *APIHandler) HandleAddTag(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to add tag", err)
 		return
 	}
 	// created is false when the event already carried the tag: undoing this
@@ -656,7 +655,7 @@ func (h *APIHandler) HandleDeleteTag(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to remove tag", err)
 		return
 	}
 	writeJSON(w, map[string]string{"status": "ok"})
@@ -688,7 +687,7 @@ func (h *APIHandler) HandleDismissCaseEvent(w http.ResponseWriter, r *http.Reque
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to dismiss event", err)
 		return
 	}
 	writeJSON(w, disposition)
@@ -703,7 +702,7 @@ func (h *APIHandler) HandleRestoreCaseEvent(w http.ResponseWriter, r *http.Reque
 	}
 	disposition, err := h.annotations.RestoreCaseEvent(eventID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to restore event", err)
 		return
 	}
 	writeJSON(w, disposition)
@@ -717,7 +716,7 @@ func (h *APIHandler) HandleGetComments(w http.ResponseWriter, r *http.Request) {
 	}
 	comments, err := h.annotations.GetComments(eventID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to load event comments", err)
 		return
 	}
 	writeJSON(w, comments)
@@ -741,7 +740,7 @@ func (h *APIHandler) HandleAddComment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.annotations.AddComment(eventID, comment); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to add comment", err)
 		return
 	}
 	writeJSON(w, map[string]string{"status": "ok"})
@@ -768,7 +767,7 @@ func (h *APIHandler) HandleSetBookmark(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.annotations.SetBookmark(eventID, label); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to set bookmark", err)
 		return
 	}
 	writeJSON(w, map[string]string{"status": "ok"})
@@ -780,7 +779,7 @@ func (h *APIHandler) HandleDeleteBookmark(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := h.annotations.DeleteBookmark(eventID); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to remove bookmark", err)
 		return
 	}
 	writeJSON(w, map[string]string{"status": "ok"})
@@ -790,7 +789,7 @@ func (h *APIHandler) HandleDeleteBookmark(w http.ResponseWriter, r *http.Request
 func (h *APIHandler) HandleListSelections(w http.ResponseWriter, r *http.Request) {
 	selections, err := h.annotations.ListSelections()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to load selections", err)
 		return
 	}
 	writeJSON(w, selections)
@@ -811,7 +810,7 @@ func (h *APIHandler) HandleCreateSelection(w http.ResponseWriter, r *http.Reques
 	}
 	id, err := h.annotations.CreateSelection(name)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to create selection", err)
 		return
 	}
 	writeJSON(w, map[string]int64{"id": id})
@@ -828,7 +827,7 @@ func (h *APIHandler) HandleGetSelectionEvents(w http.ResponseWriter, r *http.Req
 	}
 	eventIDs, err := h.annotations.GetSelectionEvents(selectionID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to load selection events", err)
 		return
 	}
 	writeJSON(w, eventIDs)
@@ -854,7 +853,7 @@ func (h *APIHandler) HandleAddToSelection(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := h.annotations.AddToSelection(selectionID, req.EventID); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to add event to selection", err)
 		return
 	}
 	writeJSON(w, map[string]string{"status": "ok"})
@@ -874,7 +873,7 @@ func (h *APIHandler) HandleRemoveFromSelection(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if err := h.annotations.RemoveFromSelection(selectionID, eventID); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to remove event from selection", err)
 		return
 	}
 	writeJSON(w, map[string]string{"status": "ok"})
@@ -893,7 +892,7 @@ func (h *APIHandler) HandleExportQuery(w http.ResponseWriter, r *http.Request) {
 func (h *APIHandler) HandleListAllTags(w http.ResponseWriter, r *http.Request) {
 	tags, err := h.annotations.GetAllTagsWithCounts()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to load tags", err)
 		return
 	}
 	writeJSON(w, tags)
@@ -902,7 +901,7 @@ func (h *APIHandler) HandleListAllTags(w http.ResponseWriter, r *http.Request) {
 // HandleClearAllTags deletes all tags for all events
 func (h *APIHandler) HandleClearAllTags(w http.ResponseWriter, r *http.Request) {
 	if err := h.annotations.DeleteAllTagsWithCategory(storage.AnnotationCategoryHuman); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to clear tags", err)
 		return
 	}
 	writeJSON(w, map[string]string{"status": "ok"})
@@ -922,7 +921,7 @@ func (h *APIHandler) HandleSetConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := config.SaveUIConfig(h.caseDir, cfg); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to save UI configuration", err)
 		return
 	}
 	writeJSON(w, map[string]string{"status": "ok"})
@@ -934,7 +933,7 @@ func (h *APIHandler) HandleSetConfig(w http.ResponseWriter, r *http.Request) {
 func (h *APIHandler) HandleGetExclusionFilters(w http.ResponseWriter, r *http.Request) {
 	filters, err := h.annotations.GetExclusionFilters()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to load exclusion filters", err)
 		return
 	}
 	if filters == nil {
@@ -968,7 +967,7 @@ func (h *APIHandler) HandleAddExclusionFilter(w http.ResponseWriter, r *http.Req
 	}
 	id, created, err := h.annotations.AddExclusionFilter(pattern, req.FilterType)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to add exclusion filter", err)
 		return
 	}
 	// created is false when the pattern was already saved; id is then the
@@ -984,7 +983,7 @@ func (h *APIHandler) HandleRemoveExclusionFilter(w http.ResponseWriter, r *http.
 		return
 	}
 	if err := h.annotations.RemoveExclusionFilter(id); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to remove exclusion filter", err)
 		return
 	}
 	writeJSON(w, map[string]string{"status": "ok"})
