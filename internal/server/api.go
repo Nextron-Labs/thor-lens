@@ -789,7 +789,7 @@ func (h *APIHandler) HandleDeleteBookmark(w http.ResponseWriter, r *http.Request
 func (h *APIHandler) HandleListSelections(w http.ResponseWriter, r *http.Request) {
 	selections, err := h.annotations.ListSelections()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to load selections", err)
 		return
 	}
 	writeJSON(w, selections)
@@ -827,7 +827,7 @@ func (h *APIHandler) HandleGetSelectionEvents(w http.ResponseWriter, r *http.Req
 	}
 	eventIDs, err := h.annotations.GetSelectionEvents(selectionID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to load selection events", err)
 		return
 	}
 	writeJSON(w, eventIDs)
@@ -853,7 +853,7 @@ func (h *APIHandler) HandleAddToSelection(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := h.annotations.AddToSelection(selectionID, req.EventID); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to add event to selection", err)
 		return
 	}
 	writeJSON(w, map[string]string{"status": "ok"})
@@ -873,7 +873,7 @@ func (h *APIHandler) HandleRemoveFromSelection(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if err := h.annotations.RemoveFromSelection(selectionID, eventID); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to remove event from selection", err)
 		return
 	}
 	writeJSON(w, map[string]string{"status": "ok"})
