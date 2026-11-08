@@ -612,8 +612,9 @@ func TestCallToolRejectsLegacyErrorPayload(t *testing.T) {
 	}
 }
 
-// Only the reply "Event not found" says that the case has no such event; a
-// failed lookup or any other tool error says nothing about the event.
+// Only the replies "Event not found" of the read tools and "Event '<id>' not
+// found. ..." of the tools that check the ID first say that the case has no such
+// event; a failed lookup or any other tool error says nothing about the event.
 func TestEventReadsReportAnUnknownEventAsErrEventNotFound(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -621,6 +622,11 @@ func TestEventReadsReportAnUnknownEventAsErrEventNotFound(t *testing.T) {
 		want  bool
 	}{
 		{name: "event not found", reply: `{"error":"Event not found","event_id":"ffffffffffffffff"}`, want: true},
+		{name: "checked event not found", reply: `{"error":"Event 'ffffffffffffffff' not found. The event_id does not match any event in this case. Use the exact event_id value returned by search_events, get_high_score_events, or other query tools.","event_id":"ffffffffffffffff"}`, want: true},
+		{name: "not found names another event", reply: `{"error":"Event 'aaaaaaaaaaaaaaaa' not found. The event_id does not match any event in this case.","event_id":"ffffffffffffffff"}`},
+		{name: "failed check", reply: `{"error":"Failed to verify event_id","details":"context canceled"}`},
+		{name: "malformed event ID", reply: `{"error":"Invalid event_id 'ffffffffffffffff'. Event IDs are 16-character lowercase hex strings.","event_id":"ffffffffffffffff"}`},
+		{name: "evidence IDs not found", reply: `{"error":"evidence_event_ids contains IDs that match no event","not_found_ids":["ffffffffffffffff"]}`},
 		{name: "failed lookup", reply: `{"error":"Failed to load event","event_id":"ffffffffffffffff","details":"context canceled"}`},
 		{name: "other tool error", reply: `{"error":"Event is not a log-line pivot","event_id":"ffffffffffffffff"}`},
 		{name: "not found in a longer message", reply: `{"error":"Selection 7 not found"}`},
