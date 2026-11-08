@@ -65,6 +65,7 @@ function renderBar(props: Partial<ComponentProps<typeof EvidenceScopeBar>> = {})
         meta={META}
         totalEvents={15}
         shownEvents={15}
+        untimedRowsInView={null}
         loading={false}
         filters={DEFAULT_FILTERS}
         exclusionFilters={[]}
@@ -105,68 +106,68 @@ async function tooltipOf(name: string): Promise<string> {
 
 describe('EvidenceScopeBar shortcuts', () => {
   it.each<[string, boolean, string[]]>([
-    ['the full labels', false, ['10 assessments', '3 detection-bearing', '4 no timeline time', '5 scan messages']],
-    ['the compact labels', true, ['Assessments', '3 detections', '4 no timeline', '5 scan']],
+    ['the full labels', false, ['Assessments', 'Detection-bearing', 'No timeline time', 'Scan messages']],
+    ['the compact labels', true, ['Assessments', 'Detections', 'No timeline', 'Scan']],
   ])('show %s', (_, compact, expected) => {
     renderBar({ compact });
     expect(shortcuts()).toEqual(expected);
   });
 
   it.each<[string, Partial<Filters>, string[]]>([
-    ['no shortcut view', {}, ['10 assessments', '3 detection-bearing', '4 no timeline time', '5 scan messages']],
+    ['no shortcut view', {}, ['Assessments', 'Detection-bearing', 'No timeline time', 'Scan messages']],
     [
       'the assessments',
       { selectedRecordKinds: ['assessment'] },
-      ['10 assessments (active, forensicBlue)', '3 detection-bearing', '4 no timeline time', '5 scan messages'],
+      ['Assessments (active, forensicBlue)', 'Detection-bearing', 'No timeline time', 'Scan messages'],
     ],
     [
       'the detection-bearing assessments',
       { selectedRecordKinds: ['assessment'], detectionBearing: true },
-      ['10 assessments', '3 detection-bearing (active, forensicYellow)', '4 no timeline time', '5 scan messages'],
+      ['Assessments', 'Detection-bearing (active, forensicYellow)', 'No timeline time', 'Scan messages'],
     ],
     [
       'the untimed assessments',
       { selectedRecordKinds: ['assessment'], selectedTimeKinds: ['UNTIMED'], timeKindMode: 'include' },
-      ['10 assessments', '3 detection-bearing', '4 no timeline time (active, forensicBlue)', '5 scan messages'],
+      ['Assessments', 'Detection-bearing', 'No timeline time (active, forensicBlue)', 'Scan messages'],
     ],
     [
       'excluded untimed rows',
       { selectedRecordKinds: ['assessment'], selectedTimeKinds: ['UNTIMED'], timeKindMode: 'exclude' },
-      ['10 assessments', '3 detection-bearing', '4 no timeline time', '5 scan messages'],
+      ['Assessments', 'Detection-bearing', 'No timeline time', 'Scan messages'],
     ],
     [
       'the scan messages',
       { selectedRecordKinds: ['message'] },
-      ['10 assessments', '3 detection-bearing', '4 no timeline time', '5 scan messages (active, forensicBlue)'],
+      ['Assessments', 'Detection-bearing', 'No timeline time', 'Scan messages (active, forensicBlue)'],
     ],
   ])('mark %s', (_, filters, expected) => {
     renderBar({ filters: { ...DEFAULT_FILTERS, ...filters } });
     expect(shortcuts()).toEqual(expected);
   });
 
-  it('explain what each shortcut shows', async () => {
+  it('explain what each shortcut shows and how many rows it stands for', async () => {
     renderBar();
 
     expect({
-      assessments: await tooltipOf('10 assessments'),
-      detections: await tooltipOf('3 detection-bearing'),
-      untimed: await tooltipOf('4 no timeline time'),
-      scan: await tooltipOf('5 scan messages'),
+      assessments: await tooltipOf('Assessments'),
+      detections: await tooltipOf('Detection-bearing'),
+      untimed: await tooltipOf('No timeline time'),
+      scan: await tooltipOf('Scan messages'),
     }).toEqual({
-      assessments: 'Show all THOR assessment evidence',
-      detections: 'Show assessment records that contain one or more THOR detection reasons',
-      untimed: 'Show assessments without an incident or artifact timestamp suitable for timeline placement. THOR observation times may still be available.',
-      scan: 'Show THOR scan messages separately from incident-timeline evidence',
+      assessments: 'Show all THOR assessment evidence: 10 source records',
+      detections: 'Show assessment records that contain one or more THOR detection reasons: 3 source records',
+      untimed: 'Show assessments without an incident or artifact timestamp suitable for timeline placement: 4 rows. THOR observation times may still be available.',
+      scan: 'Show THOR scan messages separately from incident-timeline evidence: 5 rows',
     });
   });
 
   it('open their views', () => {
     const handlers = renderBar();
 
-    fireEvent.click(screen.getByRole('button', { name: '10 assessments' }));
-    fireEvent.click(screen.getByRole('button', { name: '3 detection-bearing' }));
-    fireEvent.click(screen.getByRole('button', { name: '4 no timeline time' }));
-    fireEvent.click(screen.getByRole('button', { name: '5 scan messages' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Assessments' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Detection-bearing' }));
+    fireEvent.click(screen.getByRole('button', { name: 'No timeline time' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Scan messages' }));
 
     expect({
       assessments: handlers.onShowAssessments.mock.calls.length,
@@ -185,13 +186,13 @@ describe('EvidenceScopeBar shortcuts', () => {
         untimed_rows: 4,
       },
     });
-    expect(shortcuts()).toEqual(['10 assessments', '4 no timeline time']);
+    expect(shortcuts()).toEqual(['Assessments', 'No timeline time']);
   });
 
   // With record roles the untimed shortcut opens the untimed assessments.
   // Unparsed records and other diagnostics have no timeline time either, but
   // they are not assessments.
-  it.each<[string, Partial<CaseMeta>, string[]]>([
+  it.each<[string, Partial<CaseMeta>, string | null]>([
     [
       'an audit trail with unparsed records',
       {
@@ -204,7 +205,7 @@ describe('EvidenceScopeBar shortcuts', () => {
         import_diagnostics: 2,
         record_kind_counts: { assessment: 10, diagnostic: 2, message: 5 },
       },
-      ['10 assessments', '3 detection-bearing', '4 no timeline time', '5 scan messages'],
+      '4 rows',
     ],
     [
       // Legacy records have no record role: the diagnostic role of the
@@ -226,11 +227,15 @@ describe('EvidenceScopeBar shortcuts', () => {
         import_diagnostics: 1,
         record_kind_counts: { diagnostic: 1 },
       },
-      [],
+      null,
     ],
-  ])('count only the untimed assessments of %s', (_, meta, expected) => {
+  ])('count only the untimed assessments of %s', async (_, meta, expected) => {
     renderBar({ meta: { ...META, ...meta } });
-    expect(shortcuts()).toEqual(expected);
+    if (expected === null) {
+      expect(shortcuts()).toEqual([]);
+    } else {
+      expect(await tooltipOf('No timeline time')).toContain(expected);
+    }
   });
 
   // Without record roles, the untimed shortcut shows every untimed row and
@@ -250,8 +255,8 @@ describe('EvidenceScopeBar shortcuts', () => {
       filters: { ...DEFAULT_FILTERS, selectedTimeKinds: ['UNTIMED'], timeKindMode: 'include' },
     });
 
-    expect(shortcuts()).toEqual(['4 no timeline time (active, forensicBlue)']);
-    expect(await tooltipOf('4 no timeline time'))
-      .toBe('Show evidence without a usable timeline timestamp. THOR observation times may still be available.');
+    expect(shortcuts()).toEqual(['No timeline time (active, forensicBlue)']);
+    expect(await tooltipOf('No timeline time'))
+      .toBe('Show evidence without a usable timeline timestamp: 4 rows. THOR observation times may still be available.');
   });
 });

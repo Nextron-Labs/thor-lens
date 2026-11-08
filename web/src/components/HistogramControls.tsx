@@ -182,13 +182,14 @@ export function SelectionButtons({
 export function RangePresets({
   presetAnchor,
   onDateRangeChange,
-  onReset,
-  caseRangeDescription,
+  onShowCaseRange,
+  configuredWindowDescription,
 }: {
   presetAnchor: Date;
   onDateRangeChange: (from: string | null, to: string | null) => void;
-  onReset: () => void;
-  caseRangeDescription: string | null;
+  onShowCaseRange: () => void;
+  // The configured date window, which Case range shows.
+  configuredWindowDescription: string;
 }) {
   const setLastDays = (days: number) => {
     const range = lastDaysRange(presetAnchor, days);
@@ -247,11 +248,9 @@ export function RangePresets({
           size="xs"
           color="gray"
           leftSection={<IconRefresh size={14} />}
-          onClick={onReset}
-          disabled={!caseRangeDescription}
-          aria-label={caseRangeDescription
-            ? `Show full case range from ${caseRangeDescription}`
-            : 'Full case range is not available yet'}
+          onClick={onShowCaseRange}
+          title={`The configured date window: ${configuredWindowDescription}`}
+          aria-label={`Show the configured date window, ${configuredWindowDescription}`}
         >
           Case range
         </Button>

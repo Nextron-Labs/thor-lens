@@ -50,14 +50,23 @@ function caseMeta(overrides: Partial<CaseMeta> = {}): CaseMeta {
   };
 }
 
-function renderScopeBar(meta: CaseMeta, { compact = false, recordRoleSemanticsAvailable = true } = {}) {
+function renderScopeBar(
+  meta: CaseMeta,
+  {
+    compact = false,
+    recordRoleSemanticsAvailable = true,
+    totalEvents = null as number | null,
+    untimedRowsInView = null as number | null,
+  } = {},
+) {
   const noop = () => {};
   render(
     <MantineProvider theme={theme} env="test">
       <EvidenceScopeBar
         meta={meta}
-        totalEvents={null}
+        totalEvents={totalEvents}
         shownEvents={0}
+        untimedRowsInView={untimedRowsInView}
         loading={false}
         filters={DEFAULT_FILTERS}
         exclusionFilters={[]}
@@ -107,33 +116,90 @@ function assessmentMeta(timed: number, total: number): CaseMeta {
 }
 
 describe('assessment time coverage', () => {
-  it.each(COVERAGE)('the scope bar shows $timed of $total as $percent %', ({ timed, total, percent }) => {
-    renderScopeBar(assessmentMeta(timed, total));
-    expect(screen.getByText(/assessments timed/).textContent)
-      .toBe(`${count(timed)} / ${count(total)} assessments timed (${percent}%)`);
-  });
-
   it.each(COVERAGE)('the case summary shows $timed of $total as $percent %', ({ timed, total, percent }) => {
     renderScopeBar(assessmentMeta(timed, total));
     openCaseSummary();
     expect(summaryValue('Assessment time coverage')).toBe(`${count(timed)} / ${count(total)} (${percent}%)`);
   });
 
-  it('shows the counts without a percentage in the compact bar', () => {
-    renderScopeBar(caseMeta({
-      assessment_source_records: 10_000,
-      timed_assessment_records: 9_999,
-    }), { compact: true });
-    expect(screen.getByText(`${count(9_999)}/${count(10_000)} timed`)).toBeTruthy();
+  it('leaves the coverage to the case summary, in the compact bar too', () => {
+    renderScopeBar(assessmentMeta(9_999, 10_000), { compact: true });
+    expect(screen.queryByText(/timed/)).toBeNull();
   });
 
-  it('shows records and timeline points when the case reports no assessments', () => {
+  it('has no coverage when the case reports no assessments', () => {
     renderScopeBar(caseMeta({ source_records: 1_000, timeline_timed_rows: 1_400 }));
-    expect(screen.getByText(`${count(1_000)} records → ${count(1_400)} timeline points`)).toBeTruthy();
+    expect(screen.queryByText(/records →/)).toBeNull();
 
     openCaseSummary();
     expect(screen.queryByText('Assessment time coverage')).toBeNull();
     expect(summaryValue('Timeline points')).toBe(count(1_400));
+  });
+});
+
+// One primary count on the bar, and what it and the case's totals are made of
+// in the summary. The rows of the Windows case the usability review names.
+describe('case summary counts', () => {
+  const WINDOWS_META = caseMeta({
+    source_records: 764_338,
+    timeline_rows: 1_865_482,
+    timeline_timed_rows: 1_775_352,
+    fully_untimed_rows: 90_130,
+    observation_only_rows: 0,
+  });
+
+  it('adds up the table results and the rows of the case', () => {
+    renderScopeBar(WINDOWS_META, { totalEvents: 1_862_784, untimedRowsInView: 89_238 });
+    openCaseSummary();
+
+    expect(screen.getAllByText(/^\d[\d,]* table results$/).map((element) => element.textContent))
+      .toEqual([`${count(1_862_784)} table results`]);
+    expect({
+      results: summaryValue('Table results'),
+      onTimeline: summaryValue('On the timeline'),
+      withoutTimelineTime: summaryValue('Without timeline time'),
+      records: summaryValue('Source records'),
+      rows: summaryValue('Rows'),
+      points: summaryValue('Timeline points'),
+      untimed: summaryValue('No timeline time'),
+      scan: summaryValue('Scan messages'),
+    }).toEqual({
+      results: count(1_862_784),
+      onTimeline: count(1_773_546),
+      withoutTimelineTime: count(89_238),
+      records: count(764_338),
+      rows: count(1_865_482),
+      points: count(1_775_352),
+      untimed: count(90_130),
+      scan: '0',
+    });
+  });
+
+  it.each<[string, number | null]>([
+    ['is not known', null],
+    // The counts can lag behind the list for a moment.
+    ['exceeds the results', 16],
+  ])('does not split the results when the untimed count %s', (_, untimedRowsInView) => {
+    renderScopeBar(WINDOWS_META, { totalEvents: 15, untimedRowsInView });
+    openCaseSummary();
+
+    expect(summaryValue('Table results')).toBe('15');
+    expect(screen.queryByText('On the timeline')).toBeNull();
+  });
+
+  it('has no view section before the results are counted', () => {
+    renderScopeBar(WINDOWS_META);
+    openCaseSummary();
+
+    expect(screen.queryByText('Table results')).toBeNull();
+    expect(summaryValue('Rows')).toBe(count(1_865_482));
+  });
+
+  it('names the two time kinds of the rows without a timeline time', () => {
+    renderScopeBar(WINDOWS_META);
+    openCaseSummary();
+
+    expect(screen.getByText(/time kind UNTIMED, or INVALID_OUT_OF_RANGE/)).toBeTruthy();
   });
 });
 

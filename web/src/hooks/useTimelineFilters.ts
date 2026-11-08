@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLocalStorage } from '@mantine/hooks';
 import type { AnnotationCategory, EventsFilter, ScanState } from '../api/types';
+import { NO_TIMELINE_TIME_KINDS } from '../utils/caseCoverage';
 import { buildEventsFilter } from '../utils/eventsFilter';
 import { parseAsUtc } from '../utils/eventTime';
+import type { HistogramFitRange } from '../utils/histogramFit';
 import type { CaseBootstrap } from './useCaseBootstrap';
 
 export type TimelineFilters = ReturnType<typeof useTimelineFilters>;
@@ -18,6 +20,34 @@ export type EventSortMode =
   | 'observed-desc'
   | 'score-desc'
   | 'score-asc';
+
+// The order a case opens on until the analyst chooses one: the strongest
+// evidence first. The newest timeline times are often future scheduled runs
+// without a score.
+export const DEFAULT_SORT_MODE: EventSortMode = 'score-desc';
+
+// Earlier versions stored the time order for every case they opened, whether
+// the analyst chose it or not. Only another stored order is known to be a
+// choice.
+function earlierSortChoice(scope: string): EventSortMode | undefined {
+  try {
+    const stored = JSON.parse(window.localStorage.getItem(`thor-lens:event-sort:v2:${scope}`) ?? 'null');
+    return typeof stored === 'string' && stored !== 'time-desc' ? stored as EventSortMode : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// The axis the histogram fits its result to, while no range is set, and what
+// the load of the whole date window that found it counted.
+export interface HistogramFit extends HistogramFitRange {
+  // The filters and the window it was found for.
+  key: string;
+  // The result's timeline points in the date window.
+  selectedPoints: number;
+  // All timeline points in the date window.
+  windowPoints: number;
+}
 
 // Brush selection for histogram sub-filtering
 export interface BrushSelection {
@@ -89,6 +119,9 @@ export interface HistogramQuery {
   // The unfiltered totals the filtered bars are drawn against, while any
   // filter is active.
   baseline: EventsFilter | null;
+  // Set while this query covers the whole date window and may find a shorter
+  // axis for the result (HistogramFit.key).
+  fitKey: string | null;
   bucketSize: ConcreteBucketSize;
   minDate: string;
   // Marks the loaded histogram as the one for this range (histogramRangeReady).
@@ -168,21 +201,24 @@ export function calculateAutoBucketSize(availability: BucketSizeAvailability): C
 type TimelineFiltersOptions = {
   // The active case's directory name. It is known before /api/meta answers.
   caseName: string;
-} & Pick<CaseBootstrap, 'meta' | 'initialMetaSettled' | 'uiConfig'>;
+} & Pick<CaseBootstrap, 'meta' | 'initialMetaSettled' | 'uiConfig' | 'exclusionFilters'>;
 
 // The Timeline's filters, sort, brush selection and histogram controls, and
 // the requests they make: the histogram query and the filters of the facet
 // counts and of the event list.
-export function useTimelineFilters({ caseName, meta, initialMetaSettled, uiConfig }: TimelineFiltersOptions) {
+export function useTimelineFilters({ caseName, meta, initialMetaSettled, uiConfig, exclusionFilters }: TimelineFiltersOptions) {
   const [histogramMode, setHistogramMode] = useState<HistogramMode>('count');
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
   // Read the stored sort before the first query. Metadata names the same case
   // as the directory unless it was renamed, so the key normally stays the same
   // when /api/meta answers.
   const sortStorageScope = encodeURIComponent(meta?.case_name || caseName);
-  const [storedSortMode, setSortMode] = useLocalStorage<EventSortMode>({
-    key: `thor-lens:event-sort:v2:${sortStorageScope}`,
-    defaultValue: 'time-desc',
+  // Without a default value nothing is stored until the analyst chooses, so
+  // that a later default reaches every case the analyst left alone.
+  const earlierSortMode = useMemo(() => earlierSortChoice(sortStorageScope), [sortStorageScope]);
+  const [storedSortMode, setSortMode] = useLocalStorage<EventSortMode | undefined>({
+    key: `thor-lens:event-sort:v3:${sortStorageScope}`,
+    defaultValue: earlierSortMode,
     getInitialValueInEffect: false,
   });
   const observationTimeAvailable = Boolean(
@@ -197,13 +233,13 @@ export function useTimelineFilters({ caseName, meta, initialMetaSettled, uiConfi
   // contains observation timestamps, never issue an observation sort: classic
   // Audit Trail rows do not have that field and would otherwise all compare as
   // null after opening a standard-log case in the same browser.
-  const sortMode: EventSortMode = storedSortMode.startsWith('observed')
-    && !observationTimeAvailable
-    ? 'time-desc'
+  const observationSortStored = storedSortMode?.startsWith('observed') ?? false;
+  const sortMode: EventSortMode = !storedSortMode || (observationSortStored && !observationTimeAvailable)
+    ? DEFAULT_SORT_MODE
     : storedSortMode;
   // Until /api/meta has answered, a stored observation sort is not known to be
   // usable. The event list waits for it instead of querying the time order first.
-  const sortModeSettled = initialMetaSettled || !storedSortMode.startsWith('observed');
+  const sortModeSettled = initialMetaSettled || !observationSortStored;
   // The search text every query uses. Typing applies after a pause; Enter,
   // filter resets and search pivots apply theirs at once (submitSearch,
   // resetFilters, applySearch), so no query pairs a stale search with the
@@ -213,6 +249,9 @@ export function useTimelineFilters({ caseName, meta, initialMetaSettled, uiConfi
   const [histogramMaxBuckets, setHistogramMaxBuckets] = useState(DEFAULT_HISTOGRAM_MAX_BUCKETS);
   const [brushSelection, setBrushSelectionState] = useState<BrushSelection | null>(null);
   const [forceIncludeOutliers, setForceIncludeOutliers] = useState(false);
+  // Whether the histogram fits its axis to the result. Case range turns it off.
+  const [histogramFitEnabled, setHistogramFitEnabled] = useState(true);
+  const [foundHistogramFit, setFoundHistogramFit] = useState<HistogramFit | null>(null);
 
   useEffect(() => {
     if (filters.search === debouncedSearch) return undefined;
@@ -243,7 +282,8 @@ export function useTimelineFilters({ caseName, meta, initialMetaSettled, uiConfi
       filters.taggedBy.length > 0 ||
       filters.commentedBy.length > 0;
     const hasUntimedFilter =
-      filters.timeKindMode === 'include' && filters.selectedTimeKinds.includes('UNTIMED');
+      filters.timeKindMode === 'include'
+      && filters.selectedTimeKinds.some((kind) => NO_TIMELINE_TIME_KINDS.includes(kind));
     const hasObservationOnlyFilter = filters.selectedRecordKinds.includes('message');
     const hasDetectionFilter = filters.detectionBearing;
     const hasNonTimelineBasisFilter = filters.timeBasisMode === 'include'
@@ -302,14 +342,35 @@ export function useTimelineFilters({ caseName, meta, initialMetaSettled, uiConfi
   const configuredMinDate = uiConfig.timeline_min_date || OUTLIER_MIN_DATE;
   const histogramMinDate = forceIncludeOutliers ? caseRangeMinDate : configuredMinDate;
   const histogramMaxDate = forceIncludeOutliers ? caseRangeMaxDate : maxDate;
+  // The requests the Timeline sends use the debounced search text.
+  const queryFilters = { ...filters, search: debouncedSearch };
+  // The axis fits the result while no range is set. A case still receiving
+  // data keeps the whole window: its result grows at both ends. A range or the
+  // full case range is what the analyst asked to see.
+  const lifecycle = meta?.ingestion?.lifecycle;
+  const caseStillReceiving = Boolean(meta?.ingestion?.network_received)
+    && (lifecycle === 'open' || lifecycle === 'finalizing');
+  const histogramFitOffered = !filters.from && !filters.to && !forceIncludeOutliers && !caseStillReceiving;
+  const histogramFitKey = JSON.stringify([
+    buildEventsFilter(queryFilters, {}),
+    configuredMinDate,
+    maxDate,
+    exclusionFilters,
+  ]);
+  const histogramFit = histogramFitOffered && histogramFitEnabled && foundHistogramFit?.key === histogramFitKey
+    ? foundHistogramFit
+    : null;
   // The bar size fits the range the bars can cover: an open side of the range
   // ends at the case's evidence inside the configured window, so a short case
   // opens with day or hour bars instead of the window's months or years. The
   // request keeps the window. Without metadata, or when no evidence lies in
   // the range, the window sizes the bars.
   const evidenceRangeFrom = filters.from
+    || histogramFit?.from
     || laterBound(histogramMinDate, meta?.min_ts ? caseRangeMinDate : undefined);
-  const evidenceRangeTo = filters.to || earlierBound(histogramMaxDate, caseRangeMaxDate);
+  const evidenceRangeTo = filters.to
+    || histogramFit?.to
+    || earlierBound(histogramMaxDate, caseRangeMaxDate);
   const evidenceInRange = !(boundTime(evidenceRangeFrom) > boundTime(evidenceRangeTo));
   const histogramRangeFrom = (evidenceInRange
     ? evidenceRangeFrom
@@ -364,24 +425,25 @@ export function useTimelineFilters({ caseName, meta, initialMetaSettled, uiConfi
   // being presented as the configured-window total (and vice versa).
   const histogramRangeKey = JSON.stringify({
     mode: histogramMode,
-    from: filters.from,
-    to: filters.to || histogramMaxDate,
+    from: filters.from || histogramFit?.from || null,
+    to: filters.to || histogramFit?.to || histogramMaxDate,
     minDate: histogramMinDate,
     bucketSize,
   });
 
   // The requests the Timeline sends. Typed search text applies after a pause.
-  // The histogram covers the filter range; the event list and the facet
-  // counts cover the brush selection when there is one.
-  const queryFilters = { ...filters, search: debouncedSearch };
+  // The histogram covers the filter range, or the axis fitted to its result;
+  // the event list and the facet counts cover the brush selection when there
+  // is one.
   const histogramFilter = buildEventsFilter(queryFilters, {
-    from: filters.from || undefined,
-    to: filters.to || histogramMaxDate,
+    from: filters.from || histogramFit?.from || undefined,
+    to: filters.to || histogramFit?.to || histogramMaxDate,
   });
   const histogramQuery = useStableValue<HistogramQuery>({
     mode: histogramMode,
     filter: histogramFilter,
     baseline: histogramFiltersActive ? { from: histogramFilter.from, to: histogramFilter.to } : null,
+    fitKey: histogramFitOffered && histogramFitEnabled && !histogramFit ? histogramFitKey : null,
     bucketSize,
     minDate: histogramMinDate,
     rangeKey: histogramRangeKey,
@@ -434,6 +496,11 @@ export function useTimelineFilters({ caseName, meta, initialMetaSettled, uiConfi
     setBrushSelection,
     forceIncludeOutliers,
     setForceIncludeOutliers,
+    histogramFit,
+    histogramFitOffered,
+    histogramFitEnabled,
+    setHistogramFitEnabled,
+    setFoundHistogramFit,
     histogramMode,
     setHistogramMode,
     bucketSize,

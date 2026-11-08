@@ -10,6 +10,7 @@ import { useTimelineFilters } from './useTimelineFilters';
 // The filter types and helpers the components import from here.
 export {
   DEFAULT_FILTERS,
+  DEFAULT_SORT_MODE,
   calculateAutoBucketSize,
   calculateBucketSizeAvailability,
   estimateBucketCount,
@@ -21,6 +22,7 @@ export type {
   ConcreteBucketSize,
   EventSortMode,
   Filters,
+  HistogramFit,
   HistogramMode,
 } from './useTimelineFilters';
 
@@ -87,6 +89,11 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     setBrushSelection,
     forceIncludeOutliers,
     setForceIncludeOutliers,
+    histogramFit,
+    histogramFitOffered,
+    histogramFitEnabled,
+    setHistogramFitEnabled,
+    setFoundHistogramFit,
     histogramMode,
     setHistogramMode,
     bucketSize,
@@ -105,7 +112,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     sortModeSettled,
     debouncedSearch,
     setDebouncedSearch,
-  } = useTimelineFilters({ caseName, meta, initialMetaSettled, uiConfig });
+  } = useTimelineFilters({ caseName, meta, initialMetaSettled, uiConfig, exclusionFilters });
   const {
     buckets,
     scoreBuckets,
@@ -115,7 +122,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     histogramLoadError,
     histogramRangeReady,
     loadHistogram,
-  } = useHistogramData({ histogramRangeKey });
+  } = useHistogramData({ histogramRangeKey, onHistogramFit: setFoundHistogramFit });
   const {
     events,
     hasMore,
@@ -274,6 +281,14 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     // Outlier handling
     forceIncludeOutliers,
     setForceIncludeOutliers,
+
+    // The axis the histogram fits to its result
+    histogramFit,
+    histogramFitOffered,
+    histogramFitEnabled,
+    setHistogramFitEnabled,
+    configuredMinDate,
+    configuredMaxDate,
     
     // Exclusion filters
     exclusionFilters,

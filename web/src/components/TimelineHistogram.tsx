@@ -9,6 +9,7 @@ import type { TimeBucket, ScoreBucket } from '../api/types';
 import type {
   BucketSizeAvailability,
   BucketSizeOption,
+  HistogramFit,
   HistogramMode,
   BrushSelection,
 } from '../hooks/useAppState';
@@ -37,7 +38,7 @@ import {
 } from '../utils/timelineRange';
 import { HistogramAxis } from './HistogramAxis';
 import { HistogramBar } from './HistogramBar';
-import { DateWindowStatus } from './DateWindowStatus';
+import { DateWindowStatus, HistogramFitStatus } from './DateWindowStatus';
 import { BucketSizeSelect, RangePresets, SelectionButtons, ViewToggle } from './HistogramControls';
 import { HostBreakdownLegend, HostBreakdownPicker, HostCountBadge } from './HistogramHostBreakdown';
 import { HistogramResizeHandle } from './HistogramResizeHandle';
@@ -70,6 +71,14 @@ interface TimelineHistogramProps {
   caseMaxDate: string | null;
   // The newest observed evidence in the configured window, once it is known.
   latestEvidence?: string | null;
+  // The configured date window, which Case range shows, as dates.
+  configuredWindowDescription: string;
+  // The axis fitted to the result, while it is.
+  histogramFit: HistogramFit | null;
+  // Whether the analyst can ask for a fitted axis again.
+  fitOffered: boolean;
+  onFitToResult: () => void;
+  onShowCaseRange: () => void;
   fullCaseRange: boolean;
   configuredRangeExcludedCount: number | null;
   configuredRangeCountLoading: boolean;
@@ -111,6 +120,11 @@ export function TimelineHistogram({
   caseMinDate,
   caseMaxDate,
   latestEvidence = null,
+  configuredWindowDescription,
+  histogramFit,
+  fitOffered,
+  onFitToResult,
+  onShowCaseRange,
   fullCaseRange,
   configuredRangeExcludedCount,
   configuredRangeCountLoading,
@@ -364,17 +378,15 @@ export function TimelineHistogram({
       <Group justify="space-between" gap="xs" mb={6}>
         <Group gap={5}>
           <Text size="xs" fw={600}>Evidence over time</Text>
-          {chartEventCount > 0 ? (
+          {baselineVisible ? (
             <Text size="xs" c="dimmed">
-              · {baselineVisible
-                ? `${chartEventCount.toLocaleString()} selected / ${baselineEventCount.toLocaleString()} total`
-                : `${chartEventCount.toLocaleString()} timeline ${chartEventCount === 1 ? 'point' : 'points'}`}
+              · {histogramFit
+                ? `${chartEventCount.toLocaleString()} of ${histogramFit.selectedPoints.toLocaleString()} selected`
+                : `${chartEventCount.toLocaleString()} selected / ${baselineEventCount.toLocaleString()} total`}
             </Text>
-          ) : baselineVisible ? (
-            <Text size="xs" c="dimmed">· 0 selected / {baselineEventCount.toLocaleString()} total</Text>
           ) : null}
           <Tooltip
-            label="Colored bars reflect the active evidence filters; the muted baseline preserves the full timeline context. When Host breakdown is active in Event volume, the strip inside each bar shows each selected host's proportional share; unselected hosts are grouped as Other. Assessments without timeline time and scan activity remain table-only, even when THOR observation times are available."
+            label="Colored bars reflect the active evidence filters; the muted baseline shows all timeline points on the same axis. When Host breakdown is active in Event volume, the strip inside each bar shows each selected host's proportional share; unselected hosts are grouped as Other. Assessments without timeline time and scan activity remain table-only, even when THOR observation times are available."
             multiline
             maw={390}
             withArrow
@@ -398,6 +410,16 @@ export function TimelineHistogram({
             configuredRangeExcludedCount={configuredRangeExcludedCount}
             error={error}
             onReset={onReset}
+          />
+          <HistogramFitStatus
+            fittedRange={histogramFit && !loading
+              ? `${histogramFit.from.slice(0, 10)} to ${histogramFit.to.slice(0, 10)}`
+              : null}
+            drawnPoints={chartEventCount}
+            selectedPoints={histogramFit?.selectedPoints ?? 0}
+            offered={fitOffered}
+            onShowCaseRange={onShowCaseRange}
+            onFitToResult={onFitToResult}
           />
         </Group>
         <Group gap={8} visibleFrom="sm">
@@ -550,8 +572,8 @@ export function TimelineHistogram({
         <RangePresets
           presetAnchor={presetAnchor}
           onDateRangeChange={onDateRangeChange}
-          onReset={onReset}
-          caseRangeDescription={caseRangeDescription}
+          onShowCaseRange={onShowCaseRange}
+          configuredWindowDescription={configuredWindowDescription}
         />
       </Group>
     </Box>

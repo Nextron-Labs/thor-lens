@@ -45,6 +45,55 @@ function dateWindowState({
   return error ? { kind: 'failed' } : { kind: 'unknown' };
 }
 
+// Says that the axis is fitted to the result, or offers to fit it again after
+// Case range showed the whole date window.
+export function HistogramFitStatus({
+  fittedRange,
+  drawnPoints,
+  selectedPoints,
+  offered,
+  onShowCaseRange,
+  onFitToResult,
+}: {
+  // The stretch the axis covers, as dates, or null while it is not fitted.
+  fittedRange: string | null;
+  drawnPoints: number;
+  selectedPoints: number;
+  offered: boolean;
+  onShowCaseRange: () => void;
+  onFitToResult: () => void;
+}) {
+  if (fittedRange) {
+    const held = `${drawnPoints.toLocaleString()} of the ${selectedPoints.toLocaleString()} timeline points of this view`;
+    return (
+      <Tooltip
+        label={`The axis covers ${fittedRange}, the stretch that holds most of the evidence: ${held}. Case range draws the whole configured date window. The table lists every point either way.`}
+        withArrow
+        multiline
+        maw={360}
+      >
+        <Button
+          size="compact-xs"
+          variant="light"
+          color="gray"
+          onClick={onShowCaseRange}
+          aria-label={`Fitted axis, ${fittedRange}, ${held}. Show case range.`}
+        >
+          Fitted axis · Show case range
+        </Button>
+      </Tooltip>
+    );
+  }
+  if (!offered) return null;
+  return (
+    <Tooltip label="Fit the axis to the stretch that holds most of the timeline points of this view" withArrow multiline maw={360}>
+      <Button size="compact-xs" variant="light" color="gray" onClick={onFitToResult}>
+        Fit axis to evidence
+      </Button>
+    </Tooltip>
+  );
+}
+
 export function DateWindowStatus(props: DateWindowStatusProps) {
   const { caseRangeDescription, onReset } = props;
   const state = dateWindowState(props);

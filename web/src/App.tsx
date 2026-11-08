@@ -28,13 +28,13 @@ import { ServiceOperationsView } from './components/ServiceOperationsView';
 import { ViewRouter, WhileShown } from './components/ViewRouter';
 import * as api from './api/client';
 import type { EventDetail, EventSummary, MCPInfo, ServerAppState } from './api/types';
-import { useAppState, type EventSortMode, type Filters } from './hooks/useAppState';
+import { DEFAULT_SORT_MODE, useAppState, type EventSortMode, type Filters } from './hooks/useAppState';
 import { useHostComparison } from './hooks/useHostComparison';
 import { useInspectorStack } from './hooks/useInspectorStack';
 import { useKeyboard, extractParentPath } from './hooks/useKeyboard';
 import { shallowEqual } from './utils/shallowEqual';
 import { hasMeaningfulFacetValue } from './utils/facets';
-import { timelinePointCount } from './utils/caseCoverage';
+import { NO_TIMELINE_TIME_KINDS, rowsWithoutTimelineTime, timelinePointCount } from './utils/caseCoverage';
 import { formatUtcFilterDateTime } from './utils/timelineRange';
 
 export type ViewMode = 'timeline' | 'case' | 'agents' | 'operations';
@@ -248,6 +248,12 @@ function App({
     setHumanBookmark,
     forceIncludeOutliers,
     setForceIncludeOutliers,
+    histogramFit,
+    histogramFitOffered,
+    histogramFitEnabled,
+    setHistogramFitEnabled,
+    configuredMinDate,
+    configuredMaxDate,
     clearAllTags,
     noteAnnotationsChanged,
   } = useAppState({ caseName: activeCaseName, timelineActive: timelineShown });
@@ -701,6 +707,13 @@ function App({
     applyTimelineSelection(FULL_CASE_TIMELINE_SELECTION);
   }, [applyTimelineSelection]);
 
+  // The configured date window, the whole of it: the axis no longer fits the
+  // result, and outliers stay out until Show full case asks for them.
+  const showCaseRange = useCallback(() => {
+    setHistogramFitEnabled(false);
+    applyTimelineSelection(CONFIGURED_TIMELINE_SELECTION);
+  }, [applyTimelineSelection, setHistogramFitEnabled]);
+
   // Search results can reveal evidence outside the configured date window.
   // Keep that expansion local to this view instead of rewriting user settings.
   const showHiddenEvents = showFullCaseRange;
@@ -809,6 +822,9 @@ function App({
   );
 
   const histogramBaselinePointCount = useMemo(() => {
+    // A fitted axis loads less than the date window. The load that found it
+    // counted the window.
+    if (histogramFit) return histogramFit.windowPoints;
     if (histogramMode === 'count') {
       const countBuckets = baselineBuckets.length > 0 ? baselineBuckets : buckets;
       return countBuckets.reduce((total, bucket) => total + (bucket.total || 0), 0);
@@ -817,7 +833,7 @@ function App({
       ? baselineScoreBuckets
       : scoreBuckets;
     return countBuckets.reduce((total, bucket) => total + (bucket.count || 0), 0);
-  }, [baselineBuckets, baselineScoreBuckets, buckets, histogramMode, scoreBuckets]);
+  }, [baselineBuckets, baselineScoreBuckets, buckets, histogramFit, histogramMode, scoreBuckets]);
 
   const fullCaseRange = forceIncludeOutliers && !filters.from && !filters.to;
   const configuredRangeExcludedCount = useMemo(() => {
@@ -880,14 +896,14 @@ function App({
 
   const clearAllEvidenceFilters = useCallback(() => {
     applyFilterPreset({
-      sort: sortMode.startsWith('observed') ? 'time-desc' : undefined,
+      sort: sortMode.startsWith('observed') ? DEFAULT_SORT_MODE : undefined,
     });
   }, [applyFilterPreset, sortMode]);
 
   const showUntimedEvidence = useCallback(() => {
     applyFilterPreset({
       filters: {
-        selectedTimeKinds: ['UNTIMED'],
+        selectedTimeKinds: NO_TIMELINE_TIME_KINDS,
         timeKindMode: 'include',
         ...(recordRoleSemanticsAvailable
           ? { selectedRecordKinds: ['assessment'] }
@@ -965,6 +981,13 @@ function App({
       caseMinDate={meta ? caseRangeMinDate : null}
       caseMaxDate={caseRangeMaxDate || null}
       latestEvidence={latestEvidence}
+      configuredWindowDescription={
+        `${configuredMinDate.slice(0, 10)} to ${configuredMaxDate?.slice(0, 10) ?? 'the latest evidence'}`
+      }
+      histogramFit={histogramFit}
+      fitOffered={histogramFitOffered && !histogramFitEnabled}
+      onFitToResult={() => setHistogramFitEnabled(true)}
+      onShowCaseRange={showCaseRange}
       fullCaseRange={fullCaseRange}
       configuredRangeExcludedCount={configuredRangeExcludedCount}
       configuredRangeCountLoading={
@@ -1072,6 +1095,11 @@ function App({
         meta={meta}
         totalEvents={totalEvents}
         shownEvents={events.length}
+        untimedRowsInView={
+          filters.selectedTimeKinds.length === 0 && objectTypeCountsReady && !facetCountsLoadError
+            ? rowsWithoutTimelineTime(allTimeKinds)
+            : null
+        }
         loading={loading}
         filters={filters}
         exclusionFilters={exclusionFilters}

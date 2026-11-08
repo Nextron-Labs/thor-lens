@@ -27,11 +27,20 @@ function SummaryRow({ label, value }: { label: string; value: string }) {
   );
 }
 
+function SummaryHeading({ children }: { children: string }) {
+  return <Text size="xs" fw={700}>{children}</Text>;
+}
+
 export function CaseSummaryPopover({
   meta,
+  totalEvents,
+  untimedRowsInView,
   recordRoleSemanticsAvailable,
 }: {
   meta: CaseMeta;
+  // The table's results and how many of them have no timeline time, when known.
+  totalEvents: number | null;
+  untimedRowsInView: number | null;
   recordRoleSemanticsAvailable: boolean;
 }) {
   const sources = meta.source_files || (meta.source_file ? meta.source_file.split(', ') : []);
@@ -65,7 +74,7 @@ export function CaseSummaryPopover({
       middlewares={{ flip: true, shift: true, size: { padding: 8 } }}
     >
       <Popover.Target>
-        <Tooltip label="Case summary" withArrow>
+        <Tooltip label="Case summary and what the counts include" withArrow>
           <ActionIcon variant="subtle" color="gray" size="sm" aria-label="Open case summary">
             <IconInfoCircle size={15} />
           </ActionIcon>
@@ -130,6 +139,34 @@ export function CaseSummaryPopover({
             </>
           ) : null}
           <Divider />
+          {totalEvents !== null ? (
+            <>
+              <SummaryHeading>This view</SummaryHeading>
+              <SummaryRow label="Table results" value={totalEvents.toLocaleString()} />
+              {untimedRowsInView !== null && untimedRowsInView <= totalEvents ? (
+                <>
+                  <SummaryRow label="On the timeline" value={(totalEvents - untimedRowsInView).toLocaleString()} />
+                  <SummaryRow label="Without timeline time" value={untimedRowsInView.toLocaleString()} />
+                </>
+              ) : null}
+              <Divider />
+            </>
+          ) : null}
+          <SummaryHeading>Whole case</SummaryHeading>
+          {meta.source_records !== undefined ? (
+            <SummaryRow label="Source records" value={meta.source_records.toLocaleString()} />
+          ) : null}
+          <SummaryRow label="Rows" value={meta.timeline_rows.toLocaleString()} />
+          <SummaryRow
+            label="Timeline points"
+            value={timelinePointCount(meta).toLocaleString()}
+          />
+          {meta.fully_untimed_rows !== undefined ? (
+            <SummaryRow label="No timeline time" value={meta.fully_untimed_rows.toLocaleString()} />
+          ) : null}
+          {meta.observation_only_rows !== undefined ? (
+            <SummaryRow label="Scan messages" value={meta.observation_only_rows.toLocaleString()} />
+          ) : null}
           {coverage ? <SummaryRow label="Assessment time coverage" value={coverage} /> : null}
           {recordRoleSemanticsAvailable && assessments && meta.detection_bearing_source_records !== undefined ? (
             <SummaryRow
@@ -137,13 +174,12 @@ export function CaseSummaryPopover({
               value={meta.detection_bearing_source_records.toLocaleString()}
             />
           ) : null}
-          <SummaryRow
-            label="Timeline points"
-            value={timelinePointCount(meta).toLocaleString()}
-          />
-          {meta.observation_only_rows !== undefined ? (
-            <SummaryRow label="Scan messages" value={meta.observation_only_rows.toLocaleString()} />
-          ) : null}
+          <Text size="xs" c="dimmed">
+            A source record expands to one row per timestamp. A row is a timeline point, has no timeline
+            time (time kind UNTIMED, or INVALID_OUT_OF_RANGE for a timestamp that cannot be stored), or is
+            a scan message with only a scan time. The table leaves INVALID_OUT_OF_RANGE rows out until No
+            timeline time or Show full case asks for them.
+          </Text>
           <Divider />
           {hosts.length > 0 ? (
             <Box>
