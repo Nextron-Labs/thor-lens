@@ -28,7 +28,13 @@ import { ServiceOperationsView } from './components/ServiceOperationsView';
 import { ViewRouter, WhileShown } from './components/ViewRouter';
 import * as api from './api/client';
 import type { EventDetail, EventSummary, MCPInfo, ServerAppState } from './api/types';
-import { useAppState, type EventSortMode, type Filters } from './hooks/useAppState';
+import {
+  DEFAULT_FILTERS,
+  useAppState,
+  type EventSortMode,
+  type Filters,
+  type TimelineView,
+} from './hooks/useAppState';
 import { useHostComparison } from './hooks/useHostComparison';
 import { useInspectorStack } from './hooks/useInspectorStack';
 import { useKeyboard, extractParentPath } from './hooks/useKeyboard';
@@ -36,6 +42,8 @@ import { shallowEqual } from './utils/shallowEqual';
 import { hasMeaningfulFacetValue } from './utils/facets';
 import { timelinePointCount } from './utils/caseCoverage';
 import { formatUtcFilterDateTime } from './utils/timelineRange';
+import { formatUtcDateTime } from './utils/eventTime';
+import { clearedFiltersSummary, quotedSearch } from './utils/filterSummary';
 
 export type ViewMode = 'timeline' | 'case' | 'agents' | 'operations';
 
@@ -43,6 +51,19 @@ type TimelineSelectionSnapshot = {
   from: string | null;
   to: string | null;
   includeOutliers: boolean;
+};
+
+// A step of the selection history. A pivot replaces the whole view, so a step
+// over the entry it added swaps the whole view; the other steps change only the
+// selection.
+type TimelineHistoryEntry = TimelineSelectionSnapshot & {
+  pivot?: {
+    before: TimelineView;
+    selectedBefore: EventSummary | null;
+    after: TimelineView;
+    // The event a time pivot selects.
+    seed: EventSummary | null;
+  };
 };
 
 type FilterPreset = {
@@ -167,7 +188,7 @@ function App({
   const [mcpInfo, setMCPInfo] = useState<MCPInfo | undefined>();
   const serviceStateRequestIDRef = useRef(0);
   const [timelineSelectionHistory, setTimelineSelectionHistory] = useState<{
-    entries: TimelineSelectionSnapshot[];
+    entries: TimelineHistoryEntry[];
     index: number;
   }>({
     entries: [CONFIGURED_TIMELINE_SELECTION],
@@ -190,6 +211,9 @@ function App({
     histogramMode,
     setHistogramMode,
     events,
+    hasEarlierEvents,
+    loadingEarlier,
+    loadEarlierEvents,
     totalEvents,
     selectedEvent,
     eventDetail,
@@ -224,7 +248,10 @@ function App({
     applySearch,
     submitSearch,
     sortMode,
+    chosenSortMode,
     setSortMode,
+    timelineView: currentView,
+    showTimelineView,
     observationTimeAvailable,
     brushSelection,
     setBrushSelection,
@@ -455,11 +482,13 @@ function App({
   }, []);
 
   const showUndo = useCallback((message: string, onUndo: () => Promise<void>) => {
+    const id = Date.now();
     setUndoNotice({
-      id: Date.now(),
+      id,
       message,
       onUndo: () => onUndo().catch((error: unknown) => reportFailure('Undo failed', error)),
     });
+    return id;
   }, [reportFailure]);
 
   // An annotation write reloads the event's details with one request: the
@@ -607,10 +636,10 @@ function App({
   );
 
   const pushTimelineSelectionHistory = useCallback(
-    (selection: TimelineSelectionSnapshot) => {
+    (selection: TimelineHistoryEntry) => {
       setTimelineSelectionHistory((previous) => {
         const current = previous.entries[previous.index] || CONFIGURED_TIMELINE_SELECTION;
-        if (selectionsEqual(current, selection)) {
+        if (!selection.pivot && selectionsEqual(current, selection)) {
           return previous;
         }
 
@@ -643,58 +672,136 @@ function App({
     [setFilters, setBrushSelection, setForceIncludeOutliers, pushTimelineSelectionHistory]
   );
 
+  // Counts the views a pivot showed: the table brings the selected row of each
+  // into view.
+  const [pivotViewsShown, setPivotViewsShown] = useState(0);
+  const pivotNoticeIdRef = useRef<number | null>(null);
+  // A notice's Undo runs long after the render that made it.
+  const selectedEventIdRef = useRef(selectedEvent?.event_id);
+  useLayoutEffect(() => {
+    selectedEventIdRef.current = selectedEvent?.event_id;
+  }, [selectedEvent?.event_id]);
+
+  const showPivotView = useCallback(
+    (view: TimelineView, selected: EventSummary | null) => {
+      showTimelineView(view);
+      if (selected && selected.event_id !== selectedEventIdRef.current) selectEvent(selected);
+      // The compact layout's details cover the table.
+      if (compactLayout) setShowDetailPanel(false);
+      setPivotViewsShown((count) => count + 1);
+    },
+    [compactLayout, selectEvent, setShowDetailPanel, showTimelineView]
+  );
+
   const navigateTimelineSelectionHistory = useCallback(
     (direction: -1 | 1) => {
-      const nextIndex = timelineSelectionHistory.index + direction;
-      if (nextIndex < 0 || nextIndex >= timelineSelectionHistory.entries.length) {
+      const { entries, index } = timelineSelectionHistory;
+      const nextIndex = index + direction;
+      if (nextIndex < 0 || nextIndex >= entries.length) {
         return;
       }
 
-      const selection = timelineSelectionHistory.entries[nextIndex];
       setTimelineSelectionHistory((previous) => ({ ...previous, index: nextIndex }));
-      applyTimelineSelection(selection, { recordHistory: false });
+      const pivot = entries[direction < 0 ? index : nextIndex].pivot;
+      if (!pivot) {
+        applyTimelineSelection(entries[nextIndex], { recordHistory: false });
+        return;
+      }
+      if (direction < 0) showPivotView(pivot.before, pivot.selectedBefore);
+      else showPivotView(pivot.after, pivot.seed);
+      // A pivot's notice no longer describes what is shown.
+      setUndoNotice((notice) => (notice?.id === pivotNoticeIdRef.current ? null : notice));
     },
-    [timelineSelectionHistory, applyTimelineSelection]
+    [timelineSelectionHistory, applyTimelineSelection, showPivotView]
+  );
+
+  // Replaces the view with a pivot's, says so, and adds it to the selection
+  // history: Back there or Undo on the notice return to the view before it. The
+  // view already shown only brings its selected row back into view.
+  const pivotTo = useCallback(
+    (selection: TimelineSelectionSnapshot, after: TimelineView, seed: EventSummary | null, shows: string) => {
+      const before = currentView;
+      const selectedBefore = selectedEvent;
+      if (JSON.stringify(after) !== JSON.stringify(before)) {
+        const entry: TimelineHistoryEntry = { ...selection, pivot: { before, selectedBefore, after, seed } };
+        pushTimelineSelectionHistory(entry);
+        const cleared = clearedFiltersSummary(before.filters, after.filters);
+        pivotNoticeIdRef.current = showUndo(
+          `Showing ${shows}.${cleared ? ` Cleared ${cleared}.` : ''}`,
+          async () => {
+            setTimelineSelectionHistory((previous) => {
+              const at = previous.entries.indexOf(entry);
+              return at > 0 ? { ...previous, index: at - 1 } : previous;
+            });
+            showPivotView(before, selectedBefore);
+          },
+        );
+      }
+      showPivotView(after, seed);
+    },
+    [currentView, pushTimelineSelectionHistory, selectedEvent, showPivotView, showUndo]
+  );
+
+  // A search pivot keeps the order and leaves a selected range.
+  const showRelatedBySearch = useCallback(
+    (search: string, shows: string) => {
+      pivotTo(
+        CONFIGURED_TIMELINE_SELECTION,
+        {
+          ...currentView,
+          filters: { ...DEFAULT_FILTERS, search },
+          brushSelection: null,
+          forceIncludeOutliers: false,
+        },
+        null,
+        shows,
+      );
+    },
+    [currentView, pivotTo]
   );
 
   const showRelatedByLocation = useCallback(
     (parentPath: string) => {
       if (!parentPath) return;
-      resetFilters({ search: parentPath });
-      setBrushSelection(null);
-      pushTimelineSelectionHistory(CONFIGURED_TIMELINE_SELECTION);
+      showRelatedBySearch(parentPath, `evidence matching the location ${quotedSearch(parentPath)}`);
     },
-    [resetFilters, setBrushSelection, pushTimelineSelectionHistory]
+    [showRelatedBySearch]
   );
 
+  // A time pivot reads the seed's surroundings in order. Oldest first is also
+  // the order in which the server centers the first page on the selected event.
   const showRelatedByTime = useCallback(
-    (timestamp: string) => {
-      const eventTime = new Date(timestamp);
+    (seed: EventSummary) => {
+      const eventTime = new Date(seed.ts);
       if (Number.isNaN(eventTime.getTime())) return;
       const start = new Date(eventTime.getTime() - 30 * 60 * 1000);
       const end = new Date(eventTime.getTime() + 30 * 60 * 1000);
       const from = formatUtcFilterDateTime(start);
       const to = formatUtcFilterDateTime(end);
-      resetFilters({ from, to });
-      setBrushSelection({
-        from,
-        to,
-      });
-      pushTimelineSelectionHistory({ from, to, includeOutliers: true });
-      setForceIncludeOutliers(true);
+      pivotTo(
+        { from, to, includeOutliers: true },
+        {
+          filters: { ...DEFAULT_FILTERS, from, to },
+          sortMode: 'time-asc',
+          // An analyst's own oldest-first order stays theirs.
+          pivotSorted: currentView.sortMode !== 'time-asc' || currentView.pivotSorted,
+          brushSelection: { from, to },
+          forceIncludeOutliers: true,
+        },
+        seed,
+        `±30 min around ${formatUtcDateTime(seed.ts)}, oldest first`,
+      );
     },
-    [resetFilters, setBrushSelection, pushTimelineSelectionHistory, setForceIncludeOutliers]
+    [currentView.pivotSorted, currentView.sortMode, pivotTo]
   );
 
   const showRelatedByElement = useCallback(
     (value: string) => {
       const searchValue = value.trim();
       if (!searchValue) return;
-      resetFilters({ search: searchValue });
-      setBrushSelection(null);
-      pushTimelineSelectionHistory(CONFIGURED_TIMELINE_SELECTION);
+      showRelatedBySearch(searchValue, `evidence matching ${quotedSearch(searchValue)}`);
     },
-    [resetFilters, setBrushSelection, pushTimelineSelectionHistory]
+    [showRelatedBySearch]
   );
 
   const showFullCaseRange = useCallback(() => {
@@ -880,9 +987,9 @@ function App({
 
   const clearAllEvidenceFilters = useCallback(() => {
     applyFilterPreset({
-      sort: sortMode.startsWith('observed') ? 'time-desc' : undefined,
+      sort: chosenSortMode.startsWith('observed') ? 'time-desc' : undefined,
     });
-  }, [applyFilterPreset, sortMode]);
+  }, [applyFilterPreset, chosenSortMode]);
 
   const showUntimedEvidence = useCallback(() => {
     applyFilterPreset({
@@ -1092,11 +1199,15 @@ function App({
         loading={loading}
         loadingMore={loadingMore}
         hasMore={hasMore}
+        hasEarlier={hasEarlierEvents}
+        loadingEarlier={loadingEarlier}
+        revealRequest={pivotViewsShown}
         filters={filters}
         sortMode={sortMode}
         exclusionFilters={exclusionFilters}
         onSelectEvent={selectEvent}
         onLoadMore={loadMoreEvents}
+        onLoadEarlier={loadEarlierEvents}
         onSortModeChange={setSortMode}
         caseStorageKey={meta?.case_name || null}
         multiHost={availableHostnames.length > 1}
@@ -1142,8 +1253,8 @@ function App({
         showRelatedByLocation(value);
         if (viewMode === 'case') setViewMode('timeline');
       }}
-      onShowRelatedTime={(value) => {
-        showRelatedByTime(value);
+      onShowRelatedTime={() => {
+        showRelatedByTime(inspectedEvent);
         if (viewMode === 'case') setViewMode('timeline');
       }}
       onShowRelatedElement={(value) => {
@@ -1298,8 +1409,8 @@ function App({
               showRelatedByLocation(value);
               setViewMode('timeline');
             }}
-            onShowRelatedTime={(value) => {
-              showRelatedByTime(value);
+            onShowRelatedTime={() => {
+              if (contextMenuState) showRelatedByTime(contextMenuState.event);
               setViewMode('timeline');
             }}
             onShowRelatedElement={(value) => {

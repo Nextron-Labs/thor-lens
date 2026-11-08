@@ -22,14 +22,17 @@ export function useEventList({ listFilter }: Pick<TimelineFilters, 'listFilter'>
   const {
     items: events,
     hasMore,
+    hasEarlier: hasEarlierEvents,
     // No list has loaded yet: show the loader, not an empty result, until the
     // first query (which can wait for metadata, see sortModeSettled) answers.
     loading,
     loadingMore,
+    loadingEarlier,
     error: eventLoadError,
     load: loadEventList,
     reload: reloadEventList,
     loadMore: loadMoreEventList,
+    loadEarlier: loadEarlierEventList,
     updateItems: updateEvents,
   } = usePagedList<EventsFilter, EventSummary, EventsResponse>({
     fetchPage: fetchEventsPage,
@@ -125,6 +128,14 @@ export function useEventList({ listFilter }: Pick<TimelineFilters, 'listFilter'>
     });
   }, [listFilter, loadMoreEventList]);
 
+  // Load the rows before a first page the server anchored on the selection
+  const loadEarlierEvents = useCallback(async () => {
+    await loadEarlierEventList(listFilter, {
+      fallbackError: 'Failed to load earlier events',
+      onError: (err) => console.error('Failed to load earlier events:', err),
+    });
+  }, [listFilter, loadEarlierEventList]);
+
   // Load event detail
   const loadEventDetail = useCallback(async (eventId: string) => {
     const requestId = eventDetailRequestId.current + 1;
@@ -195,8 +206,10 @@ export function useEventList({ listFilter }: Pick<TimelineFilters, 'listFilter'>
   return {
     events,
     hasMore,
+    hasEarlierEvents,
     loading,
     loadingMore,
+    loadingEarlier,
     eventLoadError,
     totalEvents,
     hiddenEventsCount,
@@ -206,6 +219,7 @@ export function useEventList({ listFilter }: Pick<TimelineFilters, 'listFilter'>
     showDetailPanel,
     setShowDetailPanel,
     loadMoreEvents,
+    loadEarlierEvents,
     loadEventDetail,
     showEventDetail,
     selectEvent,

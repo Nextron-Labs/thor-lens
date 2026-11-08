@@ -69,6 +69,17 @@ export const DEFAULT_FILTERS: Filters = {
   selectedScanStates: [],
 };
 
+// What a pivot replaces and a step of the selection history over it returns
+// to: everything the event list query depends on.
+export interface TimelineView {
+  filters: Filters;
+  sortMode: EventSortMode;
+  // The order is a time pivot's, not the analyst's stored choice.
+  pivotSorted: boolean;
+  brushSelection: BrushSelection | null;
+  forceIncludeOutliers: boolean;
+}
+
 const OUTLIER_MIN_DATE = '1970-01-01T00:00:00Z';
 const TIMESTAMP_NS_SAFE_MIN_DATE = '1678-01-01T00:00:00Z';
 const DEFAULT_HISTOGRAM_MAX_BUCKETS = 400;
@@ -197,10 +208,14 @@ export function useTimelineFilters({ caseName, meta, initialMetaSettled, uiConfi
   // contains observation timestamps, never issue an observation sort: classic
   // Audit Trail rows do not have that field and would otherwise all compare as
   // null after opening a standard-log case in the same browser.
-  const sortMode: EventSortMode = storedSortMode.startsWith('observed')
+  const chosenSortMode: EventSortMode = storedSortMode.startsWith('observed')
     && !observationTimeAvailable
     ? 'time-desc'
     : storedSortMode;
+  // A time pivot's order. It lasts until a reset or until the analyst chooses
+  // an order, and it is not stored: reopening the case keeps the analyst's own.
+  const [pivotSortMode, setPivotSortMode] = useState<EventSortMode | null>(null);
+  const sortMode = pivotSortMode ?? chosenSortMode;
   // Until /api/meta has answered, a stored observation sort is not known to be
   // usable. The event list waits for it instead of querying the time order first.
   const sortModeSettled = initialMetaSettled || !storedSortMode.startsWith('observed');
@@ -415,6 +430,7 @@ export function useTimelineFilters({ caseName, meta, initialMetaSettled, uiConfi
     const next = { ...DEFAULT_FILTERS, ...overrides };
     setFilters(next);
     setDebouncedSearch(next.search);
+    setPivotSortMode(null);
   }, []);
 
   const applySearch = useCallback((search: string) => {
@@ -422,13 +438,39 @@ export function useTimelineFilters({ caseName, meta, initialMetaSettled, uiConfi
     setDebouncedSearch(search);
   }, []);
 
+  const chooseSortMode = useCallback((mode: EventSortMode) => {
+    setPivotSortMode(null);
+    setSortMode(mode);
+  }, [setSortMode]);
+
+  const pivotSorted = pivotSortMode !== null;
+  const timelineView = useMemo<TimelineView>(() => ({
+    filters,
+    sortMode,
+    pivotSorted,
+    brushSelection,
+    forceIncludeOutliers,
+  }), [filters, sortMode, pivotSorted, brushSelection, forceIncludeOutliers]);
+
+  // Shows a pivot's view or the one a step over it returns to, at once.
+  const showTimelineView = useCallback((view: TimelineView) => {
+    resetFilters(view.filters);
+    if (view.pivotSorted) setPivotSortMode(view.sortMode);
+    else setSortMode(view.sortMode);
+    setBrushSelectionState(view.brushSelection);
+    setForceIncludeOutliers(view.forceIncludeOutliers);
+  }, [resetFilters, setSortMode]);
+
   return {
     filters,
     setFilters,
     resetFilters,
     applySearch,
     sortMode,
-    setSortMode,
+    chosenSortMode,
+    setSortMode: chooseSortMode,
+    timelineView,
+    showTimelineView,
     observationTimeAvailable,
     brushSelection,
     setBrushSelection,

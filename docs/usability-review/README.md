@@ -98,7 +98,16 @@ On opening a case:
 
 #### H3 · Pivots silently wipe the analyst's filters
 
-Several pivots call `resetFilters(...)`:
+> **Fixed.** A pivot still replaces the filters, because that is what it is for,
+> but a notice names what it cleared, and **Undo** there or the histogram's **Back
+> to previous selection** restores them. **±30 min** and **Based on time** select
+> the event, list the window oldest first, and bring the event into view; rows
+> before it load on scrolling up. Verified on the Windows case: **Min score 70+**
+> with 12 results becomes 9,596 with the notice, and Undo returns the 12. From an
+> unscored event under the score sort, the 9,463 results are oldest first with the
+> event selected and in view at 1440×900 and 375×812.
+
+**Repro before the fix:** Several pivots call `resetFilters(...)`:
 
 - the inspector's **Location**, **±30 min**, and **Entity** buttons;
 - the context menu's **Show related events** actions.

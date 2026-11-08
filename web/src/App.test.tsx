@@ -937,7 +937,7 @@ describe('App filter presets', () => {
     expect(latestEventQuery()).toEqual({
       from: '2024-01-10T11:30:00',
       to: '2024-01-10T12:30:00',
-      sort_by: 'score',
+      sort_by: 'timestamp',
       sort_direction: 'asc',
     });
     expect(eventQueries()[0]).toMatchObject({ sort_by: 'score', sort_direction: 'asc', min_date: '2000-01-01T00:00:00Z' });
