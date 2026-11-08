@@ -245,9 +245,9 @@ func TestDeterministicDiscoveryHydratesOnlyCompactRows(t *testing.T) {
 	}
 	engine := newDeterministicDiscoveryTestEngine(client, &lineageRecordingLLM{}, registryDiscoveryPolicy(10, 1, "run"))
 
-	err := engine.executeDeterministicDiscovery(context.Background(), &TodoItem{ID: "discovery"})
-	if err == nil || !strings.Contains(err.Error(), "0 search failure(s), 1 hydration failure(s); 2 surviving candidate(s) were queued") {
-		t.Fatalf("executeDeterministicDiscovery() error = %v, want the missing detail reported", err)
+	// The case does not have the missing row's event, which is not a failure.
+	if err := engine.executeDeterministicDiscovery(context.Background(), &TodoItem{ID: "discovery"}); err != nil {
+		t.Fatalf("executeDeterministicDiscovery() error = %v", err)
 	}
 	if client.getEventCalls["raw-record-only"] != 0 || totalGetEventCalls(client.getEventCalls) != 3 {
 		t.Fatalf("GetEvent calls = %v, want every compact row hydrated and the raw-record row not", client.getEventCalls)
@@ -618,8 +618,8 @@ func TestScoreShadowHarvestReportsSearchAndHydrationFailures(t *testing.T) {
 	engine.scenario.ScoreShadow.CandidateHarvest = payloadHarvest(10, 1, 3, "anydesk", "anydesk-broken")
 
 	selected, calls, err := engine.harvestScoreShadowCandidates(context.Background(), []mcpclient.Event{harvestSeed()})
-	if err == nil || !strings.Contains(err.Error(), "1 search failure(s), 2 hydration failure(s)") {
-		t.Fatalf("harvestScoreShadowCandidates() error = %v, want the failed search and both failed details reported", err)
+	if err == nil || !strings.Contains(err.Error(), "1 search failure(s), 1 hydration failure(s)") {
+		t.Fatalf("harvestScoreShadowCandidates() error = %v, want the failed search and the failed detail reported, not the missing one", err)
 	}
 	if got := selectedEventIDs(selected); got != "good" {
 		t.Fatalf("selected = %s, want the surviving candidate kept", got)
@@ -628,7 +628,7 @@ func TestScoreShadowHarvestReportsSearchAndHydrationFailures(t *testing.T) {
 		t.Fatalf("calls = %d, want two searches, an empty detail batch and three details", calls)
 	}
 	entries := traceEntries(engine, "candidate_harvest")
-	if len(entries) != 1 || entries[0].Metadata["search_failures"] != 1 || entries[0].Metadata["hydration_failures"] != 2 {
+	if len(entries) != 1 || entries[0].Metadata["search_failures"] != 1 || entries[0].Metadata["hydration_failures"] != 1 {
 		t.Fatalf("candidate_harvest entries = %#v, want the family's failures in its metadata", entries)
 	}
 }

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -180,8 +181,10 @@ const eventDetailBatchSize = 25
 // whatever a batch does not return, because the batch failed or did not find
 // the event, is read as hydrateIfCompact reads it. A detail
 // read is kept for the rest of the run, a failed read is not, so a later
-// pass tries it again. Once the run is cancelled, the rows not yet read fail
-// with its error.
+// pass tries it again. An event the case does not have is traced and its
+// result carries mcpclient.ErrEventNotFound, which the callers do not count
+// as a failure. Once the run is cancelled, the rows not yet read fail with its
+// error.
 func (e *Engine) hydrateAll(ctx context.Context, events []mcpclient.Event) ([]hydration, int) {
 	results := make([]hydration, len(events))
 	details := e.discoveryReads.details
@@ -202,6 +205,10 @@ func (e *Engine) hydrateAll(ctx context.Context, events []mcpclient.Event) ([]hy
 		results[index] = hydration{event: detailed, err: err}
 		if err == nil {
 			details[detailKey(event)] = detailed
+			continue
+		}
+		if errors.Is(err, mcpclient.ErrEventNotFound) {
+			e.thinkingLog.AddWithContext(PhaseSkipping, "Event not found", err.Error(), event.EventID, "")
 			continue
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -301,7 +308,7 @@ func (e *Engine) hydrateIfCompact(ctx context.Context, event mcpclient.Event) (m
 		return event, 1, err
 	}
 	if detailed == nil {
-		return event, 1, fmt.Errorf("event %s was not found", event.EventID)
+		return event, 1, fmt.Errorf("event %s: %w", event.EventID, mcpclient.ErrEventNotFound)
 	}
 	e.cacheEvent(*detailed)
 	return *detailed, 1, nil
@@ -406,8 +413,13 @@ func (s *discoveryStats) searched(query string, hits int, truncated bool, err er
 	}
 }
 
-// hydration records one attempt to load a search hit's detail row.
+// hydration records one attempt to load a search hit's detail row. A hit whose
+// event the case does not have counts as neither hydrated nor failed: nothing
+// failed, and there is nothing to classify.
 func (s *discoveryStats) hydration(err error) {
+	if errors.Is(err, mcpclient.ErrEventNotFound) {
+		return
+	}
 	if err != nil {
 		s.hydrationFailures++
 		s.lastHydrationErr = err

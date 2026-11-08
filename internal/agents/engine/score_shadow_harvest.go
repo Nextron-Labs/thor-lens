@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"sort"
@@ -256,6 +257,11 @@ func (e *Engine) hydrateScoreShadowEvents(ctx context.Context, events []mcpclien
 	hydrated := make([]mcpclient.Event, 0, len(events))
 	for index, event := range events {
 		if err := results[index].err; err != nil {
+			if errors.Is(err, mcpclient.ErrEventNotFound) {
+				// A seed the case does not have has nothing to analyze and
+				// cannot be a candidate's lineage evidence.
+				continue
+			}
 			e.thinkingLog.AddStructured(ThinkingEntry{
 				Phase: PhaseError, Kind: "candidate_hydration_error",
 				Summary: fmt.Sprintf("Could not hydrate seed %s", event.EventID), Details: err.Error(),

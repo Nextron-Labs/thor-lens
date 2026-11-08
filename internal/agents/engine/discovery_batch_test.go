@@ -137,7 +137,7 @@ func TestDetailBatchesFallBackToSingleReads(t *testing.T) {
 	inner := &deterministicDiscoveryForensicClient{
 		searchResults: map[string][]mcpclient.Event{"run": hits}, events: details,
 		// A missing detail and one that fails: get_events_by_ids leaves both
-		// out, and GetEvent fails for both.
+		// out, and GetEvent does not find the one and fails for the other.
 		getEventErrors: map[string]error{"run27": errors.New("detail unavailable")},
 	}
 	delete(details, "run28")
@@ -145,8 +145,8 @@ func TestDetailBatchesFallBackToSingleReads(t *testing.T) {
 	engine := newDeterministicDiscoveryTestEngine(client, &lineageRecordingLLM{}, registryDiscoveryPolicy(100, 1, "run"))
 
 	err := engine.executeDeterministicDiscovery(context.Background(), &TodoItem{ID: "discovery"})
-	if err == nil || !strings.Contains(err.Error(), "incomplete: 0 search failure(s), 2 hydration failure(s)") {
-		t.Fatalf("executeDeterministicDiscovery() error = %v, want the two unreadable details reported", err)
+	if err == nil || !strings.Contains(err.Error(), "incomplete: 0 search failure(s), 1 hydration failure(s)") {
+		t.Fatalf("executeDeterministicDiscovery() error = %v, want the failed detail reported", err)
 	}
 	// The first batch failed, so its 25 rows were read one at a time; of the
 	// second, the two rows it did not return were.

@@ -1175,8 +1175,8 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 }
 
 // loadForAnalysis loads the todo's event and returns it with its annotation
-// revision. It skips the event when it was processed already, an analyst
-// dismissed it, or its pattern repeats too often.
+// revision. It skips the event when it was processed already, the case does
+// not have it, an analyst dismissed it, or its pattern repeats too often.
 func (e *Engine) loadForAnalysis(ctx context.Context, todo *TodoItem) (*mcpclient.Event, string, error) {
 	eventID := todo.EventID
 	if eventID == "" {
@@ -1191,6 +1191,12 @@ func (e *Engine) loadForAnalysis(ctx context.Context, todo *TodoItem) (*mcpclien
 
 	// Get event details
 	event, err := e.mcpClient.GetEvent(ctx, eventID)
+	if errors.Is(err, mcpclient.ErrEventNotFound) {
+		// The case has no such event, so reading it again cannot succeed.
+		e.thinkingLog.AddWithContext(PhaseSkipping, "Event not found", err.Error(), eventID, todo.ID)
+		e.state.MarkEventProcessed(eventID)
+		return nil, "", errTodoSkipped
+	}
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to get event: %w", err)
 	}
