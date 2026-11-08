@@ -981,7 +981,14 @@ The local HTTP API has these route groups; the web UI uses most of them:
 | Agents | `/api/agents/...` for scenario editing, config, runs, progress, traces, annotations, rollback, pause/resume/stop, and deletion |
 
 The API handlers answer an error with its status and the JSON body
-`{"error": "<message>"}`. A response that the server cannot encode as JSON,
+`{"error": "<message>"}`. A `500` says what failed and, when you can fix the
+cause, why, as in `Failed to add tag: the disk is full`: a full disk, a lock
+that another program holds on the case database, a read-only, missing, damaged
+or unreadable file, or a case database that a newer THOR Lens build wrote. The
+underlying error can hold SQL and absolute paths, so it goes to the server log
+with the request's method and path. Earlier versions answered with that text
+and logged nothing; a client should read the status, not the wording of a
+`500`. A response that the server cannot encode as JSON,
 for example one that holds a NaN, answers `500` with such an error. A JSON
 request body larger than 1 MiB answers `413`; earlier versions answered `400`
 as for a malformed body.
