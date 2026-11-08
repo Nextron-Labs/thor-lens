@@ -68,6 +68,8 @@ interface TimelineHistogramProps {
   onNavigateSelectionForward: () => void;
   caseMinDate: string | null;
   caseMaxDate: string | null;
+  // The newest observed evidence in the configured window, once it is known.
+  latestEvidence?: string | null;
   fullCaseRange: boolean;
   configuredRangeExcludedCount: number | null;
   configuredRangeCountLoading: boolean;
@@ -108,6 +110,7 @@ export function TimelineHistogram({
   onNavigateSelectionForward,
   caseMinDate,
   caseMaxDate,
+  latestEvidence = null,
   fullCaseRange,
   configuredRangeExcludedCount,
   configuredRangeCountLoading,
@@ -214,7 +217,14 @@ export function TimelineHistogram({
   );
   const baselineVisible = histogramMode === 'count' ? hasCountBaseline : hasScoreBaseline;
 
-  const presetAnchor = usePresetAnchor({ currentBuckets, bucketSize, caseMaxDate, from, to });
+  const presetAnchor = usePresetAnchor({
+    latestEvidence,
+    currentBuckets,
+    bucketSize,
+    caseMaxDate,
+    from,
+    to,
+  });
 
   const barWidth = histogramBarWidth(currentBuckets.length, containerWidth);
   const barsWidth = histogramBarsWidth(currentBuckets.length, barWidth);

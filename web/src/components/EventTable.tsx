@@ -871,11 +871,10 @@ export function EventTable({
               textTransform: 'uppercase',
               color: 'var(--mantine-color-dark-2)',
               borderBottom: '1px solid var(--mantine-color-dark-5)',
+              // Only the body rows can be clicked: the columns do not sort.
+              cursor: 'default',
             },
             // Body rows and cells are styled by EventRow.
-            tr: {
-              cursor: 'pointer',
-            },
           }}
         >
           <Table.Thead>

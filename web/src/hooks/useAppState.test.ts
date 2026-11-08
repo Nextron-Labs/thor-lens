@@ -227,6 +227,18 @@ const histogram = (params: Params) => get('/api/buckets-by-type', params);
 const scores = (params: Params) => get('/api/buckets-by-score', params);
 const list = (params: Params) => get('/api/events', params);
 const counts = (params: Params) => get('/api/filtered-counts', params);
+// The newest observed evidence, which the range presets count back from.
+const latest = (minDate = MIN_DATE, maxDate = MAX_DATE) => list({
+  min_date: minDate,
+  max_date: maxDate,
+  time_kinds: 'NEXTRUN,UNTIMED',
+  time_kind_mode: 'exclude',
+  time_bases: 'scheduled,none',
+  time_basis_mode: 'exclude',
+  sort_by: 'timestamp',
+  sort_direction: 'desc',
+  limit: '1',
+});
 const detail = (eventId: string) => get(`/api/event/${eventId}`);
 const BOOTSTRAP = [
   get('/api/meta'),
@@ -343,6 +355,7 @@ describe('useAppState requests', () => {
         list({ ...LIST_SCOPE, ...SORT }),
         counts(LIST_SCOPE),
         histogram(HISTOGRAM_SCOPE),
+        latest(),
       ]);
       expect(result.current.meta).toEqual(META);
       expect(result.current.loading).toBe(false);
@@ -366,6 +379,7 @@ describe('useAppState requests', () => {
         histogram({ bucket: 'day', to: maxDate, min_date: minDate }),
         list({ ...window, include_untimed: 'true', ...SORT }),
         counts({ ...window, include_untimed: 'true' }),
+        latest(minDate, maxDate),
       ]);
     });
 
@@ -381,7 +395,7 @@ describe('useAppState requests', () => {
       expect(result.current.loading).toBe(true);
 
       await answer(server.pending('GET /api/meta')[0], { ...META, source_format: sourceFormat });
-      expect(server.take()).toEqual([histogram(HISTOGRAM_SCOPE), list({ ...LIST_SCOPE, ...SORT, sort_by: sortBy })]);
+      expect(server.take()).toEqual([histogram(HISTOGRAM_SCOPE), list({ ...LIST_SCOPE, ...SORT, sort_by: sortBy }), latest()]);
       expect(result.current.loading).toBe(false);
     });
 
@@ -863,6 +877,7 @@ describe('useAppState requests', () => {
         histogram({ ...HISTOGRAM_SCOPE, bucket: 'month', from, min_date: config.timeline_min_date }),
         list({ ...after, ...SORT }),
         counts(after),
+        latest(config.timeline_min_date),
       ]);
     });
 
@@ -918,7 +933,7 @@ describe('useAppState requests', () => {
       expect(result.current.histogramLoading).toBe(true);
 
       await answer(server.pending('GET /api/meta')[0], META);
-      expect(server.take()).toEqual([histogram({ bucket: 'day', to: MAX_DATE, min_date: MIN_DATE })]);
+      expect(server.take()).toEqual([histogram({ bucket: 'day', to: MAX_DATE, min_date: MIN_DATE }), latest()]);
       expect(result.current.histogramLoading).toBe(false);
     });
   });
@@ -1092,6 +1107,7 @@ describe('useAppState requests', () => {
         list({ ...LIST_SCOPE, min_score: '40', ...SORT }),
         counts({ ...LIST_SCOPE, min_score: '40' }),
         get('/api/tags'),
+        latest(),
       ]);
 
       // Nothing changed while it was hidden: it keeps its rows and pages, and
@@ -1127,6 +1143,7 @@ describe('useAppState requests', () => {
         list({ ...LIST_SCOPE, ...SORT }),
         counts(LIST_SCOPE),
         get('/api/tags'),
+        latest(),
       ]);
     });
 
@@ -1255,6 +1272,7 @@ describe('useAppState requests', () => {
         counts(LIST_SCOPE),
         histogram(HISTOGRAM_SCOPE),
         detail('e1'),
+        latest(),
       ]);
       expect(result.current.buckets).toEqual([bucket('2026-05', 1)]);
       expect(result.current.histogramLoading).toBe(true);
@@ -1627,6 +1645,7 @@ describe('useAppState requests', () => {
         'histogramMode',
         'histogramRangeReady',
         'hostnameCounts',
+        'latestEvidence',
         'loadEventDetail',
         'loadMoreEvents',
         'loading',
@@ -2105,6 +2124,7 @@ describe('useAppState requests', () => {
         list({ ...LIST_SCOPE, ...SORT }),
         counts(LIST_SCOPE),
         histogram(HISTOGRAM_SCOPE),
+        latest(),
       ]);
       expect(result.current.meta).toEqual(META);
       expect(result.current.loading).toBe(false);

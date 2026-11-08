@@ -871,6 +871,25 @@ describe('TimelineHistogram range presets', () => {
     expect(ranges[0]).toEqual(['2024-03-11T00:00:00', '2024-03-12T23:59:59.999999999']);
   });
 
+  it('prefers the latest observed evidence to a future scheduled time in the last bar', () => {
+    const buckets = [{ ...COUNT_FILTERED[0], bucket: '2024-03-01T00:00:00Z', latest_ts: '2024-03-27T12:00:00Z' }];
+    const { ranges } = presetRanges({
+      buckets,
+      bucketSize: 'month',
+      caseMaxDate: '2024-03-27T12:00:00Z',
+      latestEvidence: '2024-03-06T15:05:26Z',
+    });
+
+    expect(ranges[1]).toEqual(['2024-02-29T00:00:00', '2024-03-06T23:59:59.999999999']);
+    expect(screen.getByRole('button', { name: 'Last 7 days' }).title)
+      .toBe('Whole UTC days ending on 2024-03-06');
+  });
+
+  it('keeps the last bar when the latest observed evidence cannot be read', () => {
+    expect(presetRanges({ latestEvidence: 'not a time' }).ranges[0])
+      .toEqual(['2024-03-03T00:00:00', '2024-03-04T23:59:59.999999999']);
+  });
+
   it('ends with the last bar when the latest evidence lies beyond it or is unknown', () => {
     expect(presetRanges({ caseMaxDate: '2025-01-01T00:00:00Z' }).ranges[0])
       .toEqual(['2024-03-03T00:00:00', '2024-03-04T23:59:59.999999999']);

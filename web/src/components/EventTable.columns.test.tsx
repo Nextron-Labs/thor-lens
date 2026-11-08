@@ -163,6 +163,13 @@ const DIMMED = 'var(--mantine-color-dimmed)';
 
 // A loaded runner takes longer than Vitest's 5 s default for these renders.
 describe('EventTable columns', { timeout: 15_000 }, () => {
+  it('shows a pointer on the rows, not on the headers, which do not sort', () => {
+    renderTable([PLAIN]);
+
+    expect(screen.getByRole('columnheader', { name: /^Title/ }).style.cursor).toBe('default');
+    expect(screen.getByText('Plain event').closest('tr')?.style.cursor).toBe('pointer');
+  });
+
   it('heads every column with its label, description, width and resize handle', () => {
     renderTable([PLAIN]);
     expect(screen.getAllByRole('columnheader').map((header) => {

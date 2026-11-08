@@ -1917,8 +1917,12 @@ describe('App view switches', { timeout: 15_000 }, () => {
 
     await navigate('Timeline');
     await settle();
+    // /api/events answers the event list and the newest observed evidence.
     expect(timelineQueryCounts()).toEqual(
-      Object.fromEntries(TIMELINE_QUERIES.map((path) => [path, before[path] + 1])),
+      Object.fromEntries(TIMELINE_QUERIES.map((path) => [
+        path,
+        before[path] + (path === '/api/events' ? 2 : 1),
+      ])),
     );
   });
 

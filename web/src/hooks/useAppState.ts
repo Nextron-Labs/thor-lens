@@ -3,6 +3,7 @@ import { useCaseBootstrap } from './useCaseBootstrap';
 import { useEventList } from './useEventList';
 import { useFacetCounts } from './useFacetCounts';
 import { useHistogramData } from './useHistogramData';
+import { useLatestEvidence } from './useLatestEvidence';
 import { useLiveCaseRefresh } from './useLiveCaseRefresh';
 import { useTimelineFilters } from './useTimelineFilters';
 
@@ -95,6 +96,8 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     setHistogramMaxBuckets,
     caseRangeMinDate,
     caseRangeMaxDate,
+    configuredMinDate,
+    configuredMaxDate,
     histogramQuery,
     histogramRangeKey,
     countsFilter,
@@ -196,6 +199,15 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     timelineShownRef,
   });
 
+  const latestEvidence = useLatestEvidence({
+    active: timelineActive,
+    minDate: configuredMinDate,
+    maxDate: configuredMaxDate,
+    dataKey: meta
+      ? `${meta.timeline_rows}|${meta.ingestion?.data_revision ?? meta.data_version ?? ''}`
+      : null,
+  });
+
   return {
     // Data
     meta,
@@ -225,6 +237,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     histogramRangeReady,
     caseRangeMinDate,
     caseRangeMaxDate,
+    latestEvidence,
     facetCountsLoadError,
     bucketSize,
     bucketSizeOverride,
