@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -103,6 +104,30 @@ func TestCreateSelectionValidatesTheName(t *testing.T) {
 	requireRouteOK(t, routes, http.MethodGet, "/api/selections", "", &listed)
 	if len(listed) != 1 {
 		t.Fatalf("selections = %#v, want only the valid one", listed)
+	}
+}
+
+// A name that is taken, also before it is trimmed, is a conflict that names the
+// selection holding it, and creates nothing. A store that fails is not a
+// conflict.
+func TestCreateSelectionAnswersATakenNameWithAConflict(t *testing.T) {
+	handler, routes, _ := newRouteTestServer(t)
+	first := createSelection(t, routes, "focus")
+	message := fmt.Sprintf("A selection named 'focus' already exists with ID %d; add events to it or choose another name", first)
+	for _, body := range []string{`{"name":"focus"}`, `{"name":"  focus  "}`} {
+		requireRouteError(t, routes, http.MethodPost, "/api/selections", body, http.StatusConflict, message)
+	}
+	var listed []storage.Selection
+	requireRouteOK(t, routes, http.MethodGet, "/api/selections", "", &listed)
+	if len(listed) != 1 || listed[0].ID != first {
+		t.Fatalf("selections = %#v, want only selection %d", listed, first)
+	}
+
+	if err := handler.annotations.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if failed := routeResponse(t, routes, http.MethodPost, "/api/selections", `{"name":"other"}`); failed.Code != http.StatusInternalServerError {
+		t.Fatalf("closed store: status = %d, want 500: %s", failed.Code, failed.Body.String())
 	}
 }
 
