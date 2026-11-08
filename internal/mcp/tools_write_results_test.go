@@ -143,16 +143,14 @@ type writeCase struct {
 }
 
 // writeCases holds at least one case for every write tool, in an order in
-// which each first call writes. add_tag and set_bookmark do not report
-// whether a call changed anything, so only the store tells their first call
-// from a repeat.
+// which each first call writes.
 func (f writeFixture) writeCases() []writeCase {
 	both := []any{f.fileID, f.otherID}
 	return []writeCase{
 		{
 			name: "add_tag", tool: "add_tag", args: map[string]any{"event_id": f.fileID, "tag": "reviewed"},
-			first:  map[string]any{"success": true, "event_id": f.fileID, "tag": "reviewed", "category": "agent"},
-			repeat: map[string]any{"success": true},
+			first:  map[string]any{"success": true, "event_id": f.fileID, "tag": "reviewed", "category": "agent", "added": true, "status": "applied"},
+			repeat: map[string]any{"success": true, "added": false, "status": "unchanged"},
 		},
 		{
 			name: "bulk_add_tag", tool: "bulk_add_tag", args: map[string]any{"event_ids": both, "tag": "batch"},
@@ -176,8 +174,8 @@ func (f writeFixture) writeCases() []writeCase {
 		},
 		{
 			name: "set_bookmark", tool: "set_bookmark", args: map[string]any{"event_id": f.fileID, "label": "watch"},
-			first:  map[string]any{"success": true, "event_id": f.fileID},
-			repeat: map[string]any{"success": true},
+			first:  map[string]any{"success": true, "event_id": f.fileID, "added": true, "status": "applied"},
+			repeat: map[string]any{"success": true, "added": false, "status": "unchanged"},
 		},
 		{
 			// Selection names are unique, so a repeat is refused.
