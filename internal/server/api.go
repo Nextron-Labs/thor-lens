@@ -687,7 +687,7 @@ func (h *APIHandler) HandleDismissCaseEvent(w http.ResponseWriter, r *http.Reque
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to dismiss event", err)
 		return
 	}
 	writeJSON(w, disposition)
@@ -702,7 +702,7 @@ func (h *APIHandler) HandleRestoreCaseEvent(w http.ResponseWriter, r *http.Reque
 	}
 	disposition, err := h.annotations.RestoreCaseEvent(eventID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to restore event", err)
 		return
 	}
 	writeJSON(w, disposition)
