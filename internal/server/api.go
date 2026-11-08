@@ -716,7 +716,7 @@ func (h *APIHandler) HandleGetComments(w http.ResponseWriter, r *http.Request) {
 	}
 	comments, err := h.annotations.GetComments(eventID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to load event comments", err)
 		return
 	}
 	writeJSON(w, comments)
@@ -740,7 +740,7 @@ func (h *APIHandler) HandleAddComment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.annotations.AddComment(eventID, comment); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to add comment", err)
 		return
 	}
 	writeJSON(w, map[string]string{"status": "ok"})
@@ -767,7 +767,7 @@ func (h *APIHandler) HandleSetBookmark(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.annotations.SetBookmark(eventID, label); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to set bookmark", err)
 		return
 	}
 	writeJSON(w, map[string]string{"status": "ok"})
@@ -779,7 +779,7 @@ func (h *APIHandler) HandleDeleteBookmark(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := h.annotations.DeleteBookmark(eventID); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to remove bookmark", err)
 		return
 	}
 	writeJSON(w, map[string]string{"status": "ok"})
