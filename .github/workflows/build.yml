@@ -1,7 +1,10 @@
 name: Build
 
 on:
+  # A branch's commits run as pull_request; pushing them too would run the
+  # whole matrix twice. Use workflow_dispatch for a branch without a pull request.
   push:
+    branches: [master]
   pull_request:
   workflow_dispatch:
 
