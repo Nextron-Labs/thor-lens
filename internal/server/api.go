@@ -590,7 +590,7 @@ func (h *APIHandler) HandleGetTags(w http.ResponseWriter, r *http.Request) {
 	}
 	tags, err := h.annotations.GetTags(eventID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to load event tags", err)
 		return
 	}
 	if tags == nil {
@@ -632,7 +632,7 @@ func (h *APIHandler) HandleAddTag(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to add tag", err)
 		return
 	}
 	// created is false when the event already carried the tag: undoing this
@@ -655,7 +655,7 @@ func (h *APIHandler) HandleDeleteTag(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to remove tag", err)
 		return
 	}
 	writeJSON(w, map[string]string{"status": "ok"})
@@ -892,7 +892,7 @@ func (h *APIHandler) HandleExportQuery(w http.ResponseWriter, r *http.Request) {
 func (h *APIHandler) HandleListAllTags(w http.ResponseWriter, r *http.Request) {
 	tags, err := h.annotations.GetAllTagsWithCounts()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to load tags", err)
 		return
 	}
 	writeJSON(w, tags)
@@ -901,7 +901,7 @@ func (h *APIHandler) HandleListAllTags(w http.ResponseWriter, r *http.Request) {
 // HandleClearAllTags deletes all tags for all events
 func (h *APIHandler) HandleClearAllTags(w http.ResponseWriter, r *http.Request) {
 	if err := h.annotations.DeleteAllTagsWithCategory(storage.AnnotationCategoryHuman); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to clear tags", err)
 		return
 	}
 	writeJSON(w, map[string]string{"status": "ok"})
