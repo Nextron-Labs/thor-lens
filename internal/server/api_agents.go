@@ -34,6 +34,26 @@ func agentErrorStatus(err error) int {
 	}
 }
 
+// writeAgentError answers an AgentService error. An error with a kind is the
+// client's to act on, and its text says how. Any other is a failure on the
+// server's side: see writeInternalError.
+func writeAgentError(w http.ResponseWriter, r *http.Request, msg string, err error) {
+	code := agentErrorStatus(err)
+	if code == http.StatusInternalServerError {
+		writeInternalError(w, r, msg, err)
+		return
+	}
+	writeError(w, code, err.Error())
+}
+
+// writeAgentConfigLoadError answers a start without a config when the stored
+// file does not load. The file and what is wrong with it are the analyst's to
+// fix, so the answer keeps err's text.
+func writeAgentConfigLoadError(w http.ResponseWriter, r *http.Request, err error) {
+	logInternalError(r, "Failed to load agent configuration", err)
+	writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to load config: %v", err))
+}
+
 // HandleListAgentRuns lists agent runs
 func (h *APIHandler) HandleListAgentRuns(w http.ResponseWriter, r *http.Request) {
 	statusFilter := r.URL.Query().Get("status")
@@ -46,7 +66,7 @@ func (h *APIHandler) HandleListAgentRuns(w http.ResponseWriter, r *http.Request)
 
 	runs, err := h.agentService.ListRuns(statusFilter, limit)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to list agent runs", err)
 		return
 	}
 
@@ -59,7 +79,7 @@ func (h *APIHandler) HandleGetAgentRun(w http.ResponseWriter, r *http.Request) {
 
 	run, err := h.agentService.GetRunStatus(runID)
 	if err != nil {
-		writeError(w, agentErrorStatus(err), err.Error())
+		writeAgentError(w, r, "Failed to load agent run", err)
 		return
 	}
 
@@ -67,12 +87,12 @@ func (h *APIHandler) HandleGetAgentRun(w http.ResponseWriter, r *http.Request) {
 	// none; any other failure is the store's.
 	steps, err := h.agentService.GetRunSteps(runID)
 	if err != nil {
-		writeError(w, agentErrorStatus(err), err.Error())
+		writeAgentError(w, r, "Failed to load agent run steps", err)
 		return
 	}
 	stats, err := h.agentService.GetRunStats(runID)
 	if err != nil && !errors.Is(err, status.ErrStatsNotFound) {
-		writeError(w, agentErrorStatus(err), err.Error())
+		writeAgentError(w, r, "Failed to load agent run statistics", err)
 		return
 	}
 
@@ -132,7 +152,7 @@ func (h *APIHandler) HandleStartAgentRun(w http.ResponseWriter, r *http.Request)
 		var err error
 		agentConfig, err = h.agentService.GetConfig()
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to load config: %v", err))
+			writeAgentConfigLoadError(w, r, err)
 			return
 		}
 	} else {
@@ -146,7 +166,7 @@ func (h *APIHandler) HandleStartAgentRun(w http.ResponseWriter, r *http.Request)
 	// Use background context since the agent runs asynchronously after HTTP response
 	runID, err := h.agentService.StartRun(context.Background(), req.ScenarioPath, agentConfig, req.DryRun, req.MaxActions)
 	if err != nil {
-		writeError(w, agentErrorStatus(err), err.Error())
+		writeAgentError(w, r, "Failed to start agent run", err)
 		return
 	}
 
@@ -178,7 +198,7 @@ func (h *APIHandler) HandleStartBatchAgentRuns(w http.ResponseWriter, r *http.Re
 		var err error
 		agentConfig, err = h.agentService.GetConfig()
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to load config: %v", err))
+			writeAgentConfigLoadError(w, r, err)
 			return
 		}
 	} else {
@@ -192,7 +212,7 @@ func (h *APIHandler) HandleStartBatchAgentRuns(w http.ResponseWriter, r *http.Re
 	// Use background context since agents run asynchronously after HTTP response
 	runIDs, failed, err := h.agentService.StartBatchRuns(context.Background(), req.ScenarioPaths, agentConfig, req.DryRun, req.MaxActions)
 	if err != nil {
-		writeError(w, agentErrorStatus(err), err.Error())
+		writeAgentError(w, r, "Failed to start agent runs", err)
 		return
 	}
 
@@ -206,7 +226,7 @@ func (h *APIHandler) HandleStopAgentRun(w http.ResponseWriter, r *http.Request) 
 	runID := r.PathValue("run_id")
 
 	if err := h.agentService.StopRun(runID); err != nil {
-		writeError(w, agentErrorStatus(err), err.Error())
+		writeAgentError(w, r, "Failed to stop agent run", err)
 		return
 	}
 
@@ -218,7 +238,7 @@ func (h *APIHandler) HandlePauseAgentRun(w http.ResponseWriter, r *http.Request)
 	runID := r.PathValue("run_id")
 
 	if err := h.agentService.PauseRun(runID); err != nil {
-		writeError(w, agentErrorStatus(err), err.Error())
+		writeAgentError(w, r, "Failed to pause agent run", err)
 		return
 	}
 
@@ -230,7 +250,7 @@ func (h *APIHandler) HandleResumeAgentRun(w http.ResponseWriter, r *http.Request
 	runID := r.PathValue("run_id")
 
 	if err := h.agentService.ResumeRun(runID); err != nil {
-		writeError(w, agentErrorStatus(err), err.Error())
+		writeAgentError(w, r, "Failed to resume agent run", err)
 		return
 	}
 
@@ -250,7 +270,7 @@ func (h *APIHandler) HandleGetAgentThinking(w http.ResponseWriter, r *http.Reque
 
 	entries, err := h.agentService.GetThinkingLog(runID, limit)
 	if err != nil {
-		writeError(w, agentErrorStatus(err), err.Error())
+		writeAgentError(w, r, "Failed to load agent run thinking", err)
 		return
 	}
 
@@ -273,7 +293,7 @@ func (h *APIHandler) HandleGetAgentRunAnnotations(w http.ResponseWriter, r *http
 
 	runID := r.PathValue("run_id")
 	if _, err := h.agentService.GetRunStatus(runID); err != nil {
-		writeError(w, agentErrorStatus(err), err.Error())
+		writeAgentError(w, r, "Failed to load agent run", err)
 		return
 	}
 
@@ -308,7 +328,7 @@ func (h *APIHandler) HandleGetAgentRunAnnotations(w http.ResponseWriter, r *http
 	}
 	records, err := h.annotations.GetAnnotationProvenance(filter)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, r, "Failed to load agent run annotations", err)
 		return
 	}
 	truncated := false
@@ -316,7 +336,7 @@ func (h *APIHandler) HandleGetAgentRunAnnotations(w http.ResponseWriter, r *http
 		filter.AfterID, filter.Limit = records[len(records)-1].ID, 1
 		more, err := h.annotations.GetAnnotationProvenance(filter)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			writeInternalError(w, r, "Failed to load agent run annotations", err)
 			return
 		}
 		truncated = len(more) > 0
@@ -334,7 +354,7 @@ func (h *APIHandler) HandleGetAgentRunAnnotations(w http.ResponseWriter, r *http
 func (h *APIHandler) HandleRevertAgentRunAnnotations(w http.ResponseWriter, r *http.Request) {
 	revertStatus, result, err := h.agentService.RevertRunAnnotations(r.PathValue("run_id"))
 	if err != nil {
-		writeError(w, agentErrorStatus(err), err.Error())
+		writeAgentError(w, r, "Failed to undo agent run annotations", err)
 		return
 	}
 
@@ -362,7 +382,7 @@ func (h *APIHandler) HandleDeleteAgentRun(w http.ResponseWriter, r *http.Request
 	runID := r.PathValue("run_id")
 
 	if err := h.agentService.DeleteRun(runID); err != nil {
-		writeError(w, agentErrorStatus(err), err.Error())
+		writeAgentError(w, r, "Failed to delete agent run", err)
 		return
 	}
 
@@ -375,13 +395,13 @@ func (h *APIHandler) HandleGetAgentRunSteps(w http.ResponseWriter, r *http.Reque
 	runID := r.PathValue("run_id")
 	// The steps query finds nothing for an unknown run, so look the run up.
 	if _, err := h.agentService.GetRunStatus(runID); err != nil {
-		writeError(w, agentErrorStatus(err), err.Error())
+		writeAgentError(w, r, "Failed to load agent run", err)
 		return
 	}
 
 	steps, err := h.agentService.GetRunSteps(runID)
 	if err != nil {
-		writeError(w, agentErrorStatus(err), err.Error())
+		writeAgentError(w, r, "Failed to load agent run steps", err)
 		return
 	}
 	if steps == nil {
@@ -397,7 +417,7 @@ func (h *APIHandler) HandleGetAgentRunStats(w http.ResponseWriter, r *http.Reque
 
 	stats, err := h.agentService.GetRunStats(runID)
 	if err != nil {
-		writeError(w, agentErrorStatus(err), err.Error())
+		writeAgentError(w, r, "Failed to load agent run statistics", err)
 		return
 	}
 
