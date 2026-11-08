@@ -809,9 +809,13 @@ func (h *APIHandler) HandleCreateSelection(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("Selection name must be between 1 and %d characters", storage.MaxSelectionNameBytes))
 		return
 	}
-	id, err := h.annotations.CreateSelection(name)
+	id, created, err := h.annotations.CreateSelectionIfMissing(name)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !created {
+		writeError(w, http.StatusConflict, fmt.Sprintf("A selection named '%s' already exists with ID %d; add events to it or choose another name", name, id))
 		return
 	}
 	writeJSON(w, map[string]int64{"id": id})
