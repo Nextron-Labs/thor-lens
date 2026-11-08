@@ -207,6 +207,7 @@ func TestInternalErrorsOfTheCaseAPI(t *testing.T) {
 			logged: closedStoreText,
 			requests: []internalErrorRoute{
 				{method: http.MethodGet, target: "/api/selections", want: "Failed to load selections"},
+				{method: http.MethodPost, target: "/api/selections", body: `{"name":"suspects"}`, want: "Failed to create selection"},
 			},
 		},
 		{
