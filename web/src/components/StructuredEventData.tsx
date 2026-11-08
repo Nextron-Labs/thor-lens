@@ -30,6 +30,7 @@ import {
   humanizeKey,
   isRecord,
   isScalar,
+  keySubjectFields,
   optionalScalar,
   parseStructuredData,
   scalarText,
@@ -85,7 +86,6 @@ const REFERENCE_FIELDS = {
   relationNames: ['relation_names'],
   relationType: ['relation_type'],
 } as const satisfies FieldSpec;
-
 function scalarClass(value: StructuredScalar): string {
   if (value === null) return 'structured-value structured-value--null';
   return `structured-value structured-value--${typeof value}`;
@@ -541,6 +541,9 @@ export function OverviewDetails({
   source,
   entity,
   objectId,
+  rawSubject,
+  verdict,
+  tags,
 }: {
   score: number;
   objectType: string;
@@ -557,7 +560,12 @@ export function OverviewDetails({
   source?: string;
   entity: string;
   objectId: string;
+  rawSubject?: string;
+  verdict?: React.ReactNode;
+  tags?: React.ReactNode;
 }) {
+  // A subject can be large, and the pane renders again after every write.
+  const keyFields = useMemo(() => keySubjectFields(rawSubject), [rawSubject]);
   const fields: Array<[string, StructuredScalar]> = [
     ['type', objectType],
     ['timeline_time', time],
@@ -570,7 +578,9 @@ export function OverviewDetails({
   if (module) fields.push(['module', module]);
   if (scanId) fields.push(['scan_id', scanId]);
   if (source) fields.push(['source_record', source]);
-  fields.push(['entity', entity], ['object_id', objectId]);
+  // A process's entity is its command line, and a file's its path.
+  if (!keyFields.some(([, value]) => value === entity)) fields.push(['entity', entity]);
+  fields.push(['object_id', objectId]);
 
   return (
     <Stack gap="xs">
@@ -578,6 +588,7 @@ export function OverviewDetails({
         icon={<IconInfoCircle size={15} />}
         title="Evidence overview"
       />
+      {verdict}
       {score > 0 ? (
         <Box
           className="overview-score-card"
@@ -610,6 +621,12 @@ export function OverviewDetails({
           <Text size="xs" c="dimmed">Host</Text>
           <Text size="xs" ff="monospace" fw={600}>{hostname}</Text>
         </Group>
+      ) : null}
+      {tags}
+      {keyFields.length > 0 ? (
+        <Box component="section" aria-label="Key subject fields">
+          <FieldGrid entries={keyFields} />
+        </Box>
       ) : null}
       <FieldGrid entries={fields} />
     </Stack>

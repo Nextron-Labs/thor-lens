@@ -100,3 +100,17 @@ export function assessmentConfidenceRange(consensus: AssessmentConsensus): strin
   }
   return `${consensus.confidenceMin}–${consensus.confidenceMax}% confidence`;
 }
+
+// The conclusions the cards lead with: one, or those tied for the highest
+// confidence. The others are lower-confidence disagreement.
+export function leadingConclusions(groups: AssessmentConsensus[]): AssessmentConsensus[] {
+  return groups.filter((group) => group.confidenceRank !== 'lower');
+}
+
+// What Overview's Copy text says of the leading conclusions.
+export function verdictSummaryLines(assessments: AIAssessment[]): string[] {
+  return leadingConclusions(groupAssessments(assessments)).flatMap((consensus) => [
+    `AI verdict: ${consensus.verdict}, ${assessmentConfidenceRange(consensus)}`,
+    `AI summary: ${consensus.representative.summary}`,
+  ]);
+}

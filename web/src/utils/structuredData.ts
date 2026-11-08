@@ -70,3 +70,72 @@ export function firstScalar(
   }
   return undefined;
 }
+
+// What Overview reads from a subject, in the order it shows them. THOR's own
+// records use the lower-case keys, and Windows event log entries the others
+// (Security 4688 and 4624, Sysmon 1 and 11).
+const KEY_SUBJECT_FIELDS = {
+  command_line: ['command', 'CommandLine', 'launch_string'],
+  parent: ['ParentCommandLine', 'ParentImage', 'ParentProcessName'],
+  user: ['owner', 'user', 'User', 'SubjectUserName', 'TargetUserName'],
+  path: ['path', 'NewProcessName', 'Image', 'TargetFilename'],
+} as const satisfies FieldSpec;
+const PARENT_INFO_FIELDS = { parent: ['command', 'exe'] } as const satisfies FieldSpec;
+// The strongest hash first. Sysmon writes all of them in one string.
+const HASH_FIELDS = {
+  sha256: ['sha256'],
+  sha1: ['sha1'],
+  md5: ['md5'],
+  hashes: ['Hashes'],
+} as const satisfies FieldSpec;
+
+// The subject fields an analyst reads first, by the keys a field grid shows: of
+// a process the command line, parent, user and image, and of a file its path
+// and hash. The subject's own fields come before those of its entry and image.
+export function keySubjectFields(raw: string | undefined): Array<[string, StructuredScalar]> {
+  const parsed = parseStructuredData(raw);
+  if (!parsed.valid || !isRecord(parsed.value)) return [];
+
+  const subject = parsed.value;
+  const nested = (value: StructuredValue | undefined) => (isRecord(value) ? value : {});
+  // Windows writes "-" for a field without a value.
+  const entry = Object.fromEntries(
+    Object.entries(nested(subject.entry)).filter(([, value]) => value !== '-'),
+  );
+  const image = nested(subject.image);
+  const file = nested(subject.file);
+  const first = (keys: readonly string[], sources: StructuredRecord[] = [subject, entry, image, file]) => {
+    for (const source of sources) {
+      const value = firstScalar(source, keys);
+      if (value !== undefined) return value;
+    }
+    return undefined;
+  };
+
+  const fields: Array<[string, StructuredScalar | undefined]> = [
+    ['command_line', first(KEY_SUBJECT_FIELDS.command_line)],
+    [
+      'parent',
+      first(KEY_SUBJECT_FIELDS.parent)
+        ?? first(PARENT_INFO_FIELDS.parent, [nested(subject.parent_info)]),
+    ],
+    ['user', first(KEY_SUBJECT_FIELDS.user)],
+    ['path', first(KEY_SUBJECT_FIELDS.path)],
+  ];
+  const hashSources = [subject.hashes, image.hashes, file.hashes, subject, entry].filter(isRecord);
+  for (const source of hashSources) {
+    const hash = Object.entries(HASH_FIELDS)
+      .map(([name, keys]): [string, StructuredScalar | undefined] => [name, firstScalar(source, keys)])
+      .find(([, value]) => value !== undefined);
+    if (hash) {
+      fields.push(hash);
+      break;
+    }
+  }
+  return fields.filter((field): field is [string, StructuredScalar] => field[1] !== undefined);
+}
+
+// The same fields as Overview's Copy text.
+export function keySubjectFieldLines(raw: string | undefined): string[] {
+  return keySubjectFields(raw).map(([key, value]) => `${humanizeKey(key)}: ${scalarText(value)}`);
+}

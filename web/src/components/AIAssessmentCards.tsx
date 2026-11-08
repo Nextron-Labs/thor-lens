@@ -1,4 +1,4 @@
-import { Badge, Box, Group, Stack, Text } from '@mantine/core';
+import { Badge, Box, Button, Group, Stack, Text } from '@mantine/core';
 import { IconRobot } from '@tabler/icons-react';
 import type {
   AIAssessment,
@@ -10,6 +10,7 @@ import {
   assessmentConfidenceRange,
   assessmentTimestamp,
   groupAssessments,
+  leadingConclusions,
   type AssessmentConsensus,
 } from '../utils/assessmentConsensus';
 import { formatUtcDateTime } from '../utils/eventTime';
@@ -173,6 +174,81 @@ function AssessmentCard({
           />
         ))}
       </Stack>
+    </Box>
+  );
+}
+
+// The Assessments tab's leading card in short, for the inspector's Overview.
+export function AIVerdictSummary({
+  assessments,
+  onShowAssessments,
+}: {
+  assessments: AIAssessment[];
+  onShowAssessments: () => void;
+}) {
+  const groups = groupAssessments(assessments);
+  const leading = leadingConclusions(groups);
+  if (leading.length === 0) return null;
+  const others = groups.length - leading.length;
+
+  return (
+    <Box
+      className="ai-assessment-card"
+      data-verdict={leading.length === 1 ? leading[0].verdict : undefined}
+    >
+      <Group justify="space-between" gap="xs" wrap="nowrap">
+        <Group gap={6} wrap="wrap">
+          <IconRobot size={14} />
+          <Text size="xs" fw={750} c="forensicBlue.3">
+            AI verdict
+          </Text>
+          {leading.length > 1 ? (
+            <Badge size="xs" variant="light" color={CONFIDENCE_RANK_PRESENTATION['tied-highest'].color}>
+              {CONFIDENCE_RANK_PRESENTATION['tied-highest'].label}
+            </Badge>
+          ) : null}
+        </Group>
+        <Button
+          size="compact-xs"
+          variant="subtle"
+          color="forensicBlue"
+          onClick={onShowAssessments}
+          style={{ flexShrink: 0 }}
+        >
+          View Assessments
+        </Button>
+      </Group>
+      <Stack gap={6} mt={4}>
+        {leading.map((consensus) => {
+          const verdict = VERDICT_PRESENTATION[consensus.verdict] || VERDICT_PRESENTATION.unknown;
+          return (
+            <Box key={consensus.key}>
+              <Group gap={6} mb={2}>
+                <Badge size="xs" variant="light" color={verdict.color}>
+                  {verdict.label}
+                </Badge>
+                <Text size="xs" c="dimmed" ff="monospace">
+                  {assessmentConfidenceRange(consensus)}
+                </Text>
+              </Group>
+              <Text
+                size="xs"
+                c="gray.1"
+                lineClamp={3}
+                title={consensus.representative.summary}
+                style={{ overflowWrap: 'anywhere' }}
+              >
+                {consensus.representative.summary}
+              </Text>
+            </Box>
+          );
+        })}
+      </Stack>
+      {others > 0 ? (
+        <Text size="xs" c="dimmed" mt={4}>
+          {others} more conclusion{others === 1 ? '' : 's'} at lower confidence
+        </Text>
+      ) : null}
     </Box>
   );
 }
