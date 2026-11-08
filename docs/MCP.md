@@ -997,11 +997,18 @@ JSON-RPC message, or a panic in a handler, are JSON-RPC errors instead of tool
 results. Earlier versions returned the deactivation refusal and the encoding
 failures as plain text, and the refusal without `_meta`.
 
-Only an event that does not exist is reported as not found (`Event not
-found`, or listed under `not_found` or `not_found_ids`). A lookup that failed,
-for example because the request was interrupted or the case data could not be
-read, returns `Failed to load event` or `Failed to verify event_id` with the
-cause in `details`; it says nothing about whether the event exists.
+Only an event that does not exist is reported as not found. Tools that read
+the event answer `Event not found`. Tools that check the ID first (`add_tag`,
+`add_comment`, `set_bookmark`, `add_to_selection`,
+`apply_agent_annotation_bundle`, and the `event_id` pivot of
+`get_event_statistics` and `find_hosts`) answer `Event '<id>' not found. The
+event_id does not match any event in this case. ...`, which goes on to say how
+to get a valid ID. Both replies carry `event_id`. The bulk tools and
+`evidence_event_ids` list such IDs under `not_found` or `not_found_ids`. A
+lookup that failed, for example because the request was interrupted or the case
+data could not be read, returns `Failed to load event` or `Failed to verify
+event_id` with the cause in `details`; it says nothing about whether the event
+exists.
 
 Tools that return event rows fail with `Failed to load event annotations` when
 the annotation store cannot be read, instead of returning rows without their

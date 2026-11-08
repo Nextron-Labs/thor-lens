@@ -298,9 +298,10 @@ func (e *toolResultError) Error() string {
 }
 
 // ErrEventNotFound reports that the case has no event with the requested
-// ID: a read tool answered "Event not found" (docs/MCP.md, Errors). A lookup
-// that failed ("Failed to load event") says nothing about the event and is
-// not this error.
+// ID: a read tool answered "Event not found", or a tool that checks the ID
+// first answered "Event '<id>' not found. ..." (docs/MCP.md, Errors). A lookup
+// that failed ("Failed to load event", "Failed to verify event_id") says
+// nothing about the event and is not this error.
 var ErrEventNotFound = errors.New("event not found")
 
 // Is reports whether the tool error is ErrEventNotFound.
@@ -309,9 +310,14 @@ func (e *toolResultError) Is(target error) bool {
 		return false
 	}
 	var reply struct {
-		Error string `json:"error"`
+		Error   string `json:"error"`
+		EventID string `json:"event_id"`
 	}
-	return json.Unmarshal([]byte(e.text), &reply) == nil && reply.Error == "Event not found"
+	if json.Unmarshal([]byte(e.text), &reply) != nil {
+		return false
+	}
+	return reply.Error == "Event not found" ||
+		strings.HasPrefix(reply.Error, "Event '"+reply.EventID+"' not found.")
 }
 
 // snippet shortens body to at most limit bytes, cut at a character boundary,
