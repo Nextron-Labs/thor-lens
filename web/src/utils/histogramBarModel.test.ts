@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { ScoreBucket, TimeBucket } from '../api/types';
 import { toBarModel, type HistogramBarOptions } from './histogramBarModel';
+import { scoreBandColor } from './thorScore';
 import { emptyCountBucket } from './timelineRange';
 
-const ALERT = 'var(--mantine-color-red-6)';
-const UNSCORED = 'var(--mantine-color-dark-3)';
+const ALERT = scoreBandColor('alert', 'css');
+const UNSCORED = scoreBandColor('unscored', 'css');
 
 const TOTAL: TimeBucket = {
   bucket: '2024-03-01T00:00:00Z',

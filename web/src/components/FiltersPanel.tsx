@@ -6,6 +6,7 @@ import type { AnnotationCategory, ExclusionFilter, ScanState } from '../api/type
 import { getComparisonHostnameColor } from '../theme';
 import { NO_TIMELINE_TIME_KINDS } from '../utils/caseCoverage';
 import { hasMeaningfulFacetValue } from '../utils/facets';
+import { formatMinScore, getThorScoreBand, scoreBandColor, THOR_SCORE_BANDS } from '../utils/thorScore';
 
 // Truncate string in the middle, showing start and end
 function truncateMiddle(str: string, maxLength: number = 40): string {
@@ -44,6 +45,17 @@ interface FiltersPanelProps {
   refreshing: boolean;
   onRemoveExclusionFilter: (id: number) => void;
 }
+
+// One Min score shortcut at the start of each score band.
+const MIN_SCORE_SHORTCUTS = THOR_SCORE_BANDS.map(({ band, label, min }, index) => ({
+  value: min,
+  band,
+  description: band === 'unscored'
+    ? `Minimum score ${min}+: everything`
+    : index === THOR_SCORE_BANDS.length - 1
+      ? `Minimum score ${min}+: ${label}`
+      : `Minimum score ${min}+: ${label} and above`,
+}));
 
 const ANNOTATION_ORIGIN_GROUPS = [
   { category: 'human', label: 'Human', color: 'forensicGreen', icon: IconUser },
@@ -703,26 +715,28 @@ export function FiltersPanel({
                 Min Score
               </Text>
               {filters.minScore > 0 && (
-                <Text size="xs" c="forensicYellow.4" fw={600}>
-                  {filters.minScore}+
+                <Text size="xs" c={scoreBandColor(getThorScoreBand(filters.minScore), 'token')} fw={600}>
+                  {formatMinScore(filters.minScore)}
                 </Text>
               )}
             </Group>
             <Box px={10} mb="xs">
+              {/* Step 1 and a mark at each band start, so the slider reaches
+                  every shortcut; any other minimum works the same. */}
               <Slider
                 value={minScoreDraft}
                 onChange={setMinScoreDraft}
                 onChangeEnd={(value) => onFiltersChange({ ...filters, minScore: value })}
                 min={0}
                 max={100}
-                step={5}
+                step={1}
                 marks={[
-                  { value: 0, label: '0' },
-                  { value: 50, label: '50' },
+                  ...MIN_SCORE_SHORTCUTS.map(({ value }) => ({ value, label: String(value) })),
                   { value: 100, label: '100' },
                 ]}
                 size="xs"
-                color="forensicYellow"
+                color={scoreBandColor(getThorScoreBand(minScoreDraft), 'token')}
+                thumbLabel="Minimum score"
                 styles={{
                   markLabel: {
                     fontSize: 9,
@@ -731,20 +745,23 @@ export function FiltersPanel({
                 }}
               />
             </Box>
-            <Group gap="xs">
-              {[0, 30, 50, 70].map((val) => (
+            <Group gap={4} wrap="nowrap">
+              {MIN_SCORE_SHORTCUTS.map(({ value, band, description }) => (
                 <Button
-                  key={val}
+                  key={value}
                   size="xs"
-                  variant={filters.minScore === val ? 'filled' : 'subtle'}
-                  color={val === 0 ? 'gray' : 'forensicYellow'}
+                  variant={filters.minScore === value ? 'filled' : 'subtle'}
+                  color={band === 'unscored' ? 'gray' : scoreBandColor(band, 'token')}
+                  aria-label={description}
+                  aria-pressed={filters.minScore === value}
+                  title={description}
                   onClick={() => {
-                    setMinScoreDraft(val);
-                    onFiltersChange({ ...filters, minScore: val });
+                    setMinScoreDraft(value);
+                    onFiltersChange({ ...filters, minScore: value });
                   }}
-                  px="xs"
+                  px={6}
                 >
-                  {val === 0 ? '0+' : `${val}+`}
+                  {value}+
                 </Button>
               ))}
             </Group>

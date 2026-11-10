@@ -3,6 +3,7 @@ import { MantineProvider } from '@mantine/core';
 import { cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { theme } from '../theme';
+import { scoreBandColor } from '../utils/thorScore';
 import { OverviewDetails, ReasonsDetails } from './StructuredEventData';
 
 beforeAll(() => {
@@ -55,15 +56,15 @@ function scoreCard() {
   };
 }
 
-const UNSCORED = 'var(--mantine-color-dark-3)';
-const INFO = 'var(--mantine-color-forensicGreen-4)';
-const NOTICE = 'var(--mantine-color-forensicBlue-4)';
-const WARNING = 'var(--mantine-color-forensicYellow-5)';
-const ALERT = 'var(--mantine-color-red-6)';
+const UNSCORED = scoreBandColor('unscored', 'css');
+const INFO = scoreBandColor('info', 'css');
+const NOTICE = scoreBandColor('notice', 'css');
+const WARNING = scoreBandColor('warning', 'css');
+const ALERT = scoreBandColor('alert', 'css');
 
 describe('OverviewDetails score card', () => {
   // The label names the band whose colour the card shows, at the bounds of
-  // the histogram legend: 0–20, 21–39, 40–59, 60–80, 81–100.
+  // the histogram legend: 0–20, 21–39, 40–59, 60–80, 81 and above.
   it.each([
     { score: 12, shown: '12', label: 'Unscored', color: UNSCORED },
     { score: 20, shown: '20', label: 'Unscored', color: UNSCORED },

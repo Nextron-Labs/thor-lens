@@ -27,7 +27,7 @@ import {
 } from '../utils/histogramLayout';
 import { toBarModel, type HistogramBarModel } from '../utils/histogramBarModel';
 import { resolveComparedHostnames } from '../utils/hostBreakdown';
-import { scoreBandColor, THOR_SCORE_LEGEND } from '../utils/thorScore';
+import { scoreBandColor, THOR_SCORE_BAND_LABELS, THOR_SCORE_LEGEND } from '../utils/thorScore';
 import {
   bucketIndexesInRange,
   bucketSelectionRange,
@@ -90,7 +90,7 @@ interface TimelineHistogramProps {
 
 const SCORE_COLOR_LEGEND = THOR_SCORE_LEGEND.map(({ band, label }) => ({
   color: scoreBandColor(band, 'css'),
-  label,
+  label: band === 'unscored' ? label : `${label} (${THOR_SCORE_BAND_LABELS[band]})`,
 }));
 
 export function TimelineHistogram({

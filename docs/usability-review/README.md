@@ -234,6 +234,16 @@ There is also a parallel verdict system: the inspector's quick tags
 
 #### M3 · Two score scales and colliding colors
 
+> **Fixed.** Colors, labels, the legend, and the **Min score** shortcuts share
+> one band definition: no score up to 20, then Info 21, Notice 40, Warning 60,
+> and Alert 81, where Notice, Warning, and Alert start at THOR's own levels.
+> The shortcuts are `0+`, `21+`, `40+`, `60+`, and `81+`; the slider moves one
+> point at a time. The score colors run gray, pale yellow, yellow, orange, red,
+> and the host strip uses teal, aqua, blue, and lavender. Verified on the
+> Windows case: **40+** gives 8,653 results, which is all of Notice and above,
+> and a slider value of 55 still gives 699. On the 5-host case, no host strip
+> uses a score color; before the fix, 21 of 98 strips used the Info green.
+
 Two different threshold sets are in use:
 
 | Use | Thresholds | Where |
