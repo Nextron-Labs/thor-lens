@@ -60,7 +60,7 @@ let events: CaseEvent[];
 let lanes: Map<string, CaseLane>;
 let home: Map<string, CaseLane>;
 // The analyst's current decision of each event.
-let verdicts: Map<string, { disposition: string; reason: string; note?: string }>;
+let verdicts: Map<string, { disposition: string; reason?: string; note?: string }>;
 let decisions: Decision[];
 // Event IDs whose decision the server refuses.
 let refused: Set<string>;
@@ -87,7 +87,8 @@ function serve(input: RequestInfo | URL, init: RequestInit = {}) {
       verdicts.set(eventId, verdict);
       lanes.set(eventId, verdict.disposition === 'confirmed' ? 'actionable' : 'dismissed');
     } else {
-      verdicts.delete(eventId);
+      // The server then answers the withdrawn decision as active.
+      verdicts.set(eventId, { disposition: 'active' });
       lanes.set(eventId, home.get(eventId) ?? 'actionable');
     }
     return json({});
@@ -315,6 +316,62 @@ describe.each(LAYOUTS)('CaseView verdicts in the %s layout', { timeout: 15_000 }
       eventId: events[0].event_id,
       body: { disposition: 'confirmed', reason: 'malicious' },
     }]);
+  });
+});
+
+// The comments the store writes for an item's decisions are its audit trail,
+// not an analyst's notes: like the lanes, the Case view does not mark the item
+// Analyst for them.
+describe.each(LAYOUTS)('CaseView decision comments in the %s layout', { timeout: 15_000 }, (layout) => {
+  beforeEach(() => {
+    window.localStorage.setItem('thor-lens:case-view-layout:v1', JSON.stringify(layout));
+  });
+
+  it('marks an item Analyst for an analyst note, not for the comments of its decisions', async () => {
+    let nextId = 1;
+    const human = (eventId: string, text: string) => ({
+      id: nextId++,
+      event_id: eventId,
+      comment: text,
+      category: 'human' as const,
+      created_at: '2024-03-05T09:00:00Z',
+    });
+    const [decided, lookAlike, noted] = [1, 2, 3].map((index) => index.toString(16).padStart(16, '0'));
+    events = [
+      caseEvent(1, {
+        tags: [],
+        comments: [
+          human(decided, 'Human decision: Confirmed as suspicious for this case.'),
+          human(decided, 'Human decision: Withdrew the confirmation for this case.'),
+        ],
+      }),
+      // The same words on an event that never had a decision are a note.
+      caseEvent(2, { tags: [], comments: [human(lookAlike, 'Human decision: escalate to IR.')] }),
+      caseEvent(3, { tags: [], comments: [human(noted, 'Check the parent process.')] }),
+    ];
+    lanes = new Map(events.map((event) => [event.event_id, 'actionable']));
+    verdicts.set(decided, { disposition: 'active' });
+    await renderCaseView();
+
+    if (layout === 'list') {
+      const verdictsOf = (title: string) => [...itemOf(title).querySelectorAll('.case-event-row-verdict')]
+        .map((verdict) => verdict.textContent);
+      expect(verdictsOf('Item 1')).toEqual([]);
+      expect(verdictsOf('Item 2')).toEqual(['Analyst']);
+      expect(verdictsOf('Item 3')).toEqual(['Analyst']);
+    } else {
+      const notesOf = (title: string) => [...itemOf(title).querySelectorAll('.case-event-comment-text')]
+        .map((comment) => comment.textContent);
+      // The decisions stay as the item's audit trail, in their own lines.
+      expect(notesOf('Item 1')).toEqual([]);
+      expect([...itemOf('Item 1').querySelectorAll('.case-event-decision-comment')]
+        .map((comment) => comment.textContent)).toEqual([
+        'Human decision: Confirmed as suspicious for this case.',
+        'Human decision: Withdrew the confirmation for this case.',
+      ]);
+      expect(notesOf('Item 2')).toEqual(['Human decision: escalate to IR.']);
+      expect(notesOf('Item 3')).toEqual(['Check the parent process.']);
+    }
   });
 });
 

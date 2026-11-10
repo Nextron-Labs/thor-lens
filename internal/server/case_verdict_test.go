@@ -109,8 +109,11 @@ func TestCaseVerdictConfirmMovesNeedsReviewEventToActionable(t *testing.T) {
 	withdrawCaseVerdict(t, handler, eventID)
 	requireCaseLaneTotals(t, handler, "after withdrawing", map[string]int{caseLaneNeedsReview: 1})
 	needsReview := requestCaseLane(t, handler, "/api/case-events?lane=needs_review&limit=10")
-	if len(needsReview.Events) != 1 || needsReview.Events[0].CaseDisposition != nil {
-		t.Fatalf("needs-review events = %#v, want the event without a current verdict", needsReview.Events)
+	// The row says that the decision was withdrawn, so the Case view can tell
+	// the comments that record it from an analyst's notes.
+	if len(needsReview.Events) != 1 || needsReview.Events[0].CaseDisposition == nil ||
+		needsReview.Events[0].CaseDisposition.Status != storage.CaseDispositionActive {
+		t.Fatalf("needs-review events = %#v, want the event with its withdrawn (active) disposition", needsReview.Events)
 	}
 }
 
