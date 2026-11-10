@@ -401,6 +401,8 @@ current one. **Restore** ends a dismissal and **Withdraw confirmation** ends a
 confirmation, as **Undo** after a verdict does: the item returns to the lane
 its annotations and AI assessments give. Each verdict adds an analyst comment
 that starts with `Human decision:`, and the exports name the current verdict.
+Those comments are the item's audit trail: a card lists them in quiet lines,
+and like the lanes they do not earn an item the **Analyst** mark.
 Agents read a confirmation as authoritative context and keep analyzing the
 event; they skip a dismissed one. Dismissed items remain in the evidence store;
 dismissing is different from deleting a saved case on the setup page.

@@ -1025,7 +1025,8 @@ accepted only `dismissed`. A new decision replaces the current one, and
 the event to the lane its annotations and AI assessments give. Each decision
 also adds an analyst comment that starts with `Human decision:`; those comments
 do not move an event to **Actionable** by themselves. `GET /api/event/{id}` and
-the rows of `GET /api/case-events` carry the current `case_disposition`, and
+the rows of `GET /api/case-events` carry the current `case_disposition`
+(`active` once the decision was withdrawn), and
 the case exports name it in a `Human Disposition` column (the last CSV column)
 and a **Disposition** line.
 
