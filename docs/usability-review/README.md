@@ -404,11 +404,12 @@ exclusion actions, although `b`, `t`, `f`, and `p` offer them on the keyboard.
 
 ## Suggested order
 
-All five High findings, M5 and L1 are done (H3 in #289, H4 in #290, H2 and
-M5 in #291). For the rest:
+All five High findings, M1 to M3, M5 and L1 are done (H3 in #289, H4 in
+#290, H2 and M5 in #291, M2 in #292, M3 in #293, M1 in #294), and so is M8's
+Case view part (#294). For the rest:
 
-1. **M1–M3.** Case-review workflow and score semantics.
-2. **M4, M6, M7, M8,** then the Low items.
+1. **M4, M6, M7,** and the rest of **M8**.
+2. The Low items.
 
 ## Side note
 
