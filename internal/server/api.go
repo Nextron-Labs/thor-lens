@@ -577,6 +577,11 @@ func (h *APIHandler) HandleEventDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	event.AIAssessments = assessmentsByEvent[eventID]
+	event.CaseDisposition, err = h.annotations.GetCaseDisposition(eventID)
+	if err != nil {
+		writeInternalError(w, r, "Failed to load the event's case disposition", err)
+		return
+	}
 	h.enrichScanEvent(r.Context(), event)
 
 	writeJSON(w, event)
@@ -661,9 +666,10 @@ func (h *APIHandler) HandleDeleteTag(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]string{"status": "ok"})
 }
 
-// HandleDismissCaseEvent records a human-only decision that excludes an event
-// from the active Case View and default exports while preserving its evidence.
-func (h *APIHandler) HandleDismissCaseEvent(w http.ResponseWriter, r *http.Request) {
+// HandleSetCaseDisposition records a human-only decision: a dismissal excludes
+// an event from the active Case View and default exports while preserving its
+// evidence, and a confirmation (malicious or suspicious) makes it actionable.
+func (h *APIHandler) HandleSetCaseDisposition(w http.ResponseWriter, r *http.Request) {
 	eventID := r.PathValue("id")
 	var req struct {
 		Disposition string `json:"disposition"`
@@ -677,24 +683,35 @@ func (h *APIHandler) HandleDismissCaseEvent(w http.ResponseWriter, r *http.Reque
 	if !h.requireEvent(w, eventID) {
 		return
 	}
-	if strings.TrimSpace(req.Disposition) != storage.CaseDispositionDismissed {
-		writeError(w, http.StatusBadRequest, "Disposition must be dismissed")
+	var (
+		disposition *storage.CaseDisposition
+		err         error
+		failure     string
+	)
+	switch strings.TrimSpace(req.Disposition) {
+	case storage.CaseDispositionDismissed:
+		disposition, err = h.annotations.DismissCaseEvent(eventID, req.Reason, req.Note)
+		failure = "Failed to dismiss event"
+	case storage.CaseDispositionConfirmed:
+		disposition, err = h.annotations.ConfirmCaseEvent(eventID, req.Reason, req.Note)
+		failure = "Failed to confirm event"
+	default:
+		writeError(w, http.StatusBadRequest, "Disposition must be dismissed or confirmed")
 		return
 	}
-	disposition, err := h.annotations.DismissCaseEvent(eventID, req.Reason, req.Note)
 	if err != nil {
 		if errors.Is(err, storage.ErrInvalidCaseDispositionReason) || errors.Is(err, storage.ErrInvalidCaseDispositionNote) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeInternalError(w, r, "Failed to dismiss event", err)
+		writeInternalError(w, r, failure, err)
 		return
 	}
 	writeJSON(w, disposition)
 }
 
-// HandleRestoreCaseEvent reverses the current human dismissal without deleting
-// any audit history, comments, or AI annotations.
+// HandleRestoreCaseEvent ends the current human dismissal or confirmation
+// without deleting any audit history, comments, or AI annotations.
 func (h *APIHandler) HandleRestoreCaseEvent(w http.ResponseWriter, r *http.Request) {
 	eventID := r.PathValue("id")
 	if !h.requireEvent(w, eventID) {

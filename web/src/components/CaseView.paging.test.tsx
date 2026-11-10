@@ -584,7 +584,7 @@ describe('CaseView paging', { timeout: 30_000 }, () => {
     });
     server.hold('GET /api/case-events');
 
-    fireEvent.click(button('Remove Card 3 from case'));
+    fireEvent.click(button('Verdict on Card 3'));
     fireEvent.click(await screen.findByText('Not relevant'));
     await settle();
     const remaining = cards(1, 100).filter((event) => event.title !== 'Card 3');
@@ -613,7 +613,7 @@ describe('CaseView paging', { timeout: 30_000 }, () => {
     });
 
     // One decision removes both points; the reload asks for the points left.
-    fireEvent.click(button('Remove Card 2 from case'));
+    fireEvent.click(button('Verdict on Card 2'));
     fireEvent.click(await screen.findByText('Not relevant'));
     await settle();
     expect(shownCards()).toEqual(titles(items.filter((event) => event.title !== 'Card 2')));

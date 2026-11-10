@@ -229,6 +229,8 @@ func TestEventPromptsRespectExistingAnnotationOriginsAndHumanDisposition(t *test
 				"untrusted",
 				"human case disposition",
 				"dismissed",
+				// An analyst can confirm an event as malicious or suspicious.
+				"dismissed or confirmed",
 				"do not duplicate",
 			} {
 				if !strings.Contains(lower, rule) {

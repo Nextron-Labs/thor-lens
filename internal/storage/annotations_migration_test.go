@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -805,7 +806,9 @@ func TestAnnotationsStoreOpensDatabasesOfEarlierReleases(t *testing.T) {
 }
 
 // The newest shape before versioning is the schema of the store itself: the
-// first opening must leave its tables and rows as they are.
+// first opening must leave its tables and rows as they are. Only version 2
+// changes it: it rebuilds the disposition tables to allow the confirmed status,
+// which rewrites their schema entries and moves the history's sequence entry.
 func TestAnnotationsStoreLeavesCurrentUnversionedDatabaseRows(t *testing.T) {
 	schemas := historicAnnotationSchemas()
 	current := schemas[len(schemas)-1]
@@ -823,9 +826,14 @@ func TestAnnotationsStoreLeavesCurrentUnversionedDatabaseRows(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	after := dumpAnnotationDatabase(t, store)
-	// A versioned store records its schema version on this first opening.
-	delete(before, "pragma user_version")
-	delete(after, "pragma user_version")
+	for _, dump := range []map[string][]string{before, after} {
+		// A versioned store records its schema version on this first opening.
+		delete(dump, "pragma user_version")
+		dump["sqlite_master"] = slices.DeleteFunc(dump["sqlite_master"], func(entry string) bool {
+			return strings.Contains(entry, "case_disposition")
+		})
+		slices.Sort(dump["sqlite_sequence"])
+	}
 	requireSameDump(t, "first opening", after, before)
 }
 

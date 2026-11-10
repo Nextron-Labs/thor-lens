@@ -27,7 +27,7 @@ import { PageShell, type UndoNotice } from './components/PageShell';
 import { ServiceOperationsView } from './components/ServiceOperationsView';
 import { ViewRouter, WhileShown } from './components/ViewRouter';
 import * as api from './api/client';
-import type { EventDetail, EventSummary, MCPInfo, ServerAppState } from './api/types';
+import type { CaseDecision, EventDetail, EventSummary, MCPInfo, ServerAppState } from './api/types';
 import {
   DEFAULT_FILTERS,
   DEFAULT_SORT_MODE,
@@ -44,6 +44,7 @@ import { hasMeaningfulFacetValue } from './utils/facets';
 import { NO_TIMELINE_TIME_KINDS, rowsWithoutTimelineTime, timelinePointCount } from './utils/caseCoverage';
 import { formatUtcFilterDateTime } from './utils/timelineRange';
 import { formatUtcDateTime } from './utils/eventTime';
+import { caseDecisionLabel, currentCaseDecision } from './utils/caseDecision';
 import { clearedFiltersSummary, quotedSearch } from './utils/filterSummary';
 
 export type ViewMode = 'timeline' | 'case' | 'agents' | 'operations';
@@ -595,6 +596,32 @@ function App({
       },
     );
   }, [inspectedEvent, refreshAnnotatedEvent, reportFailure, setHumanBookmark, showUndo]);
+
+  // The analyst's case verdict from the inspector; a failed write is shown
+  // there. Undo returns the decision the event had before.
+  const handleSetInspectedCaseDisposition = useCallback(async (decision: CaseDecision | null) => {
+    if (!inspectedEvent) return;
+    const eventId = inspectedEvent.event_id;
+    const previous = currentCaseDecision(inspectedEvent.case_disposition);
+    const write = (next: CaseDecision | null | undefined) => (
+      next ? api.setCaseDisposition(eventId, next) : api.restoreCaseEvent(eventId)
+    );
+    const refresh = async () => {
+      noteAnnotationsChanged();
+      await refreshTags();
+      await refreshAnnotatedEvent(eventId);
+      setCaseRefreshVersion((version) => version + 1);
+    };
+    await write(decision);
+    await refresh();
+    const message = decision
+      ? `Verdict: ${caseDecisionLabel(decision)}`
+      : previous?.disposition === 'dismissed' ? 'Restored to case' : 'Confirmation withdrawn';
+    showUndo(message, async () => {
+      await write(previous);
+      await refresh();
+    });
+  }, [inspectedEvent, noteAnnotationsChanged, refreshAnnotatedEvent, refreshTags, showUndo]);
 
   const handleClearAllTags = useCallback(async () => {
     try {
@@ -1283,6 +1310,7 @@ function App({
       onRemoveTag={handleRemoveInspectedTag}
       onAddComment={handleAddInspectedComment}
       onToggleBookmark={() => void handleToggleInspectedBookmark()}
+      onSetCaseDisposition={handleSetInspectedCaseDisposition}
       onShowRelatedLocation={(value) => {
         showRelatedByLocation(value);
         if (viewMode === 'case') setViewMode('timeline');

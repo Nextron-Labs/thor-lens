@@ -29,7 +29,7 @@ func TestCaseDispositionAPIControlsCaseViews(t *testing.T) {
 	dismiss.Header.Set("Content-Type", "application/json")
 	dismiss.SetPathValue("id", eventID)
 	res := httptest.NewRecorder()
-	handler.HandleDismissCaseEvent(res, dismiss)
+	handler.HandleSetCaseDisposition(res, dismiss)
 	if res.Code != http.StatusOK {
 		t.Fatalf("dismiss status = %d body=%s", res.Code, res.Body.String())
 	}
@@ -135,7 +135,7 @@ func TestCaseDispositionAPIRejectsInvalidInput(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPut, "/api/event/"+eventID+"/case-disposition", strings.NewReader(body))
 			req.SetPathValue("id", eventID)
 			res := httptest.NewRecorder()
-			handler.HandleDismissCaseEvent(res, req)
+			handler.HandleSetCaseDisposition(res, req)
 			if res.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400; body=%s", res.Code, res.Body.String())
 			}
@@ -222,7 +222,7 @@ func TestCaseDispositionAPINoteLimitCountsCharacters(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPut, "/api/event/"+eventID+"/case-disposition", bytes.NewReader(body))
 		req.SetPathValue("id", eventID)
 		res := httptest.NewRecorder()
-		handler.HandleDismissCaseEvent(res, req)
+		handler.HandleSetCaseDisposition(res, req)
 		return res
 	}
 

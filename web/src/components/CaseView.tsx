@@ -20,6 +20,7 @@ import {
 } from '@mantine/core';
 import {
   IconAlertCircle,
+  IconAlertTriangle,
   IconArrowDown,
   IconArrowUp,
   IconBox,
@@ -34,6 +35,7 @@ import {
   IconFileText,
   IconFileTypeCsv,
   IconFileTypeHtml,
+  IconGavel,
   IconKey,
   IconListDetails,
   IconMessageCircle,
@@ -55,10 +57,10 @@ import type {
   AnnotationCategory,
   BookmarkAnnotation,
   CaseAnnotationType,
+  CaseDecision,
   CaseEvent,
   CaseEventsFilter,
   CaseEventsResponse,
-  CaseDispositionReason,
   CaseLane,
   CaseLaneTotals,
   Comment,
@@ -70,9 +72,11 @@ import { usePagedList } from '../hooks/usePagedList';
 import { getObjectTypeColor } from '../theme';
 import { getCommentDisplayText } from '../utils/annotationPresentation';
 import { partitionCaseComments, type CaseTypeFilter } from '../utils/caseComments';
+import { caseDecisionLabel, currentCaseDecision, isCaseDecisionComment } from '../utils/caseDecision';
 import { formatEventTime, getEventTimeState } from '../utils/eventTime';
 import { getThorScoreColor } from '../utils/thorScore';
 import { AIAssessmentCards, AIVerdictBadge } from './AIAssessmentCards';
+import { CaseVerdictMenu } from './CaseVerdictMenu';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
 import './CaseView.css';
 
@@ -91,7 +95,7 @@ interface CaseViewProps {
 const PAGE_SIZE = 50;
 // The most case events the server returns for one request.
 const MAX_CASE_EVENTS_LIMIT = 200;
-const UNDO_DISMISSAL_DURATION_MS = 3000;
+const UNDO_DECISION_DURATION_MS = 3000;
 const ALL_ANNOTATION_TYPES: CaseAnnotationType[] = ['assessment', 'comment', 'tag', 'bookmark'];
 const ALL_CATEGORIES: AnnotationCategory[] = ['human', 'agent'];
 const EMPTY_LANE_TOTALS: CaseLaneTotals = {
@@ -126,18 +130,16 @@ const CASE_LANE_DETAILS: Record<CaseLane, {
     emptyDescription: 'Findings dismissed by an analyst appear here and can be restored.',
   },
 };
-const DISPOSITION_REASONS: Array<{ value: CaseDispositionReason; label: string }> = [
-  { value: 'not_relevant', label: 'Not relevant' },
-  { value: 'incorrect_ai_interpretation', label: 'Incorrect AI interpretation' },
-  { value: 'false_positive', label: 'False positive' },
-  { value: 'benign_expected', label: 'Benign / expected' },
-  { value: 'duplicate', label: 'Duplicate' },
-  { value: 'out_of_scope', label: 'Out of scope' },
-  { value: 'other', label: 'Other' },
-];
+const CONFIRMATION_COLORS: Record<string, string> = {
+  malicious: 'red',
+  suspicious: 'orange',
+};
 
-function dispositionReasonLabel(reason: CaseDispositionReason | undefined): string {
-  return DISPOSITION_REASONS.find((item) => item.value === reason)?.label || 'Dismissed';
+// The analyst's decision on an item, as its first point carries it.
+function itemDecision(event: CaseEvent): { decision?: CaseDecision; dismissed: boolean; label: string } {
+  const decision = currentCaseDecision(event.case_disposition);
+  const dismissed = event.case_lane === 'dismissed' || decision?.disposition === 'dismissed';
+  return { decision, dismissed, label: decision ? caseDecisionLabel(decision) : 'Dismissed' };
 }
 
 function responseLaneTotals(
@@ -460,9 +462,16 @@ function itemAnnotations(
   categories: AnnotationCategory[],
 ) {
   const partitions = item.points.map((point) => partitionCaseComments(point, typeFilter, categories));
+  // The comments that record the analyst's decisions are the item's audit
+  // trail, not notes: like the lanes, they do not make it an analyst's item.
+  const points = new Map(item.points.map((point) => [point.event_id, point]));
+  const recordsDecision = (comment: Comment) => isCaseDecisionComment(comment, points.get(comment.event_id));
+  const visible = mergePointComments(partitions.map((partition) => partition.visible));
   return {
-    comments: mergePointComments(partitions.map((partition) => partition.visible)),
-    expandedComments: mergePointComments(partitions.map((partition) => partition.expanded)),
+    comments: visible.filter((comment) => !recordsDecision(comment)),
+    decisionComments: visible.filter(recordsDecision),
+    expandedComments: mergePointComments(partitions.map((partition) => partition.expanded))
+      .filter((comment) => !recordsDecision(comment)),
     earlierAgentNotes: mergePointComments(partitions.map((partition) => partition.earlierAgentNotes)),
     assessments: item.points.flatMap((point) => visibleAssessments(point, typeFilter, categories)),
     hasStructuredAssessments: item.points.some((point) => (point.ai_assessments || []).length > 0),
@@ -520,24 +529,29 @@ function CasePoints({
 }
 
 // The analyst's decisions on one case item: every place that offers one
-// renders these controls.
+// renders these controls. A dismissed item offers Restore; any other the
+// Verdict menu, which also withdraws a confirmation.
 function CaseEventActions({
   title,
+  decision,
   dismissed,
   busy,
   disabled,
-  onDismiss,
+  onDecide,
   onRestore,
 }: {
   // The item's title, in the controls' labels.
   title: string;
+  // The item's current decision, if it has one.
+  decision?: CaseDecision;
   dismissed: boolean;
   // A decision on this item is being saved.
   busy: boolean;
   // A decision on this or another item is being saved.
   disabled: boolean;
   // Resolves to whether the decision was saved.
-  onDismiss: (reason: CaseDispositionReason, note?: string) => Promise<boolean>;
+  onDecide: (decision: CaseDecision) => Promise<boolean>;
+  // Ends the current decision.
   onRestore: () => void;
 }) {
   const [otherReasonOpen, setOtherReasonOpen] = useState(false);
@@ -560,36 +574,32 @@ function CaseEventActions({
           </Button>
         </Tooltip>
       ) : (
-        <Menu shadow="md" width={245} position="bottom-end">
-          <Menu.Target>
-            <Tooltip label="Remove from case">
+        <CaseVerdictMenu
+          decision={decision}
+          position="bottom-end"
+          withinPortal
+          onChange={(next) => {
+            if (!next) onRestore();
+            else if (next.disposition === 'dismissed' && next.reason === 'other') setOtherReasonOpen(true);
+            else void onDecide(next);
+          }}
+        >
+          {(buttonRef) => (
+            <Tooltip label={decision ? caseDecisionLabel(decision) : 'Confirm or dismiss'}>
               <Button
+                ref={buttonRef}
                 size="compact-xs"
-                variant="subtle"
-                color="gray"
+                variant={decision ? 'light' : 'subtle'}
+                color={decision ? CONFIRMATION_COLORS[decision.reason] || 'gray' : 'gray'}
                 px={7}
-                aria-label={`Remove ${title} from case`}
+                aria-label={decision ? `Verdict on ${title}: ${caseDecisionLabel(decision)}` : `Verdict on ${title}`}
                 disabled={disabled}
               >
-                {busy ? <Loader size={13} /> : <IconEyeOff size={16} />}
+                {busy ? <Loader size={13} /> : <IconGavel size={16} />}
               </Button>
             </Tooltip>
-          </Menu.Target>
-          <Menu.Dropdown>
-            <Menu.Label>Remove from case as…</Menu.Label>
-            {DISPOSITION_REASONS.map((reason) => (
-              <Menu.Item
-                key={reason.value}
-                leftSection={<IconEyeOff size={14} />}
-                onClick={() => reason.value === 'other'
-                  ? setOtherReasonOpen(true)
-                  : void onDismiss(reason.value)}
-              >
-                {reason.label}
-              </Menu.Item>
-            ))}
-          </Menu.Dropdown>
-        </Menu>
+          )}
+        </CaseVerdictMenu>
       )}
 
       <Modal
@@ -601,7 +611,7 @@ function CaseEventActions({
         }}
         closeOnClickOutside={!disabled}
         closeOnEscape={!disabled}
-        title="Remove from case"
+        title="Dismiss as Other"
         centered
         size="sm"
       >
@@ -611,7 +621,7 @@ function CaseEventActions({
           </Text>
           <Textarea
             label="Analyst note"
-            placeholder="Reason for removing this event…"
+            placeholder="Reason for dismissing this event…"
             description={`${otherReasonNote.length.toLocaleString()} / 2,000 characters`}
             minRows={3}
             maxRows={7}
@@ -640,14 +650,14 @@ function CaseEventActions({
               disabled={disabled}
               onClick={() => {
                 const note = otherReasonNote;
-                void onDismiss('other', note).then((saved) => {
+                void onDecide({ disposition: 'dismissed', reason: 'other', note }).then((saved) => {
                   if (!saved) return;
                   setOtherReasonOpen(false);
                   setOtherReasonNote('');
                 });
               }}
             >
-              Remove from case
+              Dismiss
             </Button>
           </Group>
         </Stack>
@@ -700,7 +710,7 @@ function CaseEventRow({
   typeFilter,
   categories,
   onSelect,
-  onDismiss,
+  onDecide,
   onRestore,
   onOpenContextMenu,
 }: {
@@ -711,7 +721,7 @@ function CaseEventRow({
   typeFilter: CaseTypeFilter;
   categories: AnnotationCategory[];
   onSelect: (point: CaseEvent) => void;
-  onDismiss: (reason: CaseDispositionReason, note?: string) => Promise<boolean>;
+  onDecide: (decision: CaseDecision) => Promise<boolean>;
   onRestore: () => void;
   onOpenContextMenu?: (position: { x: number; y: number }) => void;
 }) {
@@ -721,8 +731,7 @@ function CaseEventRow({
   const objectTypeColor = getObjectTypeColor(event.object_type);
   const TypeIcon = getObjectTypeIcon(event.object_type);
   const eventTitle = eventTitleOf(event);
-  const isDismissed = event.case_lane === 'dismissed'
-    || event.case_disposition?.disposition === 'dismissed';
+  const { decision, dismissed: isDismissed, label: decisionLabel } = itemDecision(event);
   const annotations = [...comments, ...tags, ...bookmarks];
   const analystMarked = annotations.some((annotation) => annotation.category === 'human');
   // Earlier agents left comments, tags and bookmarks without a verdict.
@@ -791,10 +800,24 @@ function CaseEventRow({
             leftSection={<IconEyeOff size={11} />}
             title={event.case_disposition?.note || undefined}
           >
-            Removed from case · {dispositionReasonLabel(event.case_disposition?.reason)}
+            {decisionLabel}
           </Badge>
         ) : (
           <>
+            {decision ? (
+              <Badge
+                className="case-event-row-verdict"
+                size="sm"
+                variant="light"
+                color={CONFIRMATION_COLORS[decision.reason] || 'gray'}
+                leftSection={<IconAlertTriangle size={11} />}
+                title={decision.note || undefined}
+                // The analyst's verdict reads in full; the AI verdict gives way.
+                style={{ flexShrink: 0 }}
+              >
+                {decisionLabel}
+              </Badge>
+            ) : null}
             <AIVerdictBadge className="case-event-row-verdict" assessments={assessments} />
             {unclassifiedAINotes ? (
               <Badge
@@ -807,7 +830,7 @@ function CaseEventRow({
                 AI notes
               </Badge>
             ) : null}
-            {analystMarked ? (
+            {analystMarked && !decision ? (
               <Badge
                 className="case-event-row-verdict"
                 size="sm"
@@ -824,10 +847,11 @@ function CaseEventRow({
       <Box className="case-event-row-actions">
         <CaseEventActions
           title={eventTitle}
+          decision={decision}
           dismissed={isDismissed}
           busy={actionBusy}
           disabled={actionDisabled}
-          onDismiss={onDismiss}
+          onDecide={onDecide}
           onRestore={onRestore}
         />
       </Box>
@@ -844,7 +868,7 @@ function CaseEventCard({
   categories,
   onSelect,
   onSelectRelatedEvent,
-  onDismiss,
+  onDecide,
   onRestore,
   onOpenContextMenu,
 }: {
@@ -856,13 +880,14 @@ function CaseEventCard({
   categories: AnnotationCategory[];
   onSelect: (point: CaseEvent) => void;
   onSelectRelatedEvent: (event: EventDetail) => void;
-  onDismiss: (reason: CaseDispositionReason, note?: string) => Promise<boolean>;
+  onDecide: (decision: CaseDecision) => Promise<boolean>;
   onRestore: () => void;
   onOpenContextMenu?: (position: { x: number; y: number }) => void;
 }) {
   const event = item.points[0];
   const {
     comments,
+    decisionComments,
     expandedComments,
     earlierAgentNotes,
     assessments,
@@ -873,9 +898,9 @@ function CaseEventCard({
   const selected = item.points.some((point) => point.event_id === selectedEventId);
   const objectTypeColor = getObjectTypeColor(event.object_type);
   const eventTitle = eventTitleOf(event);
-  const isDismissed = event.case_lane === 'dismissed'
-    || event.case_disposition?.disposition === 'dismissed';
+  const { decision, dismissed: isDismissed, label: decisionLabel } = itemDecision(event);
   const hasNarrative = expandedComments.length > 0
+    || decisionComments.length > 0
     || assessments.length > 0
     || earlierAgentNotes.length > 0;
   // One side each: a `border` shorthand would reset the left accent whenever
@@ -963,10 +988,11 @@ function CaseEventCard({
           )}
           <CaseEventActions
             title={eventTitle}
+            decision={decision}
             dismissed={isDismissed}
             busy={actionBusy}
             disabled={actionDisabled}
-            onDismiss={onDismiss}
+            onDecide={onDecide}
             onRestore={onRestore}
           />
         </Group>
@@ -974,11 +1000,15 @@ function CaseEventCard({
 
       <CasePoints item={item} selectedEventId={selectedEventId} onSelect={onSelect} />
 
-      {isDismissed && (
-        <Group className="case-event-disposition" gap="xs" wrap="nowrap">
-          <IconEyeOff size={15} />
+      {(isDismissed || decision) && (
+        <Group
+          className={`case-event-disposition${isDismissed ? '' : ' case-event-disposition--confirmed'}`}
+          gap="xs"
+          wrap="nowrap"
+        >
+          {isDismissed ? <IconEyeOff size={15} /> : <IconAlertTriangle size={15} />}
           <Text size="xs" fw={700}>
-            Removed from case · {dispositionReasonLabel(event.case_disposition?.reason)}
+            {decisionLabel}
           </Text>
           {event.case_disposition?.note && (
             <Text size="xs" c="dimmed" truncate title={event.case_disposition.note}>
@@ -1000,6 +1030,23 @@ function CaseEventCard({
             {expandedComments.map((comment) => (
               <CommentBlock key={comment.id} comment={comment} />
             ))}
+            {decisionComments.length > 0 && (
+              <Stack gap={2}>
+                {decisionComments.map((comment) => (
+                  <Group key={comment.id} gap={6} wrap="nowrap" align="flex-start">
+                    <IconGavel size={13} color="var(--mantine-color-dark-2)" style={{ flexShrink: 0, marginTop: 2 }} />
+                    <Text
+                      className="case-event-decision-comment"
+                      size="xs"
+                      c="dimmed"
+                      style={{ overflowWrap: 'anywhere' }}
+                    >
+                      {getCommentDisplayText(comment)}
+                    </Text>
+                  </Group>
+                ))}
+              </Stack>
+            )}
             <EarlierAINotes comments={earlierAgentNotes} />
             <CommentAuditTrail
               comments={comments}
@@ -1062,11 +1109,26 @@ async function decideEach(eventIds: string[], decide: (eventId: string) => Promi
   return { saved, failure };
 }
 
-function decisionError(failure: unknown, failed: number, total: number, verb: 'removed' | 'restored'): string {
-  const message = failure instanceof Error
-    ? failure.message
-    : verb === 'removed' ? 'Failed to remove event from case' : 'Failed to restore event to case';
+function decisionError(
+  failure: unknown,
+  failed: number,
+  total: number,
+  verb: 'dismissed' | 'confirmed' | 'restored',
+): string {
+  const message = failure instanceof Error ? failure.message : `Failed to save the case decision`;
   return total === 1 ? message : `${failed} of ${total} timeline points could not be ${verb}: ${message}`;
+}
+
+// The lane a decision puts an event in.
+const decidedLane = (decision: CaseDecision): CaseLane => (
+  decision.disposition === 'dismissed' ? 'dismissed' : 'actionable'
+);
+
+// A point of the last decision and the decision it had before, which Undo
+// returns to; none means Undo restores it.
+interface DecidedPoint {
+  eventId: string;
+  previous?: CaseDecision;
 }
 
 export function CaseView({
@@ -1111,11 +1173,12 @@ export function CaseView({
   const [exportingFormat, setExportingFormat] = useState<'csv' | 'html' | null>(null);
   // The item a decision is being saved for.
   const [actionKey, setActionKey] = useState<string | null>(null);
-  // The points of the last removal, which Undo restores.
-  const [undoDismissal, setUndoDismissal] = useState<{
+  // The points of the last decision, which Undo returns to their earlier ones.
+  const [undoDecision, setUndoDecision] = useState<{
     key: string;
-    eventIds: string[];
+    points: DecidedPoint[];
     title: string;
+    label: string;
   } | null>(null);
   const [retryVersion, setRetryVersion] = useState(0);
 
@@ -1230,54 +1293,64 @@ export function CaseView({
     });
   }, [onAnnotationsChanged]);
 
-  // Removes every point of an item, each with its own request. The points
-  // the server refuses stay in the case and are reported; Undo restores the
-  // others.
-  const dismissItem = useCallback(async (
-    item: CaseItem,
-    reason: CaseDispositionReason,
-    note?: string,
-  ) => {
+  // Confirms or dismisses every point of an item, each with its own request.
+  // The points the server refuses stay as they were and are reported; Undo
+  // returns the others to the decision each had before.
+  const decideItem = useCallback(async (item: CaseItem, decision: CaseDecision) => {
     if (!beginAction(item.key)) return false;
     const actionDatasetKey = datasetKeyRef.current;
+    const previous = new Map(item.points.map((point) => [
+      point.event_id,
+      currentCaseDecision(point.case_disposition),
+    ]));
     const eventIds = item.points.map((point) => point.event_id);
     try {
       const { saved, failure } = await decideEach(
         eventIds,
-        (eventId) => api.dismissCaseEvent(eventId, reason, note),
+        (eventId) => api.setCaseDisposition(eventId, decision),
       );
       if (saved.length > 0) {
-        const removed = new Set(saved);
-        if (datasetKeyRef.current === actionDatasetKey) {
-          updateCards((current) => current.filter((event) => !removed.has(event.event_id)));
+        const decided = new Set(saved);
+        if (datasetKeyRef.current === actionDatasetKey && decidedLane(decision) !== lane) {
+          updateCards((current) => current.filter((event) => !decided.has(event.event_id)));
           setTotal((current) => Math.max(0, current - saved.length));
         }
-        setUndoDismissal({ key: item.key, eventIds: saved, title: eventTitleOf(item.points[0]) });
+        setUndoDecision({
+          key: item.key,
+          points: saved.map((eventId) => ({ eventId, previous: previous.get(eventId) })),
+          title: eventTitleOf(item.points[0]),
+          label: decision.disposition === 'dismissed' ? 'Dismissed' : caseDecisionLabel(decision),
+        });
         notifyAnnotationsChanged();
         refreshAfterAction();
       }
       if (failure) {
-        setActionError(decisionError(failure, eventIds.length - saved.length, eventIds.length, 'removed'));
+        setActionError(decisionError(failure, eventIds.length - saved.length, eventIds.length, decision.disposition));
       }
       return !failure;
     } finally {
       finishAction(item.key);
     }
-  }, [beginAction, finishAction, notifyAnnotationsChanged, refreshAfterAction, updateCards]);
+  }, [beginAction, finishAction, lane, notifyAnnotationsChanged, refreshAfterAction, updateCards]);
 
-  // Restores the points of an item or of the last removal.
-  const restorePoints = useCallback(async (key: string, eventIds: string[]) => {
+  // Restores the points of an item (Restore, Withdraw confirmation) or
+  // returns those of the last decision to their earlier decisions (Undo).
+  const revertPoints = useCallback(async (key: string, points: DecidedPoint[]) => {
     if (!beginAction(key)) return false;
     const actionDatasetKey = datasetKeyRef.current;
     const removeFromCurrentView = lane === 'dismissed';
+    const previous = new Map(points.map((point) => [point.eventId, point.previous]));
     try {
-      const { saved, failure } = await decideEach(eventIds, (eventId) => api.restoreCaseEvent(eventId));
+      const { saved, failure } = await decideEach(points.map((point) => point.eventId), (eventId) => {
+        const earlier = previous.get(eventId);
+        return earlier ? api.setCaseDisposition(eventId, earlier) : api.restoreCaseEvent(eventId);
+      });
       if (saved.length > 0) {
         const restored = new Set(saved);
-        setUndoDismissal((current) => {
-          const left = current?.eventIds.filter((eventId) => !restored.has(eventId));
-          if (!current || !left || left.length === current.eventIds.length) return current;
-          return left.length > 0 ? { ...current, eventIds: left } : null;
+        setUndoDecision((current) => {
+          const left = current?.points.filter((point) => !restored.has(point.eventId));
+          if (!current || !left || left.length === current.points.length) return current;
+          return left.length > 0 ? { ...current, points: left } : null;
         });
         if (datasetKeyRef.current === actionDatasetKey && removeFromCurrentView) {
           updateCards((current) => current.filter((event) => !restored.has(event.event_id)));
@@ -1287,7 +1360,7 @@ export function CaseView({
         refreshAfterAction();
       }
       if (failure) {
-        setActionError(decisionError(failure, eventIds.length - saved.length, eventIds.length, 'restored'));
+        setActionError(decisionError(failure, points.length - saved.length, points.length, 'restored'));
       }
       return !failure;
     } finally {
@@ -1311,12 +1384,12 @@ export function CaseView({
   }, [handleScroll]);
 
   useEffect(() => {
-    if (!undoDismissal) return;
+    if (!undoDecision) return;
     const timeout = window.setTimeout(() => {
-      setUndoDismissal((current) => current === undoDismissal ? null : current);
-    }, UNDO_DISMISSAL_DURATION_MS);
+      setUndoDecision((current) => current === undoDecision ? null : current);
+    }, UNDO_DECISION_DURATION_MS);
     return () => window.clearTimeout(timeout);
-  }, [undoDismissal]);
+  }, [undoDecision]);
 
   // The items by the day of their first point.
   const groupedItems = useMemo(() => {
@@ -1537,32 +1610,32 @@ export function CaseView({
         </Alert>
       )}
 
-      {undoDismissal && lane !== 'dismissed' && (
+      {undoDecision && lane !== 'dismissed' && (
         <Alert
           mx="sm"
           mt="sm"
           color="gray"
           variant="light"
-          icon={<IconEyeOff size={16} />}
-          title="Removed from case"
+          icon={undoDecision.label === 'Dismissed' ? <IconEyeOff size={16} /> : <IconAlertTriangle size={16} />}
+          title={undoDecision.label}
           withCloseButton
-          onClose={() => setUndoDismissal(null)}
+          onClose={() => setUndoDecision(null)}
         >
           <Group justify="space-between" gap="sm">
             <Text size="xs" truncate>
-              {undoDismissal.eventIds.length === 1
-                ? undoDismissal.title
-                : `${undoDismissal.title} · ${undoDismissal.eventIds.length} points`}
+              {undoDecision.points.length === 1
+                ? undoDecision.title
+                : `${undoDecision.title} · ${undoDecision.points.length} points`}
             </Text>
             <Button
               size="compact-xs"
               variant="light"
               color="forensicBlue"
-              leftSection={actionKey === undoDismissal.key
+              leftSection={actionKey === undoDecision.key
                 ? <Loader size={12} />
                 : <IconRestore size={13} />}
               disabled={actionKey !== null}
-              onClick={() => void restorePoints(undoDismissal.key, undoDismissal.eventIds)}
+              onClick={() => void revertPoints(undoDecision.key, undoDecision.points)}
             >
               Undo
             </Button>
@@ -1612,8 +1685,11 @@ export function CaseView({
                     typeFilter={typeFilter}
                     categories={categories}
                     onSelect={onSelectEvent}
-                    onDismiss={(reason, note) => dismissItem(item, reason, note)}
-                    onRestore={() => void restorePoints(item.key, item.points.map((point) => point.event_id))}
+                    onDecide={(decision) => decideItem(item, decision)}
+                    onRestore={() => void revertPoints(
+                      item.key,
+                      item.points.map((point) => ({ eventId: point.event_id })),
+                    )}
                     onOpenContextMenu={onOpenContextMenu
                       ? (position) => onOpenContextMenu(item.points[0], position)
                       : undefined}
@@ -1722,8 +1798,11 @@ export function CaseView({
                         categories={categories}
                         onSelect={onSelectEvent}
                         onSelectRelatedEvent={onSelectEvent}
-                        onDismiss={(reason, note) => dismissItem(item, reason, note)}
-                        onRestore={() => void restorePoints(item.key, item.points.map((point) => point.event_id))}
+                        onDecide={(decision) => decideItem(item, decision)}
+                        onRestore={() => void revertPoints(
+                          item.key,
+                          item.points.map((point) => ({ eventId: point.event_id })),
+                        )}
                         onOpenContextMenu={onOpenContextMenu
                           ? (position) => onOpenContextMenu(event, position)
                           : undefined}

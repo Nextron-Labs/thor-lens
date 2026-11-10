@@ -187,7 +187,20 @@ and Operations.
 
 #### M1 · Case review has no positive human verdict
 
-The only disposition is **Remove from case as…**. To confirm an AI "malicious"
+> **Fixed.** A Case item's **Verdict** menu, and the same menu in the inspector,
+> offers **Confirm as** malicious or suspicious beside **Dismiss as…**. A
+> confirmed item is Actionable over every AI result and shows "Confirmed
+> malicious" in the list and on its card. Confirming and dismissing replace each
+> other; **Undo**, **Restore**, and **Withdraw confirmation** return the item to
+> the lane it came from, because the comments that record a decision no longer
+> count as an analyst annotation. The quick tags `suspicious`, `benign`, and
+> `false-positive` are retired in favor of the verdicts; stored tags are kept.
+> Verified on the Windows case: confirming the 3-point `Startup` item in Needs
+> review gives 307 Actionable / 4 Needs review, and Undo gives 304 / 7 again.
+> Before the fix, a dismissal and its Undo moved a Needs review item to
+> Actionable (304 → 305).
+
+**Before the fix:** The only disposition is **Remove from case as…**. To confirm an AI "malicious"
 call, or to escalate a "Needs review" item, the analyst has to bookmark, tag, or
 comment, which moves the item to Actionable as a side effect.
 
@@ -356,6 +369,11 @@ exclusion actions, although `b`, `t`, `f`, and `p` offer them on the keyboard.
 
 #### M8 · Terminology
 
+> **Partly fixed.** The Case view and the inspector say **Dismiss** and
+> **Dismissed** for the disposition ("Dismiss as…", "Dismissed · False
+> positive"); removing a case on the setup page keeps **Remove**. The "service
+> case" wording is not changed yet.
+
 - "Service case", "active service case", and "Deactivate service case" are
   internal concepts shown to analysts.
 - **Remove from case** means *dismiss* in Case view, while removing a case on
@@ -386,11 +404,12 @@ exclusion actions, although `b`, `t`, `f`, and `p` offer them on the keyboard.
 
 ## Suggested order
 
-All five High findings, M5 and L1 are done (H3 in #289, H4 in #290, H2 and
-M5 in #291). For the rest:
+All five High findings, M1 to M3, M5 and L1 are done (H3 in #289, H4 in
+#290, H2 and M5 in #291, M2 in #292, M3 in #293, M1 in #294), and so is M8's
+Case view part (#294). For the rest:
 
-1. **M1–M3.** Case-review workflow and score semantics.
-2. **M4, M6, M7, M8,** then the Low items.
+1. **M4, M6, M7,** and the rest of **M8**.
+2. The Low items.
 
 ## Side note
 

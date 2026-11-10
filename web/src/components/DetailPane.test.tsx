@@ -3,7 +3,7 @@ import { createRef, useCallback, useRef, useState } from 'react';
 import { MantineProvider, Slider } from '@mantine/core';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { EventDetail, ReferenceTargetResponse } from '../api/types';
+import type { CaseDecision, CaseDecisionState, EventDetail, ReferenceTargetResponse } from '../api/types';
 import { DEFAULT_FILTERS } from '../hooks/useAppState';
 import { useKeyboard } from '../hooks/useKeyboard';
 import { theme } from '../theme';
@@ -99,6 +99,9 @@ let tags: Annotation[];
 let saveComment: (annotation: Annotation) => void | Promise<void>;
 let saveTag: (annotation: Annotation) => void | Promise<void>;
 let removeTag: (tag: string) => void | Promise<void>;
+// The case verdicts chosen in the inspector; null withdraws the current one.
+let decisions: Array<{ eventId: string; decision: CaseDecision | null }>;
+let saveDecision: (entry: { eventId: string; decision: CaseDecision | null }) => void | Promise<void>;
 
 function Inspector({
   root = LOADER,
@@ -132,6 +135,7 @@ function Inspector({
       onRemoveTag={(tag) => removeTag(tag)}
       onAddComment={(comment) => saveComment({ eventId: event.event_id, text: comment })}
       onToggleBookmark={() => {}}
+      onSetCaseDisposition={(decision) => saveDecision({ eventId: event.event_id, decision })}
       onShowRelatedLocation={() => {}}
       onShowRelatedTime={() => {}}
       onShowRelatedElement={() => {}}
@@ -196,6 +200,8 @@ beforeEach(() => {
   saveComment = (annotation) => { comments.push(annotation); };
   saveTag = (annotation) => { tags.push(annotation); };
   removeTag = () => {};
+  decisions = [];
+  saveDecision = (entry) => { decisions.push(entry); };
   // The only request the pane makes here resolves the loader's reference.
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(input instanceof Request ? input.url : String(input), window.location.origin);
@@ -223,6 +229,17 @@ const tagBox = () => screen.getByPlaceholderText<HTMLInputElement>('Add tag...')
 const addCommentButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Add Comment' });
 const quickTagsButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Quick tags' });
 const quickTagsDialog = () => screen.queryByRole('dialog', { name: 'Quick tags' });
+const verdictButton = () => screen.getByRole<HTMLButtonElement>('button', { name: /^Verdict/ });
+const verdictMenu = () => screen.queryByRole('menu');
+
+function chooseVerdict(name: string) {
+  fireEvent.click(verdictButton());
+  fireEvent.click(within(verdictMenu()!).getByRole('menuitem', { name }));
+}
+
+function decided(eventId: string, caseDisposition: CaseDecisionState) {
+  return detail(eventId, 'decided', { case_disposition: caseDisposition });
+}
 
 function addQuickTag(name: string) {
   fireEvent.click(quickTagsButton());
@@ -449,7 +466,7 @@ describe('DetailPane saves', () => {
     fireEvent.keyDown(tagBox(), { key: 'Enter' });
     await followReferenceToPayload();
     saveTag = () => { throw new Error('Tag could not be saved'); };
-    addQuickTag('suspicious');
+    addQuickTag('IOC');
     await screen.findByRole('alert');
 
     await answer(LOADER.event_id, null);
@@ -1347,9 +1364,9 @@ describe('DetailPane annotation fields', () => {
   it('adds a quick tag at once and closes the quick tags', () => {
     renderInspector();
 
-    addQuickTag('suspicious');
+    addQuickTag('IOC');
 
-    expect(tags).toEqual([{ eventId: LOADER.event_id, text: 'suspicious' }]);
+    expect(tags).toEqual([{ eventId: LOADER.event_id, text: 'IOC' }]);
     expect(quickTagsDialog()).toBeNull();
   });
 
@@ -1357,7 +1374,7 @@ describe('DetailPane annotation fields', () => {
     saveTag = () => { throw new Error('Tag is longer than 64 bytes'); };
     renderInspector();
 
-    addQuickTag('suspicious');
+    addQuickTag('IOC');
 
     expect((await screen.findByRole('alert')).textContent).toBe('Tag is longer than 64 bytes');
   });
@@ -1369,30 +1386,28 @@ describe('DetailPane annotation fields', () => {
     expect(row.style.getPropertyValue('--group-wrap')).toBe('nowrap');
     expect(row.parentElement?.childElementCount).toBe(1);
     expect(within(row).getAllByRole('button').map((button) => button.getAttribute('aria-label') || button.textContent))
-      .toEqual(['Add', 'Quick tags', 'Add human bookmark']);
+      .toEqual(['Add', 'Quick tags', 'Verdict', 'Add human bookmark']);
     expect(quickTagsDialog()).toBeNull();
-    expect(screen.queryByRole('button', { name: 'suspicious' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'IOC' })).toBeNull();
 
     fireEvent.click(quickTagsButton());
 
+    // The verdicts (suspicious, benign, false-positive) are in the Verdict menu.
     expect(within(quickTagsDialog()!).getAllByRole('button').map((button) => button.textContent)).toEqual([
-      'suspicious',
-      'benign',
       'IOC',
       'lateral-movement',
       'persistence',
       'exfiltration',
       'needs-review',
-      'false-positive',
     ]);
   });
 
   it('offers as quick tags only those the event does not have', () => {
-    const allTags = ['suspicious', 'benign', 'IOC', 'lateral-movement', 'persistence', 'exfiltration', 'needs-review', 'false-positive'];
-    renderInspector({ root: detail('00000000000000e6', 'tagged', { tags: ['benign', 'IOC'] }) });
+    const allTags = ['IOC', 'lateral-movement', 'persistence', 'exfiltration', 'needs-review'];
+    renderInspector({ root: detail('00000000000000e6', 'tagged', { tags: ['persistence', 'IOC'] }) });
     fireEvent.click(quickTagsButton());
     expect(within(quickTagsDialog()!).getAllByRole('button').map((button) => button.textContent))
-      .toEqual(allTags.filter((tag) => tag !== 'benign' && tag !== 'IOC'));
+      .toEqual(allTags.filter((tag) => tag !== 'persistence' && tag !== 'IOC'));
     cleanup();
 
     renderInspector({ root: detail('00000000000000e7', 'all-tagged', { tags: allTags }) });
@@ -1477,6 +1492,102 @@ describe('DetailPane annotation fields', () => {
     renderInspector({ tagInputRef });
 
     expect(tagInputRef.current).toBe(tagBox());
+  });
+});
+
+describe('DetailPane case verdict', () => {
+  it('confirms or dismisses the event from the Verdict menu', () => {
+    renderInspector();
+
+    chooseVerdict('Confirm as suspicious');
+    expect(verdictMenu()).toBeNull();
+    chooseVerdict('Confirm as malicious');
+    chooseVerdict('Dismiss as False positive');
+    chooseVerdict('Dismiss as Benign / expected');
+
+    expect(decisions).toEqual([
+      { eventId: LOADER.event_id, decision: { disposition: 'confirmed', reason: 'suspicious' } },
+      { eventId: LOADER.event_id, decision: { disposition: 'confirmed', reason: 'malicious' } },
+      { eventId: LOADER.event_id, decision: { disposition: 'dismissed', reason: 'false_positive' } },
+      { eventId: LOADER.event_id, decision: { disposition: 'dismissed', reason: 'benign_expected' } },
+    ]);
+  });
+
+  it('lists the confirmations and every dismissal reason, as the Case view does', () => {
+    renderInspector();
+    fireEvent.click(verdictButton());
+
+    expect(within(verdictMenu()!).getAllByRole('menuitem').map((item) => item.getAttribute('aria-label'))).toEqual([
+      'Confirm as malicious',
+      'Confirm as suspicious',
+      'Dismiss as Not relevant',
+      'Dismiss as Incorrect AI interpretation',
+      'Dismiss as False positive',
+      'Dismiss as Benign / expected',
+      'Dismiss as Duplicate',
+      'Dismiss as Out of scope',
+      'Dismiss as Other',
+    ]);
+  });
+
+  it('shows the current verdict and withdraws or restores it', () => {
+    renderInspector({ root: decided('00000000000000c1', { disposition: 'confirmed', reason: 'malicious' }) });
+    expect(verdictButton().getAttribute('aria-label')).toBe('Verdict: Confirmed malicious');
+    // Choosing the current verdict again changes nothing.
+    chooseVerdict('Confirm as malicious');
+    chooseVerdict('Withdraw confirmation');
+    cleanup();
+
+    renderInspector({ root: decided('00000000000000c2', { disposition: 'dismissed', reason: 'false_positive' }) });
+    expect(verdictButton().getAttribute('aria-label')).toBe('Verdict: Dismissed · False positive');
+    chooseVerdict('Restore to case');
+    cleanup();
+
+    // A withdrawn decision leaves the event without a verdict.
+    renderInspector({ root: decided('00000000000000c3', { disposition: 'active' }) });
+    expect(verdictButton().getAttribute('aria-label')).toBe('Verdict');
+    fireEvent.click(verdictButton());
+    expect(within(verdictMenu()!).queryByRole('menuitem', { name: 'Restore to case' })).toBeNull();
+
+    expect(decisions).toEqual([
+      { eventId: '00000000000000c1', decision: null },
+      { eventId: '00000000000000c2', decision: null },
+    ]);
+  });
+
+  it('says why a verdict was not saved', async () => {
+    saveDecision = () => { throw new Error('The case changed in another tab'); };
+    renderInspector();
+
+    chooseVerdict('Confirm as malicious');
+
+    expect((await screen.findByRole('alert')).textContent).toBe('The case changed in another tab');
+  });
+
+  it('leaves Escape in the Verdict menu to it', () => {
+    const onCloseDetail = vi.fn();
+    renderHook(() => useKeyboard({
+      onNext: () => {},
+      onPrev: () => {},
+      onToggleBookmark: () => {},
+      onFocusSearch: () => {},
+      onFocusTag: () => {},
+      onOpenDetail: () => {},
+      onCloseDetail,
+      onClearBrushSelection: () => {},
+      onAddEntityToExclusion: () => {},
+      onAddPathToExclusion: () => {},
+      onClearSearch: () => {},
+    }));
+    renderInspector();
+    verdictButton().focus();
+    fireEvent.click(verdictButton());
+
+    fireEvent.keyDown(verdictMenu()!, { key: 'Escape' });
+
+    expect(verdictMenu()).toBeNull();
+    expect(onCloseDetail).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(verdictButton());
   });
 });
 
@@ -1654,6 +1765,16 @@ describe('CompactDetailDrawer', () => {
     expect({ tabLeaves, focused: document.activeElement }).toEqual({ tabLeaves: false, focused: buttons[0] });
   });
 
+  it('opens the Verdict menu inside the drawer', async () => {
+    const { dialog } = await openDrawer();
+    fireEvent.click(verdictButton());
+
+    expect(dialog.contains(verdictMenu())).toBe(true);
+    fireEvent.click(within(verdictMenu()!).getByRole('menuitem', { name: 'Confirm as suspicious' }));
+    expect(decisions).toEqual([{ eventId: LOADER.event_id, decision: { disposition: 'confirmed', reason: 'suspicious' } }]);
+    expect(drawer()).not.toBeNull();
+  });
+
   it('closes only the quick tags on Escape and returns to their button', async () => {
     await openDrawer();
     quickTagsButton().focus();
@@ -1671,9 +1792,9 @@ describe('CompactDetailDrawer', () => {
   it('returns to the quick tags button after a quick tag is added', async () => {
     await openDrawer();
     quickTagsButton().focus();
-    addQuickTag('benign');
+    addQuickTag('persistence');
 
-    expect(tags).toEqual([{ eventId: LOADER.event_id, text: 'benign' }]);
+    expect(tags).toEqual([{ eventId: LOADER.event_id, text: 'persistence' }]);
     expect(drawer()).not.toBeNull();
     expect(document.activeElement).toBe(quickTagsButton());
   });

@@ -497,6 +497,19 @@ comment count and, when an analyst has recorded one, the same
 `case_disposition` that `get_event` returns. A dismissed event is still
 listed; check `case_disposition` before analyzing it.
 
+`case_disposition.disposition` is the analyst's current verdict:
+
+| `disposition` | `reason` | Meaning |
+|---|---|---|
+| `dismissed` | `not_relevant`, `incorrect_ai_interpretation`, `false_positive`, `benign_expected`, `duplicate`, `out_of_scope`, or `other` | The event is out of the case. Agent annotations on it are refused. |
+| `confirmed` | `malicious` or `suspicious` | The analyst confirmed the event; it is **Actionable** whatever the AI assessments say. Agent annotations are accepted, and a worker treats the verdict as authoritative context. |
+| `active` | (none) | The analyst withdrew the last verdict. |
+
+`note` holds the analyst's optional note. Only the web interface and the HTTP
+API record a disposition; no MCP tool sets one. Each decision also adds an
+analyst comment that starts with `Human decision:`. Earlier versions knew only
+`dismissed` and `active`.
+
 `search_events` returns `data_version` and `exclusion_version` with every page.
 Pass both first-page values back on every later page. Lens rejects the request
 if live evidence or the user's exclusion filters changed, allowing the caller

@@ -80,6 +80,7 @@ type caseExportEvent struct {
 	SourceLine  string
 	EventID     string
 	CaseLane    string
+	Disposition string
 	Comments    []caseExportComment
 	Tags        []caseExportTag
 	Bookmarks   []caseExportBookmark
@@ -235,9 +236,21 @@ func (h *APIHandler) selectCaseEvents(selection caseEventsSelection) (*caseEvent
 	if err != nil {
 		return nil, fmt.Errorf("load effective AI assessments: %w", err)
 	}
-	dispositions, err := h.annotations.GetDismissedCaseDispositions()
+	dispositions, err := h.annotations.GetCaseDispositions()
 	if err != nil {
-		return nil, fmt.Errorf("load dismissed case event dispositions: %w", err)
+		return nil, fmt.Errorf("load case event dispositions: %w", err)
+	}
+	// A current decision is recorded in a comment that the cards show, so it
+	// counts as an analyst comment for the type and origin filters, but not
+	// for the lane rules: the decision itself places the event. A withdrawn
+	// one only tells the rows which comments record decisions.
+	if caseSelectionIncludes(selection.AnnotationTypes, "comment") &&
+		caseSelectionIncludes(selection.Categories, storage.AnnotationCategoryHuman) {
+		for eventID, disposition := range dispositions {
+			if disposition.Status != storage.CaseDispositionActive {
+				eventIDSet[eventID] = struct{}{}
+			}
+		}
 	}
 
 	eventIDs := make([]string, 0, len(eventIDSet))
@@ -280,7 +293,7 @@ func (h *APIHandler) caseAnnotationEventIDs(annotationTypes, categories []string
 		)
 		switch annotationType {
 		case "comment":
-			eventIDs, err = h.annotations.GetCommentedEventIDsByCategories(categories)
+			eventIDs, err = h.annotations.GetNotedEventIDsByCategories(categories)
 		case "tag":
 			eventIDs, err = h.annotations.GetTaggedEventIDsByCategories(categories)
 		case "bookmark":
@@ -322,6 +335,9 @@ func classifyCaseLane(
 ) string {
 	if disposition != nil && disposition.Status == storage.CaseDispositionDismissed {
 		return caseLaneDismissed
+	}
+	if disposition != nil && disposition.Status == storage.CaseDispositionConfirmed {
+		return caseLaneActionable
 	}
 	if hasHumanAnnotation {
 		return caseLaneActionable
@@ -453,8 +469,7 @@ func (h *APIHandler) loadCaseEvents(
 		return nil, fmt.Errorf("load case event annotations: %w", err)
 	}
 	for i := range result.Events {
-		disposition := dispositionsByEvent[result.Events[i].EventID]
-		if disposition != nil && disposition.Status == storage.CaseDispositionDismissed {
+		if disposition := dispositionsByEvent[result.Events[i].EventID]; disposition != nil {
 			result.Events[i].CaseDisposition = disposition
 		}
 		annotations := annotationsByEvent[result.Events[i].EventID]
@@ -763,7 +778,7 @@ func buildCaseCSV(events []storage.EventRow, selection caseEventsSelection) ([]b
 		"Hostname", "Event ID", "Human Comments", "AI Comments", "Human Tags", "AI Tags",
 		"Human Bookmarks", "AI Bookmarks", "Observed At (UTC)", "Time Basis", "Record Kind",
 		"Module", "Scan ID", "Source File", "Source Line", "Case Lane", "AI Verdict",
-		"AI Confidence", "AI Assessment Summary", "AI Evidence References",
+		"AI Confidence", "AI Assessment Summary", "AI Evidence References", "Human Disposition",
 	}); err != nil {
 		return nil, err
 	}
@@ -796,6 +811,7 @@ func buildCaseCSV(events []storage.EventRow, selection caseEventsSelection) ([]b
 			joinCaseAssessmentConfidences(annotations.Assessments),
 			joinCaseAssessmentSummaries(annotations.Assessments),
 			joinCaseAssessmentEvidence(annotations.Assessments),
+			event.CaseDisposition.Label(),
 		}); err != nil {
 			return nil, err
 		}
@@ -872,6 +888,7 @@ func buildCaseHTML(
 			EventID:    event.EventID,
 			CaseLane:   event.CaseLane,
 		}
+		reportEvent.Disposition = event.CaseDisposition.Label()
 		if event.SourceLine > 0 {
 			reportEvent.SourceLine = strconv.FormatInt(event.SourceLine, 10)
 		}
@@ -959,5 +976,5 @@ var caseExportHTMLTemplate = template.Must(template.New("case-report").Parse(`<!
 :root{color-scheme:dark;--bg:#0d1316;--panel:#151d21;--line:#2a3b43;--text:#edf3f5;--muted:#9aa8ae;--human:#77e55b;--agent:#38cff5;--gold:#ffc928}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}main{max-width:1040px;margin:0 auto;padding:44px 28px 72px}header{border-bottom:1px solid var(--line);padding-bottom:24px;margin-bottom:34px}.eyebrow{color:var(--agent);font-size:12px;font-weight:750;letter-spacing:.14em;text-transform:uppercase}h1{margin:7px 0 12px;font-size:32px;line-height:1.15}.report-meta{display:flex;flex-wrap:wrap;gap:10px 24px;color:var(--muted)}.day{position:relative;margin:32px 0 14px 156px;font-size:14px;letter-spacing:.08em;text-transform:uppercase}.day:after{content:"";position:absolute;left:0;right:0;bottom:-7px;height:1px;background:var(--line)}.event{display:grid;grid-template-columns:116px 1fr;gap:20px;position:relative;padding-bottom:16px}.event:before{content:"";position:absolute;left:125px;top:0;bottom:0;width:1px;background:#176d84}.event:after{content:"";position:absolute;left:121px;top:25px;width:9px;height:9px;border-radius:50%;background:var(--agent);box-shadow:0 0 10px #38cff580}.event-time{padding-top:16px;color:var(--muted);font:12px ui-monospace,SFMono-Regular,Consolas,monospace;text-align:right}.event-card{margin-left:12px;border:1px solid var(--line);border-left:3px solid var(--agent);border-radius:5px;background:var(--panel);overflow:hidden;break-inside:avoid}.event-header{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line)}h3{margin:0;font-size:16px;overflow-wrap:anywhere}.score{min-width:34px;padding:3px 8px;border-radius:999px;color:#111;background:var(--gold);font-weight:800;text-align:center}.object-type{padding:2px 7px;border:1px solid var(--agent);border-radius:999px;color:var(--agent);font-size:10px;font-weight:750;letter-spacing:.04em;text-transform:uppercase}.event-meta{display:flex;flex-wrap:wrap;gap:6px 18px;padding:9px 14px 0;color:var(--muted);font-size:11px}.entity{padding:8px 14px 2px;color:#c6d1d5;font:11px ui-monospace,SFMono-Regular,Consolas,monospace;overflow-wrap:anywhere}.annotations{display:grid;gap:8px;padding:12px 14px 14px}.assessment{padding:10px 12px;border-left:3px solid var(--agent);background:#102c34}.assessment-head{display:flex;gap:12px;color:var(--agent);font-size:11px;font-weight:800;text-transform:uppercase}.assessment-meta{margin-top:4px;color:var(--muted);font-size:10px}.comment{padding:10px 12px;border-left:3px solid;white-space:pre-wrap;overflow-wrap:anywhere}.comment.human{border-color:var(--human);background:#15301c}.comment.agent{border-color:var(--agent);background:#102c34}.annotation-author{margin-bottom:4px;font-size:11px;font-weight:800}.human .annotation-author,.bookmark.human{color:var(--human)}.agent .annotation-author,.bookmark.agent{color:var(--agent)}.tags{display:flex;flex-wrap:wrap;gap:6px}.tag{padding:2px 7px;border-radius:999px;font-size:10px;font-weight:750;text-transform:uppercase}.tag.human{color:var(--human);background:#203d25}.tag.agent{color:var(--agent);background:#153640}.bookmark{font-size:11px;font-weight:700}.empty{margin:60px 0;color:var(--muted);text-align:center}footer{margin:36px 0 0 156px;padding-top:14px;border-top:1px solid var(--line);color:var(--muted);font-size:11px}@media(max-width:700px){main{padding:24px 14px}.day{margin-left:0}.event{grid-template-columns:1fr;gap:4px}.event:before,.event:after{display:none}.event-time{text-align:left}.event-card{margin-left:0}footer{margin-left:0}}@media print{:root{color-scheme:light;--bg:#fff;--panel:#fff;--line:#cdd5d8;--text:#111;--muted:#566268}body{print-color-adjust:exact;-webkit-print-color-adjust:exact}main{max-width:none;padding:20px}}
 </style></head>
 <body><main><header><div class="eyebrow">THOR Lens · Case Report</div><h1>{{.CaseName}}</h1><div class="report-meta"><span><strong>{{.ItemCount}}</strong> case items</span><span>{{.FilterLabel}}</span><span>Generated {{.GeneratedAt}}</span></div></header>
-{{if .Days}}{{range .Days}}<h2 class="day">{{.Label}}</h2>{{range .Events}}<article class="event"><div class="event-time">{{.Clock}}</div><div class="event-card"><div class="event-header">{{if .Score}}<span class="score">{{.Score}}</span>{{end}}<span class="object-type">{{.ObjectType}}</span><h3>{{if .Title}}{{.Title}}{{else}}{{.Entity}}{{end}}</h3></div><div class="event-meta"><span><strong>Timestamp:</strong> {{.Timestamp}}</span><span><strong>Lane:</strong> {{.CaseLane}}</span><span><strong>Time kind:</strong> {{.TimeKind}}</span>{{if .TimeBasis}}<span><strong>Time basis:</strong> {{.TimeBasis}}</span>{{end}}{{if .ObservedAt}}<span><strong>Observed:</strong> {{.ObservedAt}}</span>{{end}}{{if .RecordKind}}<span><strong>Record kind:</strong> {{.RecordKind}}</span>{{end}}{{if .Module}}<span><strong>Module:</strong> {{.Module}}</span>{{end}}{{if .ScanID}}<span><strong>Scan ID:</strong> {{.ScanID}}</span>{{end}}{{if .Hostname}}<span><strong>Host:</strong> {{.Hostname}}</span>{{end}}{{if .SourceFile}}<span><strong>Source:</strong> {{.SourceFile}}{{if .SourceLine}}:{{.SourceLine}}{{end}}</span>{{end}}<span><strong>Event ID:</strong> {{.EventID}}</span></div>{{if .Entity}}<div class="entity">{{.Entity}}</div>{{end}}<div class="annotations">{{range .Assessments}}<div class="assessment"><div class="assessment-head"><span>{{.Verdict}}</span><span>{{.Confidence}}</span></div><div>{{.Summary}}</div><div class="assessment-meta">{{if .Scenario}}Scenario {{.Scenario}}{{end}}{{if .Model}} · Model {{.Model}}{{end}}{{if .Evidence}} · Evidence {{.Evidence}}{{end}}</div></div>{{end}}{{range .Comments}}<div class="comment {{.Category}}"><div class="annotation-author">{{.Author}}</div><div>{{.Text}}</div></div>{{end}}{{if .Tags}}<div class="tags">{{range .Tags}}<span class="tag {{.Category}}">{{.Name}}</span>{{end}}</div>{{end}}{{range .Bookmarks}}<div class="bookmark {{.Category}}">★ {{.Label}}</div>{{end}}</div></div></article>{{end}}{{end}}{{else}}<div class="empty">No case items matched the selected filters.</div>{{end}}
+{{if .Days}}{{range .Days}}<h2 class="day">{{.Label}}</h2>{{range .Events}}<article class="event"><div class="event-time">{{.Clock}}</div><div class="event-card"><div class="event-header">{{if .Score}}<span class="score">{{.Score}}</span>{{end}}<span class="object-type">{{.ObjectType}}</span><h3>{{if .Title}}{{.Title}}{{else}}{{.Entity}}{{end}}</h3></div><div class="event-meta"><span><strong>Timestamp:</strong> {{.Timestamp}}</span><span><strong>Lane:</strong> {{.CaseLane}}</span>{{if .Disposition}}<span><strong>Disposition:</strong> {{.Disposition}}</span>{{end}}<span><strong>Time kind:</strong> {{.TimeKind}}</span>{{if .TimeBasis}}<span><strong>Time basis:</strong> {{.TimeBasis}}</span>{{end}}{{if .ObservedAt}}<span><strong>Observed:</strong> {{.ObservedAt}}</span>{{end}}{{if .RecordKind}}<span><strong>Record kind:</strong> {{.RecordKind}}</span>{{end}}{{if .Module}}<span><strong>Module:</strong> {{.Module}}</span>{{end}}{{if .ScanID}}<span><strong>Scan ID:</strong> {{.ScanID}}</span>{{end}}{{if .Hostname}}<span><strong>Host:</strong> {{.Hostname}}</span>{{end}}{{if .SourceFile}}<span><strong>Source:</strong> {{.SourceFile}}{{if .SourceLine}}:{{.SourceLine}}{{end}}</span>{{end}}<span><strong>Event ID:</strong> {{.EventID}}</span></div>{{if .Entity}}<div class="entity">{{.Entity}}</div>{{end}}<div class="annotations">{{range .Assessments}}<div class="assessment"><div class="assessment-head"><span>{{.Verdict}}</span><span>{{.Confidence}}</span></div><div>{{.Summary}}</div><div class="assessment-meta">{{if .Scenario}}Scenario {{.Scenario}}{{end}}{{if .Model}} · Model {{.Model}}{{end}}{{if .Evidence}} · Evidence {{.Evidence}}{{end}}</div></div>{{end}}{{range .Comments}}<div class="comment {{.Category}}"><div class="annotation-author">{{.Author}}</div><div>{{.Text}}</div></div>{{end}}{{if .Tags}}<div class="tags">{{range .Tags}}<span class="tag {{.Category}}">{{.Name}}</span>{{end}}</div>{{end}}{{range .Bookmarks}}<div class="bookmark {{.Category}}">★ {{.Label}}</div>{{end}}</div></div></article>{{end}}{{end}}{{else}}<div class="empty">No case items matched the selected filters.</div>{{end}}
 <footer>Generated by THOR Lens. Times are shown in UTC.</footer></main></body></html>`))

@@ -93,6 +93,9 @@ func TestInvestigateEventStopsAtEachPhase(t *testing.T) {
 	limitHit := fmt.Errorf("%w: annotation store quota", ErrLimitReached)
 	dismissed := phaseEvent()
 	dismissed.CaseDisposition = &mcpclient.CaseDisposition{Disposition: "dismissed", Reason: "known admin tool"}
+	// An analyst's confirmation is context for the worker, not a stop.
+	confirmed := phaseEvent()
+	confirmed.CaseDisposition = &mcpclient.CaseDisposition{Disposition: "confirmed", Reason: "malicious"}
 	tests := []struct {
 		name      string
 		noEventID bool
@@ -159,6 +162,18 @@ func TestInvestigateEventStopsAtEachPhase(t *testing.T) {
 			details:       []eventDetail{{event: phaseEvent()}, {event: dismissed}},
 			wantProcessed: true,
 			wantTrace:     "Event was dismissed as known admin tool during analysis; proposed actions and follow-ups were discarded.",
+		},
+		{
+			name:            "confirmed before analysis",
+			details:         []eventDetail{{event: confirmed}},
+			wantProcessed:   true,
+			wantAssessments: 1,
+			wantTags:        1,
+		},
+		{
+			name:    "confirmed during analysis",
+			details: []eventDetail{{event: phaseEvent()}, {event: confirmed}},
+			wantErr: "event annotations changed during analysis; retrying with fresh analyst context",
 		},
 		{
 			name:            "tag fails",

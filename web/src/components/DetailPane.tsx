@@ -30,16 +30,19 @@ import {
   IconArrowLeft,
   IconExternalLink,
   IconTags,
+  IconGavel,
 } from '@tabler/icons-react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import type {
   AnnotationProvenance,
+  CaseDecision,
   Comment,
   EventDetail,
   EventSummary,
   TagAnnotation,
 } from '../api/types';
 import { getCommentDisplayText } from '../utils/annotationPresentation';
+import { caseDecisionLabel, currentCaseDecision } from '../utils/caseDecision';
 import { assessmentConfidencePercent } from '../utils/assessmentConfidence';
 import { verdictSummaryLines } from '../utils/assessmentConsensus';
 import { formatEventTime, formatUtcDateTime, getEventTimeState } from '../utils/eventTime';
@@ -55,6 +58,7 @@ import {
 import { CLOSE_DETAIL_KEYS } from '../hooks/shortcuts';
 import { extractParentPath } from '../hooks/useKeyboard';
 import { AIAssessmentCards, AIVerdictSummary } from './AIAssessmentCards';
+import { CaseVerdictMenu } from './CaseVerdictMenu';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
 import { GuardedTabPanel } from './PanelBoundary';
 import { RawRecordView } from './RawRecordView';
@@ -72,6 +76,9 @@ interface DetailPaneProps {
   onRemoveTag: (tag: string) => void | Promise<void>;
   onAddComment: (comment: string) => void | Promise<void>;
   onToggleBookmark: () => void;
+  // Records the analyst's case verdict, or withdraws it (null). Without it the
+  // pane offers no Verdict menu.
+  onSetCaseDisposition?: (decision: CaseDecision | null) => void | Promise<void>;
   onShowRelatedLocation: (parentPath: string) => void;
   onShowRelatedTime: (timestamp: string) => void;
   onShowRelatedElement: (value: string) => void;
@@ -86,16 +93,20 @@ interface DetailPaneProps {
   onOpenContextMenu?: (event: EventDetail, position: { x: number; y: number }) => void;
 }
 
+// Verdicts (suspicious, benign, false positive) are in the Verdict menu, as
+// case dispositions.
 const SUGGESTED_TAGS = [
-  'suspicious',
-  'benign',
   'IOC',
   'lateral-movement',
   'persistence',
   'exfiltration',
   'needs-review',
-  'false-positive',
 ];
+
+const VERDICT_COLORS: Record<string, string> = {
+  'confirmed:malicious': 'red',
+  'confirmed:suspicious': 'orange',
+};
 
 const AI_COMMENT_PREFIX = '[AI agent] ';
 
@@ -769,6 +780,7 @@ export function DetailPane({
   onRemoveTag,
   onAddComment,
   onToggleBookmark,
+  onSetCaseDisposition,
   onShowRelatedLocation,
   onShowRelatedTime,
   onShowRelatedElement,
@@ -910,6 +922,7 @@ export function DetailPane({
   const humanBookmarked = event.bookmark_categories?.includes('human') || false;
   const agentBookmarked = event.bookmark_categories?.includes('agent') || false;
   const agentBookmark = event.bookmarks?.find((bookmark) => bookmark.category === 'agent');
+  const decision = currentCaseDecision(event.case_disposition);
   const tagDetails = eventTags(event);
   const parentPath = extractParentPath(event.entity);
   const hasDistinctParentPath = Boolean(parentPath && parentPath !== event.entity);
@@ -1361,6 +1374,32 @@ export function DetailPane({
             tags={SUGGESTED_TAGS.filter((tag) => !event.tags?.includes(tag))}
             onAdd={(tag) => void saveAnnotation(() => onAddTag(tag), setTagError, 'Tag could not be saved')}
           />
+          {onSetCaseDisposition && (
+            <CaseVerdictMenu
+              decision={decision}
+              onChange={(next) => void saveAnnotation(
+                () => onSetCaseDisposition(next),
+                setTagError,
+                'Verdict could not be saved',
+              )}
+            >
+              {(buttonRef) => (
+                <Button
+                  ref={buttonRef}
+                  className="detail-verdict"
+                  size="xs"
+                  variant={decision ? 'light' : 'default'}
+                  color={decision ? VERDICT_COLORS[`${decision.disposition}:${decision.reason}`] || 'gray' : undefined}
+                  leftSection={<IconGavel size={14} />}
+                  aria-label={decision ? `Verdict: ${caseDecisionLabel(decision)}` : 'Verdict'}
+                  title={decision ? caseDecisionLabel(decision) : 'Confirm or dismiss this event in the case'}
+                  style={{ flexShrink: 0 }}
+                >
+                  <span className="detail-verdict-label">{decision ? caseDecisionLabel(decision) : 'Verdict'}</span>
+                </Button>
+              )}
+            </CaseVerdictMenu>
+          )}
           {agentBookmarked && (
             <Tooltip
               label={annotationProvenanceLabel('AI bookmark', agentBookmark?.provenance)}

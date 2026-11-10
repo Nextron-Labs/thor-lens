@@ -2166,15 +2166,15 @@ describe('App view switches', { timeout: 15_000 }, () => {
     fireEvent.scroll(caseViewport());
     await waitFor(() => expect(caseCards()).toHaveLength(60));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Remove Case event 55 from case' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'False positive' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Verdict on Case event 55' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Dismiss as False positive' }));
     await waitFor(() => expect(screen.getByRole('radio', { name: /^Dismissed \(1\)/ })).toBeTruthy());
     await settle();
     expect(caseCards()).toHaveLength(59);
     expect(screen.queryByRole('button', { name: 'Open case event Case event 55' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Open case event Case event 59' })).toBeTruthy();
 
-    const removed = screen.getByRole('alert', { name: 'Removed from case' });
+    const removed = screen.getByRole('alert', { name: 'Dismissed' });
     fireEvent.click(within(removed).getByRole('button', { name: 'Undo' }));
     await waitFor(() => expect(screen.getByRole('radio', { name: /^Dismissed \(0\)/ })).toBeTruthy());
     await settle();
