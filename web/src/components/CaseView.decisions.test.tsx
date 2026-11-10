@@ -331,3 +331,31 @@ describe.each(LAYOUTS)('CaseView source records in the %s layout', { timeout: 15
     await expectLane('Actionable (4)');
   });
 });
+
+describe('CaseView source record cards', { timeout: 15_000 }, () => {
+  beforeEach(() => {
+    window.localStorage.setItem('thor-lens:case-view-layout:v1', JSON.stringify('cards'));
+  });
+
+  // A decision on a group leaves the same comment on every point.
+  it('shows a comment that several points carry once', async () => {
+    seedOneRecord();
+    let nextId = 1;
+    const note = (index: number, comment: string) => ({
+      id: nextId++,
+      event_id: events[index].event_id,
+      comment,
+      category: 'human' as const,
+      created_at: '2024-03-05T09:00:00Z',
+    });
+    const restored = 'Human decision: Restored to this case.';
+    events[0].comments = [note(0, restored), note(0, restored)];
+    events[2].comments = [note(2, restored), note(2, 'Only on MODIFIED')];
+    events[3].comments = [note(3, restored)];
+    await renderCaseView('System.evtx');
+    const comments = [...itemOf('System.evtx').querySelectorAll('.case-event-comment-text')]
+      .map((comment) => comment.textContent);
+    // A text one point repeats stays repeated.
+    expect(comments).toEqual([restored, restored, 'Only on MODIFIED']);
+  });
+});
