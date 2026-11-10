@@ -723,7 +723,11 @@ function CaseEventRow({
   const eventTitle = eventTitleOf(event);
   const isDismissed = event.case_lane === 'dismissed'
     || event.case_disposition?.disposition === 'dismissed';
-  const analystMarked = [...comments, ...tags, ...bookmarks].some((annotation) => annotation.category === 'human');
+  const annotations = [...comments, ...tags, ...bookmarks];
+  const analystMarked = annotations.some((annotation) => annotation.category === 'human');
+  // Earlier agents left comments, tags and bookmarks without a verdict.
+  const unclassifiedAINotes = assessments.length === 0
+    && annotations.some((annotation) => annotation.category === 'agent');
 
   return (
     <Box
@@ -792,6 +796,17 @@ function CaseEventRow({
         ) : (
           <>
             <AIVerdictBadge className="case-event-row-verdict" assessments={assessments} />
+            {unclassifiedAINotes ? (
+              <Badge
+                className="case-event-row-verdict"
+                size="sm"
+                variant="light"
+                color="gray"
+                leftSection={<IconRobot size={11} />}
+              >
+                AI notes
+              </Badge>
+            ) : null}
             {analystMarked ? (
               <Badge
                 className="case-event-row-verdict"
