@@ -180,7 +180,8 @@ or use the preset range buttons, which select whole UTC days ending on the day
 of the latest observed evidence in the configured date window. Scheduled times
 such as `NEXTRUN` are not observed activity, so a future run does not move the
 presets; each button's tooltip names the day. Back and forward controls traverse recent
-selections. **Clear Selection**, a double-click on the plot, and `d` remove the
+selections, and a step over a [pivot](#pivots) also restores or reapplies its
+filters and order. **Clear Selection**, a double-click on the plot, and `d` remove the
 selected range: the histogram returns to the configured date window or, once
 the whole case range was shown (for example with **Case range**), to the whole
 case range. With the keyboard, `Tab` reaches the bars, and the arrow keys,
@@ -271,6 +272,30 @@ removes the tag or exclusion that was there before. A write the server rejects
 says why: tag and comment text stays in its box with the reason below it, and a
 bookmark, an exclusion, clearing the human tags or an Undo that fails shows the
 reason at the bottom of the page until it is dismissed.
+
+### Pivots
+
+The inspector's **Location**, **±30 min**, and **Entity** buttons and the right
+click's **Show related events** actions replace the filters with what the event
+relates to: its parent path, the 30 minutes on either side of it, or a value of
+it as the search. Saved exclusions stay. A notice names what the pivot shows and
+the filters it cleared.
+
+- **±30 min** and **Based on time** select the event, list the window oldest
+  first, and bring the event into view; scrolling up loads the rows before it.
+  The order lasts until a reset or until you choose one, and it does not replace
+  the order stored for the case.
+- **Location**, **Entity**, and the other search actions keep the order. They
+  bring the selected row into view when the search lists it on its first page,
+  and otherwise show the top of the list.
+- **Undo** on the notice or the histogram's **Back to previous selection** returns
+  to every filter, the time range, the order, and the selected event from before
+  the pivot. **Forward to next selection** applies the pivot again. A step over a
+  selection made after a pivot changes only the time range, as before.
+- On narrow screens, a pivot closes the details drawer so that the table shows.
+
+The scope-bar views, **Reset table filters**, and **Reveal in timeline** remain
+deliberate resets: they start a new history and show no notice.
 
 ## Case review
 

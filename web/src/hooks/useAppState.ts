@@ -22,6 +22,7 @@ export type {
   EventSortMode,
   Filters,
   HistogramMode,
+  TimelineView,
 } from './useTimelineFilters';
 
 export interface AppStateOptions {
@@ -81,6 +82,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     resetFilters,
     applySearch,
     sortMode,
+    chosenSortMode,
     setSortMode,
     observationTimeAvailable,
     brushSelection,
@@ -105,6 +107,8 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     sortModeSettled,
     debouncedSearch,
     setDebouncedSearch,
+    timelineView,
+    showTimelineView,
   } = useTimelineFilters({ caseName, meta, initialMetaSettled, uiConfig });
   const {
     buckets,
@@ -119,8 +123,10 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
   const {
     events,
     hasMore,
+    hasEarlierEvents,
     loading,
     loadingMore,
+    loadingEarlier,
     eventLoadError,
     totalEvents,
     hiddenEventsCount,
@@ -130,6 +136,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     showDetailPanel,
     setShowDetailPanel,
     loadMoreEvents,
+    loadEarlierEvents,
     loadEventDetail,
     showEventDetail,
     selectEvent,
@@ -251,7 +258,9 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     loading,
     histogramLoading,
     loadingMore,
+    loadingEarlier,
     hasMore,
+    hasEarlierEvents,
     showSettings,
     setShowSettings,
     showDetailPanel,
@@ -264,9 +273,12 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     applySearch,
     submitSearch,
     sortMode,
+    chosenSortMode,
     setSortMode,
     observationTimeAvailable,
-    
+    timelineView,
+    showTimelineView,
+
     // Brush selection
     brushSelection,
     setBrushSelection,
@@ -289,6 +301,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     retryHistogram,
     retryFacetCounts,
     loadMoreEvents,
+    loadEarlierEvents,
     loadEventDetail,
     showEventDetail,
     noteAnnotationsChanged,

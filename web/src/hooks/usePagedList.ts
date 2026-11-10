@@ -56,6 +56,9 @@ export function usePagedList<TQuery, TItem extends { event_id: string }, TPage e
   // first load answers.
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
+  // A load anchored further down has rows in front of its first page.
+  const [hasEarlier, setHasEarlier] = useState(false);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The rows shown, for the requests that follow before the next render.
   const itemsRef = useRef<TItem[]>([]);
@@ -74,6 +77,7 @@ export function usePagedList<TQuery, TItem extends { event_id: string }, TPage e
     rangeRef.current = { start, repeated, hasMore: more };
     setItems(rows);
     setHasMore(more);
+    setHasEarlier(start > 0);
   }, []);
 
   // Stops every request and drops their answers.
@@ -84,6 +88,7 @@ export function usePagedList<TQuery, TItem extends { event_id: string }, TPage e
     pageAbortRef.current?.abort();
     pageAbortRef.current = null;
     setLoadingMore(false);
+    setLoadingEarlier(false);
   }, []);
 
   useEffect(() => cancel, [cancel]);
@@ -209,15 +214,50 @@ export function usePagedList<TQuery, TItem extends { event_id: string }, TPage e
     }
   }, [fetchPage, pageSize, show]);
 
+  // Puts the page before the first loaded row in front of the rows. A page
+  // waits as in loadMore, and the two exclude each other.
+  const loadEarlier = useCallback(async (query: TQuery, request: ListRequest<TPage, TItem>) => {
+    const { start } = rangeRef.current;
+    if (loadAbortRef.current || pageAbortRef.current || start === 0) return;
+    const generation = generationRef.current;
+    const controller = new AbortController();
+    pageAbortRef.current = controller;
+    setLoadingEarlier(true);
+    setError(null);
+    try {
+      const offset = Math.max(0, start - pageSize);
+      const answer = await fetchPage(query, start - offset, offset, controller.signal);
+      if (generation !== generationRef.current) return;
+      const page = answer.events || [];
+      const shown = itemsRef.current;
+      const rows = appendNewRows(appendNewRows([], page), shown);
+      const { repeated, hasMore: more } = rangeRef.current;
+      show(rows, offset, repeated + page.length + shown.length - rows.length, more);
+      request.onAnswer?.(answer, rows);
+    } catch (err) {
+      if (generation !== generationRef.current) return;
+      setError(errorText(err, request.fallbackError));
+      request.onError?.(err);
+    } finally {
+      if (pageAbortRef.current === controller) {
+        pageAbortRef.current = null;
+        setLoadingEarlier(false);
+      }
+    }
+  }, [fetchPage, pageSize, show]);
+
   return {
     items,
     hasMore,
+    hasEarlier,
     loading,
     loadingMore,
+    loadingEarlier,
     error,
     load,
     reload,
     loadMore,
+    loadEarlier,
     updateItems,
     clear,
     cancel,
