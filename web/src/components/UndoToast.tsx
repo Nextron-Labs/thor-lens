@@ -37,7 +37,8 @@ export function UndoToast({ id, message, onUndo, onDismiss }: UndoToastProps) {
       style={{
         zIndex: 500,
         transform: 'translateX(-50%)',
-        maxWidth: 'calc(100vw - 32px)',
+        width: 'max-content',
+        maxWidth: 'min(720px, calc(100vw - 32px))',
         background: 'var(--mantine-color-dark-5)',
         border: failure
           ? '1px solid var(--mantine-color-forensicRed-7)'
@@ -47,13 +48,14 @@ export function UndoToast({ id, message, onUndo, onDismiss }: UndoToastProps) {
       }}
     >
       <Group gap="md" wrap="nowrap">
-        {/* A failure carries the server's reason, which can be long. */}
-        <Text size="sm" style={{ whiteSpace: failure ? 'normal' : 'nowrap' }}>{message}</Text>
+        {/* A failure's reason and a pivot's description can be long. */}
+        <Text size="sm">{message}</Text>
         {onUndo ? (
           <Button
             size="compact-sm"
             variant="light"
             color="forensicBlue"
+            style={{ flexShrink: 0 }}
             onClick={() => {
               // The caller reports an undo that fails (App's showUndo).
               void onUndo();

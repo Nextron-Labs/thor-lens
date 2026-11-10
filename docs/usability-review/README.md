@@ -109,7 +109,16 @@ scheduled-task `NEXTRUN`.
 
 #### H3 · Pivots silently wipe the analyst's filters
 
-Several pivots call `resetFilters(...)`:
+> **Fixed.** A pivot still replaces the filters, because that is what it is for,
+> but a notice names what it cleared, and **Undo** there or the histogram's **Back
+> to previous selection** restores them. **±30 min** and **Based on time** select
+> the event, list the window oldest first, and bring the event into view; rows
+> before it load on scrolling up. Verified on the Windows case: **Min score 70+**
+> with 12 results becomes 9,596 with the notice, and Undo returns the 12. From an
+> unscored event under the score sort, the 9,463 results are oldest first with the
+> event selected and in view at 1440×900 and 375×812.
+
+**Repro before the fix:** Several pivots call `resetFilters(...)`:
 
 - the inspector's **Location**, **±30 min**, and **Entity** buttons;
 - the context menu's **Show related events** actions.
@@ -132,7 +141,18 @@ row 46, off-screen. The table does not scroll to it.
 
 #### H4 · The inspector gives evidence about a third of the screen and hides key tabs
 
-At 1440×900:
+> **Fixed.** The tabs wrap, so all of them stay on screen. The tag footer is one
+> row (51 px), with the quick tags in a popover and the event's tags on
+> **Overview**, which also leads with the AI verdict and shows the subject's
+> command line, parent, user, path, and hash. From 1440 px wide, the inspector
+> takes the full height. The histogram then spans the filters and the table,
+> not the table alone, so its controls stay on one row and Auto keeps its bar
+> size on this case. Below 1440 px it stays above the inspector. Verified on the
+> Windows case at 1440×900 on an annotated 4688 event: the inspector grows from
+> 605 to 858 px, its scrollable content from 284 to 645 px, and the table keeps
+> its position.
+
+**Observed before the fix,** at 1440×900:
 
 - The inspector starts below the full-width histogram.
 - The tag footer (input, AI tags, and 8 quick-tag chips) takes 125–185 px.

@@ -97,6 +97,7 @@ let tags: Annotation[];
 // Answer an Add Comment click and an added tag; the defaults save at once.
 let saveComment: (annotation: Annotation) => void | Promise<void>;
 let saveTag: (annotation: Annotation) => void | Promise<void>;
+let removeTag: (tag: string) => void | Promise<void>;
 
 function Inspector({
   root = LOADER,
@@ -127,7 +128,7 @@ function Inspector({
       tagInputRef={tagInputRef}
       onClose={close}
       onAddTag={(tag) => saveTag({ eventId: event.event_id, text: tag })}
-      onRemoveTag={() => {}}
+      onRemoveTag={(tag) => removeTag(tag)}
       onAddComment={(comment) => saveComment({ eventId: event.event_id, text: comment })}
       onToggleBookmark={() => {}}
       onShowRelatedLocation={() => {}}
@@ -193,6 +194,7 @@ beforeEach(() => {
   tags = [];
   saveComment = (annotation) => { comments.push(annotation); };
   saveTag = (annotation) => { tags.push(annotation); };
+  removeTag = () => {};
   // The only request the pane makes here resolves the loader's reference.
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(input instanceof Request ? input.url : String(input), window.location.origin);
@@ -218,6 +220,13 @@ afterEach(() => {
 const commentBox = () => screen.getByPlaceholderText<HTMLTextAreaElement>('Add a comment (markdown supported)...');
 const tagBox = () => screen.getByPlaceholderText<HTMLInputElement>('Add tag...');
 const addCommentButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Add Comment' });
+const quickTagsButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Quick tags' });
+const quickTagsDialog = () => screen.queryByRole('dialog', { name: 'Quick tags' });
+
+function addQuickTag(name: string) {
+  fireEvent.click(quickTagsButton());
+  fireEvent.click(within(quickTagsDialog()!).getByRole('button', { name }));
+}
 
 function typeDrafts(comment: string, tag: string) {
   fireEvent.click(screen.getByRole('tab', { name: /Comments/ }));
@@ -439,7 +448,7 @@ describe('DetailPane saves', () => {
     fireEvent.keyDown(tagBox(), { key: 'Enter' });
     await followReferenceToPayload();
     saveTag = () => { throw new Error('Tag could not be saved'); };
-    fireEvent.click(screen.getByRole('button', { name: 'suspicious' }));
+    addQuickTag('suspicious');
     await screen.findByRole('alert');
 
     await answer(LOADER.event_id, null);
@@ -556,6 +565,8 @@ describe('DetailPane tabs', () => {
     expect(within(panel).getByText('Aggregated score from findings')).toBeTruthy();
     expect(within(panel).getByText('host1')).toBeTruthy();
     expect(fieldPairs(panel)).toEqual([
+      ['Path', 'C:\\Temp\\implant.exe'],
+      ['Sha256', 'def'],
       ['Type', 'file'],
       ['Timeline Time', '2024-01-10T12:00:00.000Z'],
       ['Time Kind', 'MODIFIED'],
@@ -566,7 +577,6 @@ describe('DetailPane tabs', () => {
       ['Module', 'Filescan'],
       ['Scan Id', 'scan-1'],
       ['Source Record', 'thor.jsonl:42'],
-      ['Entity', 'C:\\Temp\\implant.exe'],
       ['Object Id', `object-${RICH_ID}`],
     ]);
   });
@@ -772,6 +782,249 @@ describe('DetailPane tabs', () => {
 
 // A finding's collapsed sections are the DOM's own state: each event's
 // findings start closed, and a reload of the shown event keeps them as they are.
+describe('DetailPane tab list', () => {
+  it('wraps, so every tab stays on screen without a hidden sideways scroll', () => {
+    renderInspector({ root: RICH });
+    const list = screen.getByRole('tablist');
+
+    expect(list.style.flexWrap).toBe('wrap');
+    expect(list.style.overflowX).toBe('');
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent))
+      .toEqual(['Overview', 'Assessments1', 'Comments2', 'Subject', 'Reasons', 'Refs', 'Raw JSON']);
+  });
+
+  it('moves through the tabs with the arrow keys and builds only the shown one', () => {
+    renderInspector({ root: RICH });
+    const shown: Array<string | null> = [];
+
+    screen.getByRole('tab', { name: 'Overview' }).focus();
+    for (let step = 0; step < 6; step += 1) {
+      fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
+      shown.push(screen.getByRole('tab', { selected: true }).textContent);
+    }
+
+    expect(shown).toEqual(['Assessments1', 'Comments2', 'Subject', 'Reasons', 'Refs', 'Raw JSON']);
+    expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Raw JSON' }));
+    const panels = screen.getAllByRole('tabpanel', { hidden: true });
+    expect(panels.filter((panel) => panel.childElementCount > 0)).toEqual([shownPanel()]);
+  });
+});
+
+describe('DetailPane overview', () => {
+  const assessment = (verdict: 'malicious' | 'suspicious' | 'benign', confidence: number, summary: string, run: string) => ({
+    event_id: '00000000000000e1',
+    verdict,
+    confidence,
+    summary,
+    scenario_id: 'triage',
+    run_id: run,
+  });
+  const assessed = (...ai_assessments: Array<ReturnType<typeof assessment>>) => (
+    detail('00000000000000e1', 'assessed', { ai_assessments })
+  );
+  const verdictCard = () => within(shownPanel()).getByText('AI verdict').closest<HTMLElement>('.ai-assessment-card')!;
+
+  it('leads with the AI verdict and opens the assessments from it', () => {
+    renderInspector({ root: RICH });
+
+    const card = verdictCard();
+    expect(within(card).getByText('Malicious')).toBeTruthy();
+    expect(within(card).getByText('85% confidence')).toBeTruthy();
+    expect(within(card).getByText('Loader drops an implant')).toBeTruthy();
+    expect(card.compareDocumentPosition(within(shownPanel()).getByText('Aggregated score from findings')))
+      .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+
+    fireEvent.click(within(card).getByRole('button', { name: 'View Assessments' }));
+
+    expect(screen.getByRole('tab', { selected: true }).textContent).toBe('Assessments1');
+  });
+
+  it('shows no verdict for an event without assessments', () => {
+    renderInspector();
+
+    expect(within(shownPanel()).queryByText('AI verdict')).toBeNull();
+  });
+
+  it('shows the conclusion with the highest confidence and counts the others', () => {
+    renderInspector({
+      root: assessed(
+        assessment('benign', 0.5, 'Looks routine', 'run-1'),
+        assessment('suspicious', 0.9, 'Unusual parent process', 'run-2'),
+      ),
+    });
+
+    const card = verdictCard();
+    expect(card.getAttribute('data-verdict')).toBe('suspicious');
+    expect(within(card).getByText('Suspicious')).toBeTruthy();
+    expect(within(card).getByText('Unusual parent process')).toBeTruthy();
+    expect(within(card).queryByText('Benign')).toBeNull();
+    expect(within(card).getByText('1 more conclusion at lower confidence')).toBeTruthy();
+  });
+
+  it('shows every conclusion of a tie', () => {
+    renderInspector({
+      root: assessed(
+        assessment('benign', 0.8, 'Expected admin tool', 'run-1'),
+        assessment('malicious', 0.8, 'Dumps credentials', 'run-2'),
+      ),
+    });
+
+    const card = verdictCard();
+    expect(within(card).getByText('Tied highest confidence')).toBeTruthy();
+    for (const text of ['Benign', 'Expected admin tool', 'Malicious', 'Dumps credentials']) {
+      expect(within(card).getByText(text)).toBeTruthy();
+    }
+  });
+
+  const keyFieldPairs = () => {
+    const section = within(shownPanel()).queryByRole('region', { name: 'Key subject fields' });
+    return section ? fieldPairs(section) : [];
+  };
+  const HASHES = { md5: 'md5-value', sha1: 'sha1-value', sha256: 'sha256-value' };
+
+  it.each<[string, unknown, string[][]]>([
+    ['a process', {
+      type: 'process',
+      name: 'cmd.exe',
+      command: 'cmd.exe /c whoami',
+      owner: 'HOST\\alice',
+      image: { path: 'C:\\Windows\\cmd.exe', hashes: HASHES },
+      parent_info: { pid: 7, exe: 'C:\\httpd.exe', command: '"C:\\httpd.exe" -k run' },
+    }, [
+      ['Command Line', 'cmd.exe /c whoami'],
+      ['Parent', '"C:\\httpd.exe" -k run'],
+      ['User', 'HOST\\alice'],
+      ['Path', 'C:\\Windows\\cmd.exe'],
+      ['Sha256', 'sha256-value'],
+    ]],
+    ['a process creation in the event log', {
+      type: 'eventlog entry',
+      entry: {
+        SubjectUserName: 'wpadmin',
+        NewProcessName: 'C:\\Windows\\cmd.exe',
+        CommandLine: 'cmd.exe /s /c "dir"',
+        ParentProcessName: 'C:\\httpd.exe',
+        TargetUserName: '-',
+        EventID: '4688',
+      },
+    }, [
+      ['Command Line', 'cmd.exe /s /c "dir"'],
+      ['Parent', 'C:\\httpd.exe'],
+      ['User', 'wpadmin'],
+      ['Path', 'C:\\Windows\\cmd.exe'],
+    ]],
+    ['a logon, whose subject is unset in the event log', {
+      type: 'eventlog entry',
+      entry: { SubjectUserName: '-', TargetUserName: 'alice', EventID: '4624' },
+    }, [['User', 'alice']]],
+    ['a Sysmon process creation', {
+      type: 'eventlog entry',
+      entry: { Image: 'C:\\a.exe', CommandLine: 'a.exe', ParentCommandLine: 'b.exe /x', ParentImage: 'C:\\b.exe', User: 'HOST\\bob', Hashes: 'SHA256=abc' },
+    }, [
+      ['Command Line', 'a.exe'],
+      ['Parent', 'b.exe /x'],
+      ['User', 'HOST\\bob'],
+      ['Path', 'C:\\a.exe'],
+      ['Hashes', 'SHA256=abc'],
+    ]],
+    ['a file with weaker hashes', { type: 'file', path: 'C:\\a.txt', hashes: { md5: 'md5-value', sha1: 'sha1-value' }, owner: null }, [
+      ['Path', 'C:\\a.txt'],
+      ['Sha1', 'sha1-value'],
+    ]],
+    ['an AmCache entry', { type: 'AmCache entry', sha1: 'top-sha1', file: { path: 'c:\\a.exe', hashes: HASHES } }, [
+      ['Path', 'c:\\a.exe'],
+      ['Sha256', 'sha256-value'],
+    ]],
+    ['a service', { type: 'Windows service', key: 'Services\\x', user: 'LocalSystem', image: { path: 'C:\\x.sys', hashes: HASHES } }, [
+      ['User', 'LocalSystem'],
+      ['Path', 'C:\\x.sys'],
+      ['Sha256', 'sha256-value'],
+    ]],
+    ['a subject without key fields', { type: 'mutex', mutex: 'Global\\x' }, []],
+    ['a list', ['a', 'b'], []],
+  ])('shows the key fields of %s', (_, subject, expected) => {
+    renderInspector({ root: detail('00000000000000e2', 'subject', { raw_object: JSON.stringify(subject) }) });
+
+    expect(keyFieldPairs()).toEqual(expected);
+  });
+
+  it('shows no key fields for a subject that is not JSON', () => {
+    renderInspector({ root: detail('00000000000000e3', 'plain', { raw_object: 'not json' }) });
+
+    expect(keyFieldPairs()).toEqual([]);
+    expect(within(shownPanel()).getByText('Evidence overview')).toBeTruthy();
+  });
+
+  it('shows the entity unless a key field already does', () => {
+    const entityShown = (subject: unknown) => {
+      renderInspector({
+        root: detail('00000000000000e4', 'entity', {
+          entity: 'C:\\a.exe -x',
+          raw_object: JSON.stringify(subject),
+        }),
+      });
+      const shown = fieldPairs(shownPanel()).some(([label]) => label === 'Entity');
+      cleanup();
+      return shown;
+    };
+
+    expect(entityShown({ command: 'C:\\a.exe -x' })).toBe(false);
+    expect(entityShown({ path: 'C:\\a.exe' })).toBe(true);
+    expect(entityShown({})).toBe(true);
+  });
+
+  const TAGGED = detail('00000000000000e5', 'tagged', {
+    tags: ['dropper', 'c2'],
+    tag_details: [
+      { name: 'dropper', category: 'human' },
+      { name: 'c2', category: 'agent', provenance: { run_id: 'run-1', scenario_id: 'triage' } },
+    ],
+  });
+
+  it('shows the tags of the event, and only an analyst tag can be removed', () => {
+    renderInspector({ root: TAGGED });
+    const panel = within(shownPanel());
+
+    expect(panel.getByText('dropper')).toBeTruthy();
+    expect(panel.getByText('c2')).toBeTruthy();
+    expect(panel.getByRole('button', { name: 'Remove tag dropper' })).toBeTruthy();
+    expect(panel.queryByRole('button', { name: 'Remove tag c2' })).toBeNull();
+
+    showTab('Subject');
+    expect(screen.queryByText('dropper')).toBeNull();
+  });
+
+  it('says why a tag could not be removed', async () => {
+    const removed: string[] = [];
+    removeTag = (tag) => {
+      removed.push(tag);
+      throw new Error('Tag could not be removed: the case changed');
+    };
+    renderInspector({ root: TAGGED });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove tag dropper' }));
+
+    expect((await screen.findByRole('alert')).textContent).toBe('Tag could not be removed: the case changed');
+    expect(removed).toEqual(['dropper']);
+  });
+
+  it('copies the tags with the overview', async () => {
+    const copied: string[] = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: async (text: string) => { copied.push(text); } },
+      configurable: true,
+    });
+    try {
+      renderInspector({ root: TAGGED });
+      await act(async () => { fireEvent.click(copyButton()); });
+
+      expect(copied[0].split('\n')).toContain('Tags: dropper, c2');
+    } finally {
+      delete (navigator as { clipboard?: unknown }).clipboard;
+    }
+  });
+});
+
 describe('DetailPane collapsed sections', () => {
   // A Sigma finding as THOR writes it, with rule details.
   const sigmaReasons = (ruleName: string) => JSON.stringify([{
@@ -962,6 +1215,10 @@ describe('DetailPane copy', () => {
 
     expect(copied).toEqual({
       overview: [
+        'AI verdict: malicious, 85% confidence',
+        'AI summary: Loader drops an implant',
+        'Path: C:\\Temp\\implant.exe',
+        'Sha256: def',
         'Type: file',
         'Timeline time: 2024-01-10T12:00:00.000Z',
         'Time kind: MODIFIED',
@@ -1085,12 +1342,86 @@ describe('DetailPane annotation fields', () => {
     ]);
   });
 
-  it('adds a suggested tag at once', () => {
+  it('adds a quick tag at once and closes the quick tags', () => {
     renderInspector();
 
-    fireEvent.click(screen.getByRole('button', { name: 'suspicious' }));
+    addQuickTag('suspicious');
 
     expect(tags).toEqual([{ eventId: LOADER.event_id, text: 'suspicious' }]);
+    expect(quickTagsDialog()).toBeNull();
+  });
+
+  it('says why a quick tag was rejected', async () => {
+    saveTag = () => { throw new Error('Tag is longer than 64 bytes'); };
+    renderInspector();
+
+    addQuickTag('suspicious');
+
+    expect((await screen.findByRole('alert')).textContent).toBe('Tag is longer than 64 bytes');
+  });
+
+  it('keeps the tag controls on one row, with the quick tags behind a button', () => {
+    renderInspector();
+    const row = tagBox().closest<HTMLElement>('.mantine-Group-root')!;
+
+    expect(row.style.getPropertyValue('--group-wrap')).toBe('nowrap');
+    expect(row.parentElement?.childElementCount).toBe(1);
+    expect(within(row).getAllByRole('button').map((button) => button.getAttribute('aria-label') || button.textContent))
+      .toEqual(['Add', 'Quick tags', 'Add human bookmark']);
+    expect(quickTagsDialog()).toBeNull();
+    expect(screen.queryByRole('button', { name: 'suspicious' })).toBeNull();
+
+    fireEvent.click(quickTagsButton());
+
+    expect(within(quickTagsDialog()!).getAllByRole('button').map((button) => button.textContent)).toEqual([
+      'suspicious',
+      'benign',
+      'IOC',
+      'lateral-movement',
+      'persistence',
+      'exfiltration',
+      'needs-review',
+      'false-positive',
+    ]);
+  });
+
+  it('offers as quick tags only those the event does not have', () => {
+    const allTags = ['suspicious', 'benign', 'IOC', 'lateral-movement', 'persistence', 'exfiltration', 'needs-review', 'false-positive'];
+    renderInspector({ root: detail('00000000000000e6', 'tagged', { tags: ['benign', 'IOC'] }) });
+    fireEvent.click(quickTagsButton());
+    expect(within(quickTagsDialog()!).getAllByRole('button').map((button) => button.textContent))
+      .toEqual(allTags.filter((tag) => tag !== 'benign' && tag !== 'IOC'));
+    cleanup();
+
+    renderInspector({ root: detail('00000000000000e7', 'all-tagged', { tags: allTags }) });
+    expect(quickTagsButton().disabled).toBe(true);
+  });
+
+  it('leaves Escape in the quick tags to them', () => {
+    const onCloseDetail = vi.fn();
+    renderHook(() => useKeyboard({
+      onNext: () => {},
+      onPrev: () => {},
+      onToggleBookmark: () => {},
+      onFocusSearch: () => {},
+      onFocusTag: () => {},
+      onOpenDetail: () => {},
+      onCloseDetail,
+      onClearBrushSelection: () => {},
+      onAddEntityToExclusion: () => {},
+      onAddPathToExclusion: () => {},
+      onClearSearch: () => {},
+    }));
+    renderInspector();
+    quickTagsButton().focus();
+    fireEvent.click(quickTagsButton());
+
+    // The dialog itself has the focus after a click on its background.
+    fireEvent.keyDown(quickTagsDialog()!, { key: 'Escape' });
+
+    expect(quickTagsDialog()).toBeNull();
+    expect(onCloseDetail).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(quickTagsButton());
   });
 
   it('adds a trimmed comment and offers Add Comment only for text', async () => {
@@ -1292,7 +1623,7 @@ describe('CompactDetailDrawer', () => {
       const focused = document.activeElement;
       return focused?.getAttribute('aria-label') || focused?.textContent || focused?.tagName;
     };
-    const last = screen.getByRole('button', { name: 'false-positive' });
+    const last = screen.getByRole('button', { name: 'Add human bookmark' });
 
     last.focus();
     const tabLeaves = fireEvent.keyDown(last, { key: 'Tab' });
@@ -1301,7 +1632,48 @@ describe('CompactDetailDrawer', () => {
 
     const shiftTabLeaves = fireEvent.keyDown(document.activeElement || document.body, { key: 'Tab', shiftKey: true });
     expect({ shiftTabLeaves, focused: focusedControl() })
-      .toEqual({ shiftTabLeaves: false, focused: 'false-positive' });
+      .toEqual({ shiftTabLeaves: false, focused: 'Add human bookmark' });
+  });
+
+  // Mantine's popovers sit below this dialog when they are in a portal.
+  it('opens the quick tags inside the drawer and keeps focus in them', async () => {
+    const { dialog } = await openDrawer();
+    quickTagsButton().focus();
+    fireEvent.click(quickTagsButton());
+    const quickTags = quickTagsDialog()!;
+    expect(dialog.contains(quickTags)).toBe(true);
+    await waitFor(() => expect(quickTags.contains(document.activeElement)).toBe(true));
+
+    const buttons = within(quickTags).getAllByRole('button');
+    const last = buttons[buttons.length - 1];
+    last.focus();
+    const tabLeaves = fireEvent.keyDown(last, { key: 'Tab' });
+
+    expect({ tabLeaves, focused: document.activeElement }).toEqual({ tabLeaves: false, focused: buttons[0] });
+  });
+
+  it('closes only the quick tags on Escape and returns to their button', async () => {
+    await openDrawer();
+    quickTagsButton().focus();
+    fireEvent.click(quickTagsButton());
+    const quickTags = quickTagsDialog()!;
+    await waitFor(() => expect(quickTags.contains(document.activeElement)).toBe(true));
+
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+
+    expect(quickTagsDialog()).toBeNull();
+    expect(drawer()).not.toBeNull();
+    expect(document.activeElement).toBe(quickTagsButton());
+  });
+
+  it('returns to the quick tags button after a quick tag is added', async () => {
+    await openDrawer();
+    quickTagsButton().focus();
+    addQuickTag('benign');
+
+    expect(tags).toEqual([{ eventId: LOADER.event_id, text: 'benign' }]);
+    expect(drawer()).not.toBeNull();
+    expect(document.activeElement).toBe(quickTagsButton());
   });
 
   // App's timeline shortcuts listen on the whole document.

@@ -25,24 +25,27 @@ import type { ReferenceTargetMatch } from '../api/types';
 import { useReferenceResolution } from '../hooks/useReferenceResolution';
 import { getComparisonHostnameColor, getObjectTypeColor } from '../theme';
 import { formatEventTime } from '../utils/eventTime';
+import {
+  firstScalar,
+  humanizeKey,
+  isRecord,
+  isScalar,
+  keySubjectFields,
+  optionalScalar,
+  parseStructuredData,
+  scalarText,
+  type FieldSpec,
+  type ParsedData,
+  type StructuredRecord,
+  type StructuredScalar,
+  type StructuredValue,
+} from '../utils/structuredData';
 import { getThorScoreColor, getThorScoreLabel } from '../utils/thorScore';
-
-type StructuredScalar = string | number | boolean | null;
-type StructuredValue = StructuredScalar | StructuredValue[] | StructuredRecord;
-type StructuredRecord = { [key: string]: StructuredValue };
-
-interface ParsedData {
-  value: StructuredValue;
-  valid: boolean;
-  empty: boolean;
-}
 
 const URL_PATTERN = /^https?:\/\//i;
 // What the cards read from a record: for each field a card shows, the keys
 // it is read from, in order of preference. pickFields leaves the record's
 // other scalars to the card's remainder grid.
-type FieldSpec = Readonly<Record<string, readonly string[]>>;
-
 const REASON_FIELDS = {
   summary: ['summary', 'name', 'message'],
   score: ['score'],
@@ -83,46 +86,6 @@ const REFERENCE_FIELDS = {
   relationNames: ['relation_names'],
   relationType: ['relation_type'],
 } as const satisfies FieldSpec;
-
-function isRecord(value: StructuredValue | undefined): value is StructuredRecord {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function isScalar(value: StructuredValue): value is StructuredScalar {
-  return value === null || typeof value !== 'object';
-}
-
-function parseStructuredData(raw: string | undefined): ParsedData {
-  const trimmed = raw?.trim();
-  if (!trimmed || trimmed === 'null') {
-    return { value: null, valid: true, empty: true };
-  }
-
-  try {
-    const value = JSON.parse(trimmed) as StructuredValue;
-    const empty =
-      value === null ||
-      (Array.isArray(value) && value.length === 0) ||
-      (isRecord(value) && Object.keys(value).length === 0);
-    return { value, valid: true, empty };
-  } catch {
-    return { value: trimmed, valid: false, empty: false };
-  }
-}
-
-function humanizeKey(key: string): string {
-  return key
-    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .replace(/[_-]+/g, ' ')
-    .replace(/\b\w/g, (character) => character.toUpperCase());
-}
-
-function scalarText(value: StructuredScalar): string {
-  if (value === null) return 'Not set';
-  if (typeof value === 'boolean') return value ? 'True' : 'False';
-  return String(value);
-}
-
 function scalarClass(value: StructuredScalar): string {
   if (value === null) return 'structured-value structured-value--null';
   return `structured-value structured-value--${typeof value}`;
@@ -578,6 +541,9 @@ export function OverviewDetails({
   source,
   entity,
   objectId,
+  rawSubject,
+  verdict,
+  tags,
 }: {
   score: number;
   objectType: string;
@@ -594,7 +560,12 @@ export function OverviewDetails({
   source?: string;
   entity: string;
   objectId: string;
+  rawSubject?: string;
+  verdict?: React.ReactNode;
+  tags?: React.ReactNode;
 }) {
+  // A subject can be large, and the pane renders again after every write.
+  const keyFields = useMemo(() => keySubjectFields(rawSubject), [rawSubject]);
   const fields: Array<[string, StructuredScalar]> = [
     ['type', objectType],
     ['timeline_time', time],
@@ -607,7 +578,9 @@ export function OverviewDetails({
   if (module) fields.push(['module', module]);
   if (scanId) fields.push(['scan_id', scanId]);
   if (source) fields.push(['source_record', source]);
-  fields.push(['entity', entity], ['object_id', objectId]);
+  // A process's entity is its command line, and a file's its path.
+  if (!keyFields.some(([, value]) => value === entity)) fields.push(['entity', entity]);
+  fields.push(['object_id', objectId]);
 
   return (
     <Stack gap="xs">
@@ -615,6 +588,7 @@ export function OverviewDetails({
         icon={<IconInfoCircle size={15} />}
         title="Evidence overview"
       />
+      {verdict}
       {score > 0 ? (
         <Box
           className="overview-score-card"
@@ -648,6 +622,12 @@ export function OverviewDetails({
           <Text size="xs" ff="monospace" fw={600}>{hostname}</Text>
         </Group>
       ) : null}
+      {tags}
+      {keyFields.length > 0 ? (
+        <Box component="section" aria-label="Key subject fields">
+          <FieldGrid entries={keyFields} />
+        </Box>
+      ) : null}
       <FieldGrid entries={fields} />
     </Stack>
   );
@@ -678,23 +658,6 @@ export const SubjectDetails = memo(function SubjectDetails({ raw }: { raw: strin
     </Stack>
   );
 });
-
-function optionalScalar(
-  value: StructuredValue | undefined
-): StructuredScalar | undefined {
-  return value === undefined || !isScalar(value) ? undefined : value;
-}
-
-function firstScalar(
-  record: StructuredRecord,
-  keys: readonly string[]
-): StructuredScalar | undefined {
-  for (const key of keys) {
-    const value = optionalScalar(record[key]);
-    if (value !== undefined && value !== null && value !== '') return value;
-  }
-  return undefined;
-}
 
 interface PickedFields<Spec extends FieldSpec> {
   // Each field's first scalar that is neither null nor empty, for the

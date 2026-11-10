@@ -1,4 +1,4 @@
-import { memo, useRef, useEffect, useState, useCallback, useMemo } from 'react';
+import { memo, useRef, useEffect, useLayoutEffect, useState, useCallback, useMemo } from 'react';
 import { Box, Table, Text, Badge, ScrollArea, Center, Loader, Menu, Button, Checkbox, Group, Select, Tooltip } from '@mantine/core';
 import { useLocalStorage } from '@mantine/hooks';
 import { IconStarFilled, IconColumns, IconChevronDown, IconLoader, IconMessageCircle } from '@tabler/icons-react';
@@ -500,11 +500,17 @@ interface EventTableProps {
   loading: boolean;
   loadingMore: boolean;
   hasMore: boolean;
+  // The server anchored the list further down: rows come before the first one.
+  hasEarlier?: boolean;
+  loadingEarlier?: boolean;
+  // Each new value asks for the selected row once the list is in (App's pivots).
+  revealRequest?: number;
   filters: Filters;
   sortMode: EventSortMode;
   exclusionFilters: ExclusionFilter[];
   onSelectEvent: (event: EventSummary) => void;
   onLoadMore: () => void;
+  onLoadEarlier?: () => void;
   onSortModeChange: (mode: EventSortMode) => void;
   caseStorageKey: string | null;
   multiHost: boolean;
@@ -524,11 +530,15 @@ export function EventTable({
   loading,
   loadingMore,
   hasMore,
+  hasEarlier = false,
+  loadingEarlier = false,
+  revealRequest = 0,
   filters,
   sortMode,
   exclusionFilters,
   onSelectEvent,
   onLoadMore,
+  onLoadEarlier,
   onSortModeChange,
   caseStorageKey,
   multiHost,
@@ -740,12 +750,16 @@ export function EventTable({
     ? events.findIndex(event => event.event_id === selectedEventId)
     : -1;
 
+  const handledRevealRef = useRef(revealRequest);
+
   // Keep keyboard focus and application selection on the same row. Only move
   // focus when the user was already navigating inside the table so live data
   // refreshes never steal focus from the detail pane or filters.
   useEffect(() => {
     const selectedRow = selectedRef.current;
     if (!selectedEventId || !selectedRow) return;
+    // A pivot's list is on its way: it brings the row into view itself.
+    if (revealRequest !== handledRevealRef.current) return;
     const tableHasFocus = Boolean(
       document.activeElement && viewportRef.current?.contains(document.activeElement),
     );
@@ -755,19 +769,52 @@ export function EventTable({
       return;
     }
     selectedRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }, [selectedEventId]);
+  }, [selectedEventId, revealRequest]);
 
-  // Infinite scroll: load more when near bottom
+  // A pivot replaces the list under the scroll position. The query of its list
+  // starts in the effects of the commit that brings the request, so the commit
+  // after that has the load running, when there is one to wait for. The selected
+  // row can be on a later page: then the list starts at its top.
+  const [settledRevealRequest, setSettledRevealRequest] = useState(revealRequest);
+  useEffect(() => setSettledRevealRequest(revealRequest), [revealRequest]);
+  useEffect(() => {
+    if (loading || settledRevealRequest === handledRevealRef.current) return;
+    handledRevealRef.current = settledRevealRequest;
+    if (selectedRef.current) {
+      selectedRef.current.scrollIntoView({ block: 'center' });
+    } else if (viewportRef.current) {
+      viewportRef.current.scrollTop = 0;
+    }
+  }, [loading, settledRevealRequest]);
+
+  // Rows put in front of the list leave the shown rows where they are. The
+  // viewport has no browser scroll anchoring, so this is the only adjustment.
+  const firstEventIdRef = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    const previousFirst = firstEventIdRef.current;
+    firstEventIdRef.current = events[0]?.event_id;
+    const added = events.findIndex((event) => event.event_id === previousFirst);
+    const rows = viewportRef.current?.querySelector('tbody')?.rows;
+    if (added > 0 && viewportRef.current && rows) {
+      viewportRef.current.scrollTop += rows[added].offsetTop - rows[0].offsetTop;
+    }
+  }, [events]);
+
+  // Infinite scroll: load more when near either end
   const handleScroll = useCallback(() => {
     const viewport = viewportRef.current;
-    if (!viewport || loadingMore || !hasMore) return;
-    
+    if (!viewport) return;
+
     const { scrollTop, scrollHeight, clientHeight } = viewport;
+    if (hasEarlier && !loadingEarlier && scrollTop < 200) {
+      onLoadEarlier?.();
+      return;
+    }
     // Load more when within 200px of bottom
-    if (scrollHeight - scrollTop - clientHeight < 200) {
+    if (hasMore && !loadingMore && scrollHeight - scrollTop - clientHeight < 200) {
       onLoadMore();
     }
-  }, [loadingMore, hasMore, onLoadMore]);
+  }, [hasEarlier, loadingEarlier, onLoadEarlier, loadingMore, hasMore, onLoadMore]);
 
   // Attach scroll listener
   useEffect(() => {
@@ -840,12 +887,17 @@ export function EventTable({
         availableColumns={availableColumns}
         sortMode={sortMode}
         observationSortAvailable={observationTimeAvailable}
-        updating={loading}
+        updating={loading || loadingEarlier}
         rowCopyStatus={rowCopyStatus}
         onToggleColumn={toggleColumn}
         onSortModeChange={onSortModeChange}
       />
-      <ScrollArea viewportRef={viewportRef} style={{ flex: 1 }} scrollbarSize={8}>
+      <ScrollArea
+        viewportRef={viewportRef}
+        viewportProps={{ style: { overflowAnchor: 'none' } }}
+        style={{ flex: 1 }}
+        scrollbarSize={8}
+      >
         <Table
           aria-label="Evidence"
           highlightOnHover

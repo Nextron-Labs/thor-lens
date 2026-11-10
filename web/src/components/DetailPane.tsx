@@ -10,6 +10,7 @@ import {
   Textarea,
   Button,
   Badge,
+  Popover,
   ScrollArea,
   Tooltip,
   Stack,
@@ -28,6 +29,7 @@ import {
   IconSearch,
   IconArrowLeft,
   IconExternalLink,
+  IconTags,
 } from '@tabler/icons-react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import type {
@@ -39,8 +41,10 @@ import type {
 } from '../api/types';
 import { getCommentDisplayText } from '../utils/annotationPresentation';
 import { assessmentConfidencePercent } from '../utils/assessmentConfidence';
+import { verdictSummaryLines } from '../utils/assessmentConsensus';
 import { formatEventTime, formatUtcDateTime, getEventTimeState } from '../utils/eventTime';
 import { prettifyJSON } from '../utils/rawJson';
+import { keySubjectFieldLines } from '../utils/structuredData';
 import { getThorScoreColor } from '../utils/thorScore';
 import {
   OverviewDetails,
@@ -50,7 +54,7 @@ import {
 } from './StructuredEventData';
 import { CLOSE_DETAIL_KEYS } from '../hooks/shortcuts';
 import { extractParentPath } from '../hooks/useKeyboard';
-import { AIAssessmentCards } from './AIAssessmentCards';
+import { AIAssessmentCards, AIVerdictSummary } from './AIAssessmentCards';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
 import { GuardedTabPanel } from './PanelBoundary';
 import { RawRecordView } from './RawRecordView';
@@ -344,10 +348,20 @@ function SourceScanStatus({ event }: { event: EventDetail }) {
   );
 }
 
+function eventTags(event: EventDetail): TagAnnotation[] {
+  return event.tag_details?.length
+    ? event.tag_details
+    : (event.tags || []).map((name) => ({ name, category: 'human' }));
+}
+
 function getDetailContent(event: EventDetail, tab: string): string {
   switch (tab) {
-    case 'overview':
+    case 'overview': {
+      const tags = eventTags(event).map((tag) => tag.name);
       return [
+        ...verdictSummaryLines(event.ai_assessments || []),
+        ...keySubjectFieldLines(event.raw_object),
+        tags.length > 0 ? `Tags: ${tags.join(', ')}` : '',
         `Type: ${event.object_type}`,
         `Timeline time: ${formatEventTime(event)}`,
         `Time kind: ${event.time_kind}`,
@@ -370,6 +384,7 @@ function getDetailContent(event: EventDetail, tab: string): string {
         `Entity: ${event.entity}`,
         `Object ID: ${event.object_id}`,
       ].filter(Boolean).join('\n');
+    }
     case 'subject':
       return prettifyJSON(event.raw_object);
     case 'raw':
@@ -539,7 +554,7 @@ function TagComposer({ drafts, eventId, inputRef, autoFocus, error, onClearError
       }}
       onKeyDown={(e) => e.key === 'Enter' && onAdd()}
       error={Boolean(error)}
-      style={{ flex: 1 }}
+      style={{ flex: 1, minWidth: 0 }}
     />
   );
 }
@@ -596,6 +611,132 @@ function CommentComposer({ drafts, eventId, error, saving, onClearError, onAdd }
         </Group>
       </Stack>
     </Box>
+  );
+}
+
+// The event's tags, on Overview. Only an analyst tag can be removed here; an AI
+// tag names its provenance.
+function EventTags({
+  tags,
+  onRemove,
+}: {
+  tags: TagAnnotation[];
+  onRemove: (tag: string) => void;
+}) {
+  return (
+    <Group gap={4}>
+      {tags.map((tag, index) => {
+        const isAgentTag = tag.category === 'agent';
+        const badge = (
+          <Badge
+            size="sm"
+            variant="light"
+            color={isAgentTag ? 'forensicBlue' : 'gray'}
+            leftSection={isAgentTag ? <IconRobot size={11} /> : undefined}
+            rightSection={!isAgentTag ? (
+              <ActionIcon
+                size="xs"
+                variant="transparent"
+                color="gray"
+                onClick={() => onRemove(tag.name)}
+                aria-label={`Remove tag ${tag.name}`}
+              >
+                <IconX size={10} />
+              </ActionIcon>
+            ) : undefined}
+          >
+            {tag.name}
+          </Badge>
+        );
+
+        return isAgentTag ? (
+          <Tooltip
+            key={`${tag.category}:${tag.name}:${index}`}
+            label={annotationProvenanceLabel('AI tag', tag.provenance)}
+            multiline
+            w={360}
+            withArrow
+          >
+            {badge}
+          </Tooltip>
+        ) : (
+          <Box key={`${tag.category}:${tag.name}:${index}`}>{badge}</Box>
+        );
+      })}
+    </Group>
+  );
+}
+
+// The suggested tags, one click from any tab. The dropdown stays in the pane's
+// DOM: the narrow layout's evidence dialog sits above Mantine's portals.
+function QuickTags({ tags, onAdd }: { tags: string[]; onAdd: (tag: string) => void }) {
+  const [opened, setOpened] = useState(false);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const close = () => {
+    setOpened(false);
+    buttonRef.current?.focus();
+  };
+  return (
+    <Popover
+      opened={opened}
+      onChange={setOpened}
+      position="top-end"
+      shadow="md"
+      withArrow
+      withinPortal={false}
+      trapFocus
+      returnFocus={false}
+      closeOnEscape={false}
+      transitionProps={{ duration: 0 }}
+    >
+      <Popover.Target>
+        <Button
+          ref={buttonRef}
+          className="detail-quick-tags"
+          size="xs"
+          variant="default"
+          leftSection={<IconTags size={14} />}
+          disabled={tags.length === 0}
+          onClick={() => setOpened((current) => !current)}
+          aria-label="Quick tags"
+          title="Quick tags"
+          style={{ flexShrink: 0 }}
+        >
+          <span className="detail-quick-tags-label">Quick tags</span>
+        </Button>
+      </Popover.Target>
+      {/* Escape closes this and goes no further: useKeyboard would close the
+          details, and the evidence dialog itself. Mantine's closeOnEscape runs
+          in the capture phase, which unmounts this before React can stop the
+          key on its way up to them. */}
+      <Popover.Dropdown
+        p="xs"
+        maw={280}
+        onKeyDown={(keyEvent) => {
+          if (keyEvent.key !== 'Escape') return;
+          keyEvent.stopPropagation();
+          close();
+        }}
+      >
+        <Group gap={4}>
+          {tags.map((tag) => (
+            <Button
+              key={tag}
+              size="compact-xs"
+              variant="outline"
+              color="gray"
+              style={{ borderStyle: 'dashed' }}
+              onClick={() => {
+                close();
+                onAdd(tag);
+              }}
+            >
+              {tag}
+            </Button>
+          ))}
+        </Group>
+      </Popover.Dropdown>
+    </Popover>
   );
 }
 
@@ -769,9 +910,7 @@ export function DetailPane({
   const humanBookmarked = event.bookmark_categories?.includes('human') || false;
   const agentBookmarked = event.bookmark_categories?.includes('agent') || false;
   const agentBookmark = event.bookmarks?.find((bookmark) => bookmark.category === 'agent');
-  const tagDetails: TagAnnotation[] = event.tag_details?.length
-    ? event.tag_details
-    : (event.tags || []).map((name) => ({ name, category: 'human' }));
+  const tagDetails = eventTags(event);
   const parentPath = extractParentPath(event.entity);
   const hasDistinctParentPath = Boolean(parentPath && parentPath !== event.entity);
   const hasTimestamp = getEventTimeState(event) === 'timed';
@@ -944,13 +1083,14 @@ export function DetailPane({
         variant="default"
         styles={{
           root: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 },
+          // The tabs wrap: a sideways scroll would hide Reasons and Raw JSON
+          // at the pane's default width, with nothing showing they are there.
           list: {
             background: 'var(--mantine-color-dark-6)',
             borderBottom: 'none',
-            flexWrap: 'nowrap',
+            flex: 1,
+            flexWrap: 'wrap',
             minWidth: 0,
-            overflowX: 'auto',
-            scrollbarWidth: 'none',
           },
           tab: {
             flex: '0 0 auto',
@@ -964,7 +1104,7 @@ export function DetailPane({
           },
         }}
       >
-        <Group justify="space-between" gap={0} pr={4} wrap="nowrap">
+        <Group justify="space-between" align="flex-start" gap={0} pr={4} wrap="nowrap">
           <Tabs.List>
             <Tabs.Tab value="overview">Overview</Tabs.Tab>
             {assessmentsAvailable ? (
@@ -1050,6 +1190,19 @@ export function DetailPane({
               source={source}
               entity={event.entity}
               objectId={event.object_id}
+              rawSubject={event.raw_object}
+              verdict={assessmentsAvailable ? (
+                <AIVerdictSummary
+                  assessments={assessments}
+                  onShowAssessments={() => handleActiveTabChange('assessments')}
+                />
+              ) : null}
+              tags={tagDetails.length > 0 ? (
+                <EventTags
+                  tags={tagDetails}
+                  onRemove={(tag) => void saveAnnotation(() => onRemoveTag(tag), setTagError, 'Tag could not be removed')}
+                />
+              ) : null}
             />
           </ScrollArea>
         </GuardedTabPanel>
@@ -1178,8 +1331,13 @@ export function DetailPane({
       </Tabs>
 
       {/* Annotation controls */}
-      <Box px="sm" py="xs" style={{ borderTop: '1px solid var(--mantine-color-dark-5)' }}>
-        <Group gap="xs" mb="xs">
+      <Box
+        className="detail-tag-footer"
+        px="sm"
+        py="xs"
+        style={{ borderTop: '1px solid var(--mantine-color-dark-5)' }}
+      >
+        <Group gap="xs" wrap="nowrap">
           <TagComposer
             drafts={drafts}
             eventId={eventKey}
@@ -1189,9 +1347,20 @@ export function DetailPane({
             onClearError={() => setTagError(null)}
             onAdd={handleAddTag}
           />
-          <Button size="xs" variant="filled" color="forensicBlue" onClick={handleAddTag} loading={savingTag}>
+          <Button
+            size="xs"
+            variant="filled"
+            color="forensicBlue"
+            onClick={handleAddTag}
+            loading={savingTag}
+            style={{ flexShrink: 0 }}
+          >
             Add
           </Button>
+          <QuickTags
+            tags={SUGGESTED_TAGS.filter((tag) => !event.tags?.includes(tag))}
+            onAdd={(tag) => void saveAnnotation(() => onAddTag(tag), setTagError, 'Tag could not be saved')}
+          />
           {agentBookmarked && (
             <Tooltip
               label={annotationProvenanceLabel('AI bookmark', agentBookmark?.provenance)}
@@ -1217,68 +1386,8 @@ export function DetailPane({
           </Tooltip>
         </Group>
         {tagError && (
-          <Text size="xs" c="red" role="alert" mb="xs">{tagError}</Text>
+          <Text size="xs" c="red" role="alert" mt="xs">{tagError}</Text>
         )}
-
-        {/* Existing tags */}
-        {tagDetails.length > 0 && (
-          <Group gap={4} mb="xs">
-            {tagDetails.map((tag, index) => {
-              const isAgentTag = tag.category === 'agent';
-              const badge = (
-                <Badge
-                  size="sm"
-                  variant="light"
-                  color={isAgentTag ? 'forensicBlue' : 'gray'}
-                  leftSection={isAgentTag ? <IconRobot size={11} /> : undefined}
-                  rightSection={!isAgentTag ? (
-                    <ActionIcon
-                      size="xs"
-                      variant="transparent"
-                      color="gray"
-                      onClick={() => void saveAnnotation(() => onRemoveTag(tag.name), setTagError, 'Tag could not be removed')}
-                      aria-label={`Remove tag ${tag.name}`}
-                    >
-                      <IconX size={10} />
-                    </ActionIcon>
-                  ) : undefined}
-                >
-                  {tag.name}
-                </Badge>
-              );
-
-              return isAgentTag ? (
-                <Tooltip
-                  key={`${tag.category}:${tag.name}:${index}`}
-                  label={annotationProvenanceLabel('AI tag', tag.provenance)}
-                  multiline
-                  w={360}
-                  withArrow
-                >
-                  {badge}
-                </Tooltip>
-              ) : (
-                <Box key={`${tag.category}:${tag.name}:${index}`}>{badge}</Box>
-              );
-            })}
-          </Group>
-        )}
-
-        {/* Suggested tags */}
-        <Group gap={4}>
-          {SUGGESTED_TAGS.filter((t) => !event.tags?.includes(t)).map((tag) => (
-            <Button
-              key={tag}
-              size="compact-xs"
-              variant="outline"
-              color="gray"
-              style={{ borderStyle: 'dashed' }}
-              onClick={() => void saveAnnotation(() => onAddTag(tag), setTagError, 'Tag could not be saved')}
-            >
-              {tag}
-            </Button>
-          ))}
-        </Group>
       </Box>
     </Box>
   );

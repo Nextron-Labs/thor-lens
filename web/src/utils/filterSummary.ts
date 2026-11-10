@@ -18,6 +18,11 @@ function truncateText(value: string): string {
   return `${value.slice(0, MAX_VISIBLE_TEXT_LENGTH - 1)}…`;
 }
 
+// A search text as the active filters show it.
+export function quotedSearch(search: string): string {
+  return `“${truncateText(search)}”`;
+}
+
 function summarizeValues(values: string[]): { visible: string; full: string } {
   const full = values.join(', ');
   const visibleValues = values.slice(0, MAX_VISIBLE_VALUES).join(', ');
@@ -88,7 +93,7 @@ export function getActiveFilters(
     items.push({
       key: 'search',
       label: 'Search',
-      value: `“${truncateText(filters.search)}”`,
+      value: quotedSearch(filters.search),
       fullValue: filters.search,
       color: 'forensicBlue',
     });
@@ -179,4 +184,20 @@ export function getActiveFilters(
   );
 
   return items;
+}
+
+const MAX_NAMED_CLEARED_FILTERS = 3;
+
+// The filters of before that after no longer has, for a pivot's notice. A
+// filter after replaces (a date range, a search) shows in what the notice
+// says the pivot shows instead. Saved exclusions stay through a pivot.
+export function clearedFiltersSummary(before: Filters, after: Filters): string {
+  const kept = new Set(getActiveFilters(after, []).map((filter) => filter.key));
+  const cleared = getActiveFilters(before, []).filter((filter) => !kept.has(filter.key));
+  const named = cleared
+    .slice(0, MAX_NAMED_CLEARED_FILTERS)
+    .map((filter) => `${filter.label}: ${filter.value}`)
+    .join(' · ');
+  const others = cleared.length - MAX_NAMED_CLEARED_FILTERS;
+  return others > 0 ? `${named} +${others} more` : named;
 }

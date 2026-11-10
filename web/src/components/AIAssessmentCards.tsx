@@ -1,4 +1,4 @@
-import { Badge, Box, Group, Stack, Text } from '@mantine/core';
+import { Badge, Box, Button, Group, Stack, Text } from '@mantine/core';
 import { IconRobot } from '@tabler/icons-react';
 import type {
   AIAssessment,
@@ -7,9 +7,12 @@ import type {
   ThreatVerdict,
 } from '../api/types';
 import {
-  assessmentConfidencePercent,
-  normalizedAssessmentConfidence,
-} from '../utils/assessmentConfidence';
+  assessmentConfidenceRange,
+  assessmentTimestamp,
+  groupAssessments,
+  leadingConclusions,
+  type AssessmentConsensus,
+} from '../utils/assessmentConsensus';
 import { formatUtcDateTime } from '../utils/eventTime';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
 import './AIAssessmentCards.css';
@@ -20,30 +23,11 @@ interface AIAssessmentCardsProps {
   onSelectEvent: (event: EventDetail) => void | Promise<void>;
 }
 
-interface AssessmentConsensus {
-  key: string;
-  verdict: ThreatVerdict;
-  assessments: AIAssessment[];
-  representative: AIAssessment;
-  confidenceMin: number;
-  confidenceMax: number;
-  normalizedConfidenceMax: number;
-  evidenceCount: number;
-  confidenceRank: 'highest' | 'tied-highest' | 'lower';
-}
-
 const VERDICT_PRESENTATION: Record<ThreatVerdict, { label: string; color: string }> = {
   malicious: { label: 'Malicious', color: 'forensicRed' },
   suspicious: { label: 'Suspicious', color: 'forensicYellow' },
   benign: { label: 'Benign', color: 'forensicGreen' },
   unknown: { label: 'Unknown', color: 'gray' },
-};
-
-const VERDICT_ORDER: Record<ThreatVerdict, number> = {
-  malicious: 0,
-  suspicious: 1,
-  unknown: 2,
-  benign: 3,
 };
 
 const CONFIDENCE_RANK_PRESENTATION = {
@@ -52,89 +36,11 @@ const CONFIDENCE_RANK_PRESENTATION = {
   lower: { label: 'Lower confidence', color: 'gray' },
 } as const;
 
-function assessmentTimestamp(assessment: AIAssessment): string {
-  return assessment.assessed_at || assessment.created_at || '';
-}
-
 function distinctiveRunSuffix(runID: string): string {
   const normalized = runID.trim();
   if (!normalized) return '—';
   if (normalized.length <= 14) return normalized;
   return `…${normalized.slice(-8)}`;
-}
-
-function compareAssessmentSources(left: AIAssessment, right: AIAssessment): number {
-  const confidenceComparison = normalizedAssessmentConfidence(right.confidence)
-    - normalizedAssessmentConfidence(left.confidence);
-  if (confidenceComparison !== 0) return confidenceComparison;
-  const timestampComparison = assessmentTimestamp(right).localeCompare(assessmentTimestamp(left));
-  if (timestampComparison !== 0) return timestampComparison;
-  const scenarioComparison = (left.scenario_id || '').localeCompare(right.scenario_id || '');
-  if (scenarioComparison !== 0) return scenarioComparison;
-  return (left.run_id || '').localeCompare(right.run_id || '');
-}
-
-function groupAssessments(assessments: AIAssessment[]): AssessmentConsensus[] {
-  const grouped = new Map<string, AIAssessment[]>();
-  for (const assessment of assessments) {
-    const decisive = normalizedAssessmentConfidence(assessment.confidence) >= 0.7;
-    const key = `${assessment.verdict}:${decisive ? 'decisive' : 'review'}`;
-    const current = grouped.get(key);
-    if (current) {
-      current.push(assessment);
-    } else {
-      grouped.set(key, [assessment]);
-    }
-  }
-
-  const groups = Array.from(grouped.entries()).map(([key, members]) => {
-    const sorted = [...members].sort(compareAssessmentSources);
-    const confidences = sorted.map((assessment) => (
-      assessmentConfidencePercent(assessment.confidence)
-    ));
-    const evidenceIDs = new Set(sorted.flatMap((assessment) => assessment.evidence_event_ids || []));
-    return {
-      key,
-      verdict: sorted[0].verdict,
-      assessments: sorted,
-      representative: sorted[0],
-      confidenceMin: Math.min(...confidences),
-      confidenceMax: Math.max(...confidences),
-      normalizedConfidenceMax: Math.max(
-        ...sorted.map((assessment) => normalizedAssessmentConfidence(assessment.confidence)),
-      ),
-      evidenceCount: evidenceIDs.size,
-      confidenceRank: 'lower' as const,
-    };
-  }).sort((left, right) => {
-    const confidenceComparison = right.normalizedConfidenceMax - left.normalizedConfidenceMax;
-    if (confidenceComparison !== 0) return confidenceComparison;
-    const timestampComparison = assessmentTimestamp(right.representative)
-      .localeCompare(assessmentTimestamp(left.representative));
-    if (timestampComparison !== 0) return timestampComparison;
-    const verdictComparison = VERDICT_ORDER[left.verdict] - VERDICT_ORDER[right.verdict];
-    if (verdictComparison !== 0) return verdictComparison;
-    return left.key.localeCompare(right.key);
-  });
-
-  if (groups.length === 0) return groups;
-  const highestConfidence = groups[0].normalizedConfidenceMax;
-  const highestCount = groups.filter(
-    (group) => group.normalizedConfidenceMax === highestConfidence,
-  ).length;
-  return groups.map((group) => ({
-    ...group,
-    confidenceRank: group.normalizedConfidenceMax !== highestConfidence
-      ? 'lower'
-      : highestCount === 1 ? 'highest' : 'tied-highest',
-  }));
-}
-
-function assessmentConfidenceRange(consensus: AssessmentConsensus): string {
-  if (consensus.confidenceMin === consensus.confidenceMax) {
-    return `${consensus.confidenceMin}% confidence`;
-  }
-  return `${consensus.confidenceMin}–${consensus.confidenceMax}% confidence`;
 }
 
 function assessmentProvenance(assessment: AIAssessment): AnnotationProvenance | undefined {
@@ -268,6 +174,81 @@ function AssessmentCard({
           />
         ))}
       </Stack>
+    </Box>
+  );
+}
+
+// The Assessments tab's leading card in short, for the inspector's Overview.
+export function AIVerdictSummary({
+  assessments,
+  onShowAssessments,
+}: {
+  assessments: AIAssessment[];
+  onShowAssessments: () => void;
+}) {
+  const groups = groupAssessments(assessments);
+  const leading = leadingConclusions(groups);
+  if (leading.length === 0) return null;
+  const others = groups.length - leading.length;
+
+  return (
+    <Box
+      className="ai-assessment-card"
+      data-verdict={leading.length === 1 ? leading[0].verdict : undefined}
+    >
+      <Group justify="space-between" gap="xs" wrap="nowrap">
+        <Group gap={6} wrap="wrap">
+          <IconRobot size={14} />
+          <Text size="xs" fw={750} c="forensicBlue.3">
+            AI verdict
+          </Text>
+          {leading.length > 1 ? (
+            <Badge size="xs" variant="light" color={CONFIDENCE_RANK_PRESENTATION['tied-highest'].color}>
+              {CONFIDENCE_RANK_PRESENTATION['tied-highest'].label}
+            </Badge>
+          ) : null}
+        </Group>
+        <Button
+          size="compact-xs"
+          variant="subtle"
+          color="forensicBlue"
+          onClick={onShowAssessments}
+          style={{ flexShrink: 0 }}
+        >
+          View Assessments
+        </Button>
+      </Group>
+      <Stack gap={6} mt={4}>
+        {leading.map((consensus) => {
+          const verdict = VERDICT_PRESENTATION[consensus.verdict] || VERDICT_PRESENTATION.unknown;
+          return (
+            <Box key={consensus.key}>
+              <Group gap={6} mb={2}>
+                <Badge size="xs" variant="light" color={verdict.color}>
+                  {verdict.label}
+                </Badge>
+                <Text size="xs" c="dimmed" ff="monospace">
+                  {assessmentConfidenceRange(consensus)}
+                </Text>
+              </Group>
+              <Text
+                size="xs"
+                c="gray.1"
+                lineClamp={3}
+                title={consensus.representative.summary}
+                style={{ overflowWrap: 'anywhere' }}
+              >
+                {consensus.representative.summary}
+              </Text>
+            </Box>
+          );
+        })}
+      </Stack>
+      {others > 0 ? (
+        <Text size="xs" c="dimmed" mt={4}>
+          {others} more conclusion{others === 1 ? '' : 's'} at lower confidence
+        </Text>
+      ) : null}
     </Box>
   );
 }
