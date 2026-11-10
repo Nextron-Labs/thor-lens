@@ -191,7 +191,15 @@ func NewAnnotationsStore(caseDir string) (*AnnotationsStore, error) {
 // because analysts' databases already ran it.
 var annotationMigrations = []func(*sql.Tx) error{
 	migrateUnversionedAnnotations, // to version 1
+	migrateCaseVerdicts,           // to version 2
 }
+
+// oldestReadableAnnotationVersion is the oldest schema version this build
+// reads when it cannot upgrade the database because the case is on read-only
+// storage. Version 2 only lets the disposition tables take the confirmed
+// status, which matters to writes alone, and SQLite refuses every write to
+// such a database anyway.
+const oldestReadableAnnotationVersion = 1
 
 // migrate brings the database to the schema version of this build. Opening a
 // current database reads its schema version and runs closeStaleAgentProvenance,
@@ -219,6 +227,12 @@ func (s *AnnotationsStore) migrate() error {
 	if version < len(annotationMigrations) {
 		for ; version < len(annotationMigrations); version++ {
 			if err := annotationMigrations[version](tx); err != nil {
+				if isReadOnlyDatabase(err) && version >= oldestReadableAnnotationVersion {
+					_ = tx.Rollback()
+					log.Warn().Int("schema_version", version).
+						Msg("Opened a read-only annotations.sqlite without upgrading its schema; the next writable opening upgrades it")
+					return closeStaleAgentProvenance(s.db)
+				}
 				return fmt.Errorf("upgrade annotations schema to version %d: %w", version+1, err)
 			}
 		}
@@ -2220,8 +2234,21 @@ func distinctNonBlankTags(tags []string) []string {
 	return distinct
 }
 
-func (s *AnnotationsStore) getEventIDsByAnnotationCategories(table string, categories []string) ([]string, error) {
+// caseDecisionComment matches the comments that record a case decision.
+var caseDecisionComment = fmt.Sprintf(
+	"category = '%s' AND substr(comment, 1, %d) = '%s' AND EXISTS (SELECT 1 FROM case_dispositions d WHERE d.event_id = comments.event_id)",
+	AnnotationCategoryHuman, len(caseDecisionCommentPrefix), caseDecisionCommentPrefix,
+)
+
+// getEventIDsByAnnotationCategories returns the IDs of the events with an
+// annotation in table of either category. A non-empty except is an SQL
+// condition on the rows to leave out.
+func (s *AnnotationsStore) getEventIDsByAnnotationCategories(table string, categories []string, except string) ([]string, error) {
 	query := "SELECT DISTINCT event_id FROM " + table
+	var conditions []string
+	if except != "" {
+		conditions = append(conditions, "NOT ("+except+")")
+	}
 	args := make([]interface{}, 0, len(categories))
 	if len(categories) > 0 {
 		placeholders := make([]string, 0, len(categories))
@@ -2238,7 +2265,10 @@ func (s *AnnotationsStore) getEventIDsByAnnotationCategories(table string, categ
 			placeholders = append(placeholders, "?")
 			args = append(args, normalized)
 		}
-		query += " WHERE category IN (" + strings.Join(placeholders, ",") + ")"
+		conditions = append(conditions, "category IN ("+strings.Join(placeholders, ",")+")")
+	}
+	if len(conditions) > 0 {
+		query += " WHERE " + strings.Join(conditions, " AND ")
 	}
 	return queryStrings(s.db, query, args...)
 }
@@ -2250,7 +2280,7 @@ func (s *AnnotationsStore) GetBookmarkedEventIDs() ([]string, error) {
 
 // GetBookmarkedEventIDsByCategories returns bookmarked event IDs matching either category.
 func (s *AnnotationsStore) GetBookmarkedEventIDsByCategories(categories []string) ([]string, error) {
-	return s.getEventIDsByAnnotationCategories("bookmarks", categories)
+	return s.getEventIDsByAnnotationCategories("bookmarks", categories, "")
 }
 
 // GetTaggedEventIDs returns all event IDs that have at least one tag.
@@ -2260,7 +2290,7 @@ func (s *AnnotationsStore) GetTaggedEventIDs() ([]string, error) {
 
 // GetTaggedEventIDsByCategories returns tagged event IDs matching either category.
 func (s *AnnotationsStore) GetTaggedEventIDsByCategories(categories []string) ([]string, error) {
-	return s.getEventIDsByAnnotationCategories("tags", categories)
+	return s.getEventIDsByAnnotationCategories("tags", categories, "")
 }
 
 // GetCommentedEventIDs returns all event IDs that have at least one comment.
@@ -2270,7 +2300,14 @@ func (s *AnnotationsStore) GetCommentedEventIDs() ([]string, error) {
 
 // GetCommentedEventIDsByCategories returns commented event IDs matching either category.
 func (s *AnnotationsStore) GetCommentedEventIDsByCategories(categories []string) ([]string, error) {
-	return s.getEventIDsByAnnotationCategories("comments", categories)
+	return s.getEventIDsByAnnotationCategories("comments", categories, "")
+}
+
+// GetNotedEventIDsByCategories returns the event IDs with a comment of either
+// category other than a human comment that records a case decision: one that
+// starts with caseDecisionCommentPrefix on an event with a disposition.
+func (s *AnnotationsStore) GetNotedEventIDsByCategories(categories []string) ([]string, error) {
+	return s.getEventIDsByAnnotationCategories("comments", categories, caseDecisionComment)
 }
 
 // GetAnnotationProvenance returns append-only agent attribution records. This

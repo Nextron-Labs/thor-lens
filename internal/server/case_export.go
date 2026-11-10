@@ -235,9 +235,9 @@ func (h *APIHandler) selectCaseEvents(selection caseEventsSelection) (*caseEvent
 	if err != nil {
 		return nil, fmt.Errorf("load effective AI assessments: %w", err)
 	}
-	dispositions, err := h.annotations.GetDismissedCaseDispositions()
+	dispositions, err := h.annotations.GetDecidedCaseDispositions()
 	if err != nil {
-		return nil, fmt.Errorf("load dismissed case event dispositions: %w", err)
+		return nil, fmt.Errorf("load case event dispositions: %w", err)
 	}
 
 	eventIDs := make([]string, 0, len(eventIDSet))

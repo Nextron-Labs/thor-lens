@@ -14,6 +14,12 @@ const (
 
 	CaseDispositionActive    = "active"
 	CaseDispositionDismissed = "dismissed"
+	// CaseDispositionConfirmed is an analyst's verdict that the event is
+	// malicious or suspicious; its reason is the verdict.
+	CaseDispositionConfirmed = "confirmed"
+
+	CaseConfirmationMalicious  = "malicious"
+	CaseConfirmationSuspicious = "suspicious"
 
 	CaseDispositionReasonNotRelevant               = "not_relevant"
 	CaseDispositionReasonFalsePositive             = "false_positive"
@@ -22,6 +28,11 @@ const (
 	CaseDispositionReasonOutOfScope                = "out_of_scope"
 	CaseDispositionReasonIncorrectAIInterpretation = "incorrect_ai_interpretation"
 	CaseDispositionReasonOther                     = "other"
+
+	// caseDecisionCommentPrefix starts the human comment that records each
+	// decision. The Case lanes do not count such a comment as an analyst
+	// annotation: the decision itself places the event.
+	caseDecisionCommentPrefix = "Human decision: "
 
 	// maxCaseDispositionNoteCharacters limits a dismissal note, counted in
 	// characters (Unicode code points) after trimming blanks. The Case View's
@@ -35,6 +46,11 @@ var (
 	ErrReservedCaseDispositionTag   = errors.New("case:not-relevant is managed by the case disposition action")
 	ErrHumanDispositionBlocksAgent  = errors.New("human case disposition blocks agent annotations")
 )
+
+var caseConfirmationLabels = map[string]string{
+	CaseConfirmationMalicious:  "malicious",
+	CaseConfirmationSuspicious: "suspicious",
+}
 
 var caseDispositionReasonLabels = map[string]string{
 	CaseDispositionReasonNotRelevant:               "Not relevant",
@@ -59,7 +75,24 @@ type CaseDisposition struct {
 	PreserveTagOnRestore bool      `json:"-"`
 }
 
-// CaseDispositionHistory records every effective dismiss or restore action.
+// Label names a current decision the way the Case view does, for example
+// "Confirmed malicious" or "Dismissed · False positive", and is empty when
+// there is none.
+func (disposition *CaseDisposition) Label() string {
+	if disposition == nil {
+		return ""
+	}
+	switch disposition.Status {
+	case CaseDispositionConfirmed:
+		return "Confirmed " + caseConfirmationLabels[disposition.Reason]
+	case CaseDispositionDismissed:
+		return "Dismissed · " + caseDispositionReasonLabels[disposition.Reason]
+	}
+	return ""
+}
+
+// CaseDispositionHistory records every effective confirm, dismiss or restore
+// action.
 // Rows are append-only; CaseDisposition contains the materialized current state.
 type CaseDispositionHistory struct {
 	ID        int64     `json:"id"`
@@ -109,6 +142,55 @@ func migrateCaseDispositions(tx *sql.Tx) error {
 	return addColumnIfMissing(tx, "case_dispositions", "preserve_tag_on_restore", "BOOLEAN NOT NULL DEFAULT 0")
 }
 
+// migrateCaseVerdicts is migration 2: it adds the confirmed status. SQLite
+// cannot change a CHECK constraint in place, so both disposition tables are
+// rebuilt with their rows, history IDs included.
+func migrateCaseVerdicts(tx *sql.Tx) error {
+	const statusCheck = `CHECK(status IN ('active', 'dismissed', 'confirmed'))`
+	for _, statement := range []string{
+		"ALTER TABLE case_dispositions RENAME TO case_dispositions_v1",
+		"ALTER TABLE case_disposition_history RENAME TO case_disposition_history_v1",
+		`CREATE TABLE case_dispositions (
+			event_id TEXT PRIMARY KEY,
+			status TEXT NOT NULL ` + statusCheck + `,
+			reason TEXT NOT NULL DEFAULT '',
+			note TEXT NOT NULL DEFAULT '',
+			category TEXT NOT NULL DEFAULT 'human' CHECK(category = 'human'),
+			created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			preserve_tag_on_restore BOOLEAN NOT NULL DEFAULT 0
+		)`,
+		`CREATE TABLE case_disposition_history (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			event_id TEXT NOT NULL,
+			status TEXT NOT NULL ` + statusCheck + `,
+			reason TEXT NOT NULL DEFAULT '',
+			note TEXT NOT NULL DEFAULT '',
+			category TEXT NOT NULL DEFAULT 'human' CHECK(category = 'human'),
+			created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+		)`,
+		`INSERT INTO case_dispositions (
+			event_id, status, reason, note, category, created_at, updated_at, preserve_tag_on_restore
+		)
+		SELECT event_id, status, reason, note, category, created_at, updated_at, preserve_tag_on_restore
+		FROM case_dispositions_v1`,
+		`INSERT INTO case_disposition_history (id, event_id, status, reason, note, category, created_at)
+		SELECT id, event_id, status, reason, note, category, created_at
+		FROM case_disposition_history_v1`,
+		// Dropping the old tables drops their indexes, whose names the new
+		// tables reuse.
+		"DROP TABLE case_dispositions_v1",
+		"DROP TABLE case_disposition_history_v1",
+		"CREATE INDEX idx_case_dispositions_status ON case_dispositions(status, event_id)",
+		"CREATE INDEX idx_case_disposition_history_event ON case_disposition_history(event_id, id)",
+	} {
+		if _, err := tx.Exec(statement); err != nil {
+			return fmt.Errorf("add the confirmed case disposition: %w", err)
+		}
+	}
+	return nil
+}
+
 func isReservedCaseDispositionTag(tag string) bool {
 	return strings.EqualFold(strings.TrimSpace(tag), ReservedCaseDispositionTag)
 }
@@ -154,8 +236,8 @@ func scanCaseDisposition(scanner interface{ Scan(...any) error }) (*CaseDisposit
 }
 
 // DismissCaseEvent atomically records the human decision, mirrors its reserved
-// tag, and appends a human-readable audit comment. Repeating an identical
-// decision is idempotent.
+// tag, and appends a human-readable audit comment. It replaces a confirmation.
+// Repeating an identical decision is idempotent.
 func (s *AnnotationsStore) DismissCaseEvent(eventID, reason, note string) (*CaseDisposition, error) {
 	eventID = strings.TrimSpace(eventID)
 	if eventID == "" {
@@ -196,29 +278,6 @@ func (s *AnnotationsStore) DismissCaseEvent(eventID, reason, note string) (*Case
 	}
 
 	if _, err := tx.Exec(`
-		INSERT INTO case_dispositions (
-			event_id, status, reason, note, category, updated_at, preserve_tag_on_restore
-		)
-		VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?)
-		ON CONFLICT(event_id) DO UPDATE SET
-			status = excluded.status,
-			reason = excluded.reason,
-			note = excluded.note,
-			category = excluded.category,
-			preserve_tag_on_restore = excluded.preserve_tag_on_restore,
-			updated_at = CURRENT_TIMESTAMP`,
-		eventID, CaseDispositionDismissed, normalizedReason, note, AnnotationCategoryHuman, preserveTagOnRestore,
-	); err != nil {
-		return nil, err
-	}
-	if _, err := tx.Exec(`
-		INSERT INTO case_disposition_history (event_id, status, reason, note, category)
-		VALUES (?, ?, ?, ?, ?)`,
-		eventID, CaseDispositionDismissed, normalizedReason, note, AnnotationCategoryHuman,
-	); err != nil {
-		return nil, err
-	}
-	if _, err := tx.Exec(`
 		INSERT INTO tags (event_id, tag, category)
 		SELECT ?, ?, ?
 		WHERE NOT EXISTS (
@@ -231,13 +290,9 @@ func (s *AnnotationsStore) DismissCaseEvent(eventID, reason, note string) (*Case
 	); err != nil {
 		return nil, err
 	}
-	comment := fmt.Sprintf("Human decision: Marked as %q for this case.", reasonLabel)
-	if note != "" {
-		comment += " Note: " + note
-	}
-	if _, err := tx.Exec(
-		"INSERT INTO comments (event_id, comment, category) VALUES (?, ?, ?)",
-		eventID, comment, AnnotationCategoryHuman,
+	comment := fmt.Sprintf("Marked as %q for this case.", reasonLabel)
+	if err := recordCaseDecisionTx(
+		tx, eventID, CaseDispositionDismissed, normalizedReason, note, preserveTagOnRestore, comment,
 	); err != nil {
 		return nil, err
 	}
@@ -247,9 +302,55 @@ func (s *AnnotationsStore) DismissCaseEvent(eventID, reason, note string) (*Case
 	return s.GetCaseDisposition(eventID)
 }
 
-// RestoreCaseEvent atomically reactivates a dismissed event, removes the
-// reserved mirror tag, and appends a human audit comment. It never removes the
-// prior AI or human annotations that explain why the event entered the case.
+// ConfirmCaseEvent atomically records an analyst's verdict that the event is
+// malicious or suspicious and appends a human-readable audit comment. It
+// replaces a dismissal and removes its mirror tag as RestoreCaseEvent does.
+// Repeating an identical decision is idempotent.
+func (s *AnnotationsStore) ConfirmCaseEvent(eventID, verdict, note string) (*CaseDisposition, error) {
+	eventID = strings.TrimSpace(eventID)
+	if eventID == "" {
+		return nil, fmt.Errorf("event ID is required")
+	}
+	verdict = strings.ToLower(strings.TrimSpace(verdict))
+	verdictLabel, ok := caseConfirmationLabels[verdict]
+	if !ok {
+		return nil, fmt.Errorf("%w: a confirmation must be malicious or suspicious", ErrInvalidCaseDispositionReason)
+	}
+	note = strings.TrimSpace(note)
+	if utf8.RuneCountInString(note) > maxCaseDispositionNoteCharacters {
+		return nil, ErrInvalidCaseDispositionNote
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	current, err := getCaseDispositionTx(tx, eventID)
+	if err != nil {
+		return nil, err
+	}
+	if current != nil && current.Status == CaseDispositionConfirmed && current.Reason == verdict && current.Note == note {
+		return current, nil
+	}
+	if err := removeDismissalTagTx(tx, current); err != nil {
+		return nil, err
+	}
+	comment := "Confirmed as " + verdictLabel + " for this case."
+	if err := recordCaseDecisionTx(tx, eventID, CaseDispositionConfirmed, verdict, note, false, comment); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.GetCaseDisposition(eventID)
+}
+
+// RestoreCaseEvent atomically ends a dismissal or a confirmation, removes the
+// dismissal's reserved mirror tag, and appends a human audit comment. It never
+// removes the prior AI or human annotations that explain why the event entered
+// the case.
 func (s *AnnotationsStore) RestoreCaseEvent(eventID string) (*CaseDisposition, error) {
 	eventID = strings.TrimSpace(eventID)
 	if eventID == "" {
@@ -276,40 +377,75 @@ func (s *AnnotationsStore) RestoreCaseEvent(eventID string) (*CaseDisposition, e
 		}, nil
 	}
 
-	if _, err := tx.Exec(`
-		UPDATE case_dispositions
-		SET status = ?, reason = '', note = '', category = ?,
-			preserve_tag_on_restore = 0, updated_at = CURRENT_TIMESTAMP
-		WHERE event_id = ?`,
-		CaseDispositionActive, AnnotationCategoryHuman, eventID,
-	); err != nil {
+	if err := removeDismissalTagTx(tx, current); err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(`
-		INSERT INTO case_disposition_history (event_id, status, reason, note, category)
-		VALUES (?, ?, '', '', ?)`,
-		eventID, CaseDispositionActive, AnnotationCategoryHuman,
-	); err != nil {
-		return nil, err
+	comment := "Restored to this case."
+	if current.Status == CaseDispositionConfirmed {
+		comment = "Withdrew the confirmation for this case."
 	}
-	if !current.PreserveTagOnRestore {
-		if _, err := tx.Exec(
-			"DELETE FROM tags WHERE event_id = ? AND tag = ? COLLATE NOCASE AND category = ?",
-			eventID, ReservedCaseDispositionTag, AnnotationCategoryHuman,
-		); err != nil {
-			return nil, err
-		}
-	}
-	if _, err := tx.Exec(
-		"INSERT INTO comments (event_id, comment, category) VALUES (?, ?, ?)",
-		eventID, "Human decision: Restored to this case.", AnnotationCategoryHuman,
-	); err != nil {
+	if err := recordCaseDecisionTx(tx, eventID, CaseDispositionActive, "", "", false, comment); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return s.GetCaseDisposition(eventID)
+}
+
+// recordCaseDecisionTx writes the current decision, its history row and the
+// human comment that records it, which starts with caseDecisionCommentPrefix.
+func recordCaseDecisionTx(
+	tx *sql.Tx,
+	eventID, status, reason, note string,
+	preserveTagOnRestore bool,
+	comment string,
+) error {
+	if _, err := tx.Exec(`
+		INSERT INTO case_dispositions (
+			event_id, status, reason, note, category, updated_at, preserve_tag_on_restore
+		)
+		VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?)
+		ON CONFLICT(event_id) DO UPDATE SET
+			status = excluded.status,
+			reason = excluded.reason,
+			note = excluded.note,
+			category = excluded.category,
+			preserve_tag_on_restore = excluded.preserve_tag_on_restore,
+			updated_at = CURRENT_TIMESTAMP`,
+		eventID, status, reason, note, AnnotationCategoryHuman, preserveTagOnRestore,
+	); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+		INSERT INTO case_disposition_history (event_id, status, reason, note, category)
+		VALUES (?, ?, ?, ?, ?)`,
+		eventID, status, reason, note, AnnotationCategoryHuman,
+	); err != nil {
+		return err
+	}
+	comment = caseDecisionCommentPrefix + comment
+	if note != "" {
+		comment += " Note: " + note
+	}
+	_, err := tx.Exec(
+		"INSERT INTO comments (event_id, comment, category) VALUES (?, ?, ?)",
+		eventID, comment, AnnotationCategoryHuman,
+	)
+	return err
+}
+
+// removeDismissalTagTx removes the reserved tag that mirrors a dismissal, unless
+// an analyst had applied it before the dismissal.
+func removeDismissalTagTx(tx *sql.Tx, current *CaseDisposition) error {
+	if current == nil || current.Status != CaseDispositionDismissed || current.PreserveTagOnRestore {
+		return nil
+	}
+	_, err := tx.Exec(
+		"DELETE FROM tags WHERE event_id = ? AND tag = ? COLLATE NOCASE AND category = ?",
+		current.EventID, ReservedCaseDispositionTag, AnnotationCategoryHuman,
+	)
+	return err
 }
 
 func getCaseDispositionTx(tx *sql.Tx, eventID string) (*CaseDisposition, error) {
@@ -354,14 +490,14 @@ func (s *AnnotationsStore) GetCaseDisposition(eventID string) (*CaseDisposition,
 	return disposition, err
 }
 
-// GetDismissedCaseDispositions returns one consistent snapshot of every event
-// currently excluded from the active Case View. Callers can use the same map
-// for membership decisions and response metadata.
-func (s *AnnotationsStore) GetDismissedCaseDispositions() (map[string]*CaseDisposition, error) {
+// GetDecidedCaseDispositions returns one consistent snapshot of every event an
+// analyst currently dismisses or confirms. Callers can use the same map for
+// membership decisions and response metadata.
+func (s *AnnotationsStore) GetDecidedCaseDispositions() (map[string]*CaseDisposition, error) {
 	rows, err := s.db.Query(`
 		SELECT event_id, status, reason, note, category, created_at, updated_at, preserve_tag_on_restore
-		FROM case_dispositions WHERE status = ? ORDER BY event_id`,
-		CaseDispositionDismissed,
+		FROM case_dispositions WHERE status IN (?, ?) ORDER BY event_id`,
+		CaseDispositionDismissed, CaseDispositionConfirmed,
 	)
 	if err != nil {
 		return nil, err
