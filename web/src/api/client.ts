@@ -4,6 +4,7 @@ import type {
   EventsResponse,
   EventDetail,
   ReferenceTargetResponse,
+  CaseDecision,
   CaseDispositionReason,
   TimeBucket,
   ScoreBucket,
@@ -536,19 +537,25 @@ export async function downloadCaseExport(
   }
 }
 
+// Records an analyst's confirmation or dismissal; restoreCaseEvent ends it.
+export async function setCaseDisposition(eventId: string, decision: CaseDecision): Promise<void> {
+  const { disposition, reason, note } = decision;
+  const res = await fetchWithCaseBinding(`${API_BASE}/event/${encodeURIComponent(eventId)}/case-disposition`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ disposition, reason, ...(note?.trim() ? { note: note.trim() } : {}) }),
+  });
+  if (!res.ok) {
+    throw await apiResponseError(res);
+  }
+}
+
 export async function dismissCaseEvent(
   eventId: string,
   reason: CaseDispositionReason,
   note?: string,
 ): Promise<void> {
-  const res = await fetchWithCaseBinding(`${API_BASE}/event/${encodeURIComponent(eventId)}/case-disposition`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ disposition: 'dismissed', reason, ...(note?.trim() ? { note: note.trim() } : {}) }),
-  });
-  if (!res.ok) {
-    throw await apiResponseError(res);
-  }
+  await setCaseDisposition(eventId, { disposition: 'dismissed', reason, note });
 }
 
 export async function restoreCaseEvent(eventId: string): Promise<void> {

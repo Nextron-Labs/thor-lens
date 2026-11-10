@@ -439,6 +439,8 @@ export interface EventDetail extends EventSummary {
   bookmarks?: BookmarkAnnotation[];
   comments?: Comment[];
   ai_assessments?: AIAssessment[];
+  // The analyst's current case decision, absent when none was ever recorded.
+  case_disposition?: CaseDecisionState;
 }
 
 export interface TagAnnotation {
@@ -559,6 +561,20 @@ export type CaseDispositionReason =
   | 'duplicate'
   | 'out_of_scope'
   | 'other';
+
+// An analyst's verdict that an event is malicious or suspicious.
+export type CaseConfirmation = 'malicious' | 'suspicious';
+
+// A decision PUT /api/event/{id}/case-disposition records.
+export type CaseDecision =
+  | { disposition: 'confirmed'; reason: CaseConfirmation; note?: string }
+  | { disposition: 'dismissed'; reason: CaseDispositionReason; note?: string };
+
+// The decision recorded for an event: 'active' once the analyst withdrew it.
+export type CaseDecisionState = (CaseDecision | { disposition: 'active'; reason?: undefined; note?: undefined }) & {
+  created_at?: string;
+  updated_at?: string;
+};
 
 export interface CaseDisposition {
   disposition: 'dismissed';

@@ -419,12 +419,21 @@ body {
   container-type: inline-size;
 }
 
-@container (max-width: 22.5rem) {
-  .detail-quick-tags-label {
+/* Below 30rem the two menu buttons show only their icons, so that the tag
+   field keeps room for typing. */
+@container (max-width: 30rem) {
+  .detail-quick-tags-label,
+  .detail-verdict-label {
     display: none;
   }
 
-  .detail-quick-tags .mantine-Button-section {
+  .detail-quick-tags,
+  .detail-verdict {
+    padding-inline: 7px;
+  }
+
+  .detail-quick-tags .mantine-Button-section,
+  .detail-verdict .mantine-Button-section {
     margin: 0;
   }
 }

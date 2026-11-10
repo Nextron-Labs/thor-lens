@@ -3,7 +3,7 @@ import { createRef, useCallback, useRef, useState } from 'react';
 import { MantineProvider, Slider } from '@mantine/core';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { EventDetail, ReferenceTargetResponse } from '../api/types';
+import type { CaseDecision, CaseDecisionState, EventDetail, ReferenceTargetResponse } from '../api/types';
 import { DEFAULT_FILTERS } from '../hooks/useAppState';
 import { useKeyboard } from '../hooks/useKeyboard';
 import { theme } from '../theme';
@@ -99,8 +99,8 @@ let saveComment: (annotation: Annotation) => void | Promise<void>;
 let saveTag: (annotation: Annotation) => void | Promise<void>;
 let removeTag: (tag: string) => void | Promise<void>;
 // The case verdicts chosen in the inspector; null withdraws the current one.
-let decisions: Array<{ eventId: string; decision: unknown }>;
-let saveDecision: (entry: { eventId: string; decision: unknown }) => void | Promise<void>;
+let decisions: Array<{ eventId: string; decision: CaseDecision | null }>;
+let saveDecision: (entry: { eventId: string; decision: CaseDecision | null }) => void | Promise<void>;
 
 function Inspector({
   root = LOADER,
@@ -124,12 +124,8 @@ function Inspector({
   const parentEvent = stack.length > 1 ? stack[stack.length - 2] : undefined;
 
   // App's annotation handlers write to the event shown when they are called.
-  const verdictProps = {
-    onSetCaseDisposition: (decision: unknown) => saveDecision({ eventId: event.event_id, decision }),
-  } as unknown as Partial<React.ComponentProps<typeof DetailPane>>;
   const pane = open ? (
     <DetailPane
-      {...verdictProps}
       event={event}
       comparedHostnames={[]}
       tagInputRef={tagInputRef}
@@ -138,6 +134,7 @@ function Inspector({
       onRemoveTag={(tag) => removeTag(tag)}
       onAddComment={(comment) => saveComment({ eventId: event.event_id, text: comment })}
       onToggleBookmark={() => {}}
+      onSetCaseDisposition={(decision) => saveDecision({ eventId: event.event_id, decision })}
       onShowRelatedLocation={() => {}}
       onShowRelatedTime={() => {}}
       onShowRelatedElement={() => {}}
@@ -239,8 +236,8 @@ function chooseVerdict(name: string) {
   fireEvent.click(within(verdictMenu()!).getByRole('menuitem', { name }));
 }
 
-function decided(eventId: string, caseDisposition: object) {
-  return detail(eventId, 'decided', { case_disposition: caseDisposition } as Partial<EventDetail>);
+function decided(eventId: string, caseDisposition: CaseDecisionState) {
+  return detail(eventId, 'decided', { case_disposition: caseDisposition });
 }
 
 function addQuickTag(name: string) {
