@@ -6,7 +6,7 @@ import type { EventSummary, ExclusionFilter } from '../api/types';
 import type { EventSortMode, Filters } from '../hooks/useAppState';
 import { getComparisonHostnameColor, getObjectTypeColor } from '../theme';
 import { formatEventTime, formatUtcDateTime } from '../utils/eventTime';
-import { getThorScoreColor } from '../utils/thorScore';
+import { getThorLevelBand, getThorScoreColor, scoreBandColor } from '../utils/thorScore';
 import { ActiveFilterSummary } from './ActiveFilterSummary';
 
 const MIN_COLUMN_WIDTH = 50;
@@ -340,15 +340,10 @@ function minimumColumnWidth(columnId: ColumnId): number {
   return columnId === 'score' ? MIN_SCORE_COLUMN_WIDTH : MIN_COLUMN_WIDTH;
 }
 
-// Get color for THOR severity level
+// A THOR level in the colour of the score band of the same name.
 function getLevelColor(level: string): string {
-  switch (level) {
-    case 'Alert': return 'var(--mantine-color-forensicRed-5)';
-    case 'Warning': return 'var(--mantine-color-forensicYellow-4)';
-    case 'Notice': return 'var(--mantine-color-forensicBlue-4)';
-    case 'Info': return 'var(--mantine-color-dark-3)';
-    default: return 'var(--mantine-color-dark-4)';
-  }
+  const band = getThorLevelBand(level);
+  return band ? scoreBandColor(band, 'css') : 'var(--mantine-color-dark-4)';
 }
 
 function formatTimeBasis(value?: string): string {

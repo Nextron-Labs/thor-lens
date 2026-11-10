@@ -1,6 +1,7 @@
 import type { ExclusionFilter } from '../api/types';
 import type { Filters } from '../hooks/useAppState';
 import { formatUtcDate, formatUtcDateTime } from './eventTime';
+import { formatMinScore, getThorScoreBand, scoreBandColor } from './thorScore';
 
 export interface ActiveFilterItem {
   key: string;
@@ -146,9 +147,10 @@ export function getActiveFilters(
     items.push({
       key: 'min-score',
       label: 'Minimum score',
-      value: `${filters.minScore}+`,
-      fullValue: `${filters.minScore}+`,
-      color: 'forensicYellow',
+      value: formatMinScore(filters.minScore),
+      fullValue: formatMinScore(filters.minScore),
+      // The colour of the lowest band the minimum keeps.
+      color: scoreBandColor(getThorScoreBand(filters.minScore), 'token'),
     });
   }
 

@@ -1,4 +1,5 @@
-import { createTheme, type MantineColorsTuple } from '@mantine/core';
+import { colorsTuple, createTheme, defaultVariantColorsResolver, type MantineColorsTuple } from '@mantine/core';
+import { isScoreBandColor, scoreBandColorName, THOR_SCORE_BANDS } from './utils/thorScore';
 
 const signalBlue: MantineColorsTuple = [
   '#e6fbff',
@@ -73,6 +74,8 @@ export const theme = createTheme({
     forensicYellow: cautionAmber,
     forensicRed: alertRed,
     forensicPurple: investigationViolet,
+    // One colour per score band, such as scoreAlert, from utils/thorScore.ts.
+    ...Object.fromEntries(THOR_SCORE_BANDS.map(({ band, color }) => [scoreBandColorName(band), colorsTuple(color)])),
     dark: [
       '#f1f5f7',
       '#d5dde1',
@@ -92,6 +95,15 @@ export const theme = createTheme({
     '"JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Consolas, monospace',
   defaultRadius: 'xs',
   cursorType: 'pointer',
+  // A filled badge or button in a score colour has black text, as the score
+  // badges of the table and the inspector have: white does not read on the
+  // light score colours.
+  variantColorResolver: (input) => {
+    const colors = defaultVariantColorsResolver(input);
+    return input.variant === 'filled' && isScoreBandColor(input.color)
+      ? { ...colors, color: 'var(--mantine-color-black)' }
+      : colors;
+  },
   components: {
     Button: {
       defaultProps: {
@@ -282,30 +294,48 @@ const hostnameColors = [
   '#7b8cff',
 ] as const;
 
-// Breakdown colors are assigned by position in an explicitly selected set,
-// rather than by hashing. This guarantees that the (at most four) hosts shown
-// together in the timeline never collide. Hostnames outside that breakdown
-// set intentionally use a neutral accent and are aggregated as Other.
+// The colours of the (at most four) hosts the timeline compares: teal, aqua,
+// blue and lavender. They share no hue family with the grey-yellow-red score
+// colours, which the strip sits on, and stay apart from them and from each
+// other under protanopia, deuteranopia and tritanopia. Hosts outside the
+// comparison are grouped as Other in a lighter grey than the unscored band.
 const hostnameComparisonColors = [
-  '#35dcff',
-  '#ffd21f',
-  '#ff4f92',
-  '#42e925',
+  '#66caa6',
+  '#7fe6ff',
+  '#4f82fb',
+  '#c59ef4',
 ] as const;
 
-export const NEUTRAL_HOST_COLOR = '#70808c';
+export const NEUTRAL_HOST_COLOR = '#909496';
 
+function hostnameHash(normalized: string): number {
+  let hash = 2166136261;
+  for (let index = 0; index < normalized.length; index += 1) {
+    hash ^= normalized.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+// Each host prefers the colour its name hashes to. In the order the hosts
+// were chosen, a host takes its preferred colour, or the next free one when
+// an earlier host has it. So no two compared hosts share a colour, a host
+// that joins does not recolour the others, and one that leaves recolours
+// only a host that gave way to it.
 export function getComparisonHostnameColor(
   hostname: string,
   comparedHostnames: readonly string[],
 ): string {
   const normalized = hostname.trim().toLowerCase();
-  const index = comparedHostnames.findIndex(
-    (candidate) => candidate.trim().toLowerCase() === normalized,
-  );
-  return index >= 0 && index < hostnameComparisonColors.length
-    ? hostnameComparisonColors[index]
-    : NEUTRAL_HOST_COLOR;
+  const taken = new Set<number>();
+  for (const candidate of comparedHostnames.slice(0, hostnameComparisonColors.length)) {
+    const candidateName = candidate.trim().toLowerCase();
+    let slot = hostnameHash(candidateName) % hostnameComparisonColors.length;
+    while (taken.has(slot)) slot = (slot + 1) % hostnameComparisonColors.length;
+    if (candidateName === normalized) return hostnameComparisonColors[slot];
+    taken.add(slot);
+  }
+  return NEUTRAL_HOST_COLOR;
 }
 
 // Supporting host swatches are derived from the hostname so they remain stable
@@ -315,11 +345,5 @@ export function getComparisonHostnameColor(
 export function getHostnameColor(hostname: string): string {
   const normalized = hostname.trim().toLowerCase();
   if (!normalized) return '#8da2b0';
-
-  let hash = 2166136261;
-  for (let index = 0; index < normalized.length; index += 1) {
-    hash ^= normalized.charCodeAt(index);
-    hash = Math.imul(hash, 16777619);
-  }
-  return hostnameColors[(hash >>> 0) % hostnameColors.length];
+  return hostnameColors[hostnameHash(normalized) % hostnameColors.length];
 }
