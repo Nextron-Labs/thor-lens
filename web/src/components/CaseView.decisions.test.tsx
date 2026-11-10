@@ -1,0 +1,225 @@
+// @vitest-environment jsdom
+import { MantineProvider } from '@mantine/core';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CaseEvent, CaseLane } from '../api/types';
+import { theme } from '../theme';
+import { CaseView } from './CaseView';
+
+beforeAll(() => {
+  // Mantine needs browser APIs that jsdom does not implement.
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    value: (query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    }),
+  });
+  window.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+});
+
+// The tests drive the real API client against a fake server that keeps the
+// lane of every case event, so they pin the decisions the controls send and
+// what the view shows for them.
+
+interface Decision {
+  method: string;
+  eventId: string;
+  body?: unknown;
+}
+
+function caseEvent(index: number, overrides: Partial<CaseEvent> = {}): CaseEvent {
+  const eventId = index.toString(16).padStart(16, '0');
+  return {
+    event_id: eventId,
+    object_id: `object-${eventId}`,
+    ts: `2024-03-01T12:${String(59 - index).padStart(2, '0')}:00Z`,
+    ts_precision: 'second',
+    object_type: 'file',
+    time_kind: 'MODIFIED',
+    title: `Item ${index}`,
+    entity: `C:\\Temp\\${index}.exe`,
+    score: 60,
+    tags: ['triage'],
+    ...overrides,
+  };
+}
+
+let events: CaseEvent[];
+let lanes: Map<string, CaseLane>;
+let decisions: Decision[];
+// Event IDs whose decision the server refuses.
+let refused: Set<string>;
+
+function serve(input: RequestInfo | URL, init: RequestInit = {}) {
+  const url = new URL(String(input), window.location.origin);
+  const method = (init.method ?? 'GET').toUpperCase();
+  const json = (body: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(body), {
+    status,
+    statusText: status === 200 ? 'OK' : 'Internal Server Error',
+    headers: { 'Content-Type': 'application/json' },
+  }));
+  const decision = url.pathname.match(/^\/api\/event\/([^/]+)\/case-disposition$/);
+  if (decision) {
+    const eventId = decodeURIComponent(decision[1]);
+    decisions.push({
+      method,
+      eventId,
+      ...(init.body ? { body: JSON.parse(String(init.body)) } : {}),
+    });
+    if (refused.has(eventId)) return json({ error: 'database is locked' }, 500);
+    lanes.set(eventId, method === 'PUT' ? 'dismissed' : 'actionable');
+    return json({});
+  }
+  if (url.pathname !== '/api/case-events') return json({ error: 'not found' }, 404);
+  const lane = url.searchParams.get('lane') as CaseLane;
+  const inLane = events
+    .filter((event) => lanes.get(event.event_id) === lane)
+    .map((event) => ({
+      ...event,
+      case_lane: lane,
+      ...(lane === 'dismissed'
+        ? { case_disposition: { event_id: event.event_id, disposition: 'dismissed', reason: 'false_positive' } }
+        : {}),
+    }));
+  const count = (wanted: CaseLane) => events.filter((event) => lanes.get(event.event_id) === wanted).length;
+  return json({
+    events: inLane,
+    total: inLane.length,
+    has_more: false,
+    offset: 0,
+    lane_totals: {
+      actionable: count('actionable'),
+      needs_review: count('needs_review'),
+      ai_cleared: count('ai_cleared'),
+      dismissed: count('dismissed'),
+    },
+  });
+}
+
+beforeEach(() => {
+  events = [caseEvent(1), caseEvent(2), caseEvent(3)];
+  lanes = new Map(events.map((event) => [event.event_id, 'actionable']));
+  decisions = [];
+  refused = new Set();
+  vi.stubGlobal('fetch', vi.fn(serve));
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+async function renderCaseView(firstTitle = 'Item 1') {
+  render(
+    <MantineProvider theme={theme} env="test">
+      <CaseView selectedEventId={null} refreshVersion={0} onSelectEvent={() => {}} />
+    </MantineProvider>,
+  );
+  await screen.findByRole('button', { name: `Open case event ${firstTitle}` });
+}
+
+// The titles of the case items the view shows, in order.
+const shownItems = () => screen.queryAllByRole('button', { name: /^Open case event / })
+  .map((element) => element.getAttribute('aria-label')!.slice('Open case event '.length));
+
+// Waits for a lane control to show the count.
+const expectLane = (name: string) => waitFor(() => expect(screen.getByRole('radio', { name })).toBeTruthy());
+
+async function openRemoveMenu(title: string) {
+  fireEvent.click(screen.getByRole('button', { name: `Remove ${title} from case` }));
+  return screen.findByRole('menu');
+}
+
+// A loaded runner takes longer than Vitest's 5 s default for these renders.
+describe('CaseView decisions', { timeout: 15_000 }, () => {
+  it('offers every removal reason and saves the chosen one with an inline Undo', async () => {
+    await renderCaseView();
+    const menu = await openRemoveMenu('Item 2');
+    expect(within(menu).getByText('Remove from case as…')).toBeTruthy();
+    expect(within(menu).getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
+      'Not relevant',
+      'Incorrect AI interpretation',
+      'False positive',
+      'Benign / expected',
+      'Duplicate',
+      'Out of scope',
+      'Other',
+    ]);
+
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'False positive' }));
+    await waitFor(() => expect(shownItems()).toEqual(['Item 1', 'Item 3']));
+    expect(decisions).toEqual([{
+      method: 'PUT',
+      eventId: events[1].event_id,
+      body: { disposition: 'dismissed', reason: 'false_positive' },
+    }]);
+    await expectLane('Dismissed (1)');
+    await expectLane('Actionable (2)');
+
+    const removed = screen.getByRole('alert', { name: 'Removed from case' });
+    expect(within(removed).getByText('Item 2')).toBeTruthy();
+    fireEvent.click(within(removed).getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(shownItems()).toEqual(['Item 1', 'Item 2', 'Item 3']));
+    expect(decisions.slice(1)).toEqual([{ method: 'DELETE', eventId: events[1].event_id }]);
+    expect(screen.queryByRole('alert', { name: 'Removed from case' })).toBeNull();
+    await expectLane('Dismissed (0)');
+  });
+
+  it('asks for a note for Other and saves it with the note', async () => {
+    await renderCaseView();
+    fireEvent.click(within(await openRemoveMenu('Item 1')).getByRole('menuitem', { name: 'Other' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Remove from case' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Remove from case' })).toBeNull());
+    expect(decisions).toEqual([]);
+
+    fireEvent.click(within(await openRemoveMenu('Item 1')).getByRole('menuitem', { name: 'Other' }));
+    const note = await screen.findByLabelText('Analyst note');
+    fireEvent.change(note, { target: { value: 'Seen on every host' } });
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Remove from case' }))
+      .getByRole('button', { name: 'Remove from case' }));
+    await waitFor(() => expect(shownItems()).toEqual(['Item 2', 'Item 3']));
+    expect(decisions).toEqual([{
+      method: 'PUT',
+      eventId: events[0].event_id,
+      body: { disposition: 'dismissed', reason: 'other', note: 'Seen on every host' },
+    }]);
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Remove from case' })).toBeNull());
+  });
+
+  it('keeps the item and reports a decision the server refuses', async () => {
+    refused.add(events[2].event_id);
+    await renderCaseView();
+    fireEvent.click(within(await openRemoveMenu('Item 3')).getByRole('menuitem', { name: 'Duplicate' }));
+    await screen.findByText('Case decision could not be saved');
+    expect(screen.getByText('API error: 500 Internal Server Error: database is locked')).toBeTruthy();
+    expect(shownItems()).toEqual(['Item 1', 'Item 2', 'Item 3']);
+    expect(screen.queryByRole('alert', { name: 'Removed from case' })).toBeNull();
+  });
+
+  it('restores a dismissed item from the Dismissed lane', async () => {
+    lanes.set(events[0].event_id, 'dismissed');
+    lanes.set(events[2].event_id, 'dismissed');
+    await renderCaseView('Item 2');
+    fireEvent.click(screen.getByRole('radio', { name: /^Dismissed/ }));
+    await waitFor(() => expect(shownItems()).toEqual(['Item 1', 'Item 3']));
+    expect(screen.getAllByText('Removed from case · False positive')).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: 'Remove Item 1 from case' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restore Item 3 to case' }));
+    await waitFor(() => expect(shownItems()).toEqual(['Item 1']));
+    expect(decisions).toEqual([{ method: 'DELETE', eventId: events[2].event_id }]);
+    await expectLane('Actionable (2)');
+  });
+});
