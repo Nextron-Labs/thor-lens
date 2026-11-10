@@ -223,3 +223,99 @@ describe('CaseView decisions', { timeout: 15_000 }, () => {
     await expectLane('Actionable (2)');
   });
 });
+
+// Three timeline points of one source record (the ACCESSED, MODIFIED and
+// CREATED times of one file) around a point of another record.
+function seedOneRecord() {
+  const record: Partial<CaseEvent> = {
+    object_id: 'File:C:\\Windows\\System32\\winevt\\Logs\\System.evtx',
+    source_file: 'audit.jsonl.gz',
+    source_line: 7,
+    title: 'System.evtx',
+    entity: 'C:\\Windows\\System32\\winevt\\Logs\\System.evtx',
+    score: 79,
+  };
+  events = [
+    caseEvent(1, { ...record, time_kind: 'ACCESSED' }),
+    caseEvent(2),
+    caseEvent(3, { ...record, time_kind: 'MODIFIED' }),
+    caseEvent(4, { ...record, time_kind: 'CREATED' }),
+  ];
+  lanes = new Map(events.map((event) => [event.event_id, 'actionable']));
+  return [events[0], events[2], events[3]].map((event) => event.event_id);
+}
+
+const itemOf = (title: string) => screen
+  .getByRole('button', { name: `Open case event ${title}` })
+  .closest<HTMLElement>('.case-item')!;
+
+describe('CaseView source records', { timeout: 15_000 }, () => {
+  it('shows the timeline points of one source record as one item', async () => {
+    seedOneRecord();
+    await renderCaseView('System.evtx');
+    expect(shownItems()).toEqual(['System.evtx', 'Item 2']);
+    expect(within(itemOf('System.evtx')).getByText('3 points')).toBeTruthy();
+    expect(within(itemOf('Item 2')).queryByText(/points$/)).toBeNull();
+    // The lanes count timeline points.
+    expect(screen.getByText('4 timeline points')).toBeTruthy();
+    await expectLane('Actionable (4)');
+  });
+
+  it('removes every point with one decision and restores them with one Undo', async () => {
+    const points = seedOneRecord();
+    await renderCaseView('System.evtx');
+    fireEvent.click(within(await openRemoveMenu('System.evtx')).getByRole('menuitem', { name: 'Duplicate' }));
+    await waitFor(() => expect(shownItems()).toEqual(['Item 2']));
+    expect(decisions).toEqual(points.map((eventId) => ({
+      method: 'PUT',
+      eventId,
+      body: { disposition: 'dismissed', reason: 'duplicate' },
+    })));
+    await expectLane('Dismissed (3)');
+    expect(screen.getByText('1 timeline point')).toBeTruthy();
+
+    const removed = screen.getByRole('alert', { name: 'Removed from case' });
+    expect(within(removed).getByText('System.evtx · 3 points')).toBeTruthy();
+    fireEvent.click(within(removed).getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(shownItems()).toEqual(['System.evtx', 'Item 2']));
+    expect(decisions.slice(3)).toEqual(points.map((eventId) => ({ method: 'DELETE', eventId })));
+    await expectLane('Dismissed (0)');
+    expect(screen.queryByRole('alert', { name: 'Removed from case' })).toBeNull();
+  });
+
+  it('keeps the points the server refuses and undoes the others', async () => {
+    const [accessed, modified, created] = seedOneRecord();
+    refused.add(modified);
+    await renderCaseView('System.evtx');
+    fireEvent.click(within(await openRemoveMenu('System.evtx')).getByRole('menuitem', { name: 'Duplicate' }));
+    await screen.findByText('Case decision could not be saved');
+    expect(screen.getByText(
+      '1 of 3 timeline points could not be removed: API error: 500 Internal Server Error: database is locked',
+    )).toBeTruthy();
+    expect(decisions.map((decision) => decision.eventId)).toEqual([accessed, modified, created]);
+    // The refused point stays, as an item of its own at its own time.
+    await waitFor(() => expect(shownItems()).toEqual(['Item 2', 'System.evtx']));
+    expect(within(itemOf('System.evtx')).queryByText(/points$/)).toBeNull();
+
+    const removed = screen.getByRole('alert', { name: 'Removed from case' });
+    expect(within(removed).getByText('System.evtx · 2 points')).toBeTruthy();
+    fireEvent.click(within(removed).getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(decisions.slice(3)).toEqual([
+      { method: 'DELETE', eventId: accessed },
+      { method: 'DELETE', eventId: created },
+    ]));
+    await waitFor(() => expect(within(itemOf('System.evtx')).getByText('3 points')).toBeTruthy());
+  });
+
+  it('restores every point of a dismissed record at once', async () => {
+    const points = seedOneRecord();
+    for (const eventId of points) lanes.set(eventId, 'dismissed');
+    await renderCaseView('Item 2');
+    fireEvent.click(screen.getByRole('radio', { name: /^Dismissed/ }));
+    await waitFor(() => expect(shownItems()).toEqual(['System.evtx']));
+    fireEvent.click(screen.getByRole('button', { name: 'Restore System.evtx to case' }));
+    await screen.findByText('No dismissed findings');
+    expect(decisions).toEqual(points.map((eventId) => ({ method: 'DELETE', eventId })));
+    await expectLane('Actionable (4)');
+  });
+});

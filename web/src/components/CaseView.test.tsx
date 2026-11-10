@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { MantineProvider } from '@mantine/core';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AIAssessment, CaseEvent, Comment } from '../api/types';
 import { theme } from '../theme';
@@ -328,5 +328,16 @@ describe('CaseView card content', { timeout: 15_000 }, () => {
       const details = source.closest('details');
       return details && !details.open ? details.querySelector('summary')?.textContent : null;
     })).toEqual(['Details', 'Details']);
+  });
+
+  // The inspector shows the type, times, source and object ID of the
+  // selected point; the card keeps the entity and each point's time.
+  it('shows the entity and the time of its point instead of an evidence snapshot', async () => {
+    await renderCaseView();
+    const card = cardOf('Notes only');
+    expect(card.querySelector('.case-event-snapshot')).toBeNull();
+    expect(within(card).getByText('C:\\Temp\\00000000000000a1.exe')).toBeTruthy();
+    expect(within(card).getByText('MODIFIED 2024-03-01 12:00:00')).toBeTruthy();
+    expect(card.textContent).not.toContain('object-00000000000000a1');
   });
 });
