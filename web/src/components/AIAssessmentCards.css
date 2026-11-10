@@ -30,3 +30,18 @@
   padding-top: 5px;
   border-top: 1px solid color-mix(in srgb, var(--mantine-color-dark-4) 35%, transparent);
 }
+
+.ai-assessment-card-details {
+  margin-top: 4px;
+}
+
+.ai-assessment-card-details > summary {
+  width: fit-content;
+  cursor: pointer;
+  font-size: var(--mantine-font-size-xs);
+  color: var(--mantine-color-dimmed);
+}
+
+.ai-assessment-card-details > summary::marker {
+  color: var(--mantine-color-dark-2);
+}

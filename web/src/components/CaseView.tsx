@@ -736,6 +736,7 @@ function CaseEventCard({
               assessments={assessments}
               currentEventId={event.event_id}
               onSelectEvent={onSelectRelatedEvent}
+              collapseProvenance
             />
             {expandedComments.map((comment) => (
               <CommentBlock key={comment.id} comment={comment} />
