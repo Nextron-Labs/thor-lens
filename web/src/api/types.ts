@@ -576,14 +576,6 @@ export type CaseDecisionState = (CaseDecision | { disposition: 'active'; reason?
   updated_at?: string;
 };
 
-export interface CaseDisposition {
-  disposition: 'dismissed';
-  reason: CaseDispositionReason;
-  note?: string;
-  created_at?: string;
-  updated_at?: string;
-}
-
 export interface CaseEvent extends EventSummary {
   object_id: string;
   tag_details?: TagAnnotation[];
@@ -591,7 +583,7 @@ export interface CaseEvent extends EventSummary {
   comments?: Comment[];
   case_lane?: CaseLane;
   ai_assessments?: AIAssessment[];
-  case_disposition?: CaseDisposition;
+  case_disposition?: CaseDecisionState;
 }
 
 export interface CaseEventsResponse {

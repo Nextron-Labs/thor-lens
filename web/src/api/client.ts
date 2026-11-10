@@ -5,7 +5,6 @@ import type {
   EventDetail,
   ReferenceTargetResponse,
   CaseDecision,
-  CaseDispositionReason,
   TimeBucket,
   ScoreBucket,
   FilteredCounts,
@@ -548,14 +547,6 @@ export async function setCaseDisposition(eventId: string, decision: CaseDecision
   if (!res.ok) {
     throw await apiResponseError(res);
   }
-}
-
-export async function dismissCaseEvent(
-  eventId: string,
-  reason: CaseDispositionReason,
-  note?: string,
-): Promise<void> {
-  await setCaseDisposition(eventId, { disposition: 'dismissed', reason, note });
 }
 
 export async function restoreCaseEvent(eventId: string): Promise<void> {

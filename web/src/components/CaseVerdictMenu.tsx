@@ -13,15 +13,23 @@ interface CaseVerdictMenuProps {
   // The button that opens the menu, given the ref Escape returns the focus to.
   children: (buttonRef: RefObject<HTMLButtonElement>) => ReactElement;
   position?: FloatingPosition;
+  // A Case item clips its content, so its menu sits in a portal.
+  withinPortal?: boolean;
 }
 
 const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 // An analyst's human verdict on an event: confirm it as malicious or
-// suspicious, dismiss it with a reason, or withdraw the current decision. The
-// dropdown stays in the DOM of its button: the narrow layout's evidence dialog
-// sits above Mantine's portals.
-export function CaseVerdictMenu({ decision, onChange, children, position = 'top-end' }: CaseVerdictMenuProps) {
+// suspicious, dismiss it with a reason, or withdraw the current decision. By
+// default the dropdown stays in the DOM of its button: the narrow layout's
+// evidence dialog sits above Mantine's portals.
+export function CaseVerdictMenu({
+  decision,
+  onChange,
+  children,
+  position = 'top-end',
+  withinPortal = false,
+}: CaseVerdictMenuProps) {
   const [opened, setOpened] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null!);
   const choose = (next: CaseDecision | null) => {
@@ -51,7 +59,8 @@ export function CaseVerdictMenu({ decision, onChange, children, position = 'top-
       onChange={setOpened}
       position={position}
       shadow="md"
-      withinPortal={false}
+      width={245}
+      withinPortal={withinPortal}
       closeOnEscape={false}
       returnFocus={false}
       transitionProps={{ duration: 0 }}
