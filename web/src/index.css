@@ -414,6 +414,21 @@ body {
   background: var(--mantine-color-dark-8);
 }
 
+/* A narrow pane keeps the width of the tag row for the tag field. */
+.detail-tag-footer {
+  container-type: inline-size;
+}
+
+@container (max-width: 22.5rem) {
+  .detail-quick-tags-label {
+    display: none;
+  }
+
+  .detail-quick-tags .mantine-Button-section {
+    margin: 0;
+  }
+}
+
 .overview-score-card {
   display: flex;
   min-width: 0;

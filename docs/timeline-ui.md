@@ -97,7 +97,9 @@ commands and security notes.
 ## Timeline explorer
 
 The Timeline combines a histogram, an evidence table, a filter panel, and a
-detail inspector. On narrower screens, filters and details move into drawers
+detail inspector. From 1440 px wide, the inspector takes the full height beside
+the other three; below that it starts under the histogram, which keeps the whole
+width. On narrower screens, filters and details move into drawers
 instead of using the desktop resizable columns. The details drawer keeps
 keyboard focus inside it; `Esc` closes it unless focus is in a text field or an
 open menu, or a referenced event is open: then `Esc` goes back first.
@@ -238,10 +240,14 @@ A save belongs to its event as well: while it runs, only that event's **Add**
 buttons wait, and if it fails, the error shows on that event, also after
 **Back**, until its text changes.
 
-Detail tabs are:
+Detail tabs wrap onto further rows, so all of them stay on screen, and are:
 
-- **Overview**: normalized evidence fields, timeline time and basis, observation
-  time, score, module/scan identity, and source provenance;
+- **Overview**: the leading AI verdict with its confidence and summary (every
+  conclusion of a tie), the score, the event's tags, the subject's key fields
+  (command line, parent, user, path, and strongest hash), then normalized
+  evidence fields, timeline time and basis, observation time, module/scan
+  identity, and source provenance. An entity that a key field already shows is
+  not repeated;
 - **Assessments**: the event's structured AI assessments as consensus cards
   (see [Case review](#case-review)); hidden when the event has none;
 - **Comments**: attributed analyst/AI comments, Markdown rendering, provenance,
@@ -264,9 +270,11 @@ the annotation controls keep working. If the page itself fails to draw, THOR Len
 shows **Something went wrong** with the error message and a **Reload** button
 instead of a blank page.
 
-Analyst tags and bookmarks can be changed from the inspector. AI annotations
-are visually distinct and keep their scenario/run provenance. Common annotation
-and exclusion actions expose a short-lived Undo control. Adding a tag or an
+Analyst tags and bookmarks can be changed from the inspector: its bottom row adds
+a typed tag or one of the **Quick tags** and toggles the bookmark, and **Overview**
+lists the event's tags, where an analyst tag can be removed. AI annotations are
+visually distinct and keep their scenario/run provenance. Common annotation and
+exclusion actions expose a short-lived Undo control. Adding a tag or an
 exclusion that already exists changes nothing and offers no Undo, so Undo never
 removes the tag or exclusion that was there before. A write the server rejects
 says why: tag and comment text stays in its box with the reason below it, and a
