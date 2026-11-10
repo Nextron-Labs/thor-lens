@@ -371,7 +371,7 @@ function rowCells(row: HTMLElement) {
     type: row.querySelector('.case-event-row-type')?.textContent,
     title,
     verdicts: [...row.querySelectorAll('.case-event-row-verdict')].map((verdict) => verdict.textContent),
-    remove: Boolean(within(row).queryByRole('button', { name: `Remove ${title} from case` })),
+    decide: Boolean(within(row).queryByRole('button', { name: `Verdict on ${title}` })),
   };
 }
 
@@ -382,7 +382,7 @@ describe('CaseView list', { timeout: 15_000 }, () => {
     await renderCaseView();
     expect(screen.getByRole<HTMLInputElement>('radio', { name: 'List' }).checked).toBe(true);
     expect(document.querySelectorAll('.case-event-card')).toHaveLength(0);
-    const row = { time: '12:00', score: '60', type: 'file', remove: true };
+    const row = { time: '12:00', score: '60', type: 'file', decide: true };
     expect(rows().map(rowCells)).toEqual([
       // AI comments without a structured assessment carry no verdict.
       { ...row, title: 'Notes only', verdicts: ['AI notes', 'Analyst'] },
