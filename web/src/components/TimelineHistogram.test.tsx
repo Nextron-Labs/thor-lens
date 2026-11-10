@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import type { ComponentProps, ReactElement } from 'react';
-import { MantineProvider } from '@mantine/core';
+import { DEFAULT_THEME, MantineProvider, mergeMantineTheme } from '@mantine/core';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ScoreBucket, TimeBucket } from '../api/types';
-import { theme } from '../theme';
+import { getComparisonHostnameColor, NEUTRAL_HOST_COLOR, theme } from '../theme';
+import { colorDistance, VISIONS } from '../utils/colorChecks';
+import { scoreBandColor, THOR_SCORE_LEGEND } from '../utils/thorScore';
 import { TimelineHistogram } from './TimelineHistogram';
 
 // Every bar sits in its own Tooltip, so counting the Tooltips that wrap a
@@ -130,11 +132,28 @@ afterEach(() => {
 // Bar heights are log-scaled against the tallest bar of the baseline.
 const pct = (value: number, max: number) => `${(Math.log1p(value) / Math.log1p(max)) * 100}%`;
 
-const ALERT = 'var(--mantine-color-red-6)';
-const WARNING = 'var(--mantine-color-forensicYellow-5)';
-const NOTICE = 'var(--mantine-color-forensicBlue-4)';
-const INFO = 'var(--mantine-color-forensicGreen-4)';
-const UNSCORED = 'var(--mantine-color-dark-3)';
+const ALERT = scoreBandColor('alert', 'css');
+const WARNING = scoreBandColor('warning', 'css');
+const NOTICE = scoreBandColor('notice', 'css');
+const INFO = scoreBandColor('info', 'css');
+const UNSCORED = scoreBandColor('unscored', 'css');
+const BASELINE = 'var(--mantine-color-dark-3)';
+
+// A colour as jsdom reports a style's background.
+function rgb(color: string): string {
+  const value = Number.parseInt(color.slice(1), 16);
+  return `rgb(${value >> 16}, ${(value >> 8) & 0xff}, ${value & 0xff})`;
+}
+
+function hex(rgbColor: string): string {
+  const [red, green, blue] = rgbColor.match(/\d+/g)!.map(Number);
+  return `#${[red, green, blue].map((channel) => channel.toString(16).padStart(2, '0')).join('')}`;
+}
+
+// A strip segment: its timeline points and colour.
+const segment = (count: number, hostname: string | null, compared: string[]) => (
+  `${count} ${rgb(hostname ? getComparisonHostnameColor(hostname, compared) : NEUTRAL_HOST_COLOR)}`
+);
 const OUTLINE = '1px solid var(--mantine-color-gray-1)';
 
 function bucketCells() {
@@ -215,7 +234,7 @@ describe('TimelineHistogram bars', () => {
         width: '24px',
         opacity: '0.8',
         transition: 'opacity 0.15s',
-        baseline: { hidden: 'true', height: pct(40, 200), minHeight: '4px', background: UNSCORED, opacity: '0' },
+        baseline: { hidden: 'true', height: pct(40, 200), minHeight: '4px', background: BASELINE, opacity: '0' },
         bar: { height: pct(40, 200), minHeight: '4px', background: ALERT, outline: 'none' },
         strip: null,
       },
@@ -225,7 +244,7 @@ describe('TimelineHistogram bars', () => {
         width: '24px',
         opacity: '0.8',
         transition: 'opacity 0.15s',
-        baseline: { hidden: 'true', height: pct(1, 200), minHeight: '4px', background: UNSCORED, opacity: '0' },
+        baseline: { hidden: 'true', height: pct(1, 200), minHeight: '4px', background: BASELINE, opacity: '0' },
         bar: { height: pct(1, 200), minHeight: '4px', background: INFO, outline: 'none' },
         strip: null,
       },
@@ -235,7 +254,7 @@ describe('TimelineHistogram bars', () => {
         width: '24px',
         opacity: '0.8',
         transition: 'opacity 0.15s',
-        baseline: { hidden: 'true', height: '0%', minHeight: '0px', background: UNSCORED, opacity: '0' },
+        baseline: { hidden: 'true', height: '0%', minHeight: '0px', background: BASELINE, opacity: '0' },
         bar: { height: '0%', minHeight: '0px', background: UNSCORED, outline: 'none' },
         strip: null,
       },
@@ -246,7 +265,7 @@ describe('TimelineHistogram bars', () => {
         width: '24px',
         opacity: '0.8',
         transition: 'opacity 0.15s',
-        baseline: { hidden: 'true', height: '100%', minHeight: '4px', background: UNSCORED, opacity: '0' },
+        baseline: { hidden: 'true', height: '100%', minHeight: '4px', background: BASELINE, opacity: '0' },
         bar: { height: '100%', minHeight: '4px', background: WARNING, outline: 'none' },
         strip: null,
       },
@@ -267,13 +286,13 @@ describe('TimelineHistogram bars', () => {
         width: '24px',
         opacity: '0.8',
         transition: 'opacity 0.15s',
-        baseline: { hidden: 'true', height: pct(40, 200), minHeight: '4px', background: UNSCORED, opacity: '0.28' },
+        baseline: { hidden: 'true', height: pct(40, 200), minHeight: '4px', background: BASELINE, opacity: '0.28' },
         bar: { height: pct(10, 200), minHeight: '8px', background: ALERT, outline: 'none' },
         // Compared hosts in their chosen order, then the remaining hosts.
         strip: {
           hidden: 'true',
           height: '6px',
-          segments: ['4 rgb(53, 220, 255)', '5 rgb(255, 210, 31)', '1 rgb(112, 128, 140)'],
+          segments: [segment(4, 'gamma', ['gamma', 'alpha']), segment(5, 'alpha', ['gamma', 'alpha']), segment(1, null, [])],
         },
       },
       {
@@ -282,7 +301,7 @@ describe('TimelineHistogram bars', () => {
         width: '24px',
         opacity: '0.8',
         transition: 'opacity 0.15s',
-        baseline: { hidden: 'true', height: pct(1, 200), minHeight: '4px', background: UNSCORED, opacity: '0.28' },
+        baseline: { hidden: 'true', height: pct(1, 200), minHeight: '4px', background: BASELINE, opacity: '0.28' },
         bar: { height: '0%', minHeight: '0px', background: UNSCORED, outline: 'none' },
         strip: null,
       },
@@ -292,7 +311,7 @@ describe('TimelineHistogram bars', () => {
         width: '24px',
         opacity: '0.8',
         transition: 'opacity 0.15s',
-        baseline: { hidden: 'true', height: '0%', minHeight: '0px', background: UNSCORED, opacity: '0.28' },
+        baseline: { hidden: 'true', height: '0%', minHeight: '0px', background: BASELINE, opacity: '0.28' },
         bar: { height: '0%', minHeight: '0px', background: UNSCORED, outline: 'none' },
         strip: null,
       },
@@ -303,12 +322,12 @@ describe('TimelineHistogram bars', () => {
         width: '24px',
         opacity: '0.8',
         transition: 'opacity 0.15s',
-        baseline: { hidden: 'true', height: '100%', minHeight: '4px', background: UNSCORED, opacity: '0.28' },
+        baseline: { hidden: 'true', height: '100%', minHeight: '4px', background: BASELINE, opacity: '0.28' },
         bar: { height: pct(120, 200), minHeight: '8px', background: NOTICE, outline: 'none' },
         strip: {
           hidden: 'true',
           height: '6px',
-          segments: ['70 rgb(53, 220, 255)', '50 rgb(255, 210, 31)'],
+          segments: [segment(70, 'gamma', ['gamma', 'alpha']), segment(50, 'alpha', ['gamma', 'alpha'])],
         },
       },
     ]);
@@ -323,7 +342,29 @@ describe('TimelineHistogram bars', () => {
 
     const { bar, strip } = describeBar(bucketCells()[0]);
     expect(bar.minHeight).toBe('8px');
-    expect(strip?.segments).toEqual(['5 rgb(53, 220, 255)', '5 rgb(112, 128, 140)']);
+    expect(strip?.segments).toEqual([segment(5, 'alpha', ['alpha']), segment(5, null, [])]);
+  });
+
+  it('draws the host strip in colours that no score colour comes near, with any vision', () => {
+    const mergedTheme = mergeMantineTheme(DEFAULT_THEME, theme);
+    const scoreHexes = THOR_SCORE_LEGEND.map(({ band }) => {
+      const [color, shade] = scoreBandColor(band, 'token').split('.');
+      return mergedTheme.colors[color][Number(shade)];
+    });
+    for (const compared of [['alpha'], ['gamma', 'alpha'], ['alpha', 'beta', 'gamma']]) {
+      const view = renderHistogram({ buckets: COUNT_FILTERED, baselineBuckets: COUNT_BASELINE, comparedHostnames: compared });
+      const segments = bucketCells().flatMap((cell) => describeBar(cell).strip?.segments ?? []);
+      expect(segments.length).toBeGreaterThan(0);
+      for (const segmentColor of segments.map((entry) => hex(entry.slice(entry.indexOf(' ') + 1)))) {
+        for (const scoreHex of scoreHexes) {
+          for (const vision of VISIONS) {
+            expect(colorDistance(segmentColor, scoreHex, vision), `${segmentColor} and ${scoreHex}, ${vision}`)
+              .toBeGreaterThanOrEqual(9);
+          }
+        }
+      }
+      view.unmount();
+    }
   });
 
   it('draws score bars from the summed score without a host strip', () => {
@@ -341,7 +382,7 @@ describe('TimelineHistogram bars', () => {
         width: '24px',
         opacity: '0.8',
         transition: 'opacity 0.15s',
-        baseline: { hidden: 'true', height: pct(600, 900), minHeight: '4px', background: UNSCORED, opacity: '0.28' },
+        baseline: { hidden: 'true', height: pct(600, 900), minHeight: '4px', background: BASELINE, opacity: '0.28' },
         bar: { height: pct(250.4, 900), minHeight: '4px', background: ALERT, outline: 'none' },
         strip: null,
       },
@@ -351,7 +392,7 @@ describe('TimelineHistogram bars', () => {
         width: '24px',
         opacity: '0.8',
         transition: 'opacity 0.15s',
-        baseline: { hidden: 'true', height: pct(30, 900), minHeight: '4px', background: UNSCORED, opacity: '0.28' },
+        baseline: { hidden: 'true', height: pct(30, 900), minHeight: '4px', background: BASELINE, opacity: '0.28' },
         bar: { height: '0%', minHeight: '0px', background: UNSCORED, outline: 'none' },
         strip: null,
       },
@@ -361,7 +402,7 @@ describe('TimelineHistogram bars', () => {
         width: '24px',
         opacity: '0.8',
         transition: 'opacity 0.15s',
-        baseline: { hidden: 'true', height: '0%', minHeight: '0px', background: UNSCORED, opacity: '0.28' },
+        baseline: { hidden: 'true', height: '0%', minHeight: '0px', background: BASELINE, opacity: '0.28' },
         bar: { height: '0%', minHeight: '0px', background: UNSCORED, outline: 'none' },
         strip: null,
       },
@@ -371,7 +412,7 @@ describe('TimelineHistogram bars', () => {
         width: '24px',
         opacity: '0.8',
         transition: 'opacity 0.15s',
-        baseline: { hidden: 'true', height: '100%', minHeight: '4px', background: UNSCORED, opacity: '0.28' },
+        baseline: { hidden: 'true', height: '100%', minHeight: '4px', background: BASELINE, opacity: '0.28' },
         bar: { height: pct(540, 900), minHeight: '4px', background: NOTICE, outline: 'none' },
         strip: null,
       },

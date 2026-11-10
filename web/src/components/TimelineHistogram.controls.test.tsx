@@ -201,10 +201,10 @@ describe('TimelineHistogram header', () => {
 
     expect(screen.getAllByRole('img', { name: /^Highest score / }).map((swatch) => swatch.getAttribute('aria-label'))).toEqual([
       'Highest score No score / 0–20',
-      'Highest score 21–39',
-      'Highest score 40–59',
-      'Highest score 60–80',
-      'Highest score 81–100',
+      'Highest score 21–39 (Info)',
+      'Highest score 40–59 (Notice)',
+      'Highest score 60–80 (Warning)',
+      'Highest score 81+ (Alert)',
     ]);
   });
 

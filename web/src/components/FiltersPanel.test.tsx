@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_FILTERS, type Filters } from '../hooks/useAppState';
 import { theme } from '../theme';
+import { getThorScoreBand, scoreBandColor } from '../utils/thorScore';
 import { FiltersPanel } from './FiltersPanel';
 
 // Every facet section sits in one Collapse, so counting the Collapse renders
@@ -522,5 +523,59 @@ describe('FiltersPanel search box', { timeout: 15_000 }, () => {
     act(() => pending.shift()!());
     expect(applied()).toBe('cmd.exe');
     expect(searchBox().value).toBe('cmd.exe');
+  });
+});
+
+describe('FiltersPanel minimum score', { timeout: 15_000 }, () => {
+  // The Min score box: its heading row, slider and shortcuts.
+  function minScoreBox() {
+    return screen.getByText('Min Score').parentElement!.parentElement!;
+  }
+  function shortcuts() {
+    return within(minScoreBox()).getAllByRole('button').map((button) => [
+      button.textContent,
+      button.getAttribute('aria-label'),
+      button.getAttribute('aria-pressed'),
+    ]);
+  }
+
+  it('offers one shortcut at the start of each score band, named by the band', () => {
+    renderPanel({}, { minScore: 40 });
+    expect(shortcuts()).toEqual([
+      ['0+', 'Minimum score 0+: everything', 'false'],
+      ['21+', 'Minimum score 21+: Info and above', 'false'],
+      ['40+', 'Minimum score 40+: Notice and above', 'true'],
+      ['60+', 'Minimum score 60+: Warning and above', 'false'],
+      ['81+', 'Minimum score 81+: Alert', 'false'],
+    ]);
+    // Each shortcut is a band start, and every band has one.
+    const values = shortcuts().map(([text]) => Number.parseInt(text!, 10));
+    for (const value of values.slice(1)) expect(getThorScoreBand(value)).not.toBe(getThorScoreBand(value - 1));
+    expect(values.map(getThorScoreBand)).toEqual(['unscored', 'info', 'notice', 'warning', 'alert']);
+    expect(within(minScoreBox()).getByText('40+ (Notice)')).toBeTruthy();
+
+    fireEvent.click(within(minScoreBox()).getByRole('button', { name: /Alert/ }));
+    expect(changes).toEqual([{ minScore: 81 }]);
+  });
+
+  it('keeps a minimum score between two shortcuts', () => {
+    renderPanel({}, { minScore: 55 });
+    expect(shortcuts().map(([, , pressed]) => pressed)).toEqual(['false', 'false', 'false', 'false', 'false']);
+    expect(screen.getByRole('slider').getAttribute('aria-valuenow')).toBe('55');
+    expect(within(minScoreBox()).getByText('55+')).toBeTruthy();
+  });
+
+  it('steps the slider one score at a time, so it reaches every band start', () => {
+    renderPanel({}, { minScore: 80 });
+    fireEvent.keyDown(screen.getByRole('slider'), { key: 'ArrowRight' });
+    expect(changes).toEqual([{ minScore: 81 }]);
+  });
+
+  it('colours the selected shortcut and the slider by the band of the minimum', () => {
+    renderPanel({}, { minScore: 60 });
+    const pressed = within(minScoreBox()).getByRole('button', { pressed: true });
+    expect(pressed.style.getPropertyValue('--button-bg')).toBe(scoreBandColor('warning', 'css'));
+    expect(minScoreBox().querySelector<HTMLElement>('.mantine-Slider-root')!.style.getPropertyValue('--slider-color'))
+      .toBe(scoreBandColor('warning', 'css'));
   });
 });
