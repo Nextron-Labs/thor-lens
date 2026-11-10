@@ -448,6 +448,143 @@ function EventSnapshot({
   );
 }
 
+// The analyst's decisions on one case item: every place that offers one
+// renders these controls.
+function CaseEventActions({
+  title,
+  dismissed,
+  busy,
+  disabled,
+  onDismiss,
+  onRestore,
+}: {
+  // The item's title, in the controls' labels.
+  title: string;
+  dismissed: boolean;
+  // A decision on this item is being saved.
+  busy: boolean;
+  // A decision on this or another item is being saved.
+  disabled: boolean;
+  // Resolves to whether the decision was saved.
+  onDismiss: (reason: CaseDispositionReason, note?: string) => Promise<boolean>;
+  onRestore: () => void;
+}) {
+  const [otherReasonOpen, setOtherReasonOpen] = useState(false);
+  const [otherReasonNote, setOtherReasonNote] = useState('');
+
+  return (
+    <>
+      {dismissed ? (
+        <Tooltip label="Restore to case">
+          <Button
+            size="compact-xs"
+            variant="subtle"
+            color="gray"
+            leftSection={busy ? <Loader size={12} /> : <IconRestore size={14} />}
+            aria-label={`Restore ${title} to case`}
+            disabled={disabled}
+            onClick={onRestore}
+          >
+            Restore
+          </Button>
+        </Tooltip>
+      ) : (
+        <Menu shadow="md" width={245} position="bottom-end">
+          <Menu.Target>
+            <Tooltip label="Remove from case">
+              <Button
+                size="compact-xs"
+                variant="subtle"
+                color="gray"
+                px={7}
+                aria-label={`Remove ${title} from case`}
+                disabled={disabled}
+              >
+                {busy ? <Loader size={13} /> : <IconEyeOff size={16} />}
+              </Button>
+            </Tooltip>
+          </Menu.Target>
+          <Menu.Dropdown>
+            <Menu.Label>Remove from case as…</Menu.Label>
+            {DISPOSITION_REASONS.map((reason) => (
+              <Menu.Item
+                key={reason.value}
+                leftSection={<IconEyeOff size={14} />}
+                onClick={() => reason.value === 'other'
+                  ? setOtherReasonOpen(true)
+                  : void onDismiss(reason.value)}
+              >
+                {reason.label}
+              </Menu.Item>
+            ))}
+          </Menu.Dropdown>
+        </Menu>
+      )}
+
+      <Modal
+        opened={otherReasonOpen}
+        onClose={() => {
+          if (disabled) return;
+          setOtherReasonOpen(false);
+          setOtherReasonNote('');
+        }}
+        closeOnClickOutside={!disabled}
+        closeOnEscape={!disabled}
+        title="Remove from case"
+        centered
+        size="sm"
+      >
+        <Stack gap="sm">
+          <Text size="sm" c="dimmed">
+            Add an optional note explaining why this event is not part of the case.
+          </Text>
+          <Textarea
+            label="Analyst note"
+            placeholder="Reason for removing this event…"
+            description={`${otherReasonNote.length.toLocaleString()} / 2,000 characters`}
+            minRows={3}
+            maxRows={7}
+            maxLength={2000}
+            autosize
+            value={otherReasonNote}
+            onChange={(changeEvent) => setOtherReasonNote(changeEvent.currentTarget.value)}
+            autoFocus
+          />
+          <Group justify="flex-end">
+            <Button
+              variant="subtle"
+              color="gray"
+              disabled={disabled}
+              onClick={() => {
+                setOtherReasonOpen(false);
+                setOtherReasonNote('');
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              color="forensicBlue"
+              leftSection={<IconEyeOff size={14} />}
+              loading={otherReasonOpen && busy}
+              disabled={disabled}
+              onClick={() => {
+                const note = otherReasonNote;
+                void onDismiss('other', note).then((saved) => {
+                  if (!saved) return;
+                  setOtherReasonOpen(false);
+                  setOtherReasonNote('');
+                });
+              }}
+            >
+              Remove from case
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
+    </>
+  );
+}
+
 function CaseEventCard({
   event,
   selected,
@@ -458,7 +595,6 @@ function CaseEventCard({
   onSelect,
   onSelectRelatedEvent,
   onDismiss,
-  onRequestOtherReason,
   onRestore,
   onOpenContextMenu,
 }: {
@@ -470,8 +606,7 @@ function CaseEventCard({
   categories: AnnotationCategory[];
   onSelect: () => void;
   onSelectRelatedEvent: (event: EventDetail) => void;
-  onDismiss: (reason: CaseDispositionReason) => void;
-  onRequestOtherReason: () => void;
+  onDismiss: (reason: CaseDispositionReason, note?: string) => Promise<boolean>;
   onRestore: () => void;
   onOpenContextMenu?: (position: { x: number; y: number }) => void;
 }) {
@@ -569,52 +704,14 @@ function CaseEventCard({
               />
             </Tooltip>
           )}
-          {isDismissed ? (
-              <Tooltip label="Restore to case">
-                <Button
-                  size="compact-xs"
-                  variant="subtle"
-                  color="gray"
-                  leftSection={actionBusy ? <Loader size={12} /> : <IconRestore size={14} />}
-                  aria-label={`Restore ${eventTitle} to case`}
-                  disabled={actionDisabled}
-                  onClick={onRestore}
-                >
-                  Restore
-                </Button>
-              </Tooltip>
-            ) : (
-              <Menu shadow="md" width={245} position="bottom-end">
-                <Menu.Target>
-                  <Tooltip label="Remove from case">
-                    <Button
-                      size="compact-xs"
-                      variant="subtle"
-                      color="gray"
-                      px={7}
-                      aria-label={`Remove ${eventTitle} from case`}
-                      disabled={actionDisabled}
-                    >
-                      {actionBusy ? <Loader size={13} /> : <IconEyeOff size={16} />}
-                    </Button>
-                  </Tooltip>
-                </Menu.Target>
-                <Menu.Dropdown>
-                  <Menu.Label>Remove from case as…</Menu.Label>
-                  {DISPOSITION_REASONS.map((reason) => (
-                    <Menu.Item
-                      key={reason.value}
-                      leftSection={<IconEyeOff size={14} />}
-                      onClick={() => reason.value === 'other'
-                        ? onRequestOtherReason()
-                        : onDismiss(reason.value)}
-                    >
-                      {reason.label}
-                    </Menu.Item>
-                  ))}
-                </Menu.Dropdown>
-              </Menu>
-          )}
+          <CaseEventActions
+            title={eventTitle}
+            dismissed={isDismissed}
+            busy={actionBusy}
+            disabled={actionDisabled}
+            onDismiss={onDismiss}
+            onRestore={onRestore}
+          />
         </Group>
       </Group>
 
@@ -726,8 +823,6 @@ export function CaseView({
   const [exportingFormat, setExportingFormat] = useState<'csv' | 'html' | null>(null);
   const [actionEventId, setActionEventId] = useState<string | null>(null);
   const [undoDismissal, setUndoDismissal] = useState<{ eventId: string; title: string } | null>(null);
-  const [otherReasonEvent, setOtherReasonEvent] = useState<CaseEvent | null>(null);
-  const [otherReasonNote, setOtherReasonNote] = useState('');
   const [retryVersion, setRetryVersion] = useState(0);
 
   const exportCurrentView = async (format: 'csv' | 'html') => {
@@ -1148,69 +1243,6 @@ export function CaseView({
         </Alert>
       )}
 
-      <Modal
-        opened={otherReasonEvent !== null}
-        onClose={() => {
-          if (actionEventId !== null) return;
-          setOtherReasonEvent(null);
-          setOtherReasonNote('');
-        }}
-        closeOnClickOutside={actionEventId === null}
-        closeOnEscape={actionEventId === null}
-        title="Remove from case"
-        centered
-        size="sm"
-      >
-        <Stack gap="sm">
-          <Text size="sm" c="dimmed">
-            Add an optional note explaining why this event is not part of the case.
-          </Text>
-          <Textarea
-            label="Analyst note"
-            placeholder="Reason for removing this event…"
-            description={`${otherReasonNote.length.toLocaleString()} / 2,000 characters`}
-            minRows={3}
-            maxRows={7}
-            maxLength={2000}
-            autosize
-            value={otherReasonNote}
-            onChange={(changeEvent) => setOtherReasonNote(changeEvent.currentTarget.value)}
-            autoFocus
-          />
-          <Group justify="flex-end">
-            <Button
-              variant="subtle"
-              color="gray"
-              disabled={actionEventId !== null}
-              onClick={() => {
-                setOtherReasonEvent(null);
-                setOtherReasonNote('');
-              }}
-            >
-              Cancel
-            </Button>
-            <Button
-              color="forensicBlue"
-              leftSection={<IconEyeOff size={14} />}
-              loading={otherReasonEvent !== null && actionEventId === otherReasonEvent.event_id}
-              disabled={actionEventId !== null}
-              onClick={() => {
-                if (!otherReasonEvent) return;
-                const event = otherReasonEvent;
-                const note = otherReasonNote;
-                void dismissEvent(event, 'other', note).then((saved) => {
-                  if (!saved) return;
-                  setOtherReasonEvent(null);
-                  setOtherReasonNote('');
-                });
-              }}
-            >
-              Remove from case
-            </Button>
-          </Group>
-        </Stack>
-      </Modal>
-
       <ScrollArea viewportRef={viewportRef} style={{ flex: 1 }} scrollbarSize={8}>
         {loading && events.length === 0 ? (
           <Center mih={320}><Loader size="sm" color="forensicBlue" /></Center>
@@ -1333,8 +1365,7 @@ export function CaseView({
                         categories={categories}
                         onSelect={() => onSelectEvent(event)}
                         onSelectRelatedEvent={onSelectEvent}
-                        onDismiss={(reason) => void dismissEvent(event, reason)}
-                        onRequestOtherReason={() => setOtherReasonEvent(event)}
+                        onDismiss={(reason, note) => dismissEvent(event, reason, note)}
                         onRestore={() => void restoreEvent(event.event_id)}
                         onOpenContextMenu={onOpenContextMenu
                           ? (position) => onOpenContextMenu(event, position)
