@@ -209,6 +209,36 @@ function AssessmentCard({
   );
 }
 
+// The leading AI conclusion in one badge, for a compact Case row.
+export function AIVerdictBadge({
+  assessments,
+  className,
+}: {
+  assessments: AIAssessment[];
+  className?: string;
+}) {
+  const leading = leadingConclusions(groupAssessments(assessments));
+  if (leading.length === 0) return null;
+  // Conclusions tied for the highest confidence differ in their verdict.
+  const verdict = leading.length === 1
+    ? VERDICT_PRESENTATION[leading[0].verdict] || VERDICT_PRESENTATION.unknown
+    : { label: 'Conflicting', color: CONFIDENCE_RANK_PRESENTATION['tied-highest'].color };
+  return (
+    <Badge
+      className={className}
+      size="sm"
+      variant="light"
+      color={verdict.color}
+      leftSection={<IconRobot size={11} />}
+      title={leading.map((consensus) => consensus.representative.summary).join('\n\n')}
+    >
+      {leading.length === 1
+        ? `${verdict.label} ${assessmentConfidenceRange(leading[0]).replace(' confidence', '')}`
+        : verdict.label}
+    </Badge>
+  );
+}
+
 // The Assessments tab's leading card in short, for the inspector's Overview.
 export function AIVerdictSummary({
   assessments,

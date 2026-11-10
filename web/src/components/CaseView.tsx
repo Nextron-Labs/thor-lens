@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLocalStorage } from '@mantine/hooks';
 import {
   Alert,
   Badge,
@@ -71,11 +72,13 @@ import { getCommentDisplayText } from '../utils/annotationPresentation';
 import { partitionCaseComments, type CaseTypeFilter } from '../utils/caseComments';
 import { formatEventTime, getEventTimeState } from '../utils/eventTime';
 import { getThorScoreColor } from '../utils/thorScore';
-import { AIAssessmentCards } from './AIAssessmentCards';
+import { AIAssessmentCards, AIVerdictBadge } from './AIAssessmentCards';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
 import './CaseView.css';
 
 type CaseSortDirection = 'asc' | 'desc';
+// A compact row per item, or a card with its narrative.
+type CaseLayout = 'list' | 'cards';
 
 interface CaseViewProps {
   selectedEventId: string | null;
@@ -632,6 +635,170 @@ function CaseEventActions({
   );
 }
 
+// The points of a group in a menu, each to open in the inspector.
+function CasePointsMenu({
+  item,
+  title,
+  onSelect,
+}: {
+  item: CaseItem;
+  title: string;
+  onSelect: (point: CaseEvent) => void;
+}) {
+  return (
+    <Menu shadow="md" position="bottom-end">
+      <Menu.Target>
+        <Button
+          size="compact-xs"
+          variant="light"
+          color="gray"
+          aria-label={`Show the ${item.points.length} points of ${title}`}
+        >
+          {item.points.length} points
+        </Button>
+      </Menu.Target>
+      <Menu.Dropdown>
+        <Menu.Label>Timeline points</Menu.Label>
+        {item.points.map((point) => (
+          <Menu.Item key={point.event_id} ff="monospace" onClick={() => onSelect(point)}>
+            {pointLabel(point)}
+          </Menu.Item>
+        ))}
+      </Menu.Dropdown>
+    </Menu>
+  );
+}
+
+// One dense row per case item: time, score, object type, title, verdicts
+// and the decisions.
+function CaseEventRow({
+  item,
+  selectedEventId,
+  actionBusy,
+  actionDisabled,
+  typeFilter,
+  categories,
+  onSelect,
+  onDismiss,
+  onRestore,
+  onOpenContextMenu,
+}: {
+  item: CaseItem;
+  selectedEventId: string | null;
+  actionBusy: boolean;
+  actionDisabled: boolean;
+  typeFilter: CaseTypeFilter;
+  categories: AnnotationCategory[];
+  onSelect: (point: CaseEvent) => void;
+  onDismiss: (reason: CaseDispositionReason, note?: string) => Promise<boolean>;
+  onRestore: () => void;
+  onOpenContextMenu?: (position: { x: number; y: number }) => void;
+}) {
+  const event = item.points[0];
+  const { comments, assessments, tags, bookmarks } = itemAnnotations(item, typeFilter, categories);
+  const selected = item.points.some((point) => point.event_id === selectedEventId);
+  const objectTypeColor = getObjectTypeColor(event.object_type);
+  const TypeIcon = getObjectTypeIcon(event.object_type);
+  const eventTitle = eventTitleOf(event);
+  const isDismissed = event.case_lane === 'dismissed'
+    || event.case_disposition?.disposition === 'dismissed';
+  const analystMarked = [...comments, ...tags, ...bookmarks].some((annotation) => annotation.category === 'human');
+
+  return (
+    <Box
+      className={`case-item case-event-row${selected ? ' case-event-row--selected' : ''}${isDismissed ? ' case-event-row--dismissed' : ''}`}
+      style={{ '--case-type-color': objectTypeColor } as React.CSSProperties}
+      onContextMenu={(contextMenuEvent) => {
+        if (!onOpenContextMenu) return;
+        contextMenuEvent.preventDefault();
+        onOpenContextMenu({ x: contextMenuEvent.clientX, y: contextMenuEvent.clientY });
+      }}
+    >
+      <Text className="case-event-row-time" size="xs" ff="monospace" c="dimmed">
+        {formatEventClock(event)}
+      </Text>
+      <Box className="case-event-row-score">
+        {event.score > 0 ? (
+          <Badge size="sm" variant="filled" color={getThorScoreColor(event.score, 'token')}>
+            {Math.round(event.score)}
+          </Badge>
+        ) : null}
+      </Box>
+      <UnstyledButton
+        className="case-event-row-main"
+        onClick={() => onSelect(event)}
+        aria-label={`Open case event ${eventTitle}`}
+        aria-pressed={selected}
+      >
+        <TypeIcon size={15} stroke={1.8} color={objectTypeColor} aria-hidden="true" style={{ flexShrink: 0 }} />
+        <Text
+          className="case-event-row-type"
+          size="xs"
+          fw={800}
+          tt="uppercase"
+          truncate
+          title={event.object_type}
+          style={{ color: objectTypeColor }}
+        >
+          {event.object_type}
+        </Text>
+        <Text className="case-event-row-title" size="sm" fw={650} truncate title={eventTitle}>
+          {eventTitle}
+        </Text>
+        {event.entity && event.entity !== eventTitle ? (
+          <Text className="case-event-row-entity" size="xs" ff="monospace" c="dimmed" truncate title={event.entity}>
+            {event.entity}
+          </Text>
+        ) : null}
+      </UnstyledButton>
+      <Box className="case-event-row-points">
+        {item.points.length > 1 ? (
+          <CasePointsMenu item={item} title={eventTitle} onSelect={onSelect} />
+        ) : null}
+      </Box>
+      <Group className="case-event-row-verdicts" gap={4} wrap="nowrap">
+        {isDismissed ? (
+          <Badge
+            className="case-event-row-verdict"
+            size="sm"
+            variant="light"
+            color="gray"
+            leftSection={<IconEyeOff size={11} />}
+            title={event.case_disposition?.note || undefined}
+          >
+            Removed from case · {dispositionReasonLabel(event.case_disposition?.reason)}
+          </Badge>
+        ) : (
+          <>
+            <AIVerdictBadge className="case-event-row-verdict" assessments={assessments} />
+            {analystMarked ? (
+              <Badge
+                className="case-event-row-verdict"
+                size="sm"
+                variant="light"
+                color="forensicGreen"
+                leftSection={<IconUser size={11} />}
+              >
+                Analyst
+              </Badge>
+            ) : null}
+          </>
+        )}
+      </Group>
+      <Box className="case-event-row-actions">
+        <CaseEventActions
+          title={eventTitle}
+          dismissed={isDismissed}
+          busy={actionBusy}
+          disabled={actionDisabled}
+          onDismiss={onDismiss}
+          onRestore={onRestore}
+        />
+      </Box>
+    </Box>
+  );
+}
+
 function CaseEventCard({
   item,
   selectedEventId,
@@ -877,6 +1044,13 @@ export function CaseView({
   const [lane, setLane] = useState<CaseLane>('actionable');
   const [sortDirection, setSortDirection] = useState<CaseSortDirection>('desc');
   const [categories, setCategories] = useState<AnnotationCategory[]>(ALL_CATEGORIES);
+  // Each viewer's choice, for every case.
+  const [storedLayout, setLayout] = useLocalStorage<CaseLayout>({
+    key: 'thor-lens:case-view-layout:v1',
+    defaultValue: 'list',
+    getInitialValueInEffect: false,
+  });
+  const layout: CaseLayout = storedLayout === 'cards' ? 'cards' : 'list';
   const {
     items: events,
     hasMore,
@@ -1142,6 +1316,8 @@ export function CaseView({
         display: 'flex',
         flex: 1,
         minHeight: 0,
+        // The toolbar's controls must not widen the view past a narrow screen.
+        minWidth: 0,
         flexDirection: 'column',
         background: 'var(--mantine-color-dark-8)',
       }}
@@ -1157,7 +1333,7 @@ export function CaseView({
           background: 'var(--mantine-color-dark-7)',
         }}
       >
-        <Group gap="sm">
+        <Group gap="sm" maw="100%" miw={0}>
           <SegmentedControl
             size="xs"
             value={typeFilter}
@@ -1190,25 +1366,37 @@ export function CaseView({
               AI
             </Button>
           </Group>
-          <SegmentedControl
-            size="xs"
-            value={lane}
-            onChange={(value) => {
-              const nextLane = value as CaseLane;
-              if (nextLane === lane) return;
-              clearCards(true);
-              setTotal(0);
-              setLane(nextLane);
-            }}
-            data={(Object.keys(CASE_LANE_DETAILS) as CaseLane[]).map((caseLane) => ({
-              value: caseLane,
-              label: `${CASE_LANE_DETAILS[caseLane].label} (${laneTotals[caseLane].toLocaleString()})`,
-            }))}
-            aria-label="Case assessment lane"
-          />
+          <Box className="case-view-lanes">
+            <SegmentedControl
+              size="xs"
+              value={lane}
+              onChange={(value) => {
+                const nextLane = value as CaseLane;
+                if (nextLane === lane) return;
+                clearCards(true);
+                setTotal(0);
+                setLane(nextLane);
+              }}
+              data={(Object.keys(CASE_LANE_DETAILS) as CaseLane[]).map((caseLane) => ({
+                value: caseLane,
+                label: `${CASE_LANE_DETAILS[caseLane].label} (${laneTotals[caseLane].toLocaleString()})`,
+              }))}
+              aria-label="Case assessment lane"
+            />
+          </Box>
         </Group>
 
         <Group gap="sm">
+          <SegmentedControl
+            size="xs"
+            value={layout}
+            onChange={(value) => setLayout(value as CaseLayout)}
+            data={[
+              { value: 'list', label: 'List' },
+              { value: 'cards', label: 'Cards' },
+            ]}
+            aria-label="Case item layout"
+          />
           <Text size="xs" c="dimmed" ff="monospace">
             {loading && events.length === 0 ? 'Loading…' : `${total.toLocaleString()} timeline point${total === 1 ? '' : 's'}`}
           </Text>
@@ -1366,8 +1554,37 @@ export function CaseView({
             </Stack>
           </Center>
         ) : (
-          <Box px={{ base: 'sm', sm: 'lg' }} py="md" maw={1180} mx="auto">
-            {groupedItems.map((group) => (
+          <Box
+            className={layout === 'list' ? 'case-event-list' : undefined}
+            px={{ base: layout === 'list' ? 'xs' : 'sm', sm: 'lg' }}
+            py={layout === 'list' ? 'sm' : 'md'}
+            maw={1180}
+            mx="auto"
+          >
+            {layout === 'list' ? groupedItems.map((group) => (
+              <Box component="section" key={group.dayKey} mb="sm">
+                <Text className="case-event-list-day" size="xs" fw={700} ff="monospace" c="gray.1">
+                  {formatDayLabel(group.dayKey)}
+                </Text>
+                {group.items.map((item) => (
+                  <CaseEventRow
+                    key={item.key}
+                    item={item}
+                    selectedEventId={selectedEventId}
+                    actionBusy={actionKey === item.key}
+                    actionDisabled={actionKey !== null}
+                    typeFilter={typeFilter}
+                    categories={categories}
+                    onSelect={onSelectEvent}
+                    onDismiss={(reason, note) => dismissItem(item, reason, note)}
+                    onRestore={() => void restorePoints(item.key, item.points.map((point) => point.event_id))}
+                    onOpenContextMenu={onOpenContextMenu
+                      ? (position) => onOpenContextMenu(item.points[0], position)
+                      : undefined}
+                  />
+                ))}
+              </Box>
+            )) : groupedItems.map((group) => (
               <Box component="section" key={group.dayKey} mb="lg">
                 <Box
                   style={{
