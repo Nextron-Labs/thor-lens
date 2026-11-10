@@ -77,7 +77,18 @@ scheduled-task `NEXTRUN`.
 
 #### H2 · The first screen of a case shows noise, not findings
 
-On opening a case:
+> **Fixed.** A case opens on **Score · highest first** unless the analyst chose
+> another order. Without a range, the histogram's axis fits the result: the
+> shortest stretch holding at least 95% of its timeline points, with finer bars.
+> **Case range** shows the configured date window, and **Show full case** is the
+> only control that adds outliers. Verified on the Windows case: the first row
+> has score 92 instead of a `NEXTRUN` row without a score. The axis is
+> `2024-04 → 2026-08` in week bars instead of `2000-01 → 2026-08` in month bars.
+> With **Min score 70+** it is `2026-01 → 2026-08` in day bars and reads `336 of
+> 350 selected`. **Case range** gives `2000-01 → 2026-08` instead of
+> `1899 → 2106`.
+
+**Before the fix.** On opening a case:
 
 - **Time · newest first** puts future scheduled-task `NEXTRUN` rows with no
   score at the top. This happens in both the single-host and the multi-host
@@ -257,7 +268,17 @@ The filter list has these problems:
 
 #### M5 · Too many unreconciled counts on the first screen
 
-The first screen of the Windows case shows four totals:
+> **Fixed.** The scope bar shows one count, the table results, and its information
+> button opens a breakdown that adds up. The two untimed numbers are reconciled:
+> 90,130 rows have no timeline time, 89,238 of time kind `UNTIMED` and 892 of
+> time kind `INVALID_OUT_OF_RANGE`, whose timestamp cannot be stored. The default
+> table leaves those 892 out. **No timeline time** now lists all 90,130.
+> Verified on the Windows case: 1,862,784 table results = 1,773,546 on the
+> timeline + 89,238 without timeline time; 1,865,482 rows = 1,775,352 timeline
+> points + 90,130 without timeline time. See
+> [`../timeline-ui.md`](../timeline-ui.md#filters).
+
+**Before the fix.** The first screen of the Windows case shows four totals:
 
 - 1,773,546 timeline points;
 - 1,862,784 table results;
@@ -343,13 +364,11 @@ exclusion actions, although `b`, `t`, `f`, and `p` offer them on the keyboard.
 
 ## Suggested order
 
-H1, H5, and L1 are done. For the rest:
+All five High findings, M5 and L1 are done (H3 in #289, H4 in #290, H2 and
+M5 in #291). For the rest:
 
-1. **H3 and H4.** These have the biggest effect on the core inspect-and-pivot
-   loop.
-2. **H2 and M5.** Make the first screen of a case useful.
-3. **M1–M3.** Case-review workflow and score semantics.
-4. **M4, M7, M8,** then the Low items.
+1. **M1–M3.** Case-review workflow and score semantics.
+2. **M4, M6, M7, M8,** then the Low items.
 
 ## Side note
 

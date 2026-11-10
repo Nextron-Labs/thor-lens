@@ -23,7 +23,7 @@ import type {
 // role and text so that moving markup between components keeps them green.
 
 const CASE_NAME = 'case1';
-const SORT_STORAGE_KEY = `thor-lens:event-sort:v2:${CASE_NAME}`;
+const SORT_STORAGE_KEY = `thor-lens:event-sort:v3:${CASE_NAME}`;
 
 const MCP_INFO: MCPInfo = {
   enabled: true,
@@ -894,6 +894,156 @@ describe('App case warnings', () => {
   });
 });
 
+describe('App first screen', () => {
+  const bucketQueries = () => requestsTo('GET', '/api/buckets-by-type')
+    .map(({ url }) => Object.fromEntries(url.searchParams));
+  const latestBucketQuery = () => bucketQueries()[bucketQueries().length - 1];
+  // The event table's newest query: the query for the latest evidence that
+  // the range presets count back from has a limit of one row.
+  const latestTableQuery = () => eventQueries().filter((query) => query.limit !== '1').pop();
+  // One month of bars, all inside the configured window. The case's metadata
+  // knows one more timeline point: it lies before the window.
+  const BARS = [
+    { bucket: '2024-01-10T00:00:00Z', total: 2, type_counts: { file: 2 }, max_score: 50 },
+    { bucket: '2024-01-11T00:00:00Z', total: 2, type_counts: { file: 2 }, max_score: 50 },
+  ];
+  const WIDE_META = caseMeta({
+    timeline_rows: 8,
+    source_records: 4,
+    timeline_timed_rows: 5,
+    untimed_rows: 3,
+    fully_untimed_rows: 3,
+    min_ts: '1899-12-30T00:00:00Z',
+    max_ts: '2106-01-21T05:21:39Z',
+  });
+
+  beforeEach(() => {
+    server.meta = WIDE_META;
+    const fakeApi = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), window.location.origin);
+      if (url.pathname === '/api/buckets-by-type') {
+        await fakeApi(input, init);
+        return json(BARS);
+      }
+      return fakeApi(input, init);
+    });
+  });
+
+  it('fits the axis to the evidence until "Case range" asks for the whole window', async () => {
+    const outlierBars = [
+      { bucket: '2012-02-01T00:00:00Z', total: 1, type_counts: { file: 1 }, max_score: 50 },
+      { bucket: '2024-01-01T00:00:00Z', total: 99, type_counts: { file: 99 }, max_score: 50 },
+    ];
+    const fakeApi = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), window.location.origin);
+      if (url.pathname === '/api/buckets-by-type') {
+        await fakeApi(input, init);
+        if (url.searchParams.get('bucket') === 'month' && !url.searchParams.has('from')) return json(outlierBars);
+        return json([{ bucket: '2024-01-10T00:00:00Z', total: 2, type_counts: { file: 2 }, max_score: 50 }]);
+      }
+      return fakeApi(input, init);
+    });
+    await renderTimeline();
+
+    // 1 of the 100 points lies years before the others.
+    const status = await screen.findByRole('button', { name: /^Fitted axis, 2024-01-01 to 2024-01-31/ });
+    expect(latestBucketQuery()).toMatchObject({ from: '2024-01-01T00:00:00', to: '2024-01-31T23:59:59.999999999' });
+    expect(screen.queryByText('Fit axis to evidence')).toBeNull();
+
+    fireEvent.click(status);
+
+    expect(await screen.findByRole('button', { name: 'Fit axis to evidence' })).toBeTruthy();
+    expect(latestBucketQuery().from).toBeUndefined();
+    expect(screen.queryByRole('button', { name: /^Fitted axis/ })).toBeNull();
+
+    const queriesBefore = bucketQueries().length;
+    fireEvent.click(screen.getByRole('button', { name: 'Fit axis to evidence' }));
+
+    await screen.findByRole('button', { name: /^Fitted axis, 2024-01-01 to 2024-01-31/ });
+    expect(latestBucketQuery()).toMatchObject({ from: '2024-01-01T00:00:00' });
+    // The fit it found is still good: only the fitted bars load again.
+    expect(bucketQueries().length).toBe(queriesBefore + 1);
+  });
+
+  it('sorts by the highest score until the analyst chooses another order', async () => {
+    await renderTimeline();
+
+    expect(latestTableQuery()).toMatchObject({ sort_by: 'score', sort_direction: 'desc' });
+    expect(screen.getByDisplayValue('Score · highest first')).toBeTruthy();
+  });
+
+  it('"Case range" shows the configured date window, without the outliers', async () => {
+    await renderTimeline();
+    await waitFor(() => expect(bucketQueries().length).toBeGreaterThan(0));
+
+    fireEvent.click(screen.getByRole('button', { name: /^Show the configured date window/ }));
+
+    await waitFor(() => expect(latestBucketQuery()).toMatchObject({ min_date: '2000-01-01T00:00:00Z' }));
+    expect(latestBucketQuery().to).not.toBe('2106-01-21T05:21:39Z');
+    expect(latestTableQuery()).toMatchObject({ min_date: '2000-01-01T00:00:00Z', include_untimed: 'true' });
+    expect(screen.queryByText('Full case range')).toBeNull();
+  });
+
+  it('"Show full case" is what includes the outliers', async () => {
+    await renderTimeline();
+
+    fireEvent.click(await screen.findByRole('button', { name: /outside the configured date window\. Show full case range\.$/ }));
+
+    await waitFor(() => expect(latestBucketQuery()).toMatchObject({
+      min_date: '1899-12-30T00:00:00Z',
+      to: '2106-01-21T05:21:39Z',
+    }));
+    expect(await screen.findByText('Full case range')).toBeTruthy();
+  });
+
+  it('shows one count on the first screen and breaks it down on request', async () => {
+    server.filteredCounts = {
+      ...server.filteredCounts,
+      time_kinds: { MODIFIED: 2, UNTIMED: 1 },
+    };
+    await renderTimeline();
+
+    expect(screen.getByText('3 table results')).toBeTruthy();
+    expect(screen.queryByText(/records →/)).toBeNull();
+    expect(screen.queryByText(/^\d[\d,]* timeline points?$/)).toBeNull();
+    expect(screen.getByText('Evidence over time').parentElement!.textContent).not.toMatch(/timeline point/);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open case summary' }));
+    const summary = within(await screen.findByRole('dialog'));
+    const value = (label: string) => summary.getByText(label).parentElement!.lastElementChild!.textContent;
+    expect({
+      results: value('Table results'),
+      onTimeline: value('On the timeline'),
+      untimedInView: value('Without timeline time'),
+      records: value('Source records'),
+      rows: value('Rows'),
+      points: value('Timeline points'),
+      untimed: value('No timeline time'),
+    }).toEqual({
+      results: '3',
+      onTimeline: '2',
+      untimedInView: '1',
+      records: '4',
+      rows: '8',
+      points: '5',
+      untimed: '3',
+    });
+  });
+
+  it('"No timeline time" lists every row it stands for', async () => {
+    await renderTimeline();
+
+    fireEvent.click(screen.getByRole('button', { name: 'No timeline time' }));
+
+    await waitFor(() => expect(latestEventQuery()).toMatchObject({
+      time_kinds: 'UNTIMED,INVALID_OUT_OF_RANGE',
+      time_kind_mode: 'include',
+    }));
+  });
+});
+
 describe('App filter presets', () => {
   const PRESET_META = caseMeta({
     record_kind_counts: { assessment: 10, message: 5 },
@@ -945,22 +1095,22 @@ describe('App filter presets', () => {
 
   it.each<[string, Record<string, string>, string]>([
     [
-      '10 assessments',
+      'Assessments',
       { min_date: '2000-01-01T00:00:00Z', include_untimed: 'true', record_kinds: 'assessment', sort_by: 'timestamp', sort_direction: 'desc' },
       'time-desc',
     ],
     [
-      '3 detection-bearing',
+      'Detection-bearing',
       { include_untimed: 'true', record_kinds: 'assessment', detection_bearing: 'true', sort_by: 'score', sort_direction: 'desc' },
       'score-desc',
     ],
     [
-      '4 no timeline time',
-      { include_untimed: 'true', time_kinds: 'UNTIMED', time_kind_mode: 'include', record_kinds: 'assessment', sort_by: 'observation', sort_direction: 'desc' },
+      'No timeline time',
+      { include_untimed: 'true', time_kinds: 'UNTIMED,INVALID_OUT_OF_RANGE', time_kind_mode: 'include', record_kinds: 'assessment', sort_by: 'observation', sort_direction: 'desc' },
       'observed-desc',
     ],
     [
-      '5 scan messages',
+      'Scan messages',
       { include_untimed: 'true', record_kinds: 'message', sort_by: 'observation', sort_direction: 'desc' },
       'observed-desc',
     ],
@@ -981,14 +1131,14 @@ describe('App filter presets', () => {
     await expectPresetApplied(expectedQuery, expectedSort);
   });
 
-  it('"Reset table filters" leaves an observation sort for the time sort', async () => {
+  it('"Reset table filters" leaves an observation sort for the default sort', async () => {
     window.localStorage.setItem(SORT_STORAGE_KEY, JSON.stringify('observed-asc'));
     await pivotToEventTime();
 
     fireEvent.click(screen.getByRole('button', { name: 'Reset table filters' }));
     await expectPresetApplied(
-      { min_date: '2000-01-01T00:00:00Z', include_untimed: 'true', sort_by: 'timestamp', sort_direction: 'desc' },
-      'time-desc',
+      { min_date: '2000-01-01T00:00:00Z', include_untimed: 'true', sort_by: 'score', sort_direction: 'desc' },
+      'score-desc',
     );
   });
 
@@ -996,9 +1146,9 @@ describe('App filter presets', () => {
     server.meta = caseMeta({ fully_untimed_rows: 4 });
     await pivotToEventTime();
 
-    fireEvent.click(screen.getByRole('button', { name: '4 no timeline time' }));
+    fireEvent.click(screen.getByRole('button', { name: 'No timeline time' }));
     await expectPresetApplied(
-      { include_untimed: 'true', time_kinds: 'UNTIMED', time_kind_mode: 'include', sort_by: 'score', sort_direction: 'desc' },
+      { include_untimed: 'true', time_kinds: 'UNTIMED,INVALID_OUT_OF_RANGE', time_kind_mode: 'include', sort_by: 'score', sort_direction: 'desc' },
       'score-desc',
     );
   });
@@ -1113,8 +1263,9 @@ describe('App untimed evidence shortcut', () => {
   it('counts the rows that its click shows', async () => {
     renderApp();
     await screen.findByText('Timed assessment 1');
-    const shortcut = screen.getByRole('button', { name: /^\d+ no timeline time$/ });
-    const counted = Number(shortcut.textContent!.split(' ')[0]);
+    const shortcut = screen.getByRole('button', { name: 'No timeline time' });
+    fireEvent.mouseEnter(shortcut);
+    const counted = Number((await screen.findByRole('tooltip')).textContent!.match(/: (\d+) rows/)![1]);
 
     fireEvent.click(shortcut);
 
@@ -1130,15 +1281,15 @@ describe('App untimed evidence shortcut', () => {
     server.events = LEGACY_ROWS;
     renderApp();
     await screen.findByText('Timed legacy record');
-    expect(screen.queryAllByRole('button', { name: /no timeline time$/ }).map((button) => button.textContent))
-      .toEqual(['3 no timeline time']);
+    expect(screen.queryAllByRole('button', { name: /No timeline time$/ }).map((button) => button.textContent))
+      .toEqual(['No timeline time']);
 
-    fireEvent.click(screen.getByRole('button', { name: '3 no timeline time' }));
+    fireEvent.click(screen.getByRole('button', { name: 'No timeline time' }));
 
     await waitFor(() => expect(screen.queryByText('Timed legacy record')).toBeNull());
     expect({ shown: tableResults(), query: latestEventQuery() }).toEqual({
       shown: 3,
-      query: { include_untimed: 'true', time_kinds: 'UNTIMED', time_kind_mode: 'include', sort_by: 'score', sort_direction: 'desc' },
+      query: { include_untimed: 'true', time_kinds: 'UNTIMED,INVALID_OUT_OF_RANGE', time_kind_mode: 'include', sort_by: 'score', sort_direction: 'desc' },
     });
   });
 });
@@ -1291,7 +1442,7 @@ describe('App facet semantics', () => {
     await waitFor(() => expect(screen.queryByLabelText('Loading object type counts')).toBeNull());
 
     expect({
-      assessments: Boolean(screen.queryByRole('button', { name: '5 assessments' })),
+      assessments: Boolean(screen.queryByRole('button', { name: 'Assessments' })),
       timeBasisColumn: Boolean(screen.queryByRole('columnheader', { name: /Time Basis/ })),
       timelineMeaning: Boolean(screen.queryByText('Timeline meaning')),
     }).toEqual(expected);

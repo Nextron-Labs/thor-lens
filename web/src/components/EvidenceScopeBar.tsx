@@ -15,7 +15,6 @@ import {
 } from '@tabler/icons-react';
 import type { CaseMeta, ExclusionFilter } from '../api/types';
 import type { Filters } from '../hooks/useAppState';
-import { timedAssessmentPercent, timelinePointCount } from '../utils/caseCoverage';
 import { getActiveFilters } from '../utils/filterSummary';
 import { CaseSummaryPopover } from './CaseSummaryPopover';
 
@@ -23,6 +22,8 @@ interface EvidenceScopeBarProps {
   meta: CaseMeta | null;
   totalEvents: number | null;
   shownEvents: number;
+  // How many table results have no timeline time, when that is known.
+  untimedRowsInView: number | null;
   loading: boolean;
   filters: Filters;
   exclusionFilters: ExclusionFilter[];
@@ -43,6 +44,7 @@ interface ScopeShortcut {
   key: string;
   rows: number;
   label: string;
+  // What it shows. The rows it stands for follow, in the case summary too.
   tooltip: string;
   active: boolean;
   activeColor: string;
@@ -68,6 +70,7 @@ export function EvidenceScopeBar({
   meta,
   totalEvents,
   shownEvents,
+  untimedRowsInView,
   loading,
   filters,
   exclusionFilters,
@@ -85,17 +88,10 @@ export function EvidenceScopeBar({
   const resettableFilters = activeFilters.filter((filter) => filter.key !== 'exclusions');
   const visibleFilters = activeFilters.slice(0, compact ? 1 : 3);
   const hiddenFilterCount = activeFilters.length - visibleFilters.length;
-  const sourceRecords = meta?.source_records ?? 0;
-  const timelinePoints = timelinePointCount(meta ?? {});
   const scanActivityRows = meta?.observation_only_rows || 0;
   const untimedAssessmentRows = untimedShortcutRows(meta, recordRoleSemanticsAvailable);
   const assessmentRecords = meta?.assessment_source_records;
-  const timedAssessmentRecords = meta?.timed_assessment_records;
   const detectionBearingRecords = meta?.detection_bearing_source_records || 0;
-  const coverageAvailable = recordRoleSemanticsAvailable
-    && assessmentRecords !== undefined
-    && assessmentRecords > 0
-    && timedAssessmentRecords !== undefined;
   const showingAssessments = filters.selectedRecordKinds.length === 1
     && filters.selectedRecordKinds[0] === 'assessment'
     && !filters.detectionBearing
@@ -112,8 +108,8 @@ export function EvidenceScopeBar({
     {
       key: 'assessments',
       rows: recordRoleSemanticsAvailable ? assessmentRecords ?? 0 : 0,
-      label: compact ? 'Assessments' : `${(assessmentRecords ?? 0).toLocaleString()} assessments`,
-      tooltip: 'Show all THOR assessment evidence',
+      label: 'Assessments',
+      tooltip: `Show all THOR assessment evidence: ${(assessmentRecords ?? 0).toLocaleString()} source records`,
       active: showingAssessments,
       activeColor: 'forensicBlue',
       onClick: onShowAssessments,
@@ -121,8 +117,8 @@ export function EvidenceScopeBar({
     {
       key: 'detections',
       rows: recordRoleSemanticsAvailable ? detectionBearingRecords : 0,
-      label: `${detectionBearingRecords.toLocaleString()} ${compact ? 'detections' : 'detection-bearing'}`,
-      tooltip: 'Show assessment records that contain one or more THOR detection reasons',
+      label: compact ? 'Detections' : 'Detection-bearing',
+      tooltip: `Show assessment records that contain one or more THOR detection reasons: ${detectionBearingRecords.toLocaleString()} source records`,
       active: showingDetections,
       activeColor: 'forensicYellow',
       onClick: onShowDetections,
@@ -130,10 +126,10 @@ export function EvidenceScopeBar({
     {
       key: 'untimed',
       rows: untimedAssessmentRows,
-      label: `${untimedAssessmentRows.toLocaleString()} ${compact ? 'no timeline' : 'no timeline time'}`,
+      label: compact ? 'No timeline' : 'No timeline time',
       tooltip: recordRoleSemanticsAvailable
-        ? 'Show assessments without an incident or artifact timestamp suitable for timeline placement. THOR observation times may still be available.'
-        : 'Show evidence without a usable timeline timestamp. THOR observation times may still be available.',
+        ? `Show assessments without an incident or artifact timestamp suitable for timeline placement: ${untimedAssessmentRows.toLocaleString()} rows. THOR observation times may still be available.`
+        : `Show evidence without a usable timeline timestamp: ${untimedAssessmentRows.toLocaleString()} rows. THOR observation times may still be available.`,
       active: showingUntimedAssessments,
       activeColor: 'forensicBlue',
       onClick: onShowUntimed,
@@ -141,8 +137,8 @@ export function EvidenceScopeBar({
     {
       key: 'scan-activity',
       rows: scanActivityRows,
-      label: `${scanActivityRows.toLocaleString()} ${compact ? 'scan' : 'scan messages'}`,
-      tooltip: 'Show THOR scan messages separately from incident-timeline evidence',
+      label: compact ? 'Scan' : 'Scan messages',
+      tooltip: `Show THOR scan messages separately from incident-timeline evidence: ${scanActivityRows.toLocaleString()} rows`,
       active: showingScanActivity,
       activeColor: 'forensicBlue',
       onClick: onShowScanActivity,
@@ -182,27 +178,10 @@ export function EvidenceScopeBar({
           {meta ? (
             <CaseSummaryPopover
               meta={meta}
+              totalEvents={totalEvents}
+              untimedRowsInView={untimedRowsInView}
               recordRoleSemanticsAvailable={recordRoleSemanticsAvailable}
             />
-          ) : null}
-
-          {sourceRecords > 0 ? (
-            <Tooltip
-              label={coverageAvailable
-                ? `${timedAssessmentRecords.toLocaleString()} of ${assessmentRecords.toLocaleString()} assessments have at least one timestamp suitable for timeline placement. The case contains ${timelinePoints.toLocaleString()} expanded timeline points from ${sourceRecords.toLocaleString()} source records.`
-                : `${sourceRecords.toLocaleString()} imported source records produced ${timelinePoints.toLocaleString()} timestamped timeline points. Records with several relevant timestamps produce several points.`}
-              withArrow
-            >
-              <Badge size="sm" variant="outline" color="gray" tt="none" style={{ whiteSpace: 'nowrap' }}>
-                {coverageAvailable
-                  ? compact
-                    ? `${timedAssessmentRecords.toLocaleString()}/${assessmentRecords.toLocaleString()} timed`
-                    : `${timedAssessmentRecords.toLocaleString()} / ${assessmentRecords.toLocaleString()} assessments timed (${timedAssessmentPercent(timedAssessmentRecords, assessmentRecords)}%)`
-                  : compact
-                    ? `${sourceRecords.toLocaleString()} → ${timelinePoints.toLocaleString()}`
-                    : `${sourceRecords.toLocaleString()} records → ${timelinePoints.toLocaleString()} timeline points`}
-              </Badge>
-            </Tooltip>
           ) : null}
 
           {shortcuts.filter((shortcut) => shortcut.rows > 0).map((shortcut) => (

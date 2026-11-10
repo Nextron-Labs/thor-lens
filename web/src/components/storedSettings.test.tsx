@@ -119,6 +119,11 @@ describe('stored settings on the first render', () => {
         comparedHostnames={[]}
         onComparedHostnamesChange={noop}
         onReset={noop}
+        configuredWindowDescription="2000-01-01 to 2026-11-15"
+        histogramFit={null}
+        fitOffered={false}
+        onFitToResult={noop}
+        onShowCaseRange={noop}
       />,
       (container) => separatorValue(container, 'Resize timeline height'),
     );

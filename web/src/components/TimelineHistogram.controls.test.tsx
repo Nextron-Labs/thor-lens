@@ -67,6 +67,11 @@ function histogramProps(overrides: Partial<HistogramProps> = {}): HistogramProps
     comparedHostnames: [],
     onComparedHostnamesChange: noop,
     onReset: noop,
+    configuredWindowDescription: '2000-01-01 to 2026-11-15',
+    histogramFit: null,
+    fitOffered: false,
+    onFitToResult: noop,
+    onShowCaseRange: noop,
     ...overrides,
   };
 }
@@ -153,19 +158,30 @@ const selectedBars = () => bucketCells().map((cell) => cell.style.opacity === '1
 
 describe('TimelineHistogram header', () => {
   it.each([
-    ['without a baseline', { buckets: COUNT_FILTERED }, '· 130 timeline points'],
-    ['for one timeline point', { buckets: COUNT_FILTERED.slice(0, 1).map((bucket) => ({ ...bucket, total: 1 })) }, '· 1 timeline point'],
     ['over the baseline', { buckets: COUNT_FILTERED, baselineBuckets: COUNT_BASELINE }, '· 130 selected / 241 total'],
     ['when nothing is selected', { buckets: [], baselineBuckets: COUNT_BASELINE }, '· 0 selected / 241 total'],
-    ['in score mode', { histogramMode: 'score' as const, scoreBuckets: SCORE_FILTERED }, '· 130 timeline points'],
-  ])('counts the timeline points %s', (_name, props, text) => {
+    [
+      'on an axis fitted to them',
+      {
+        buckets: COUNT_FILTERED,
+        baselineBuckets: COUNT_BASELINE,
+        histogramFit: { key: 'k', from: '2024-03-01T00:00:00', to: '2024-03-04T23:59:59', selectedPoints: 144, windowPoints: 900 },
+      },
+      '· 130 of 144 selected',
+    ],
+  ])('counts the selected timeline points %s', (_name, props, text) => {
     renderHistogram(props);
 
     expect(screen.getByText('Evidence over time').parentElement!.textContent).toContain(text);
   });
 
-  it('shows no count without timeline points', () => {
-    renderHistogram();
+  // The scope bar has the one primary count of the first screen.
+  it.each([
+    ['without timeline points', {}],
+    ['without a baseline', { buckets: COUNT_FILTERED }],
+    ['in score mode', { histogramMode: 'score' as const, scoreBuckets: SCORE_FILTERED }],
+  ])('shows no count %s', (_name, props) => {
+    renderHistogram(props);
 
     expect(screen.getByText('Evidence over time').nextElementSibling!.getAttribute('aria-label')).toBe('Explain timeline scope');
   });
@@ -915,17 +931,59 @@ describe('TimelineHistogram range presets', () => {
     expect(ranges[0]).toEqual(['2024-05-09T00:00:00', '2024-05-10T23:59:59.999999999']);
   });
 
-  it('shows the full case range', () => {
+  it('shows the configured date window, without asking for the full case', () => {
+    const onShowCaseRange = vi.fn();
     const onReset = vi.fn();
-    renderHistogram({ buckets: COUNT_FILTERED, onReset });
+    renderHistogram({ buckets: COUNT_FILTERED, onShowCaseRange, onReset });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Show full case range from 2024-03-01 00:00:00 UTC to 2024-03-04 12:00:00 UTC' }));
-    expect(onReset).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Show the configured date window, 2000-01-01 to 2026-11-15' }));
+    expect({ caseRange: onShowCaseRange.mock.calls.length, fullCase: onReset.mock.calls.length })
+      .toEqual({ caseRange: 1, fullCase: 0 });
   });
 
-  it('cannot show the full case range before it is known', () => {
+  it('can show the configured date window before the case range is known', () => {
     renderHistogram({ buckets: COUNT_FILTERED, caseMinDate: null });
 
-    expect((screen.getByRole('button', { name: 'Full case range is not available yet' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: /^Show the configured date window/ }) as HTMLButtonElement).disabled).toBe(false);
+  });
+});
+
+describe('TimelineHistogram fitted axis', () => {
+  const FIT = { key: 'k', from: '2024-03-01T00:00:00', to: '2024-03-04T23:59:59.999999999', selectedPoints: 144, windowPoints: 900 };
+  const fitted = { buckets: COUNT_FILTERED, baselineBuckets: COUNT_BASELINE, histogramFit: FIT };
+
+  it('says what the axis holds and leads to the case range', async () => {
+    const onShowCaseRange = vi.fn();
+    renderHistogram({ ...fitted, onShowCaseRange });
+
+    const status = screen.getByRole('button', {
+      name: 'Fitted axis, 2024-03-01 to 2024-03-04, 130 of the 144 timeline points of this view. Show case range.',
+    });
+    expect(status.textContent).toBe('Fitted axis · Show case range');
+    fireEvent.mouseEnter(status);
+    expect((await screen.findByRole('tooltip')).textContent).toContain('The table lists every point either way');
+
+    fireEvent.click(status);
+    expect(onShowCaseRange).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for the bars before it says what the axis holds', () => {
+    renderHistogram({ ...fitted, loading: true });
+
+    expect(screen.queryByRole('button', { name: /^Fitted axis/ })).toBeNull();
+  });
+
+  it('offers to fit the axis again', () => {
+    const onFitToResult = vi.fn();
+    renderHistogram({ buckets: COUNT_FILTERED, fitOffered: true, onFitToResult });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Fit axis to evidence' }));
+    expect(onFitToResult).toHaveBeenCalledTimes(1);
+  });
+
+  it('says nothing about the axis while it is not fitted and no fit is offered', () => {
+    renderHistogram({ buckets: COUNT_FILTERED });
+
+    expect(screen.queryByRole('button', { name: /^Fitted axis|^Fit axis/ })).toBeNull();
   });
 });

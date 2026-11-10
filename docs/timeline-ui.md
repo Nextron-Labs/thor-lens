@@ -141,11 +141,37 @@ lists the rest. Object Types ignores case and the blanks around a type, so it
 lists each type once, under its most common spelling. Hosts lists every
 hostname as stored, blanks around it included, and filters by that spelling.
 
-An active-filter summary appears above the table. It distinguishes imported
-source records from expanded timeline points and provides direct views for
-assessments without timeline time and observation-only scan messages. Extreme timestamp
-outliers are called out separately so an investigator can reveal them
-deliberately instead of silently losing them from a dated range.
+The Time Kind facet counts rows by their stored kind. `UNTIMED` rows have no
+usable timestamp, and `INVALID_OUT_OF_RANGE` rows have one that cannot be stored.
+Neither has a timeline time.
+
+The scope bar above the table shows one count, the **table results**, and the
+active filters. Its information button opens the breakdown, and its other buttons
+open direct views for assessments, detection-bearing assessments, rows without
+timeline time, and scan messages; their tooltips name their counts.
+
+| In the breakdown | What it counts |
+|---|---|
+| **Table results** | The rows the current filters list: **On the timeline** plus **Without timeline time**. |
+| **On the timeline** | The listed rows with a timeline time, inside the configured date window or the selected range. |
+| **Without timeline time** | The listed rows of time kind `UNTIMED` or `INVALID_OUT_OF_RANGE`, scan messages included. |
+| **Source records** | The imported records. One record expands to one row per timestamp. |
+| **Rows** | All rows of the case: **Timeline points**, **No timeline time**, and **Scan messages**. |
+| **Timeline points** | The rows of the case with a timeline time, also those outside the date window. |
+| **No timeline time** | The rows of the case without a timeline time, except scan messages: `UNTIMED` and `INVALID_OUT_OF_RANGE` rows, such as assessments without a suitable timestamp and unparsed records. |
+| **Scan messages** | THOR messages that have only a scan time. Their time kind is `UNTIMED`. |
+
+So on a case without scan messages, the `UNTIMED` count of the Time Kind facet
+and **No timeline time** differ by the `INVALID_OUT_OF_RANGE` rows. The table
+leaves those rows out until **No timeline time** or **Show full case** asks for
+them: their stored time means nothing, so no date window can hold them. With
+record roles, **No timeline time** on the scope bar lists the assessments among
+these rows. Assessment timestamp coverage and the detection-bearing records are in
+the breakdown as well.
+
+Extreme timestamp outliers are called out separately on the histogram so an
+investigator can reveal them deliberately instead of silently losing them from
+a dated range.
 
 ### Histogram
 
@@ -155,9 +181,9 @@ tag, bookmark, comment, and exclusion filters. Assessments without timeline time
 activity stay searchable in the table but never receive a synthetic position
 in the histogram.
 
-When those filters narrow the scope, the full timeline remains visible as a
-muted baseline and the selected evidence is drawn above it. The header and
-bucket tooltips show selected versus total timeline points. Cases with up to
+When those filters narrow the scope, all timeline points on the axis remain
+visible as a muted baseline and the selected evidence is drawn above it. The
+header and bucket tooltips show selected versus total timeline points. Cases with up to
 four hosts show all host contributions by default. In larger cases, **Host
 breakdown** lets the investigator highlight up to four hosts while all
 remaining hosts are grouped as **Other**.
@@ -185,8 +211,9 @@ presets; each button's tooltip names the day. Back and forward controls traverse
 selections, and a step over a [pivot](#pivots) also restores or reapplies its
 filters and order. **Clear Selection**, a double-click on the plot, and `d` remove the
 selected range: the histogram returns to the configured date window or, once
-the whole case range was shown (for example with **Case range**), to the whole
-case range. With the keyboard, `Tab` reaches the bars, and the arrow keys,
+the whole case range was shown with **Show full case**, to the whole case range.
+**Case range** always shows the configured date window, and **Show full case**
+is the one control that adds the outliers outside it. With the keyboard, `Tab` reaches the bars, and the arrow keys,
 `Home`, and `End` move between them. With `Shift`, they mark the bars from the
 one where the marking started to the focused one, and the marked range shows
 under the axis. `Enter` or `Space` zooms into the marked bars or, when none are
@@ -194,13 +221,25 @@ marked, the focused bar. `Esc` unmarks the bars or, when none are marked,
 clears the selection. A move without `Shift`, leaving the bars, or a drag
 unmarks them. The histogram height is also resizable.
 
-The automatic bar size fits the range the bars can cover. Without a selected
-range, that is the case's timeline evidence inside the configured date window,
-so a case with three days of evidence opens with hour or day bars rather than
-one month bar for the whole window. A selected range is used as it is. The
-histogram still queries the whole configured window, and it loads once the
-case's metadata is known. When no evidence lies inside the window, the window
-sets the bar size.
+Without a selected range, the axis fits the result: the case's timeline points
+or, with filters, the points that match them. A few files with old or future
+timestamps would otherwise leave the evidence a sliver at the edge of the chart.
+The histogram first loads the configured date window, finds the shortest stretch
+that holds at least 95% of the result, and then loads finer bars for that
+stretch. If that stretch is more than half as long as the one from the first
+matching point to the last, the axis keeps every point instead. **Fitted axis**
+in the header says so and its tooltip names the stretch and how many points it
+holds; with filters, the header counts them too (`336 of 350 selected`). The
+table still lists every point. **Case range** draws the whole configured date
+window until **Fit axis to evidence** fits the axis again. A case that is still
+receiving data keeps the whole window, because its result keeps growing.
+
+The automatic bar size fits the range the bars can cover. Without a selected or a
+fitted range, that is the case's timeline evidence inside the configured date
+window, so a case with three days of evidence opens with hour or day bars rather
+than one month bar for the whole window. A selected range is used as it is. The
+histogram loads once the case's metadata is known. When no evidence lies inside
+the window, the window sets the bar size.
 
 Each bar keeps its place in time: buckets without timeline points between the
 first and the last bar are drawn as empty slots, and so are those from the
@@ -219,12 +258,13 @@ are shown over the middle of the labels.
 ### Evidence table and inspection
 
 The table loads evidence incrementally and supports timeline-time,
-observation-time, or score sorting. Columns are resizable; Host is enabled by
+observation-time, or score sorting. A case opens on **Score · highest first**,
+because the newest timeline times are often future scheduled runs without a score.
+The order an investigator chooses is remembered for that case and wins from then
+on. Columns are resizable; Host is enabled by
 default for multi-host cases, and Level and Module are recommended for standard
 THOR logs. Time basis, record role, observation time, and source file/line are
-available explicitly. The scope bar reports assessment timestamp coverage and
-offers one-click views for all assessments, detection-bearing assessments,
-assessments without timeline time, and scan messages. Selecting a row opens its detail view; a right
+available explicitly. Selecting a row opens its detail view; a right
 click on a row, on the details, or on a Case card opens actions to show related
 events and to copy the event ID or entity. `Command/Ctrl+C` on a focused row
 copies its visible cells, separated by tabs, unless text is selected.

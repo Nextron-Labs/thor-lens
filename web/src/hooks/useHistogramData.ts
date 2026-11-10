@@ -2,13 +2,18 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import * as api from '../api/client';
 import type { EventsFilter, ScoreBucket, TimeBucket } from '../api/types';
 import { isAbortError } from '../utils/abort';
-import type { HistogramQuery, TimelineFilters } from './useTimelineFilters';
+import { fitHistogramRange } from '../utils/histogramFit';
+import type { HistogramFit, HistogramQuery, TimelineFilters } from './useTimelineFilters';
 
 export type HistogramData = ReturnType<typeof useHistogramData>;
 
 // The histogram's bars and their unfiltered baseline, in both modes, and the
-// load that fills them.
-export function useHistogramData({ histogramRangeKey }: Pick<TimelineFilters, 'histogramRangeKey'>) {
+// load that fills them. A load of the whole date window that finds a shorter
+// axis reports it instead of drawing: the query for that axis follows.
+export function useHistogramData({
+  histogramRangeKey,
+  onHistogramFit,
+}: Pick<TimelineFilters, 'histogramRangeKey'> & { onHistogramFit: (fit: HistogramFit) => void }) {
   const [buckets, setBuckets] = useState<TimeBucket[]>([]);
   const [scoreBuckets, setScoreBuckets] = useState<ScoreBucket[]>([]);
   const [baselineBuckets, setBaselineBuckets] = useState<TimeBucket[]>([]);
@@ -30,8 +35,9 @@ export function useHistogramData({ histogramRangeKey }: Pick<TimelineFilters, 'h
   // filters are active. preserveExisting keeps the current bars on screen until
   // the new ones arrive (live refresh).
   const loadHistogram = useCallback((query: HistogramQuery, preserveExisting = false) => {
-    const load = async <T>(source: {
+    const load = async <T extends { bucket: string }>(source: {
       fetch: (filter: EventsFilter, bucket: string, minDate: string, signal: AbortSignal) => Promise<T[]>;
+      points: (bar: T) => number;
       setData: (data: T[]) => void;
       setBaseline: (data: T[]) => void;
       failureLog: string;
@@ -47,6 +53,7 @@ export function useHistogramData({ histogramRangeKey }: Pick<TimelineFilters, 'h
         source.setData([]);
         source.setBaseline([]);
       }
+      let awaitsFittedQuery = false;
       try {
         const [data, baseline] = await Promise.all([
           source.fetch(query.filter, query.bucketSize, query.minDate, controller.signal),
@@ -55,6 +62,25 @@ export function useHistogramData({ histogramRangeKey }: Pick<TimelineFilters, 'h
             : Promise.resolve([]),
         ]);
         if (controller.signal.aborted) return;
+        if (query.fitKey) {
+          const sumPoints = (bars: T[]) => bars.reduce((sum, bar) => sum + source.points(bar), 0);
+          const drawn = baseline?.length ? baseline : data || [];
+          const range = fitHistogramRange(
+            (data || []).map((bar) => ({ bucket: bar.bucket, points: source.points(bar) })),
+            drawn,
+            query.bucketSize,
+          );
+          if (range) {
+            awaitsFittedQuery = true;
+            onHistogramFit({
+              ...range,
+              key: query.fitKey,
+              selectedPoints: sumPoints(data || []),
+              windowPoints: sumPoints(drawn),
+            });
+            return;
+          }
+        }
         source.setData(data || []);
         source.setBaseline(baseline || []);
         setLoadedHistogramRangeKey(query.rangeKey);
@@ -69,7 +95,7 @@ export function useHistogramData({ histogramRangeKey }: Pick<TimelineFilters, 'h
         }
         setHistogramLoadError(err instanceof Error ? err.message : source.failure);
       } finally {
-        if (histogramAbortController.current === controller) {
+        if (histogramAbortController.current === controller && !awaitsFittedQuery) {
           setHistogramLoading(false);
         }
       }
@@ -77,6 +103,7 @@ export function useHistogramData({ histogramRangeKey }: Pick<TimelineFilters, 'h
     return query.mode === 'count'
       ? load({
           fetch: api.getBucketsByType,
+          points: (bar) => bar.total || 0,
           setData: setBuckets,
           setBaseline: setBaselineBuckets,
           failureLog: 'Failed to load buckets:',
@@ -84,12 +111,13 @@ export function useHistogramData({ histogramRangeKey }: Pick<TimelineFilters, 'h
         })
       : load({
           fetch: api.getBucketsByScore,
+          points: (bar) => bar.count || 0,
           setData: setScoreBuckets,
           setBaseline: setBaselineScoreBuckets,
           failureLog: 'Failed to load score buckets:',
           failure: 'Timeline scores could not be loaded.',
         });
-  }, []);
+  }, [onHistogramFit]);
 
   return {
     buckets,

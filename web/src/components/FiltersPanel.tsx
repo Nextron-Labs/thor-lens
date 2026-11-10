@@ -4,6 +4,7 @@ import { IconAlertTriangle, IconSearch, IconFlame, IconFilter, IconChevronDown, 
 import type { Filters } from '../hooks/useAppState';
 import type { AnnotationCategory, ExclusionFilter, ScanState } from '../api/types';
 import { getComparisonHostnameColor } from '../theme';
+import { NO_TIMELINE_TIME_KINDS } from '../utils/caseCoverage';
 import { hasMeaningfulFacetValue } from '../utils/facets';
 
 // Truncate string in the middle, showing start and end
@@ -622,6 +623,12 @@ export function FiltersPanel({
                   selectedTimeKinds: toggleValue(filters.selectedTimeKinds, kind, checked),
                 })}
               />
+              {timeKindEntries.some(([kind]) => NO_TIMELINE_TIME_KINDS.includes(kind)) ? (
+                <Text size="xs" c="dimmed" mt={4}>
+                  UNTIMED has no usable timestamp. INVALID_OUT_OF_RANGE has one that cannot be stored.
+                  Neither has a timeline time.
+                </Text>
+              ) : null}
             </FacetSection>
           )}
 

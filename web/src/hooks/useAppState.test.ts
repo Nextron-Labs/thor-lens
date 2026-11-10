@@ -220,7 +220,7 @@ const META = {
 // window fits 400 buckets by day.
 const HISTOGRAM_SCOPE = { bucket: 'day', to: MAX_DATE, min_date: MIN_DATE };
 const LIST_SCOPE = { min_date: MIN_DATE, max_date: MAX_DATE, include_untimed: 'true' };
-const SORT = { sort_by: 'timestamp', sort_direction: 'desc', limit: '100' };
+const SORT = { sort_by: 'score', sort_direction: 'desc', limit: '100' };
 
 const get = (path: string, params: Params = {}): SentRequest => ({ method: 'GET', path, params });
 const histogram = (params: Params) => get('/api/buckets-by-type', params);
@@ -385,7 +385,7 @@ describe('useAppState requests', () => {
 
     it.each([
       ['a THOR log', 'thor_log', 'observation'],
-      ['a standard log', undefined, 'timestamp'],
+      ['a standard log', undefined, 'score'],
     ])('waits for metadata before using a stored observation sort (%s)', async (_, sourceFormat, sortBy) => {
       localStorage.setItem('thor-lens:event-sort:v2:case-a', JSON.stringify('observed-desc'));
       server.hold('GET /api/meta');
@@ -447,6 +447,149 @@ describe('useAppState requests', () => {
       await answer(server.pending('GET /api/hostname-counts')[0], { 'host-1': 5, 'host-2': 3 });
       expect(result.current.meta).toEqual(META);
       expect(result.current.hostnameCounts).toEqual({ 'host-1': 2 });
+    });
+  });
+
+  describe('the first screen', () => {
+    const STORED_SORT_KEYS = () => Object.keys(localStorage).filter((key) => key.includes('event-sort'));
+
+    it('opens on the highest scores and stores nothing while no order was chosen', async () => {
+      const { result } = await mount();
+
+      expect(result.current.sortMode).toBe('score-desc');
+      expect(server.take()).toContainEqual(list({ ...LIST_SCOPE, sort_by: 'score', sort_direction: 'desc', limit: '100' }));
+      expect(STORED_SORT_KEYS()).toEqual([]);
+    });
+
+    it('keeps an order the analyst chose, also the time order', async () => {
+      const first = await mount();
+      await run(() => first.result.current.setSortMode('time-desc'));
+      first.unmount();
+      server.take();
+
+      const { result } = await mount();
+
+      expect(result.current.sortMode).toBe('time-desc');
+      expect(server.take()).toContainEqual(list({ ...LIST_SCOPE, sort_by: 'timestamp', sort_direction: 'desc', limit: '100' }));
+    });
+
+    // Earlier versions stored the time order for every case they opened,
+    // chosen or not. Any other stored order was a choice.
+    it.each<[string, string, Record<string, string>]>([
+      ['the time order it stored for every case', 'time-desc', { sort_by: 'score', sort_direction: 'desc' }],
+      ['the oldest first it could only store on request', 'time-asc', { sort_by: 'timestamp', sort_direction: 'asc' }],
+      ['the lowest scores first', 'score-asc', { sort_by: 'score', sort_direction: 'asc' }],
+    ])('reads an earlier version\'s stored order: %s', async (_, stored, query) => {
+      localStorage.setItem('thor-lens:event-sort:v2:case-a', JSON.stringify(stored));
+
+      await mount();
+
+      expect(server.take()).toContainEqual(list({ ...LIST_SCOPE, ...query, limit: '100' }));
+    });
+
+    describe('fitting the histogram', () => {
+      // One day far from the rest holds the axis open: 200 of 201 points
+      // lie on two days at the end of the 21 days the bars span.
+      const BARS = [bucket('2026-05-01T00:00:00Z', 1), bucket('2026-05-20T00:00:00Z', 100), bucket('2026-05-21T00:00:00Z', 100)];
+      const FITTED = { from: '2026-05-20T00:00:00', to: '2026-05-21T23:59:59.999999999' };
+
+      it('asks again for the stretch that holds the evidence, with finer bars', async () => {
+        server.route('GET /api/buckets-by-type', () => BARS);
+        const { result } = await mount();
+
+        expect(server.take().filter(({ path }) => path === '/api/buckets-by-type')).toEqual([
+          histogram(HISTOGRAM_SCOPE),
+          histogram({ bucket: 'hour', ...FITTED, min_date: MIN_DATE }),
+        ]);
+        expect(result.current.bucketSize).toBe('hour');
+        expect(result.current.histogramLoading).toBe(false);
+      });
+
+      it('fits the filtered result and draws the baseline over the same stretch', async () => {
+        const { result } = await mount();
+        server.take();
+        server.route('GET /api/buckets-by-type', (request) => (request.params.min_score ? BARS : []));
+
+        await run(() => result.current.resetFilters({ minScore: 70 }));
+
+        expect(server.take().filter(({ path }) => path === '/api/buckets-by-type')).toEqual([
+          histogram({ ...HISTOGRAM_SCOPE, min_score: '70' }),
+          histogram(HISTOGRAM_SCOPE),
+          histogram({ bucket: 'hour', ...FITTED, min_score: '70', min_date: MIN_DATE }),
+          histogram({ bucket: 'hour', ...FITTED, min_date: MIN_DATE }),
+        ]);
+      });
+
+      it('fits the score histogram by its timeline points', async () => {
+        const { result } = await mount();
+        await run(() => result.current.setHistogramMode('score'));
+        server.take();
+        server.route('GET /api/buckets-by-score', (request) => (
+          request.params.min_score
+            ? BARS.map(({ bucket: name, total }) => ({ bucket: name, count: total, sum_score: total, max_score: 50 }))
+            : []
+        ));
+
+        await run(() => result.current.resetFilters({ minScore: 70 }));
+
+        expect(server.take().filter(({ path }) => path === '/api/buckets-by-score').slice(2)).toEqual([
+          scores({ bucket: 'hour', ...FITTED, min_score: '70', min_date: MIN_DATE }),
+          scores({ bucket: 'hour', ...FITTED, min_date: MIN_DATE }),
+        ]);
+      });
+
+      it('counts the date window once for what the fitted axis leaves out', async () => {
+        server.route('GET /api/buckets-by-type', () => BARS);
+        const { result } = await mount();
+
+        expect(result.current.histogramFit).toMatchObject({ ...FITTED, selectedPoints: 201, windowPoints: 201 });
+      });
+
+      it('fits again when the saved exclusions change the result', async () => {
+        server.route('GET /api/buckets-by-type', () => BARS);
+        let saved: ExclusionFilter[] = [];
+        server.route('GET /api/exclusion-filters', () => saved);
+        server.route('POST /api/exclusion-filters', () => {
+          saved = [{ id: 7, pattern: 'x', filter_type: 'entity', created_at: '' }];
+          return saved[0];
+        });
+        const { result } = await mount();
+        server.take();
+
+        await run(() => result.current.addExclusionFilter('x', 'entity'));
+
+        expect(server.take().filter(({ path }) => path === '/api/buckets-by-type')).toEqual([
+          histogram(HISTOGRAM_SCOPE),
+          histogram({ bucket: 'hour', ...FITTED, min_date: MIN_DATE }),
+        ]);
+      });
+
+      it('leaves the list and a range the analyst set alone', async () => {
+        server.route('GET /api/buckets-by-type', () => BARS);
+        const { result } = await mount();
+        server.take();
+        await run(() => result.current.resetFilters({ minScore: 70 }));
+        const requests = server.take();
+        expect(requests.filter(({ path }) => path === '/api/events').map(({ params }) => params.from)).toEqual([undefined]);
+
+        const range = { from: '2026-05-02T00:00:00', to: '2026-05-03T00:00:00' };
+        await run(() => result.current.setFilters((filters) => ({ ...filters, ...range })));
+
+        expect(server.take().filter(({ path }) => path === '/api/buckets-by-type').map(({ params }) => [params.from, params.to]))
+          .toEqual([[range.from, range.to], [range.from, range.to]]);
+      });
+
+      it('does not fit the bars of a case that is still receiving data', async () => {
+        server.route('GET /api/meta', () => ({
+          ...META,
+          ingestion: { network_received: true, lifecycle: 'open' },
+        }));
+        server.route('GET /api/buckets-by-type', () => BARS);
+
+        await mount();
+
+        expect(server.take().filter(({ path }) => path === '/api/buckets-by-type')).toEqual([histogram(HISTOGRAM_SCOPE)]);
+      });
     });
   });
 
@@ -567,6 +710,7 @@ describe('useAppState requests', () => {
       ['tagged by', { taggedBy: ['agent'] }],
       ['comments', { commentedBy: ['human'] }],
       ['untimed rows', { selectedTimeKinds: ['UNTIMED'] }],
+      ['rows whose timestamp cannot be stored', { selectedTimeKinds: ['INVALID_OUT_OF_RANGE'] }],
       ['messages', { selectedRecordKinds: ['message'] }],
       ['detections', { detectionBearing: true }],
       ['rows without a timeline time', { selectedTimeBases: ['none'] }],
@@ -789,11 +933,11 @@ describe('useAppState requests', () => {
       ]);
 
       await run(() => result.current.setSortMode('time-asc'));
-      expect(server.take()).toEqual([list({ ...LIST_SCOPE, ...SORT, sort_direction: 'asc' })]);
+      expect(server.take()).toEqual([list({ ...LIST_SCOPE, ...SORT, sort_by: 'timestamp', sort_direction: 'asc' })]);
 
-      // A standard-log case has no observation time: the time order stays.
+      // A standard-log case has no observation time: the default order applies.
       await run(() => result.current.setSortMode('observed-desc'));
-      expect(result.current.sortMode).toBe('time-desc');
+      expect(result.current.sortMode).toBe('score-desc');
       expect(server.take()).toEqual([list({ ...LIST_SCOPE, ...SORT })]);
     });
 
@@ -1631,6 +1775,8 @@ describe('useAppState requests', () => {
         'caseRangeMinDate',
         'chosenSortMode',
         'clearAllTags',
+        'configuredMaxDate',
+        'configuredMinDate',
         'eventDetail',
         'eventDetailLoadError',
         'eventLoadError',
@@ -1642,6 +1788,9 @@ describe('useAppState requests', () => {
         'hasEarlierEvents',
         'hasMore',
         'hiddenEventsCount',
+        'histogramFit',
+        'histogramFitEnabled',
+        'histogramFitOffered',
         'histogramLoadError',
         'histogramLoading',
         'histogramMode',
@@ -1678,6 +1827,7 @@ describe('useAppState requests', () => {
         'setBucketSizeOverride',
         'setFilters',
         'setForceIncludeOutliers',
+        'setHistogramFitEnabled',
         'setHistogramMaxBuckets',
         'setHistogramMode',
         'setHumanBookmark',
@@ -1735,7 +1885,7 @@ describe('useAppState requests', () => {
       expect(result.current.observationTimeAvailable).toBe(available);
 
       await run(() => result.current.setSortMode('observed-asc'));
-      expect(result.current.sortMode).toBe(available ? 'observed-asc' : 'time-desc');
+      expect(result.current.sortMode).toBe(available ? 'observed-asc' : 'score-desc');
     });
 
     it('offers the bar sizes the histogram has room for', async () => {
@@ -2045,9 +2195,10 @@ describe('useAppState requests', () => {
       expect(server.take()).toEqual([get('/api/meta')]);
       expect(result.current.meta?.ingestion?.lifecycle).toBe('finalizing');
 
+      // A published case has stopped growing: its histogram may fit now.
       lifecycle = 'published';
       await advance(5_000);
-      expect(server.take()).toEqual([get('/api/meta')]);
+      expect(server.take()).toEqual([get('/api/meta'), histogram(HISTOGRAM_SCOPE)]);
       expect(result.current.meta?.ingestion?.lifecycle).toBe('published');
 
       await advance(20_000);

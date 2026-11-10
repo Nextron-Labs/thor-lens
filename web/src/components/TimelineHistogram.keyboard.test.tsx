@@ -89,6 +89,11 @@ function TimelinePage({ drillDown = false, contextMenu = false }: { drillDown?: 
         comparedHostnames={[]}
         onComparedHostnamesChange={() => {}}
         onReset={() => {}}
+        configuredWindowDescription="2000-01-01 to 2026-11-15"
+        histogramFit={null}
+        fitOffered={false}
+        onFitToResult={() => {}}
+        onShowCaseRange={() => {}}
       />
       <DetailPane
         event={drillDown ? PAYLOAD : LOADER}
