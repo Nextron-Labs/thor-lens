@@ -741,9 +741,9 @@ The web UI is organized around analyst review workflows:
 - Context menu and text selection helpers for quick tagging, filtering, selections, and copying an event's ID or entity; `Command/Ctrl+C` copies a focused table row.
 - Explicit, separately counted handling for source records, expanded timeline points, untimed assessments, scan activity, and extreme timestamp outliers.
 - Case view with **Actionable**, **Needs review**, **AI-cleared**, and
-  **Dismissed** lanes; grouped AI-assessment consensus and provenance; human/AI
-  annotation filters; analyst dismissal/restore controls; and CSV or printable
-  HTML exports.
+  **Dismissed** lanes; a compact list or cards, one item per source record;
+  grouped AI-assessment consensus and provenance; human/AI annotation filters;
+  analyst dismissal/restore controls; and CSV or printable HTML exports.
 - Agent management page for validated scenario editing, scenario execution, run monitoring, persistent investigation traces, and annotation rollback.
 
 Keyboard shortcuts:

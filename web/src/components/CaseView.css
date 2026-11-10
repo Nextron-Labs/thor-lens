@@ -2,6 +2,12 @@
   container-type: inline-size;
 }
 
+/* The lanes scroll sideways on a screen narrower than they are. */
+.case-view-lanes {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
 .case-event-card--dismissed {
   opacity: 0.72;
   filter: saturate(0.55);
@@ -21,11 +27,28 @@
   background: color-mix(in srgb, var(--mantine-color-dark-8) 84%, transparent);
 }
 
+.case-event-points {
+  padding: 4px var(--mantine-spacing-md);
+  border-bottom: 1px solid var(--mantine-color-dark-5);
+}
+
+/* A point's time wraps in a narrow card instead of running out of it. */
+.case-event-points .mantine-Button-root {
+  max-width: 100%;
+  height: auto;
+  min-height: 22px;
+  padding-block: 2px;
+}
+
+.case-event-points .mantine-Button-inner,
+.case-event-points .mantine-Button-label {
+  height: auto;
+  overflow: visible;
+  white-space: normal;
+  text-align: left;
+}
+
 .case-event-content {
-  display: grid;
-  grid-template-columns: minmax(0, 68ch) minmax(16rem, 1fr);
-  align-items: start;
-  gap: var(--mantine-spacing-sm);
   padding: var(--mantine-spacing-sm);
 }
 
@@ -99,49 +122,6 @@
   transform: rotate(180deg);
 }
 
-.case-event-snapshot {
-  min-width: 0;
-  padding: var(--mantine-spacing-xs);
-  border: 1px solid var(--mantine-color-dark-5);
-  border-radius: var(--mantine-radius-xs);
-  background: color-mix(in srgb, var(--mantine-color-dark-8) 78%, transparent);
-}
-
-.case-event-snapshot-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
-  margin: 0;
-  border-top: 1px solid var(--mantine-color-dark-5);
-  border-left: 1px solid var(--mantine-color-dark-5);
-}
-
-.case-event-snapshot-field {
-  min-width: 0;
-  margin: 0;
-  padding: 7px 8px;
-  border-right: 1px solid var(--mantine-color-dark-5);
-  border-bottom: 1px solid var(--mantine-color-dark-5);
-}
-
-.case-event-snapshot-field--wide {
-  grid-column: 1 / -1;
-}
-
-.case-event-snapshot-field dt,
-.case-event-snapshot-field dd {
-  margin: 0;
-}
-
-.case-event-snapshot-field dt {
-  letter-spacing: 0.06em;
-}
-
-.case-event-snapshot-field dd {
-  margin-top: 3px;
-  overflow-wrap: anywhere;
-  line-height: 1.4;
-}
-
 .case-event-annotations {
   padding: 0 var(--mantine-spacing-sm) var(--mantine-spacing-sm);
 }
@@ -150,22 +130,120 @@
   padding-top: var(--mantine-spacing-sm);
 }
 
-@container (max-width: 52rem) {
-  .case-event-content {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .case-event-narrative {
-    width: 100%;
-  }
+.case-event-list {
+  container-type: inline-size;
 }
 
-@container (max-width: 34rem) {
-  .case-event-snapshot-grid {
-    grid-template-columns: minmax(0, 1fr);
+.case-event-list-day {
+  padding: 6px var(--mantine-spacing-xs) 4px;
+  border-bottom: 1px solid var(--mantine-color-dark-5);
+  letter-spacing: 0.04em;
+}
+
+.case-event-row {
+  display: grid;
+  grid-template-columns: 2.75rem 2.5rem minmax(0, 1fr) auto minmax(0, 15rem) auto;
+  grid-template-areas: "time score main points verdicts actions";
+  align-items: center;
+  column-gap: var(--mantine-spacing-xs);
+  min-height: 36px;
+  padding: 2px var(--mantine-spacing-xs) 2px 0;
+  border-left: 3px solid var(--case-type-color);
+  border-bottom: 1px solid var(--mantine-color-dark-6);
+  background: var(--mantine-color-dark-7);
+}
+
+.case-event-row:hover {
+  background: var(--mantine-color-dark-6);
+}
+
+.case-event-row--selected,
+.case-event-row--selected:hover {
+  background: color-mix(in srgb, var(--case-type-color) 12%, var(--mantine-color-dark-7));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--case-type-color) 70%, transparent);
+}
+
+.case-event-row--dismissed {
+  opacity: 0.72;
+}
+
+.case-event-row-time {
+  grid-area: time;
+  text-align: right;
+}
+
+.case-event-row-score {
+  grid-area: score;
+  display: flex;
+  justify-content: center;
+}
+
+.case-event-row-main {
+  grid-area: main;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 32px;
+  color: inherit;
+}
+
+.case-event-row-type {
+  flex: 0 1 auto;
+  max-width: 9rem;
+  letter-spacing: 0.06em;
+}
+
+.case-event-row-title {
+  flex: 0 1 auto;
+  min-width: 4rem;
+}
+
+.case-event-row-entity {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.case-event-row-points {
+  grid-area: points;
+}
+
+.case-event-row-verdicts {
+  grid-area: verdicts;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.case-event-row-verdicts .case-event-row-verdict {
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.case-event-row-actions {
+  grid-area: actions;
+}
+
+/* Narrow screens: the title on the first line, its time and verdicts under it. */
+@container (max-width: 40rem) {
+  .case-event-row {
+    grid-template-columns: 2.5rem minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      "score main main actions"
+      "time verdicts points actions";
+    row-gap: 0;
+    padding-block: 4px;
   }
 
-  .case-event-snapshot-field--wide {
-    grid-column: auto;
+  .case-event-row-time {
+    text-align: center;
+  }
+
+  .case-event-row-type,
+  .case-event-row-entity {
+    display: none;
+  }
+
+  .case-event-row-main {
+    min-height: 24px;
   }
 }

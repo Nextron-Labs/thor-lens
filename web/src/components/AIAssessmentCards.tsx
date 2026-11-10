@@ -21,6 +21,9 @@ interface AIAssessmentCardsProps {
   assessments: AIAssessment[];
   currentEventId: string;
   onSelectEvent: (event: EventDetail) => void | Promise<void>;
+  // Show each card's sources (scenario, run, model, versions and evidence)
+  // behind a Details disclosure.
+  collapseProvenance?: boolean;
 }
 
 const VERDICT_PRESENTATION: Record<ThreatVerdict, { label: string; color: string }> = {
@@ -35,6 +38,14 @@ const CONFIDENCE_RANK_PRESENTATION = {
   'tied-highest': { label: 'Tied highest confidence', color: 'forensicYellow' },
   lower: { label: 'Lower confidence', color: 'gray' },
 } as const;
+
+// The workers behind assessments: one per run. An assessment without a run
+// counts as a worker of its own.
+function workerCount(assessments: AIAssessment[]): number {
+  return new Set(assessments.map((assessment, index) => (
+    assessment.run_id || `${assessment.scenario_id || 'assessment'}:${index}`
+  ))).size;
+}
 
 function distinctiveRunSuffix(runID: string): string {
   const normalized = runID.trim();
@@ -119,18 +130,36 @@ function AssessmentSource({
 
 function AssessmentCard({
   consensus,
+  ranked,
+  collapseProvenance,
   currentEventId,
   onSelectEvent,
 }: {
   consensus: AssessmentConsensus;
+  // Show the confidence rank among the other cards.
+  ranked: boolean;
+  collapseProvenance: boolean;
   currentEventId: string;
   onSelectEvent: (event: EventDetail) => void | Promise<void>;
 }) {
   const verdict = VERDICT_PRESENTATION[consensus.verdict] || VERDICT_PRESENTATION.unknown;
   const confidenceRank = CONFIDENCE_RANK_PRESENTATION[consensus.confidenceRank];
-  const workerCount = new Set(consensus.assessments.map((assessment, index) => (
-    assessment.run_id || `${assessment.scenario_id || 'assessment'}:${index}`
-  ))).size;
+  const workers = workerCount(consensus.assessments);
+  const evidenceReferences = consensus.evidenceCount > 0
+    ? `${consensus.evidenceCount} evidence reference${consensus.evidenceCount === 1 ? '' : 's'}`
+    : '';
+  const sources = (
+    <Stack className="ai-assessment-card-sources" gap={0} mt={6}>
+      {consensus.assessments.map((assessment, index) => (
+        <AssessmentSource
+          key={`${assessment.scenario_id || 'assessment'}:${assessment.run_id || index}`}
+          assessment={assessment}
+          currentEventId={currentEventId}
+          onSelectEvent={onSelectEvent}
+        />
+      ))}
+    </Stack>
+  );
 
   return (
     <Box className="ai-assessment-card" data-verdict={consensus.verdict}>
@@ -141,11 +170,13 @@ function AssessmentCard({
             AI Assessment
           </Text>
           <Badge size="xs" variant="outline" color="forensicBlue">
-            {workerCount === 1 ? '1 worker' : `${workerCount} workers agree`}
+            {workers === 1 ? '1 worker' : `${workers} workers agree`}
           </Badge>
-          <Badge size="xs" variant="light" color={confidenceRank.color}>
-            {confidenceRank.label}
-          </Badge>
+          {ranked ? (
+            <Badge size="xs" variant="light" color={confidenceRank.color}>
+              {confidenceRank.label}
+            </Badge>
+          ) : null}
         </Group>
         <Group gap={6}>
           <Badge size="xs" variant="light" color={verdict.color}>
@@ -159,22 +190,52 @@ function AssessmentCard({
       <Text size="sm" c="gray.1" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
         {consensus.representative.summary}
       </Text>
-      {consensus.evidenceCount > 0 ? (
-        <Text size="xs" c="dimmed" ff="monospace" mt={6}>
-          {consensus.evidenceCount} evidence reference{consensus.evidenceCount === 1 ? '' : 's'}
-        </Text>
-      ) : null}
-      <Stack className="ai-assessment-card-sources" gap={0} mt={6}>
-        {consensus.assessments.map((assessment, index) => (
-          <AssessmentSource
-            key={`${assessment.scenario_id || 'assessment'}:${assessment.run_id || index}`}
-            assessment={assessment}
-            currentEventId={currentEventId}
-            onSelectEvent={onSelectEvent}
-          />
-        ))}
-      </Stack>
+      {collapseProvenance ? (
+        <details className="ai-assessment-card-details">
+          <summary>{evidenceReferences ? `Details · ${evidenceReferences}` : 'Details'}</summary>
+          {sources}
+        </details>
+      ) : (
+        <>
+          {evidenceReferences ? (
+            <Text size="xs" c="dimmed" ff="monospace" mt={6}>
+              {evidenceReferences}
+            </Text>
+          ) : null}
+          {sources}
+        </>
+      )}
     </Box>
+  );
+}
+
+// The leading AI conclusion in one badge, for a compact Case row.
+export function AIVerdictBadge({
+  assessments,
+  className,
+}: {
+  assessments: AIAssessment[];
+  className?: string;
+}) {
+  const leading = leadingConclusions(groupAssessments(assessments));
+  if (leading.length === 0) return null;
+  // Conclusions tied for the highest confidence differ in their verdict.
+  const verdict = leading.length === 1
+    ? VERDICT_PRESENTATION[leading[0].verdict] || VERDICT_PRESENTATION.unknown
+    : { label: 'Conflicting', color: CONFIDENCE_RANK_PRESENTATION['tied-highest'].color };
+  return (
+    <Badge
+      className={className}
+      size="sm"
+      variant="light"
+      color={verdict.color}
+      leftSection={<IconRobot size={11} />}
+      title={leading.map((consensus) => consensus.representative.summary).join('\n\n')}
+    >
+      {leading.length === 1
+        ? `${verdict.label} ${assessmentConfidenceRange(leading[0]).replace(' confidence', '')}`
+        : verdict.label}
+    </Badge>
   );
 }
 
@@ -257,9 +318,13 @@ export function AIAssessmentCards({
   assessments,
   currentEventId,
   onSelectEvent,
+  collapseProvenance = false,
 }: AIAssessmentCardsProps) {
   const groups = groupAssessments(assessments);
   if (groups.length === 0) return null;
+  // A rank compares the conclusions of different workers: one worker, or
+  // workers that all agree, leave nothing to rank.
+  const ranked = groups.length > 1 && workerCount(assessments) > 1;
 
   return (
     <Stack gap="xs">
@@ -267,6 +332,8 @@ export function AIAssessmentCards({
         <AssessmentCard
           key={consensus.key}
           consensus={consensus}
+          ranked={ranked}
+          collapseProvenance={collapseProvenance}
           currentEventId={currentEventId}
           onSelectEvent={onSelectEvent}
         />

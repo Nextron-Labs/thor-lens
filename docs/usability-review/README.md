@@ -204,6 +204,18 @@ There is also a parallel verdict system: the inspector's quick tags
 
 #### M2 · The Case view is low-density and duplicates items
 
+> **Fixed.** The Case view opens as a compact list, one 37 px row per item, and
+> **Cards** remains one click away; the browser keeps the choice. An item is one
+> source record, so one removal and one **Undo** cover all its timeline points.
+> The cards keep the provenance behind **Details**, rank AI conclusions only when
+> two or more workers reach different ones, and drop the Evidence snapshot.
+> Verified on the Windows case at 1440×900: the 304 Actionable points are 232
+> items; 18 rows fit in the list, and the whole lane takes 13 screens instead of
+> about 190. A card takes 357 px instead of 498. At 375×812 the view no longer
+> runs off the screen's right edge, and 9 rows fit.
+
+**Before the fix:**
+
 - About 2 cards fit on a 900 px screen, so the 304 Actionable items need about
   150 screens.
 - Each timeline point is its own card. `System.evtx` ACCESSED and MODIFIED

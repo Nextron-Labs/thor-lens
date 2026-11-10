@@ -363,12 +363,14 @@ several workers agreeing on the same decision appear as one consensus card,
 with the contributing runs still available as sources. The card preserves the
 verdict and confidence range and shows a representative summary,
 provider/model/worker, assessment time, evidence-reference count, and the
-contributing scenario/run sources. The underlying assessment records also
+contributing scenario/run sources; in the Case view these sources sit behind
+**Details**. The underlying assessment records also
 retain their scenario and schema versions and concrete evidence event IDs.
 Across effective scenarios, the highest confidence determines the Case lane;
 lower-confidence disagreement remains visible without overruling that result.
 An equal-confidence benign-versus-harmful tie remains in **Needs review**. The
-cards are ordered by confidence and identify the leading or tied conclusion.
+cards are ordered by confidence. When two or more workers reach different
+conclusions, the cards also label the leading or tied conclusion.
 
 The evidence inspector exposes structured worker conclusions on a dedicated
 **Assessments** tab. The separate **Comments** tab is the writable free-form
@@ -391,6 +393,22 @@ saved case on the setup page.
 The Case view keeps its lane, filters, sort order, loaded items, and scroll
 position across view switches. A dismissal, a restore, or an annotation change
 reloads as many items as were loaded, so the list stays where the analyst was.
+
+An item is one source record. Its timeline points in the lane, for example a
+file's ACCESSED, MODIFIED, and CREATED times, appear together where the first
+of them falls, and each point opens in the inspector. A point that loads with a
+later page joins its item. One removal or restore covers every loaded point of
+the item, and one **Undo** restores them. Points the server refuses stay in the
+case, and the view reports how many. The lane counts and the item count above
+the list count timeline points.
+
+The view opens as a compact **List**: one row per item with its time, score,
+object type, title and path, the leading AI verdict (**AI notes** for AI
+annotations without a structured assessment), an **Analyst** mark when an
+analyst annotated it, and the removal control. **Cards** adds each item's
+assessments, comments, tags, and bookmarks. The browser keeps the choice for
+every case. The inspector's Overview shows the selected point's type, times,
+source, and object ID, so the cards show only the path and the points' times.
 
 The selected Case lane can be exported as CSV or a printable HTML report.
 Exports honor the lane, selected annotation types, origins, and sort direction.

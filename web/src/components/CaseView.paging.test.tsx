@@ -213,9 +213,9 @@ function renderCaseView() {
   };
 }
 
-// The titles of the cards the view shows, in order.
+// The titles of the case items the view shows, in order.
 function shownCards(): string[] {
-  return [...document.querySelectorAll('.case-event-card [aria-label^="Open case event "]')]
+  return [...document.querySelectorAll('[aria-label^="Open case event "]')]
     .map((element) => element.getAttribute('aria-label')!.slice('Open case event '.length));
 }
 
@@ -260,7 +260,7 @@ function button(label: string): HTMLElement {
 
 const endMarker = () => screen.queryByText('Beginning of actionable case evidence');
 const errorAlert = () => screen.queryByText('Case view could not be loaded');
-const itemCount = () => screen.getByText(/^(Loading…|[\d,]+ case items?)$/).textContent;
+const itemCount = () => screen.getByText(/^(Loading…|[\d,]+ timeline points?)$/).textContent;
 
 // A loaded runner takes longer than Vitest's 5 s default for these renders.
 describe('CaseView paging', { timeout: 30_000 }, () => {
@@ -269,7 +269,7 @@ describe('CaseView paging', { timeout: 30_000 }, () => {
     renderCaseView();
     await expectCards(cards(1, 50));
     expect(server.take()).toEqual([caseEvents()]);
-    expect(itemCount()).toBe('120 case items');
+    expect(itemCount()).toBe('120 timeline points');
     expect(endMarker()).toBeNull();
 
     await scrollToEnd();
@@ -295,7 +295,7 @@ describe('CaseView paging', { timeout: 30_000 }, () => {
 
     await scrollToEnd();
     await expectCards(cards(1, 95));
-    expect(itemCount()).toBe('125 case items');
+    expect(itemCount()).toBe('125 timeline points');
   });
 
   it('moves past a page that only repeats the cards shown', async () => {
@@ -381,7 +381,7 @@ describe('CaseView paging', { timeout: 30_000 }, () => {
     expect(server.take()).toEqual([caseEvents({ categories: 'agent' })]);
     expect(shownCards()).toEqual([]);
     expect(screen.getByText('No author selected')).not.toBeNull();
-    expect(itemCount()).toBe('0 case items');
+    expect(itemCount()).toBe('0 timeline points');
     await scrollToEnd();
     expect(server.take()).toEqual([]);
   });
@@ -440,7 +440,7 @@ describe('CaseView paging', { timeout: 30_000 }, () => {
     renderCaseView();
     await waitFor(() => expect(screen.getByText('No actionable findings')).not.toBeNull());
     expect(server.take()).toEqual([caseEvents()]);
-    expect(itemCount()).toBe('0 case items');
+    expect(itemCount()).toBe('0 timeline points');
     expect(endMarker()).toBeNull();
     await scrollToEnd();
     expect(server.take()).toEqual([]);
@@ -471,7 +471,7 @@ describe('CaseView paging', { timeout: 30_000 }, () => {
     view.refresh(1);
     await waitFor(() => expect(errorAlert()).not.toBeNull());
     expect(shownCards()).toEqual(titles(cards(1, 30)));
-    expect(itemCount()).toBe('30 case items');
+    expect(itemCount()).toBe('30 timeline points');
   });
 
   it('keeps loading further cards after a failed refresh', async () => {
@@ -589,11 +589,40 @@ describe('CaseView paging', { timeout: 30_000 }, () => {
     await settle();
     const remaining = cards(1, 100).filter((event) => event.title !== 'Card 3');
     expect(shownCards()).toEqual(titles(remaining));
-    expect(itemCount()).toBe('119 case items');
+    expect(itemCount()).toBe('119 timeline points');
     expect(server.take()).toEqual([
       { method: 'PUT', path: `/api/event/${card(3).event_id}/case-disposition`, params: {} },
       caseEvents({ limit: '99' }),
     ]);
+  });
+
+  // The points of one source record are one item, wherever they load.
+  it('adds a point on a later page to the item of its record', async () => {
+    const twin = { ...card(55), object_id: card(2).object_id };
+    lanes.actionable = cards(1, 60).map((event) => event.event_id === twin.event_id ? twin : event);
+    renderCaseView();
+    await expectCards(cards(1, 50));
+    await scrollToEnd();
+    const items = cards(1, 60).filter((event) => event.title !== 'Card 55');
+    await expectCards(items);
+    expect(itemCount()).toBe('60 timeline points');
+    server.take();
+    server.route('PUT /api/event/*', (request) => {
+      lanes.actionable = lanes.actionable!.filter((event) => !request.path.includes(event.event_id));
+      return {};
+    });
+
+    // One decision removes both points; the reload asks for the points left.
+    fireEvent.click(button('Remove Card 2 from case'));
+    fireEvent.click(await screen.findByText('Not relevant'));
+    await settle();
+    expect(shownCards()).toEqual(titles(items.filter((event) => event.title !== 'Card 2')));
+    expect(server.take()).toEqual([
+      { method: 'PUT', path: `/api/event/${card(2).event_id}/case-disposition`, params: {} },
+      { method: 'PUT', path: `/api/event/${twin.event_id}/case-disposition`, params: {} },
+      caseEvents({ limit: '58' }),
+    ]);
+    expect(itemCount()).toBe('58 timeline points');
   });
 
   it('aborts the cards that load when the case closes', async () => {
