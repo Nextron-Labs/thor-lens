@@ -490,14 +490,14 @@ func (s *AnnotationsStore) GetCaseDisposition(eventID string) (*CaseDisposition,
 	return disposition, err
 }
 
-// GetDecidedCaseDispositions returns one consistent snapshot of every event an
-// analyst currently dismisses or confirms. Callers can use the same map for
+// GetCaseDispositions returns one consistent snapshot of every recorded
+// disposition: the events an analyst currently dismisses or confirms, and as
+// active those whose decision was withdrawn. Callers can use the same map for
 // membership decisions and response metadata.
-func (s *AnnotationsStore) GetDecidedCaseDispositions() (map[string]*CaseDisposition, error) {
+func (s *AnnotationsStore) GetCaseDispositions() (map[string]*CaseDisposition, error) {
 	rows, err := s.db.Query(`
 		SELECT event_id, status, reason, note, category, created_at, updated_at, preserve_tag_on_restore
-		FROM case_dispositions WHERE status IN (?, ?) ORDER BY event_id`,
-		CaseDispositionDismissed, CaseDispositionConfirmed,
+		FROM case_dispositions ORDER BY event_id`,
 	)
 	if err != nil {
 		return nil, err

@@ -236,17 +236,20 @@ func (h *APIHandler) selectCaseEvents(selection caseEventsSelection) (*caseEvent
 	if err != nil {
 		return nil, fmt.Errorf("load effective AI assessments: %w", err)
 	}
-	dispositions, err := h.annotations.GetDecidedCaseDispositions()
+	dispositions, err := h.annotations.GetCaseDispositions()
 	if err != nil {
 		return nil, fmt.Errorf("load case event dispositions: %w", err)
 	}
-	// A decision is recorded in a comment that the cards show, so it counts
-	// as an analyst comment for the type and origin filters, but not for the
-	// lane rules: the decision itself places the event.
+	// A current decision is recorded in a comment that the cards show, so it
+	// counts as an analyst comment for the type and origin filters, but not
+	// for the lane rules: the decision itself places the event. A withdrawn
+	// one only tells the rows which comments record decisions.
 	if caseSelectionIncludes(selection.AnnotationTypes, "comment") &&
 		caseSelectionIncludes(selection.Categories, storage.AnnotationCategoryHuman) {
-		for eventID := range dispositions {
-			eventIDSet[eventID] = struct{}{}
+		for eventID, disposition := range dispositions {
+			if disposition.Status != storage.CaseDispositionActive {
+				eventIDSet[eventID] = struct{}{}
+			}
 		}
 	}
 

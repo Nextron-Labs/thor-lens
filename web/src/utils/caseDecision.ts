@@ -1,4 +1,10 @@
-import type { CaseConfirmation, CaseDecision, CaseDecisionState, CaseDispositionReason } from '../api/types';
+import type {
+  CaseConfirmation,
+  CaseDecision,
+  CaseDecisionState,
+  CaseDispositionReason,
+  Comment,
+} from '../api/types';
 
 // The verdicts an analyst can confirm, and the reasons to dismiss an event, in
 // the order the Case view and the inspector offer them.
@@ -37,4 +43,20 @@ export function caseDecisionLabel(decision: CaseDecision): string {
 
 export function sameCaseDecision(left: CaseDecision | undefined, right: CaseDecision | undefined): boolean {
   return left?.disposition === right?.disposition && left?.reason === right?.reason;
+}
+
+// The human comment the store writes for every case decision starts with these
+// words (caseDecisionCommentPrefix in internal/storage).
+export const CASE_DECISION_COMMENT_PREFIX = 'Human decision: ';
+
+// Whether a comment records a case decision rather than being an analyst's
+// note. As for the Case lanes, an analyst comment with the same words counts as
+// one only on an event that has a recorded disposition, also a withdrawn one.
+export function isCaseDecisionComment(
+  comment: Comment,
+  event: { case_disposition?: CaseDecisionState } | undefined,
+): boolean {
+  return comment.category === 'human'
+    && Boolean(event?.case_disposition)
+    && comment.comment.startsWith(CASE_DECISION_COMMENT_PREFIX);
 }

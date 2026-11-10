@@ -72,7 +72,7 @@ import { usePagedList } from '../hooks/usePagedList';
 import { getObjectTypeColor } from '../theme';
 import { getCommentDisplayText } from '../utils/annotationPresentation';
 import { partitionCaseComments, type CaseTypeFilter } from '../utils/caseComments';
-import { caseDecisionLabel, currentCaseDecision } from '../utils/caseDecision';
+import { caseDecisionLabel, currentCaseDecision, isCaseDecisionComment } from '../utils/caseDecision';
 import { formatEventTime, getEventTimeState } from '../utils/eventTime';
 import { getThorScoreColor } from '../utils/thorScore';
 import { AIAssessmentCards, AIVerdictBadge } from './AIAssessmentCards';
@@ -462,9 +462,16 @@ function itemAnnotations(
   categories: AnnotationCategory[],
 ) {
   const partitions = item.points.map((point) => partitionCaseComments(point, typeFilter, categories));
+  // The comments that record the analyst's decisions are the item's audit
+  // trail, not notes: like the lanes, they do not make it an analyst's item.
+  const points = new Map(item.points.map((point) => [point.event_id, point]));
+  const recordsDecision = (comment: Comment) => isCaseDecisionComment(comment, points.get(comment.event_id));
+  const visible = mergePointComments(partitions.map((partition) => partition.visible));
   return {
-    comments: mergePointComments(partitions.map((partition) => partition.visible)),
-    expandedComments: mergePointComments(partitions.map((partition) => partition.expanded)),
+    comments: visible.filter((comment) => !recordsDecision(comment)),
+    decisionComments: visible.filter(recordsDecision),
+    expandedComments: mergePointComments(partitions.map((partition) => partition.expanded))
+      .filter((comment) => !recordsDecision(comment)),
     earlierAgentNotes: mergePointComments(partitions.map((partition) => partition.earlierAgentNotes)),
     assessments: item.points.flatMap((point) => visibleAssessments(point, typeFilter, categories)),
     hasStructuredAssessments: item.points.some((point) => (point.ai_assessments || []).length > 0),
@@ -880,6 +887,7 @@ function CaseEventCard({
   const event = item.points[0];
   const {
     comments,
+    decisionComments,
     expandedComments,
     earlierAgentNotes,
     assessments,
@@ -892,6 +900,7 @@ function CaseEventCard({
   const eventTitle = eventTitleOf(event);
   const { decision, dismissed: isDismissed, label: decisionLabel } = itemDecision(event);
   const hasNarrative = expandedComments.length > 0
+    || decisionComments.length > 0
     || assessments.length > 0
     || earlierAgentNotes.length > 0;
   // One side each: a `border` shorthand would reset the left accent whenever
@@ -1021,6 +1030,23 @@ function CaseEventCard({
             {expandedComments.map((comment) => (
               <CommentBlock key={comment.id} comment={comment} />
             ))}
+            {decisionComments.length > 0 && (
+              <Stack gap={2}>
+                {decisionComments.map((comment) => (
+                  <Group key={comment.id} gap={6} wrap="nowrap" align="flex-start">
+                    <IconGavel size={13} color="var(--mantine-color-dark-2)" style={{ flexShrink: 0, marginTop: 2 }} />
+                    <Text
+                      className="case-event-decision-comment"
+                      size="xs"
+                      c="dimmed"
+                      style={{ overflowWrap: 'anywhere' }}
+                    >
+                      {getCommentDisplayText(comment)}
+                    </Text>
+                  </Group>
+                ))}
+              </Stack>
+            )}
             <EarlierAINotes comments={earlierAgentNotes} />
             <CommentAuditTrail
               comments={comments}
