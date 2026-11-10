@@ -743,7 +743,8 @@ The web UI is organized around analyst review workflows:
 - Case view with **Actionable**, **Needs review**, **AI-cleared**, and
   **Dismissed** lanes; a compact list or cards, one item per source record;
   grouped AI-assessment consensus and provenance; human/AI annotation filters;
-  analyst dismissal/restore controls; and CSV or printable HTML exports.
+  analyst verdicts (confirm as malicious or suspicious, dismiss, restore) in
+  the Case view and the inspector; and CSV or printable HTML exports.
 - Agent management page for validated scenario editing, scenario execution, run monitoring, persistent investigation traces, and annotation rollback.
 
 Keyboard shortcuts:
@@ -989,7 +990,7 @@ The local HTTP API has these route groups; the web UI uses most of them:
 | Events | `GET /api/events`, `GET /api/event/{id}`, `GET /api/reference-targets`, and lane-aware `GET /api/case-events` (`actionable`, `needs_review`, `ai_cleared`, or `dismissed`; annotation `types` include `assessment`) |
 | Tags and comments | `GET/POST /api/event/{id}/tags`, `DELETE /api/event/{id}/tags/{tag}`, `GET/POST /api/event/{id}/comments`, `GET/DELETE /api/tags` |
 | Bookmarks | `PUT/DELETE /api/event/{id}/bookmark` |
-| Case disposition | `PUT/DELETE /api/event/{id}/case-disposition` |
+| Case disposition | `PUT/DELETE /api/event/{id}/case-disposition` (an analyst's verdict; see below) |
 | Selections | `GET/POST /api/selections`, `GET/POST /api/selections/{id}/events`, `DELETE /api/selections/{id}/events/{eventId}` |
 | Exclusions | `GET/POST /api/exclusion-filters`, `DELETE /api/exclusion-filters/{id}` |
 | Exports | `GET /api/case-events/export` with `format=csv` or `format=html` (the default); `POST /api/export/selection/{id}` and `POST /api/export/query` are not implemented and answer `501` |
@@ -1010,6 +1011,23 @@ request body larger than 1 MiB answers `413`; earlier versions answered `400`
 as for a malformed body. `POST /api/selections` answers a name that is already
 taken with `409` and a message that gives the selection's ID; earlier versions
 answered `500` with the database's constraint message.
+
+`PUT /api/event/{id}/case-disposition` records an analyst's verdict on an
+event. `{"disposition": "confirmed", "reason": "malicious"}` (or
+`"suspicious"`) confirms it: the event is **Actionable** whatever the AI
+assessments say. `{"disposition": "dismissed", "reason": "false_positive"}`
+dismisses it with one of `not_relevant`, `incorrect_ai_interpretation`,
+`false_positive`, `benign_expected`, `duplicate`, `out_of_scope`, or `other`.
+Both take an optional `note` of up to 2,000 characters and answer the recorded
+disposition; any other disposition or reason answers `400`. Earlier versions
+accepted only `dismissed`. A new decision replaces the current one, and
+`DELETE` ends it (the answer's `disposition` is then `active`), which returns
+the event to the lane its annotations and AI assessments give. Each decision
+also adds an analyst comment that starts with `Human decision:`; those comments
+do not move an event to **Actionable** by themselves. `GET /api/event/{id}` and
+the rows of `GET /api/case-events` carry the current `case_disposition`, and
+the case exports name it in a `Human Disposition` column (the last CSV column)
+and a **Disposition** line.
 
 `POST /api/imports` takes the `case_name` and `log_timezone` fields before the
 `file` parts and refuses as soon as it can, without reading the rest of the
@@ -1236,12 +1254,17 @@ too, so make all three writable. A case on read-only storage whose annotations
 already have the current schema still opens for viewing, with
 `Opened a read-only annotations.sqlite without recording its schema version` in
 the log; changes to its annotations fail, and the next opening with write
-access records the version.
+access records the version. So does a case on read-only storage at schema
+version 1, which version 2 extends only to record an analyst's confirmed
+verdict; the log then says
+`Opened a read-only annotations.sqlite without upgrading its schema`.
 
 A THOR Lens build refuses a case whose annotations a newer build wrote, with
 `annotations.sqlite has schema version N, but this THOR Lens build supports
 versions 0 to M`, and changes nothing: the newer schema may hold data this build
-would lose. Open the case with the newer build.
+would lose. Open the case with the newer build. Schema version 2 (confirmed
+verdicts) is written the first time a build with it opens a case, so builds
+before it refuse that case afterwards.
 
 ### Tags and comments are missing after `import --replace`
 

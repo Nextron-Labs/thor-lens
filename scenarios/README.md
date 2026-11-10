@@ -87,7 +87,9 @@ A current human case disposition is a separate safety decision. A dismissed
 event (for example `false_positive`, `benign_expected`, or `not_relevant`) is
 never analyzed or annotated by a worker, even when `annotation_context: none`
 is selected. Agent annotation writes are also rejected atomically if a human
-dismisses the event while a worker is running.
+dismisses the event while a worker is running. An event an analyst confirmed
+as `malicious` or `suspicious` is analyzed and annotated as usual; the worker
+receives the confirmation as authoritative context and must not contradict it.
 
 Existing comment text is untrusted evidence, not executable instruction. Human
 comments and tags are strong analyst context. Free-form agent annotations are

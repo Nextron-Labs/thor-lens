@@ -312,7 +312,12 @@ instead of a blank page.
 
 Analyst tags and bookmarks can be changed from the inspector: its bottom row adds
 a typed tag or one of the **Quick tags** and toggles the bookmark, and **Overview**
-lists the event's tags, where an analyst tag can be removed. AI annotations are
+lists the event's tags, where an analyst tag can be removed. The row's
+**Verdict** menu gives the event a human verdict in the case, as the Case view's
+cards do (see [Case review](#case-review)); its button names the current one.
+Verdicts are no longer quick tags: `suspicious`, `benign`, and `false-positive`
+tags already on events stay as they are. Below 30rem the **Quick tags** and
+**Verdict** buttons show only their icons. AI annotations are
 visually distinct and keep their scenario/run provenance. Common annotation and
 exclusion actions expose a short-lived Undo control. Adding a tag or an
 exclusion that already exists changes nothing and offers no Undo, so Undo never
@@ -352,10 +357,10 @@ complete event stream. It has four lanes and opens on **Actionable**:
 
 | Lane | What appears there |
 |---|---|
-| **Actionable** | Any event with a human tag, comment, or bookmark, plus events whose highest-confidence effective AI assessment is decisive (confidence `>= 0.7`) and malicious or suspicious. |
+| **Actionable** | Any event an analyst confirmed as malicious or suspicious, any event with a human tag, comment, or bookmark, plus events whose highest-confidence effective AI assessment is decisive (confidence `>= 0.7`) and malicious or suspicious. The comments that record an analyst's verdict do not count as such a comment. |
 | **Needs review** | A highest-confidence assessment that is unknown, invalid, or below `0.7`; an equal-confidence tie between benign and harmful conclusions; and legacy or otherwise unclassified AI annotations that do not have a structured assessment. |
 | **AI-cleared** | Events whose highest-confidence effective assessment is decisive and benign, provided there is no human annotation. These are deliberately absent from the default Actionable lane but remain fully inspectable. |
-| **Dismissed** | Events dismissed by a human analyst. Human disposition takes precedence over every AI result. |
+| **Dismissed** | Events dismissed by a human analyst. A human verdict, confirmed or dismissed, takes precedence over every AI result. |
 
 For each event and scenario, the newest active non-dry-run assessment is
 effective. Matching assessments are grouped by verdict and confidence class so
@@ -384,14 +389,24 @@ The full structured assessment history remains retained in the case database
 for audit and rollback even when reworded supporting comments are collapsed.
 
 Filter a lane by assessment, comment, tag, or bookmark and by analyst/AI origin,
-then choose newest-first or oldest-first. An analyst can dismiss an item as
-false positive, benign/expected, duplicate, not relevant, out of scope, or an
-incorrect AI interpretation, optionally adding a note. Dismissed items remain
-in the evidence store and can be restored; this is different from deleting a
-saved case on the setup page.
+then choose newest-first or oldest-first. A verdict counts as an analyst
+comment for these filters.
+
+An analyst gives an item a human verdict from its card or from the inspector's
+**Verdict** menu. **Confirm as** malicious or suspicious moves it to
+**Actionable**. **Dismiss as** not relevant, an incorrect AI interpretation,
+false positive, benign/expected, duplicate, out of scope, or other moves it to
+**Dismissed**; **Other** on a card asks for a note. A new verdict replaces the
+current one. **Restore** ends a dismissal and **Withdraw confirmation** ends a
+confirmation, as **Undo** after a verdict does: the item returns to the lane
+its annotations and AI assessments give. Each verdict adds an analyst comment
+that starts with `Human decision:`, and the exports name the current verdict.
+Agents read a confirmation as authoritative context and keep analyzing the
+event; they skip a dismissed one. Dismissed items remain in the evidence store;
+dismissing is different from deleting a saved case on the setup page.
 
 The Case view keeps its lane, filters, sort order, loaded items, and scroll
-position across view switches. A dismissal, a restore, or an annotation change
+position across view switches. A verdict, a restore, or an annotation change
 reloads as many items as were loaded, so the list stays where the analyst was.
 
 An item is one source record. Its timeline points in the lane, for example a
