@@ -108,6 +108,7 @@ function serve(input: RequestInfo | URL, init: RequestInit = {}) {
 }
 
 beforeEach(() => {
+  window.localStorage.clear();
   events = [caseEvent(1), caseEvent(2), caseEvent(3)];
   lanes = new Map(events.map((event) => [event.event_id, 'actionable']));
   decisions = [];
@@ -141,8 +142,15 @@ async function openRemoveMenu(title: string) {
   return screen.findByRole('menu');
 }
 
+// Every layout offers the same decisions.
+const LAYOUTS = ['list', 'cards'] as const;
+
 // A loaded runner takes longer than Vitest's 5 s default for these renders.
-describe('CaseView decisions', { timeout: 15_000 }, () => {
+describe.each(LAYOUTS)('CaseView decisions in the %s layout', { timeout: 15_000 }, (layout) => {
+  beforeEach(() => {
+    window.localStorage.setItem('thor-lens:case-view-layout:v1', JSON.stringify(layout));
+  });
+
   it('offers every removal reason and saves the chosen one with an inline Undo', async () => {
     await renderCaseView();
     const menu = await openRemoveMenu('Item 2');
@@ -249,7 +257,11 @@ const itemOf = (title: string) => screen
   .getByRole('button', { name: `Open case event ${title}` })
   .closest<HTMLElement>('.case-item')!;
 
-describe('CaseView source records', { timeout: 15_000 }, () => {
+describe.each(LAYOUTS)('CaseView source records in the %s layout', { timeout: 15_000 }, (layout) => {
+  beforeEach(() => {
+    window.localStorage.setItem('thor-lens:case-view-layout:v1', JSON.stringify(layout));
+  });
+
   it('shows the timeline points of one source record as one item', async () => {
     seedOneRecord();
     await renderCaseView('System.evtx');

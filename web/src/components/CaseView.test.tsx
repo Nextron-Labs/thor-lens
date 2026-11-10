@@ -100,7 +100,12 @@ const COVERED = caseEvent('00000000000000d4', 'Covered', {
 
 const NOTHING = caseEvent('00000000000000e5', 'Nothing', { tags: ['triage'] });
 
+// The layout the view remembers for the viewer.
+const LAYOUT_KEY = 'thor-lens:case-view-layout:v1';
+const showCards = () => window.localStorage.setItem(LAYOUT_KEY, JSON.stringify('cards'));
+
 beforeEach(() => {
+  window.localStorage.clear();
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), window.location.origin);
     if (url.pathname !== '/api/case-events') {
@@ -122,10 +127,17 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function renderCaseView() {
+async function renderCaseView(
+  onOpenContextMenu?: (event: CaseEvent, position: { x: number; y: number }) => void,
+) {
   render(
     <MantineProvider theme={theme} env="test">
-      <CaseView selectedEventId={null} refreshVersion={0} onSelectEvent={() => {}} />
+      <CaseView
+        selectedEventId={null}
+        refreshVersion={0}
+        onSelectEvent={() => {}}
+        onOpenContextMenu={onOpenContextMenu}
+      />
     </MantineProvider>,
   );
   await screen.findByRole('button', { name: 'Open case event Notes only' });
@@ -162,6 +174,8 @@ async function showType(label: string) {
 }
 
 describe('CaseView card selection', { timeout: 15_000 }, () => {
+  beforeEach(showCards);
+
   // A card has a 4 px left accent in its object type's colour. A rerender
   // that changes a shorthand style (`border`) resets every side it covers,
   // and React warns about it when a conflicting one (`borderLeft`) is set.
@@ -207,6 +221,8 @@ describe('CaseView card selection', { timeout: 15_000 }, () => {
 
 // A loaded runner takes longer than Vitest's 5 s default for these renders.
 describe('CaseView comments', { timeout: 15_000 }, () => {
+  beforeEach(showCards);
+
   it('shows the human and the unassessed agent comments of every type', async () => {
     await renderCaseView();
     expect(allCards()).toEqual({
@@ -320,6 +336,8 @@ const cardOf = (title: string) => screen
   .closest<HTMLElement>('.case-event-card')!;
 
 describe('CaseView card content', { timeout: 15_000 }, () => {
+  beforeEach(showCards);
+
   it('puts the provenance of each assessment behind Details', async () => {
     await renderCaseView();
     const sources = [...cardOf('Assessed').querySelectorAll('.ai-assessment-card-source')];
@@ -339,5 +357,58 @@ describe('CaseView card content', { timeout: 15_000 }, () => {
     expect(within(card).getByText('C:\\Temp\\00000000000000a1.exe')).toBeTruthy();
     expect(within(card).getByText('MODIFIED 2024-03-01 12:00:00')).toBeTruthy();
     expect(card.textContent).not.toContain('object-00000000000000a1');
+  });
+});
+
+// What a row shows: its time, score, object type, title, verdicts and
+// decision control.
+function rowCells(row: HTMLElement) {
+  const title = row.querySelector('[aria-label^="Open case event "]')!
+    .getAttribute('aria-label')!.slice('Open case event '.length);
+  return {
+    time: row.querySelector('.case-event-row-time')?.textContent,
+    score: row.querySelector('.case-event-row-score')?.textContent,
+    type: row.querySelector('.case-event-row-type')?.textContent,
+    title,
+    verdicts: [...row.querySelectorAll('.case-event-row-verdict')].map((verdict) => verdict.textContent),
+    remove: Boolean(within(row).queryByRole('button', { name: `Remove ${title} from case` })),
+  };
+}
+
+const rows = () => [...document.querySelectorAll<HTMLElement>('.case-event-row')];
+
+describe('CaseView list', { timeout: 15_000 }, () => {
+  it('opens on a compact list with one row per item', async () => {
+    await renderCaseView();
+    expect(screen.getByRole<HTMLInputElement>('radio', { name: 'List' }).checked).toBe(true);
+    expect(document.querySelectorAll('.case-event-card')).toHaveLength(0);
+    const row = { time: '12:00', score: '60', type: 'file', remove: true };
+    expect(rows().map(rowCells)).toEqual([
+      { ...row, title: 'Notes only', verdicts: ['Analyst'] },
+      { ...row, title: 'Assessed', verdicts: ['Suspicious 70%', 'Analyst'] },
+      { ...row, title: 'Covered', verdicts: ['Suspicious 70%'] },
+      { ...row, title: 'Nothing', verdicts: ['Analyst'] },
+    ]);
+  });
+
+  it('opens the context menu of a row', async () => {
+    const onOpenContextMenu = vi.fn();
+    await renderCaseView(onOpenContextMenu);
+    fireEvent.contextMenu(rows()[1], { clientX: 40, clientY: 60 });
+    expect(onOpenContextMenu.mock.calls).toEqual([[ASSESSED, { x: 40, y: 60 }]]);
+  });
+
+  it('remembers the layout the viewer chooses', async () => {
+    await renderCaseView();
+    fireEvent.click(screen.getByRole('radio', { name: 'Cards' }));
+    await waitFor(() => expect(document.querySelectorAll('.case-event-card')).toHaveLength(4));
+    expect(rows()).toHaveLength(0);
+    expect(window.localStorage.getItem(LAYOUT_KEY)).toBe(JSON.stringify('cards'));
+
+    cleanup();
+    await renderCaseView();
+    expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Cards' }).checked).toBe(true);
+    expect(document.querySelectorAll('.case-event-card')).toHaveLength(4);
+    expect(rows()).toHaveLength(0);
   });
 });
