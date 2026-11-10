@@ -74,6 +74,36 @@ describe('AIAssessmentCards confidence', () => {
     ]);
   });
 
+  // A rank compares the conclusions of different workers: one worker, or
+  // workers that agree, leave nothing to rank.
+  it.each([
+    ['one worker', [assessment('run-1', 'malicious', 0.9)], [
+      ['malicious', undefined, '90% confidence'],
+    ]],
+    ['one worker on two timeline points of a record', [
+      assessment('run-1', 'malicious', 0.9),
+      { ...assessment('run-1', 'suspicious', 0.6), event_id: 'event-2' },
+    ], [
+      ['malicious', undefined, '90% confidence'],
+      ['suspicious', undefined, '60% confidence'],
+    ]],
+    ['two workers that agree', [
+      assessment('run-1', 'malicious', 0.9),
+      assessment('run-2', 'malicious', 0.8),
+    ], [
+      ['malicious', undefined, '80–90% confidence'],
+    ]],
+    ['two workers that disagree', [
+      assessment('run-1', 'malicious', 0.9),
+      assessment('run-2', 'benign', 0.8),
+    ], [
+      ['malicious', 'Highest confidence', '90% confidence'],
+      ['benign', 'Lower confidence', '80% confidence'],
+    ]],
+  ] as const)('ranks the conclusions of %s only when there is something to rank', (_, assessments, expected) => {
+    expect(cards([...assessments])).toEqual(expected);
+  });
+
   it('shows the bounds of the confidence scale and a tie at the top', () => {
     expect(cards([
       assessment('run-1', 'benign', 1),

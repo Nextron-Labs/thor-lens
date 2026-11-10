@@ -314,3 +314,19 @@ describe('CaseView comments', { timeout: 15_000 }, () => {
     });
   });
 });
+
+const cardOf = (title: string) => screen
+  .getByRole('button', { name: `Open case event ${title}` })
+  .closest<HTMLElement>('.case-event-card')!;
+
+describe('CaseView card content', { timeout: 15_000 }, () => {
+  it('puts the provenance of each assessment behind Details', async () => {
+    await renderCaseView();
+    const sources = [...cardOf('Assessed').querySelectorAll('.ai-assessment-card-source')];
+    expect(sources).toHaveLength(2);
+    expect(sources.map((source) => {
+      const details = source.closest('details');
+      return details && !details.open ? details.querySelector('summary')?.textContent : null;
+    })).toEqual(['Details', 'Details']);
+  });
+});
