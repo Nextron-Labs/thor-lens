@@ -432,6 +432,27 @@ function uniqueBy<T>(values: T[], key: (value: T) => string): T[] {
   });
 }
 
+// The comments of several points, each text once: a decision on a group
+// leaves the same comment on every point. A text a point repeats stays
+// repeated.
+function mergePointComments(lists: Comment[][]): Comment[] {
+  const merged: Comment[] = [];
+  const shown = new Map<string, number>();
+  for (const list of lists) {
+    const seen = new Map<string, number>();
+    for (const comment of list) {
+      const key = `${comment.category}\u0000${getCommentDisplayText(comment)}`;
+      const occurrence = (seen.get(key) || 0) + 1;
+      seen.set(key, occurrence);
+      if (occurrence > (shown.get(key) || 0)) {
+        shown.set(key, occurrence);
+        merged.push(comment);
+      }
+    }
+  }
+  return merged;
+}
+
 // What a case item shows of the annotations of its points.
 function itemAnnotations(
   item: CaseItem,
@@ -440,9 +461,9 @@ function itemAnnotations(
 ) {
   const partitions = item.points.map((point) => partitionCaseComments(point, typeFilter, categories));
   return {
-    comments: partitions.flatMap((partition) => partition.visible),
-    expandedComments: partitions.flatMap((partition) => partition.expanded),
-    earlierAgentNotes: partitions.flatMap((partition) => partition.earlierAgentNotes),
+    comments: mergePointComments(partitions.map((partition) => partition.visible)),
+    expandedComments: mergePointComments(partitions.map((partition) => partition.expanded)),
+    earlierAgentNotes: mergePointComments(partitions.map((partition) => partition.earlierAgentNotes)),
     assessments: item.points.flatMap((point) => visibleAssessments(point, typeFilter, categories)),
     hasStructuredAssessments: item.points.some((point) => (point.ai_assessments || []).length > 0),
     tags: uniqueBy(
