@@ -396,7 +396,7 @@ An analyst gives an item a human verdict from its card or from the inspector's
 **Verdict** menu. **Confirm as** malicious or suspicious moves it to
 **Actionable**. **Dismiss as** not relevant, an incorrect AI interpretation,
 false positive, benign/expected, duplicate, out of scope, or other moves it to
-**Dismissed**; **Other** on a card asks for a note. A new verdict replaces the
+**Dismissed**; **Other** in the Case view asks for a note. A new verdict replaces the
 current one. **Restore** ends a dismissal and **Withdraw confirmation** ends a
 confirmation, as **Undo** after a verdict does: the item returns to the lane
 its annotations and AI assessments give. Each verdict adds an analyst comment
@@ -412,15 +412,16 @@ reloads as many items as were loaded, so the list stays where the analyst was.
 An item is one source record. Its timeline points in the lane, for example a
 file's ACCESSED, MODIFIED, and CREATED times, appear together where the first
 of them falls, and each point opens in the inspector. A point that loads with a
-later page joins its item. One removal or restore covers every loaded point of
-the item, and one **Undo** restores them. Points the server refuses stay in the
+later page joins its item. One verdict or restore covers every loaded point of
+the item, and one **Undo** returns them to the decisions they had before. Points the server refuses stay in the
 case, and the view reports how many. The lane counts and the item count above
 the list count timeline points.
 
 The view opens as a compact **List**: one row per item with its time, score,
 object type, title and path, the leading AI verdict (**AI notes** for AI
 annotations without a structured assessment), an **Analyst** mark when an
-analyst annotated it, and the removal control. **Cards** adds each item's
+analyst annotated it (the confirmation instead when it is confirmed), and the
+**Verdict** control (**Restore** for a dismissed item). **Cards** adds each item's
 assessments, comments, tags, and bookmarks. The browser keeps the choice for
 every case. The inspector's Overview shows the selected point's type, times,
 source, and object ID, so the cards show only the path and the points' times.

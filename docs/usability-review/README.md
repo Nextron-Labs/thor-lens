@@ -187,7 +187,20 @@ and Operations.
 
 #### M1 · Case review has no positive human verdict
 
-The only disposition is **Remove from case as…**. To confirm an AI "malicious"
+> **Fixed.** A Case item's **Verdict** menu, and the same menu in the inspector,
+> offers **Confirm as** malicious or suspicious beside **Dismiss as…**. A
+> confirmed item is Actionable over every AI result and shows "Confirmed
+> malicious" in the list and on its card. Confirming and dismissing replace each
+> other; **Undo**, **Restore**, and **Withdraw confirmation** return the item to
+> the lane it came from, because the comments that record a decision no longer
+> count as an analyst annotation. The quick tags `suspicious`, `benign`, and
+> `false-positive` are retired in favor of the verdicts; stored tags are kept.
+> Verified on the Windows case: confirming the 3-point `Startup` item in Needs
+> review gives 307 Actionable / 4 Needs review, and Undo gives 304 / 7 again.
+> Before the fix, a dismissal and its Undo moved a Needs review item to
+> Actionable (304 → 305).
+
+**Before the fix:** The only disposition is **Remove from case as…**. To confirm an AI "malicious"
 call, or to escalate a "Needs review" item, the analyst has to bookmark, tag, or
 comment, which moves the item to Actionable as a side effect.
 
@@ -345,6 +358,11 @@ exclusion actions, although `b`, `t`, `f`, and `p` offer them on the keyboard.
   items) and a **View in Case** link filtered by run.
 
 #### M8 · Terminology
+
+> **Partly fixed.** The Case view and the inspector say **Dismiss** and
+> **Dismissed** for the disposition ("Dismiss as…", "Dismissed · False
+> positive"); removing a case on the setup page keeps **Remove**. The "service
+> case" wording is not changed yet.
 
 - "Service case", "active service case", and "Deactivate service case" are
   internal concepts shown to analysts.
