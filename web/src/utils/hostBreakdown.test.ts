@@ -1,11 +1,14 @@
+import { DEFAULT_THEME, mergeMantineTheme } from '@mantine/core';
 import { describe, expect, it } from 'vitest';
-import { getComparisonHostnameColor, NEUTRAL_HOST_COLOR } from '../theme';
+import { getComparisonHostnameColor, NEUTRAL_HOST_COLOR, theme } from '../theme';
+import { colorDistance, hueDistance, oklch, VISIONS } from './colorChecks';
 import {
   comparedHostComposition,
   hostAccessibleSummary,
   rankedHostCounts,
   resolveComparedHostnames,
 } from './hostBreakdown';
+import { scoreBandColor, THOR_SCORE_LEGEND } from './thorScore';
 
 describe('resolveComparedHostnames', () => {
   const hosts = ['alpha', 'beta', 'gamma', 'delta', 'epsilon'];
@@ -81,5 +84,63 @@ describe('hostAccessibleSummary', () => {
   it('says when a bucket has no host counts', () => {
     expect(hostAccessibleSummary(undefined, ['alpha'], true)).toBe('no host breakdown available');
     expect(hostAccessibleSummary({ alpha: 0 })).toBe('no host breakdown available');
+  });
+});
+
+describe('host breakdown colours', () => {
+  const mergedTheme = mergeMantineTheme(DEFAULT_THEME, theme);
+  const scoreColors = THOR_SCORE_LEGEND.map(({ band }) => {
+    const [color, shade] = scoreBandColor(band, 'token').split('.');
+    return { band, hex: mergedTheme.colors[color][Number(shade)] };
+  });
+  // Five hosts, of which host-1 and host-5 prefer the same colour, and every
+  // comparison of up to four of them.
+  const hosts = ['host-1', 'host-2', 'host-3', 'host-4', 'host-5'];
+  const comparisons = Array.from({ length: 2 ** hosts.length }, (_, mask) => (
+    hosts.filter((_, index) => mask & (1 << index))
+  )).filter((compared) => compared.length > 0 && compared.length <= 4);
+  const colorsOf = (compared: string[]) => compared.map((hostname) => getComparisonHostnameColor(hostname, compared));
+
+  it('shares no colour and no hue family with the score bands, with any vision', () => {
+    const hostColors = [...new Set([...comparisons.flatMap(colorsOf), NEUTRAL_HOST_COLOR])];
+    for (const hostColor of hostColors) {
+      const host = oklch(hostColor);
+      for (const score of scoreColors) {
+        for (const vision of VISIONS) {
+          expect(colorDistance(hostColor, score.hex, vision), `${hostColor} and ${score.band}, ${vision}`)
+            .toBeGreaterThanOrEqual(9);
+        }
+        if (host.chroma > 0.03 && oklch(score.hex).chroma > 0.03) {
+          expect(hueDistance(host.hue, oklch(score.hex).hue), `${hostColor} and ${score.band}`).toBeGreaterThanOrEqual(45);
+        }
+      }
+    }
+  });
+
+  it('gives the compared hosts and Other colours that differ with any vision', () => {
+    for (const compared of comparisons) {
+      const colors = [...colorsOf(compared), NEUTRAL_HOST_COLOR];
+      for (const [index, first] of colors.entries()) {
+        for (const second of colors.slice(index + 1)) {
+          for (const vision of VISIONS) {
+            expect(colorDistance(first, second, vision), `${compared.join(', ')}: ${first} and ${second}, ${vision}`)
+              .toBeGreaterThanOrEqual(9);
+          }
+        }
+      }
+    }
+  });
+
+  it('keeps the colours of the compared hosts when a host joins or leaves the comparison', () => {
+    const color = (hostname: string, compared: string[]) => getComparisonHostnameColor(hostname, compared);
+    const all = ['host-1', 'host-2', 'host-3', 'host-5'];
+    for (let count = 1; count < all.length; count += 1) {
+      const before = all.slice(0, count);
+      const after = all.slice(0, count + 1);
+      expect(before.map((hostname) => color(hostname, after))).toEqual(before.map((hostname) => color(hostname, before)));
+    }
+    // host-1 leaves: host-2 and host-3 keep their colours.
+    expect(['host-2', 'host-3'].map((hostname) => color(hostname, ['host-2', 'host-3'])))
+      .toEqual(['host-2', 'host-3'].map((hostname) => color(hostname, ['host-1', 'host-2', 'host-3'])));
   });
 });

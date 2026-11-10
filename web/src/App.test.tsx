@@ -2565,8 +2565,8 @@ describe('App pivots', { timeout: 15_000 }, () => {
     await waitFor(() => expect(screen.queryByText('Updating…')).toBeNull());
   }
 
-  async function setMinScore(score: 50 | 70) {
-    fireEvent.click(screen.getByRole('button', { name: `${score}+` }));
+  async function setMinScore(score: 40 | 60) {
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(`^Minimum score ${score}\\+`) }));
     await waitFor(() => expect(shownQuery().min_score).toBe(String(score)));
   }
 
@@ -2583,7 +2583,7 @@ describe('App pivots', { timeout: 15_000 }, () => {
   // The filters and the order an analyst works in: the state a pivot replaces.
   const WORKING_QUERY = {
     include_untimed: 'true',
-    min_score: '70',
+    min_score: '60',
     q: 'payload',
     sort_by: 'score',
     sort_direction: 'desc',
@@ -2595,7 +2595,7 @@ describe('App pivots', { timeout: 15_000 }, () => {
     const search = screen.getByLabelText('Search evidence');
     fireEvent.change(search, { target: { value: 'payload' } });
     fireEvent.keyDown(search, { key: 'Enter' });
-    await setMinScore(70);
+    await setMinScore(60);
     await settledQuery(WORKING_QUERY);
   }
 
@@ -2726,7 +2726,7 @@ describe('App pivots', { timeout: 15_000 }, () => {
       fireEvent.click(screen.getByRole('button', { name: button }));
 
       await settledQuery({ include_untimed: 'true', q: search, sort_by: 'score', sort_direction: 'desc' });
-      expect(await screen.findByText(/Minimum score: 70\+/)).toBeTruthy();
+      expect(await screen.findByText(/Minimum score: 60\+ \(Warning\)/)).toBeTruthy();
 
       fireEvent.click(historyBack());
       await settledQuery(WORKING_QUERY);
@@ -2791,7 +2791,7 @@ describe('App pivots', { timeout: 15_000 }, () => {
 
     it('the notice says what the pivot cleared, and Undo restores it', async () => {
       await pivotInTime();
-      const notice = (await screen.findByText(/Minimum score: 70\+/)).closest<HTMLElement>('[role="status"]')!;
+      const notice = (await screen.findByText(/Minimum score: 60\+ \(Warning\)/)).closest<HTMLElement>('[role="status"]')!;
       expect(notice.textContent).toContain('±30 min');
       expect(notice.textContent).toContain('payload');
 
@@ -2804,12 +2804,12 @@ describe('App pivots', { timeout: 15_000 }, () => {
 
     it('a step over a later selection keeps the filters changed since the pivot', async () => {
       await pivotInTime();
-      await setMinScore(50);
+      await setMinScore(40);
       fireEvent.click(screen.getByRole('button', { name: 'Clear Selection' }));
       await waitFor(() => expect(shownQuery().from).toBeUndefined());
 
       fireEvent.click(historyBack());
-      await settledQuery({ ...SEED_WINDOW, min_score: '50', sort_by: 'timestamp', sort_direction: 'asc' });
+      await settledQuery({ ...SEED_WINDOW, min_score: '40', sort_by: 'timestamp', sort_direction: 'asc' });
 
       fireEvent.click(historyBack());
       await settledQuery(WORKING_QUERY);

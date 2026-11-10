@@ -2,7 +2,7 @@ import { Box, Group, Stack, Text } from '@mantine/core';
 import type { ScoreBucket, TimeBucket } from '../api/types';
 import { getObjectTypeColor, NEUTRAL_HOST_COLOR } from '../theme';
 import { comparedHostComposition, rankedHostCounts } from '../utils/hostBreakdown';
-import { getThorScoreBand } from '../utils/thorScore';
+import { getThorScoreBand, THOR_UNSCORED_SCORE_MAX } from '../utils/thorScore';
 import { formatBucketLabel } from '../utils/timelineRange';
 
 // The details of one timeline histogram bucket, shown over its bar.
@@ -179,7 +179,7 @@ export function ScoreBucketTooltip({
         </Text>
       </Group>
       {getThorScoreBand(bucket.max_score) === 'unscored' && (
-        <Text size="xs" c="gray.5">No score above 20 in this bucket</Text>
+        <Text size="xs" c="gray.5">No score above {THOR_UNSCORED_SCORE_MAX} in this bucket</Text>
       )}
       <HostBreakdown
         counts={bucket.hostname_counts}

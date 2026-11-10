@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReferenceTargetMatch, ReferenceTargetResponse } from '../api/types';
 import { theme } from '../theme';
+import { scoreBandColor } from '../utils/thorScore';
 import { ReasonsDetails, ReferencesDetails, SubjectDetails } from './StructuredEventData';
 
 // What the Subject, Reasons and Refs tabs show for THOR v11 audit-trail
@@ -429,11 +430,11 @@ describe('ReasonsDetails with THOR findings', () => {
       border: card.style.borderLeftColor,
     }));
     expect(scores).toEqual([
-      { label: 'Score 70', border: 'var(--mantine-color-forensicYellow-5)' },
-      { label: 'Score 30', border: 'var(--mantine-color-forensicGreen-4)' },
-      { label: 'Score 60', border: 'var(--mantine-color-forensicYellow-5)' },
-      { label: 'Score 50', border: 'var(--mantine-color-forensicBlue-4)' },
-      { label: 'Score 40', border: 'var(--mantine-color-forensicBlue-4)' },
+      { label: 'Score 70', border: scoreBandColor('warning', 'css') },
+      { label: 'Score 30', border: scoreBandColor('info', 'css') },
+      { label: 'Score 60', border: scoreBandColor('warning', 'css') },
+      { label: 'Score 50', border: scoreBandColor('notice', 'css') },
+      { label: 'Score 40', border: scoreBandColor('notice', 'css') },
     ]);
   });
 });

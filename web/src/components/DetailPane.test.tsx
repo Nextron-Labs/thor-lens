@@ -7,6 +7,7 @@ import type { CaseDecision, CaseDecisionState, EventDetail, ReferenceTargetRespo
 import { DEFAULT_FILTERS } from '../hooks/useAppState';
 import { useKeyboard } from '../hooks/useKeyboard';
 import { theme } from '../theme';
+import { scoreBandColor } from '../utils/thorScore';
 import { CompactDetailDrawer } from './CompactDetailDrawer';
 import { DetailPane } from './DetailPane';
 import { EventContextMenu } from './EventContextMenu';
@@ -598,20 +599,21 @@ describe('DetailPane tabs', () => {
     ]);
   });
 
-  it('colours the score badge of the header by its band', () => {
+  it('colours the score badge of the header by its band, with black text', () => {
     const headerBadge = (score: number) => {
       renderInspector({ root: detail('00000000000000c1', `score-${score}`, { score }) });
       const badge = screen.getByText(`score-${score}`).parentElement!.firstElementChild as HTMLElement;
-      const shown = [badge.textContent, badge.style.getPropertyValue('--badge-bg')];
+      const shown = [badge.textContent, badge.style.getPropertyValue('--badge-bg'), badge.style.getPropertyValue('--badge-color')];
       cleanup();
       return shown;
     };
+    const black = 'var(--mantine-color-black)';
     expect([12, 35, 45, 75, 90].map(headerBadge)).toEqual([
-      ['12', 'var(--mantine-color-dark-3)'],
-      ['35', 'var(--mantine-color-forensicGreen-4)'],
-      ['45', 'var(--mantine-color-forensicBlue-4)'],
-      ['75', 'var(--mantine-color-forensicYellow-5)'],
-      ['90', 'var(--mantine-color-red-6)'],
+      ['12', scoreBandColor('unscored', 'css'), black],
+      ['35', scoreBandColor('info', 'css'), black],
+      ['45', scoreBandColor('notice', 'css'), black],
+      ['75', scoreBandColor('warning', 'css'), black],
+      ['90', scoreBandColor('alert', 'css'), black],
     ]);
   });
 

@@ -4,7 +4,8 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { EventSummary } from '../api/types';
 import { DEFAULT_FILTERS } from '../hooks/useAppState';
-import { theme } from '../theme';
+import { getComparisonHostnameColor, theme } from '../theme';
+import { scoreBandColor } from '../utils/thorScore';
 import { EventTable } from './EventTable';
 
 beforeAll(() => {
@@ -161,6 +162,13 @@ function rowViews() {
 const MONO = 'var(--mantine-font-family-monospace)';
 const DIMMED = 'var(--mantine-color-dimmed)';
 
+// A host's swatch colour as jsdom reports it.
+function hostSwatch(hostname: string): string {
+  const hex = getComparisonHostnameColor(hostname, ['host-a', 'host-b']);
+  const value = Number.parseInt(hex.slice(1), 16);
+  return `rgb(${value >> 16}, ${(value >> 8) & 0xff}, ${value & 0xff})`;
+}
+
 // A loaded runner takes longer than Vitest's 5 s default for these renders.
 describe('EventTable columns', { timeout: 15_000 }, () => {
   it('shows a pointer on the rows, not on the headers, which do not sort', () => {
@@ -245,13 +253,13 @@ describe('EventTable columns', { timeout: 15_000 }, () => {
     });
 
     expect(rich).toEqual({
-      Score: { text: ['73'], backgrounds: ['var(--mantine-color-forensicYellow-5)'], colors: ['rgb(0, 0, 0)'] },
-      Level: { text: ['Alert'], colors: ['var(--mantine-color-forensicRed-5)'] },
+      Score: { text: ['73'], backgrounds: [scoreBandColor('warning', 'css')], colors: ['rgb(0, 0, 0)'] },
+      Level: { text: ['Alert'], colors: [scoreBandColor('alert', 'css')] },
       'Timeline Time (UTC)': { text: ['2024-03-01 12:30:15'], colors: [DIMMED], fonts: [MONO] },
       'Observed (UTC)': { text: ['2024-03-02 08:00:00'], colors: [DIMMED], fonts: [MONO] },
       Host: {
         text: ['host-b'],
-        backgrounds: ['rgb(255, 210, 31)'],
+        backgrounds: [hostSwatch('host-b')],
         colors: [DIMMED],
         fonts: [MONO],
       },
@@ -271,13 +279,13 @@ describe('EventTable columns', { timeout: 15_000 }, () => {
     });
 
     expect(assessed).toEqual({
-      Score: { text: ['45'], backgrounds: ['var(--mantine-color-forensicBlue-4)'], colors: ['rgb(0, 0, 0)'] },
-      Level: { text: ['Notice'], colors: ['var(--mantine-color-forensicBlue-4)'] },
+      Score: { text: ['45'], backgrounds: [scoreBandColor('notice', 'css')], colors: ['rgb(0, 0, 0)'] },
+      Level: { text: ['Notice'], colors: [scoreBandColor('notice', 'css')] },
       'Timeline Time (UTC)': { text: ['2024-03-01 13:00:00'], colors: [DIMMED], fonts: [MONO] },
       'Observed (UTC)': { text: ['-'], colors: [DIMMED], fonts: [MONO] },
       Host: {
         text: ['host-a'],
-        backgrounds: ['rgb(53, 220, 255)'],
+        backgrounds: [hostSwatch('host-a')],
         colors: [DIMMED],
         fonts: [MONO],
       },
@@ -298,7 +306,7 @@ describe('EventTable columns', { timeout: 15_000 }, () => {
     renderTable([RICH]);
     expect(screen.getAllByRole('columnheader').map((header) => header.textContent)).toEqual(['Score', 'Entity', 'Tags']);
     expect(rowViews()).toEqual([{
-      Score: { text: ['73'], backgrounds: ['var(--mantine-color-forensicYellow-5)'], colors: ['rgb(0, 0, 0)'] },
+      Score: { text: ['73'], backgrounds: [scoreBandColor('warning', 'css')], colors: ['rgb(0, 0, 0)'] },
       Entity: { text: ['C:\\Windows\\rich.exe'], titles: ['C:\\Windows\\rich.exe'], colors: [DIMMED] },
       Tags: { text: ['dropper', 'persistence', '+1'], colors: [DIMMED] },
     }]);

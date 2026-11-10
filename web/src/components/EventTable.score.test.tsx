@@ -5,6 +5,7 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { EventSummary } from '../api/types';
 import { DEFAULT_FILTERS } from '../hooks/useAppState';
 import { theme } from '../theme';
+import { scoreBandColor } from '../utils/thorScore';
 import { EventTable } from './EventTable';
 
 beforeAll(() => {
@@ -81,11 +82,11 @@ describe('EventTable score column', () => {
     const scoreCells = scores.map((score) => screen.getByText(`Score ${score} event`).closest('tr')!.querySelector('td')!);
     expect(scoreCells.map((cell) => [cell.textContent, cell.querySelector<HTMLElement>('.mantine-Badge-root')?.style.backgroundColor])).toEqual([
       ['-', undefined],
-      ['12', 'var(--mantine-color-dark-3)'],
-      ['35', 'var(--mantine-color-forensicGreen-4)'],
-      ['45', 'var(--mantine-color-forensicBlue-4)'],
-      ['75', 'var(--mantine-color-forensicYellow-5)'],
-      ['90', 'var(--mantine-color-red-6)'],
+      ['12', scoreBandColor('unscored', 'css')],
+      ['35', scoreBandColor('info', 'css')],
+      ['45', scoreBandColor('notice', 'css')],
+      ['75', scoreBandColor('warning', 'css')],
+      ['90', scoreBandColor('alert', 'css')],
     ]);
   });
 });

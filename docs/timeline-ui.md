@@ -124,8 +124,8 @@ The evidence table supports:
 - object-type, time-kind, and timestamp-basis include/exclude filters;
 - separate filters for assessment evidence and scan activity;
 - counted hostname filtering in multi-host cases;
-- an inclusive minimum-score filter with `0+`, `30+`, `50+`, and `70+`
-  shortcuts;
+- an inclusive minimum-score filter with a shortcut at the start of each
+  score band (`0+`, `21+`, `40+`, `60+`, and `81+`);
 - separate analyst and AI filters for bookmarked, tagged, or commented events;
 - tag matching with `OR` or `AND` logic; and
 - saved entity/path exclusions.
@@ -197,9 +197,20 @@ bucket API does not expose per-host score sums. Tooltips provide exact host
 counts and percentages, rank the five largest host contributions, and summarize
 the remainder instead of relying on color alone.
 
-Scores have the same color in every view, in the bands of the histogram legend:
-up to 20 unscored, 21–39 Info, 40–59 Notice, 60–80 Warning, and 81 or more
-Alert. The score card of the **Overview** tab names the band.
+Scores have the same color in every view, in the bands of the histogram
+legend: up to 20 no score (gray), then Info 21–39, Notice 40–59, Warning
+60–80, and Alert 81 or more, from pale yellow to red with falling lightness,
+so the bands stay apart for color-blind readers too. Notice, Warning, and
+Alert start where THOR's levels of the same name start; THOR writes Info for
+every score below 40, including 1 to 20. Score badges have black text. The score card of
+the **Overview** tab names the band, and the **Level** column of a standard
+log shows THOR's level in the color of its band. THOR writes an Alert only when
+one reason scores at least 80, so a record that weaker reasons score above 80
+is a Warning in the Level column and in the Alert band. The **Min score**
+shortcuts are the band starts; the slider moves one point at a time, and any
+other minimum works as before. The host strip and its legend use teal, aqua,
+blue, and lavender, with a light gray for **Other**, which no score color comes
+near. A host keeps its color when another host joins the breakdown.
 
 THOR Lens chooses a bar size from the visible width and range. The Bar size
 selector can override it with an available minute, hour, day, week, month, or
