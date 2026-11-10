@@ -33,7 +33,6 @@ import {
   IconFileText,
   IconFileTypeCsv,
   IconFileTypeHtml,
-  IconInfoCircle,
   IconKey,
   IconListDetails,
   IconMessageCircle,
@@ -70,7 +69,7 @@ import { usePagedList } from '../hooks/usePagedList';
 import { getObjectTypeColor } from '../theme';
 import { getCommentDisplayText } from '../utils/annotationPresentation';
 import { partitionCaseComments, type CaseTypeFilter } from '../utils/caseComments';
-import { formatEventTime, formatUtcDateTime, getEventTimeState } from '../utils/eventTime';
+import { formatEventTime, getEventTimeState } from '../utils/eventTime';
 import { getThorScoreColor } from '../utils/thorScore';
 import { AIAssessmentCards } from './AIAssessmentCards';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
@@ -339,56 +338,16 @@ function CommentBlock({
   );
 }
 
-function snapshotValue(value: string | undefined): string {
-  return value?.trim() || '—';
-}
-
-interface SnapshotField {
-  label: string;
-  value: string;
-  color?: string;
-  wide?: boolean;
-}
-
-function EventSnapshot({
-  event,
+// The evidence trail of the agent comments that carry their run.
+function CommentAuditTrail({
   comments,
-  collapseAuditTrail,
+  collapse,
   onSelectRelatedEvent,
 }: {
-  event: CaseEvent;
   comments: Comment[];
-  collapseAuditTrail: boolean;
+  collapse: boolean;
   onSelectRelatedEvent: (event: EventDetail) => void;
 }) {
-  const objectTypeColor = getObjectTypeColor(event.object_type);
-  const fields: SnapshotField[] = [
-    { label: 'Type', value: snapshotValue(event.object_type), color: objectTypeColor },
-    { label: 'Timeline time', value: formatEventTime(event, true) },
-    { label: 'Time kind', value: snapshotValue(event.time_kind) },
-    ...(event.time_basis
-      ? [{ label: 'Time basis', value: snapshotValue(event.time_basis) }]
-      : []),
-    ...(event.observed_at
-      ? [{ label: 'Observed at', value: formatUtcDateTime(event.observed_at) }]
-      : []),
-    ...(event.record_kind
-      ? [{ label: 'Record role', value: snapshotValue(event.record_kind) }]
-      : []),
-    ...(event.source_file
-      ? [{
-          label: 'Source',
-          value: `${event.source_file}${event.source_line ? `:${event.source_line}` : ''}`,
-          wide: true,
-        }]
-      : []),
-    { label: 'Entity', value: snapshotValue(event.entity), wide: true },
-    { label: 'Object ID', value: snapshotValue(event.object_id), wide: true },
-  ];
-  // An odd number of two-column fields would leave an empty cell and a ragged
-  // grid edge, so the last short field takes the full row instead.
-  const shortFields = fields.filter((field) => !field.wide);
-  if (shortFields.length % 2 === 1) shortFields[shortFields.length - 1].wide = true;
   const evidenceComments = comments.filter(
     (comment) => comment.category === 'agent' && comment.provenance,
   );
@@ -396,55 +355,143 @@ function EventSnapshot({
     <EvidenceDisclosure
       key={comment.id}
       provenance={comment.provenance}
-      currentEventId={event.event_id}
+      currentEventId={comment.event_id}
       onSelectEvent={onSelectRelatedEvent}
     />
   ));
+  if (evidenceDisclosures.length === 0) return null;
 
+  return collapse && evidenceComments.length > 1 ? (
+    <details className="case-event-audit-trail">
+      <summary>
+        <IconChevronDown className="case-event-audit-trail-chevron" size={14} />
+        <span>Audit trail ({evidenceComments.length} worker runs)</span>
+      </summary>
+      <Stack gap={0} mt={4}>
+        {evidenceDisclosures}
+      </Stack>
+    </details>
+  ) : <Box>{evidenceDisclosures}</Box>;
+}
+
+// One case item: the timeline points of one source record in the lane, in
+// the order the view shows them. The first point leads the item.
+interface CaseItem {
+  key: string;
+  points: CaseEvent[];
+}
+
+// The points of one source record share its host, object ID and the source
+// file and line the importer recorded for it. Cases imported before source
+// lines were recorded group by object ID.
+function sourceRecordKey(event: CaseEvent): string {
+  if (!event.object_id) return `event\u0000${event.event_id}`;
+  return [
+    'record',
+    event.hostname || '',
+    event.source_file || '',
+    event.source_line ?? '',
+    event.object_id,
+  ].join('\u0000');
+}
+
+// Groups the loaded points into items, each where its first point is. A
+// point of a later page joins the item of its record.
+function groupSourceRecords(events: CaseEvent[]): CaseItem[] {
+  const items = new Map<string, CaseItem>();
+  for (const event of events) {
+    const key = sourceRecordKey(event);
+    const item = items.get(key);
+    if (item) {
+      item.points.push(event);
+    } else {
+      items.set(key, { key, points: [event] });
+    }
+  }
+  return [...items.values()];
+}
+
+function eventTitleOf(event: CaseEvent): string {
+  return event.title || event.entity || 'Untitled event';
+}
+
+function pointLabel(point: CaseEvent): string {
+  return `${point.time_kind} ${formatEventTime(point, true)}`;
+}
+
+function uniqueBy<T>(values: T[], key: (value: T) => string): T[] {
+  const seen = new Set<string>();
+  return values.filter((value) => {
+    const valueKey = key(value);
+    if (seen.has(valueKey)) return false;
+    seen.add(valueKey);
+    return true;
+  });
+}
+
+// What a case item shows of the annotations of its points.
+function itemAnnotations(
+  item: CaseItem,
+  typeFilter: CaseTypeFilter,
+  categories: AnnotationCategory[],
+) {
+  const partitions = item.points.map((point) => partitionCaseComments(point, typeFilter, categories));
+  return {
+    comments: partitions.flatMap((partition) => partition.visible),
+    expandedComments: partitions.flatMap((partition) => partition.expanded),
+    earlierAgentNotes: partitions.flatMap((partition) => partition.earlierAgentNotes),
+    assessments: item.points.flatMap((point) => visibleAssessments(point, typeFilter, categories)),
+    hasStructuredAssessments: item.points.some((point) => (point.ai_assessments || []).length > 0),
+    tags: uniqueBy(
+      item.points.flatMap((point) => visibleTags(point, typeFilter, categories)),
+      (tag) => `${tag.category}\u0000${tag.name}`,
+    ),
+    bookmarks: uniqueBy(
+      item.points.flatMap((point) => visibleBookmarks(point, typeFilter, categories)),
+      (bookmark) => `${bookmark.category}\u0000${bookmark.label}`,
+    ),
+  };
+}
+
+// The timeline points of an item: the time kind and time of each, which
+// tell its points apart. Each point of a group opens in the inspector.
+function CasePoints({
+  item,
+  selectedEventId,
+  onSelect,
+}: {
+  item: CaseItem;
+  selectedEventId: string | null;
+  onSelect: (point: CaseEvent) => void;
+}) {
+  if (item.points.length === 1) {
+    return (
+      <Text className="case-event-points" size="xs" ff="monospace" c="dimmed">
+        {pointLabel(item.points[0])}
+      </Text>
+    );
+  }
   return (
-    <Box className="case-event-snapshot">
-      <Group gap={6} mb="xs">
-        <IconInfoCircle size={14} color="var(--mantine-color-forensicBlue-4)" />
-        <Text size="xs" fw={750} tt="uppercase" c="gray.3" style={{ letterSpacing: '0.06em' }}>
-          Evidence snapshot
-        </Text>
-      </Group>
-
-      <Box component="dl" className="case-event-snapshot-grid">
-        {fields.map((field) => (
-          <Box
-            component="div"
-            key={field.label}
-            className={`case-event-snapshot-field${field.wide ? ' case-event-snapshot-field--wide' : ''}`}
-          >
-            <Text component="dt" size="xs" fw={800} tt="uppercase" c="forensicBlue.3">
-              {field.label}
-            </Text>
-            <Text
-              component="dd"
-              size="xs"
-              ff="monospace"
-              title={field.value}
-              style={{ color: field.color || 'var(--mantine-color-forensicGreen-3)' }}
-            >
-              {field.value}
-            </Text>
-          </Box>
-        ))}
-      </Box>
-
-      {collapseAuditTrail && evidenceComments.length > 1 ? (
-        <details className="case-event-audit-trail">
-          <summary>
-            <IconChevronDown className="case-event-audit-trail-chevron" size={14} />
-            <span>Audit trail ({evidenceComments.length} worker runs)</span>
-          </summary>
-          <Stack gap={0} mt={4}>
-            {evidenceDisclosures}
-          </Stack>
-        </details>
-      ) : evidenceDisclosures}
-    </Box>
+    <Group className="case-event-points" gap={4}>
+      <Text size="xs" fw={700} c="gray.3" mr={2}>
+        {item.points.length} points
+      </Text>
+      {item.points.map((point) => (
+        <Button
+          key={point.event_id}
+          size="compact-xs"
+          variant={point.event_id === selectedEventId ? 'light' : 'subtle'}
+          color="gray"
+          ff="monospace"
+          fw={500}
+          aria-label={`Show the ${pointLabel(point)} point`}
+          aria-pressed={point.event_id === selectedEventId}
+          onClick={() => onSelect(point)}
+        >
+          {pointLabel(point)}
+        </Button>
+      ))}
+    </Group>
   );
 }
 
@@ -586,8 +633,8 @@ function CaseEventActions({
 }
 
 function CaseEventCard({
-  event,
-  selected,
+  item,
+  selectedEventId,
   actionBusy,
   actionDisabled,
   typeFilter,
@@ -598,29 +645,31 @@ function CaseEventCard({
   onRestore,
   onOpenContextMenu,
 }: {
-  event: CaseEvent;
-  selected: boolean;
+  item: CaseItem;
+  selectedEventId: string | null;
   actionBusy: boolean;
   actionDisabled: boolean;
   typeFilter: CaseTypeFilter;
   categories: AnnotationCategory[];
-  onSelect: () => void;
+  onSelect: (point: CaseEvent) => void;
   onSelectRelatedEvent: (event: EventDetail) => void;
   onDismiss: (reason: CaseDispositionReason, note?: string) => Promise<boolean>;
   onRestore: () => void;
   onOpenContextMenu?: (position: { x: number; y: number }) => void;
 }) {
+  const event = item.points[0];
   const {
-    visible: comments,
-    expanded: expandedComments,
+    comments,
+    expandedComments,
     earlierAgentNotes,
-  } = partitionCaseComments(event, typeFilter, categories);
-  const assessments = visibleAssessments(event, typeFilter, categories);
-  const hasStructuredAssessments = (event.ai_assessments || []).length > 0;
-  const tags = visibleTags(event, typeFilter, categories);
-  const bookmarks = visibleBookmarks(event, typeFilter, categories);
+    assessments,
+    hasStructuredAssessments,
+    tags,
+    bookmarks,
+  } = itemAnnotations(item, typeFilter, categories);
+  const selected = item.points.some((point) => point.event_id === selectedEventId);
   const objectTypeColor = getObjectTypeColor(event.object_type);
-  const eventTitle = event.title || event.entity || 'Untitled event';
+  const eventTitle = eventTitleOf(event);
   const isDismissed = event.case_lane === 'dismissed'
     || event.case_disposition?.disposition === 'dismissed';
   const hasNarrative = expandedComments.length > 0
@@ -632,7 +681,7 @@ function CaseEventCard({
 
   return (
     <Box
-      className={`case-event-card${isDismissed ? ' case-event-card--dismissed' : ''}`}
+      className={`case-item case-event-card${isDismissed ? ' case-event-card--dismissed' : ''}`}
       onContextMenu={(contextMenuEvent) => {
         if (!onOpenContextMenu) return;
         contextMenuEvent.preventDefault();
@@ -665,7 +714,7 @@ function CaseEventCard({
         }}
       >
         <UnstyledButton
-          onClick={onSelect}
+          onClick={() => onSelect(event)}
           aria-label={`Open case event ${eventTitle}`}
           aria-pressed={selected}
           style={{ display: 'block', flex: 1, minWidth: 0, color: 'inherit', textAlign: 'left' }}
@@ -686,6 +735,11 @@ function CaseEventCard({
               <Text size="sm" fw={700} truncate title={eventTitle}>
                 {eventTitle}
               </Text>
+              {event.entity && event.entity !== eventTitle ? (
+                <Text size="xs" ff="monospace" c="dimmed" truncate title={event.entity}>
+                  {event.entity}
+                </Text>
+              ) : null}
             </Stack>
           </Group>
         </UnstyledButton>
@@ -715,6 +769,8 @@ function CaseEventCard({
         </Group>
       </Group>
 
+      <CasePoints item={item} selectedEventId={selectedEventId} onSelect={onSelect} />
+
       {isDismissed && (
         <Group className="case-event-disposition" gap="xs" wrap="nowrap">
           <IconEyeOff size={15} />
@@ -742,14 +798,12 @@ function CaseEventCard({
               <CommentBlock key={comment.id} comment={comment} />
             ))}
             <EarlierAINotes comments={earlierAgentNotes} />
+            <CommentAuditTrail
+              comments={comments}
+              collapse={typeFilter !== 'comment' && hasStructuredAssessments}
+              onSelectRelatedEvent={onSelectRelatedEvent}
+            />
           </Stack>
-
-          <EventSnapshot
-            event={event}
-            comments={comments}
-            collapseAuditTrail={typeFilter !== 'comment' && hasStructuredAssessments}
-            onSelectRelatedEvent={onSelectRelatedEvent}
-          />
         </Box>
       ) : null}
 
@@ -789,6 +843,29 @@ function CaseEventCard({
   );
 }
 
+// Makes one decision on each point with its own request, in order, and
+// keeps going past a refusal: the points are independent.
+async function decideEach(eventIds: string[], decide: (eventId: string) => Promise<void>) {
+  const saved: string[] = [];
+  let failure: unknown = null;
+  for (const eventId of eventIds) {
+    try {
+      await decide(eventId);
+      saved.push(eventId);
+    } catch (decisionFailure) {
+      failure ??= decisionFailure;
+    }
+  }
+  return { saved, failure };
+}
+
+function decisionError(failure: unknown, failed: number, total: number, verb: 'removed' | 'restored'): string {
+  const message = failure instanceof Error
+    ? failure.message
+    : verb === 'removed' ? 'Failed to remove event from case' : 'Failed to restore event to case';
+  return total === 1 ? message : `${failed} of ${total} timeline points could not be ${verb}: ${message}`;
+}
+
 export function CaseView({
   selectedEventId,
   refreshVersion,
@@ -822,8 +899,14 @@ export function CaseView({
   const [actionError, setActionError] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportingFormat, setExportingFormat] = useState<'csv' | 'html' | null>(null);
-  const [actionEventId, setActionEventId] = useState<string | null>(null);
-  const [undoDismissal, setUndoDismissal] = useState<{ eventId: string; title: string } | null>(null);
+  // The item a decision is being saved for.
+  const [actionKey, setActionKey] = useState<string | null>(null);
+  // The points of the last removal, which Undo restores.
+  const [undoDismissal, setUndoDismissal] = useState<{
+    key: string;
+    eventIds: string[];
+    title: string;
+  } | null>(null);
   const [retryVersion, setRetryVersion] = useState(0);
 
   const exportCurrentView = async (format: 'csv' | 'html') => {
@@ -846,7 +929,7 @@ export function CaseView({
     }
   };
   const viewportRef = useRef<HTMLDivElement>(null);
-  const actionEventIdRef = useRef<string | null>(null);
+  const actionKeyRef = useRef<string | null>(null);
   const displayedDatasetKeyRef = useRef<string | null>(null);
 
   const queryTypes = useMemo(
@@ -912,18 +995,18 @@ export function CaseView({
     onAnswer: showTotals,
   }), [caseQuery, loadMoreCards, showTotals]);
 
-  const beginAction = useCallback((eventId: string) => {
-    if (actionEventIdRef.current !== null) return false;
-    actionEventIdRef.current = eventId;
-    setActionEventId(eventId);
+  const beginAction = useCallback((key: string) => {
+    if (actionKeyRef.current !== null) return false;
+    actionKeyRef.current = key;
+    setActionKey(key);
     setActionError(null);
     return true;
   }, []);
 
-  const finishAction = useCallback((eventId: string) => {
-    if (actionEventIdRef.current !== eventId) return;
-    actionEventIdRef.current = null;
-    setActionEventId(null);
+  const finishAction = useCallback((key: string) => {
+    if (actionKeyRef.current !== key) return;
+    actionKeyRef.current = null;
+    setActionKey(null);
   }, []);
 
   const refreshAfterAction = useCallback(() => {
@@ -937,53 +1020,68 @@ export function CaseView({
     });
   }, [onAnnotationsChanged]);
 
-  const dismissEvent = useCallback(async (
-    event: CaseEvent,
+  // Removes every point of an item, each with its own request. The points
+  // the server refuses stay in the case and are reported; Undo restores the
+  // others.
+  const dismissItem = useCallback(async (
+    item: CaseItem,
     reason: CaseDispositionReason,
     note?: string,
   ) => {
-    if (!beginAction(event.event_id)) return false;
+    if (!beginAction(item.key)) return false;
     const actionDatasetKey = datasetKeyRef.current;
+    const eventIds = item.points.map((point) => point.event_id);
     try {
-      await api.dismissCaseEvent(event.event_id, reason, note);
-      if (datasetKeyRef.current === actionDatasetKey) {
-        updateCards((current) => current.filter((item) => item.event_id !== event.event_id));
-        setTotal((current) => Math.max(0, current - 1));
+      const { saved, failure } = await decideEach(
+        eventIds,
+        (eventId) => api.dismissCaseEvent(eventId, reason, note),
+      );
+      if (saved.length > 0) {
+        const removed = new Set(saved);
+        if (datasetKeyRef.current === actionDatasetKey) {
+          updateCards((current) => current.filter((event) => !removed.has(event.event_id)));
+          setTotal((current) => Math.max(0, current - saved.length));
+        }
+        setUndoDismissal({ key: item.key, eventIds: saved, title: eventTitleOf(item.points[0]) });
+        notifyAnnotationsChanged();
+        refreshAfterAction();
       }
-      setUndoDismissal({
-        eventId: event.event_id,
-        title: event.title || event.entity || 'Untitled event',
-      });
-      notifyAnnotationsChanged();
-      refreshAfterAction();
-      return true;
-    } catch (dismissError) {
-      setActionError(dismissError instanceof Error ? dismissError.message : 'Failed to remove event from case');
-      return false;
+      if (failure) {
+        setActionError(decisionError(failure, eventIds.length - saved.length, eventIds.length, 'removed'));
+      }
+      return !failure;
     } finally {
-      finishAction(event.event_id);
+      finishAction(item.key);
     }
   }, [beginAction, finishAction, notifyAnnotationsChanged, refreshAfterAction, updateCards]);
 
-  const restoreEvent = useCallback(async (eventId: string) => {
-    if (!beginAction(eventId)) return false;
+  // Restores the points of an item or of the last removal.
+  const restorePoints = useCallback(async (key: string, eventIds: string[]) => {
+    if (!beginAction(key)) return false;
     const actionDatasetKey = datasetKeyRef.current;
     const removeFromCurrentView = lane === 'dismissed';
     try {
-      await api.restoreCaseEvent(eventId);
-      setUndoDismissal((current) => current?.eventId === eventId ? null : current);
-      if (datasetKeyRef.current === actionDatasetKey && removeFromCurrentView) {
-        updateCards((current) => current.filter((item) => item.event_id !== eventId));
-        setTotal((current) => Math.max(0, current - 1));
+      const { saved, failure } = await decideEach(eventIds, (eventId) => api.restoreCaseEvent(eventId));
+      if (saved.length > 0) {
+        const restored = new Set(saved);
+        setUndoDismissal((current) => {
+          const left = current?.eventIds.filter((eventId) => !restored.has(eventId));
+          if (!current || !left || left.length === current.eventIds.length) return current;
+          return left.length > 0 ? { ...current, eventIds: left } : null;
+        });
+        if (datasetKeyRef.current === actionDatasetKey && removeFromCurrentView) {
+          updateCards((current) => current.filter((event) => !restored.has(event.event_id)));
+          setTotal((current) => Math.max(0, current - saved.length));
+        }
+        notifyAnnotationsChanged();
+        refreshAfterAction();
       }
-      notifyAnnotationsChanged();
-      refreshAfterAction();
-      return true;
-    } catch (restoreError) {
-      setActionError(restoreError instanceof Error ? restoreError.message : 'Failed to restore event to case');
-      return false;
+      if (failure) {
+        setActionError(decisionError(failure, eventIds.length - saved.length, eventIds.length, 'restored'));
+      }
+      return !failure;
     } finally {
-      finishAction(eventId);
+      finishAction(key);
     }
   }, [beginAction, finishAction, lane, notifyAnnotationsChanged, refreshAfterAction, updateCards]);
 
@@ -1004,22 +1102,22 @@ export function CaseView({
 
   useEffect(() => {
     if (!undoDismissal) return;
-    const eventId = undoDismissal.eventId;
     const timeout = window.setTimeout(() => {
-      setUndoDismissal((current) => current?.eventId === eventId ? null : current);
+      setUndoDismissal((current) => current === undoDismissal ? null : current);
     }, UNDO_DISMISSAL_DURATION_MS);
     return () => window.clearTimeout(timeout);
   }, [undoDismissal]);
 
-  const groupedEvents = useMemo(() => {
-    const groups: Array<{ dayKey: string; events: CaseEvent[] }> = [];
-    for (const event of events) {
-      const dayKey = formatDayKey(event);
+  // The items by the day of their first point.
+  const groupedItems = useMemo(() => {
+    const groups: Array<{ dayKey: string; items: CaseItem[] }> = [];
+    for (const item of groupSourceRecords(events)) {
+      const dayKey = formatDayKey(item.points[0]);
       const lastGroup = groups[groups.length - 1];
       if (!lastGroup || lastGroup.dayKey !== dayKey) {
-        groups.push({ dayKey, events: [event] });
+        groups.push({ dayKey, items: [item] });
       } else {
-        lastGroup.events.push(event);
+        lastGroup.items.push(item);
       }
     }
     return groups;
@@ -1112,7 +1210,7 @@ export function CaseView({
 
         <Group gap="sm">
           <Text size="xs" c="dimmed" ff="monospace">
-            {loading && events.length === 0 ? 'Loading…' : `${total.toLocaleString()} case item${total === 1 ? '' : 's'}`}
+            {loading && events.length === 0 ? 'Loading…' : `${total.toLocaleString()} timeline point${total === 1 ? '' : 's'}`}
           </Text>
           <Tooltip label={sortDirection === 'desc' ? 'Show oldest first' : 'Show newest first'}>
             <Button
@@ -1227,16 +1325,20 @@ export function CaseView({
           onClose={() => setUndoDismissal(null)}
         >
           <Group justify="space-between" gap="sm">
-            <Text size="xs" truncate>{undoDismissal.title}</Text>
+            <Text size="xs" truncate>
+              {undoDismissal.eventIds.length === 1
+                ? undoDismissal.title
+                : `${undoDismissal.title} · ${undoDismissal.eventIds.length} points`}
+            </Text>
             <Button
               size="compact-xs"
               variant="light"
               color="forensicBlue"
-              leftSection={actionEventId === undoDismissal.eventId
+              leftSection={actionKey === undoDismissal.key
                 ? <Loader size={12} />
                 : <IconRestore size={13} />}
-              disabled={actionEventId !== null}
-              onClick={() => void restoreEvent(undoDismissal.eventId)}
+              disabled={actionKey !== null}
+              onClick={() => void restorePoints(undoDismissal.key, undoDismissal.eventIds)}
             >
               Undo
             </Button>
@@ -1265,7 +1367,7 @@ export function CaseView({
           </Center>
         ) : (
           <Box px={{ base: 'sm', sm: 'lg' }} py="md" maw={1180} mx="auto">
-            {groupedEvents.map((group) => (
+            {groupedItems.map((group) => (
               <Box component="section" key={group.dayKey} mb="lg">
                 <Box
                   style={{
@@ -1295,11 +1397,12 @@ export function CaseView({
                   </Group>
                 </Box>
 
-                {group.events.map((event, index) => {
+                {group.items.map((item, index) => {
+                  const event = item.points[0];
                   const objectTypeColor = getObjectTypeColor(event.object_type);
                   return (
                     <Box
-                    key={event.event_id}
+                    key={item.key}
                     style={{
                       display: 'grid',
                       gridTemplateColumns: '72px 24px minmax(0, 1fr)',
@@ -1322,7 +1425,7 @@ export function CaseView({
                         style={{
                           position: 'absolute',
                           top: 0,
-                          bottom: index === group.events.length - 1 ? -20 : 0,
+                          bottom: index === group.items.length - 1 ? -20 : 0,
                           left: '50%',
                           width: 1,
                           transform: 'translateX(-50%)',
@@ -1358,16 +1461,16 @@ export function CaseView({
                     </Box>
                     <Box pb="sm" pl="xs">
                       <CaseEventCard
-                        event={event}
-                        selected={event.event_id === selectedEventId}
-                        actionBusy={actionEventId === event.event_id}
-                        actionDisabled={actionEventId !== null}
+                        item={item}
+                        selectedEventId={selectedEventId}
+                        actionBusy={actionKey === item.key}
+                        actionDisabled={actionKey !== null}
                         typeFilter={typeFilter}
                         categories={categories}
-                        onSelect={() => onSelectEvent(event)}
+                        onSelect={onSelectEvent}
                         onSelectRelatedEvent={onSelectEvent}
-                        onDismiss={(reason, note) => dismissEvent(event, reason, note)}
-                        onRestore={() => void restoreEvent(event.event_id)}
+                        onDismiss={(reason, note) => dismissItem(item, reason, note)}
+                        onRestore={() => void restorePoints(item.key, item.points.map((point) => point.event_id))}
                         onOpenContextMenu={onOpenContextMenu
                           ? (position) => onOpenContextMenu(event, position)
                           : undefined}
