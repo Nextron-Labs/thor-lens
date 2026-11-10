@@ -364,13 +364,11 @@ exclusion actions, although `b`, `t`, `f`, and `p` offer them on the keyboard.
 
 ## Suggested order
 
-H1, H5, and L1 are done. For the rest:
+All five High findings, M5 and L1 are done (H3 in #289, H4 in #290, H2 and
+M5 in #291). For the rest:
 
-1. **H3 and H4.** These have the biggest effect on the core inspect-and-pivot
-   loop.
-2. **H2 and M5.** Make the first screen of a case useful.
-3. **M1–M3.** Case-review workflow and score semantics.
-4. **M4, M7, M8,** then the Low items.
+1. **M1–M3.** Case-review workflow and score semantics.
+2. **M4, M6, M7, M8,** then the Low items.
 
 ## Side note
 
