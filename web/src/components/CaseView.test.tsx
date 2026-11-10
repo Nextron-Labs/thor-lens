@@ -384,7 +384,8 @@ describe('CaseView list', { timeout: 15_000 }, () => {
     expect(document.querySelectorAll('.case-event-card')).toHaveLength(0);
     const row = { time: '12:00', score: '60', type: 'file', remove: true };
     expect(rows().map(rowCells)).toEqual([
-      { ...row, title: 'Notes only', verdicts: ['Analyst'] },
+      // AI comments without a structured assessment carry no verdict.
+      { ...row, title: 'Notes only', verdicts: ['AI notes', 'Analyst'] },
       { ...row, title: 'Assessed', verdicts: ['Suspicious 70%', 'Analyst'] },
       { ...row, title: 'Covered', verdicts: ['Suspicious 70%'] },
       { ...row, title: 'Nothing', verdicts: ['Analyst'] },
