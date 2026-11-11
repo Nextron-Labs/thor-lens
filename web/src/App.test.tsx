@@ -1186,6 +1186,113 @@ describe('App filter presets', () => {
   });
 });
 
+// The active-filter chips above the table each remove their own filter, in
+// the state the filters panel shows.
+describe('App filter chips', { timeout: 15_000 }, () => {
+  // The newest event list query, without the page and the end of the date
+  // window, which follows the clock.
+  function shownQuery(): Record<string, string> {
+    const queries = eventQueries();
+    return Object.fromEntries(Object.entries(queries[queries.length - 1] || {})
+      .filter(([key]) => !['limit', 'max_date', 'selected_event_id', 'selected_event_ts'].includes(key)));
+  }
+
+  const removeControls = () => screen.queryAllByRole('button', { name: /^Remove filter: / })
+    .map((button) => button.getAttribute('aria-label'));
+  const searchBox = () => screen.getByLabelText<HTMLInputElement>('Search evidence');
+
+  it('removes only the filter of its chip, and the panel and the table follow', async () => {
+    await renderTimeline();
+    fireEvent.change(searchBox(), { target: { value: 'payload' } });
+    fireEvent.keyDown(searchBox(), { key: 'Enter' });
+    fireEvent.click(screen.getByRole('button', { name: /^Minimum score 60\+/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Tagged (AI)' }));
+    await waitFor(() => expect(shownQuery()).toMatchObject({ q: 'payload', min_score: '60', tagged_by: 'agent' }));
+    expect(removeControls()).toEqual([
+      'Remove filter: Search: “payload”',
+      'Remove filter: Minimum score: 60+ (Warning)',
+      'Remove filter: Tagged by: AI',
+    ]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove filter: Minimum score: 60+ (Warning)' }));
+
+    await waitFor(() => expect(shownQuery().min_score).toBeUndefined());
+    expect(shownQuery()).toMatchObject({ q: 'payload', tagged_by: 'agent' });
+    expect(removeControls()).toEqual(['Remove filter: Search: “payload”', 'Remove filter: Tagged by: AI']);
+    expect(screen.getByRole('button', { name: /^Minimum score 0\+/ }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Tagged (AI)' }).checked).toBe(true);
+    expect(searchBox().value).toBe('payload');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove filter: Search: “payload”' }));
+
+    await waitFor(() => expect(shownQuery().q).toBeUndefined());
+    expect(shownQuery().tagged_by).toBe('agent');
+    expect(searchBox().value).toBe('');
+    expect(removeControls()).toEqual(['Remove filter: Tagged by: AI']);
+  });
+
+  // Detection-bearing evidence is assessment evidence: the panel keeps the
+  // assessment role while the scope is on.
+  it('keeps the assessment role without the detection-bearing scope, and not the scope without the role', async () => {
+    server.meta = caseMeta({
+      record_kind_counts: { assessment: 10 },
+      assessment_source_records: 10,
+      detection_bearing_source_records: 3,
+    });
+    await renderTimeline();
+    const showDetections = async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Detection-bearing' }));
+      await waitFor(() => expect(shownQuery()).toMatchObject({ record_kinds: 'assessment', detection_bearing: 'true' }));
+    };
+
+    await showDetections();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove filter: Evidence: Detection-bearing assessments' }));
+
+    await waitFor(() => expect(shownQuery().detection_bearing).toBeUndefined());
+    expect(shownQuery().record_kinds).toBe('assessment');
+    expect(removeControls()).toEqual(['Remove filter: Record role: Assessment evidence']);
+
+    await showDetections();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove filter: Record role: Assessment evidence' }));
+
+    await waitFor(() => expect(shownQuery().record_kinds).toBeUndefined());
+    expect(shownQuery().detection_bearing).toBeUndefined();
+    expect(removeControls()).toEqual([]);
+  });
+
+  it('shows the times of a 1-hour range, removes it as Clear Selection does, and Back returns to it', async () => {
+    await renderTimeline();
+    fireEvent.contextMenu(screen.getByText('Event 0 title'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Based on time' }));
+    await waitFor(() => expect(shownQuery()).toMatchObject({ from: '2024-01-10T11:30:00', to: '2024-01-10T12:30:00' }));
+    expect(removeControls()).toEqual(['Remove filter: Range: 2024-01-10 11:30 → 12:30 UTC']);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove filter: Range: 2024-01-10 11:30 → 12:30 UTC' }));
+
+    await waitFor(() => expect(shownQuery().from).toBeUndefined());
+    expect(shownQuery().to).toBeUndefined();
+    // The pivot's whole case stays, as after Clear Selection.
+    expect(shownQuery().min_date).toBeUndefined();
+    expect(screen.queryByRole('button', { name: 'Clear Selection' })).toBeNull();
+    expect(removeControls()).toEqual([]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to previous selection' }));
+
+    await waitFor(() => expect(shownQuery()).toMatchObject({ from: '2024-01-10T11:30:00', to: '2024-01-10T12:30:00' }));
+    expect(removeControls()).toEqual(['Remove filter: Range: 2024-01-10 11:30 → 12:30 UTC']);
+  });
+
+  // Exclusions are saved with the case and removed one at a time in the
+  // panel, with an undo; Reset table filters leaves them too.
+  it('leaves the saved exclusions to the filters panel', async () => {
+    server.exclusionFilters = [{ id: 1, pattern: 'C:\\Temp', filter_type: 'path', created_at: '2026-01-01T00:00:00Z' }];
+    await renderTimeline();
+
+    await screen.findByText('Excluded patterns: C:\\Temp');
+    expect(removeControls()).toEqual([]);
+  });
+});
+
 describe('App untimed evidence shortcut', () => {
   function row(index: number, title: string, recordKind: string, objectType: string, timeKind: string): EventSummary {
     const untimed = timeKind === 'UNTIMED';
