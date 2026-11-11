@@ -25,14 +25,14 @@ beforeAll(() => {
 
 afterEach(cleanup);
 
-function renderOverview(score: number) {
+function renderOverview(score: number, timeKind = 'MODIFIED') {
   render(
     <MantineProvider theme={theme} env="test">
       <OverviewDetails
         score={score}
         objectType="file"
         time="2024-01-10T12:00:00Z"
-        timeKind="MODIFIED"
+        timeKind={timeKind}
         comparedHostnames={[]}
         entity="C:\Temp\loader.exe"
         objectId="object-1"
@@ -89,6 +89,15 @@ describe('OverviewDetails score card', () => {
   it('shows no score card for an unscored event', () => {
     renderOverview(0);
     expect(document.querySelector('.overview-score-card')).toBeNull();
+  });
+});
+
+describe('OverviewDetails time kind', () => {
+  it('names the time kind as the Time Kind filter does, with the stored value on hover', () => {
+    renderOverview(0, 'LASTRUN');
+    const value = screen.getByText('Last run');
+    expect(value.closest('dd')?.getAttribute('title')).toBe('LASTRUN');
+    expect(screen.queryByText('LASTRUN')).toBeNull();
   });
 });
 

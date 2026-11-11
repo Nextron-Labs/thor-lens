@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getEventTimeState } from './eventTime';
+import { formatUtcTime, getEventTimeState } from './eventTime';
 
 describe('getEventTimeState', () => {
   const event = (ts: string, overrides: { ts_precision?: string; time_kind?: string } = {}) => ({
@@ -31,5 +31,13 @@ describe('getEventTimeState', () => {
     expect(getEventTimeState(event('2026-07-20T20:28:16Z', { time_kind: 'UNTIMED' }))).toBe('untimed');
     expect(getEventTimeState(event('2026-07-20T20:28:16Z', { ts_precision: 'none' }))).toBe('untimed');
     expect(getEventTimeState(event('0001-01-01T00:00:00Z', { ts_precision: 'none' }))).toBe('untimed');
+  });
+});
+
+describe('formatUtcTime', () => {
+  it('shows the time of day in UTC and says so', () => {
+    expect(formatUtcTime('2026-08-28T09:13:16Z')).toBe('09:13:16 UTC');
+    expect(formatUtcTime('2026-08-28T01:55:03.5+02:00')).toBe('23:55:03 UTC');
+    expect(formatUtcTime('not a time')).toBe('not a time');
   });
 });

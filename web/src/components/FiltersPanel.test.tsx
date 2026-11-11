@@ -252,12 +252,12 @@ describe('FiltersPanel facet sections', { timeout: 15_000 }, () => {
     expect(entries(box)).toEqual([]);
   });
 
-  it('lists the time kinds and sends their selection, mode and clearing', () => {
+  it('lists the time kinds by label and sends their selection, mode and clearing', () => {
     renderPanel();
     const box = openSection('Time Kind');
-    expect(entries(box)).toEqual(['MODIFIED 10', 'CREATED 3']);
+    expect(entries(box)).toEqual(['Modified 10', 'Created 3']);
 
-    fireEvent.click(checkbox(box, 'CREATED'));
+    fireEvent.click(checkbox(box, 'Created'));
     fireEvent.click(segment(box, 'Exclude'));
     fireEvent.click(segment(box, 'Include'));
     fireEvent.click(within(box).getByRole('button', { name: 'Clear' }));
@@ -267,6 +267,51 @@ describe('FiltersPanel facet sections', { timeout: 15_000 }, () => {
       { timeKindMode: 'include' },
       { selectedTimeKinds: [] },
     ]);
+  });
+
+  it('lists the spellings of a time kind as one entry with their combined count', () => {
+    renderPanel({
+      timeKindCounts: { LASTRUN: 202, LAST_RUN: 108, IMAGE_ACCESSED: 250, EVENT_TIME_NATIVE: 4, UNTIMED: 9 },
+    });
+    const box = openSection('Time Kind');
+    expect(entries(box)).toEqual([
+      'Last run 310',
+      'Image accessed 250',
+      'Untimed 9',
+      'Event time (native) 4',
+    ]);
+    expect(within(box).getByText(/^Untimed rows have no usable timestamp/)).toBeTruthy();
+
+    fireEvent.click(checkbox(box, 'Last run'));
+    expect(entries(box)[0]).toBe('Last run 310 [x]');
+    fireEvent.click(checkbox(box, 'Last run'));
+    expect(changes).toEqual([
+      { selectedTimeKinds: ['LAST_RUN'] },
+      { selectedTimeKinds: [] },
+    ]);
+  });
+
+  it('shows a time kind selected under another spelling as its entry', () => {
+    renderPanel({ timeKindCounts: { LASTRUN: 2, MODIFIED: 1 } }, { selectedTimeKinds: ['LASTRUN'] });
+    const box = openSection('Time Kind');
+    expect(entries(box)).toEqual(['Last run 2 [x]', 'Modified 1']);
+    expect(sectionHeader('Time Kind').querySelector('.mantine-Badge-root')?.textContent).toBe('1');
+
+    fireEvent.click(checkbox(box, 'Last run'));
+    expect(changes).toEqual([{ selectedTimeKinds: [] }]);
+  });
+
+  it('names the stored time kinds of an entry in its tooltip', async () => {
+    renderPanel({ timeKindCounts: { LASTRUN: 2, LAST_RUN: 3, IMAGE_ACCESSED: 4 } });
+    const box = openSection('Time Kind');
+
+    fireEvent.mouseEnter(checkbox(box, 'Image accessed'));
+    expect((await screen.findByRole('tooltip')).textContent).toBe('Stored as IMAGE_ACCESSED');
+    fireEvent.mouseLeave(checkbox(box, 'Image accessed'));
+    await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull());
+
+    fireEvent.mouseEnter(checkbox(box, 'Last run'));
+    expect((await screen.findByRole('tooltip')).textContent).toBe('Stored as LAST_RUN or LASTRUN');
   });
 
   it('lists the record roles and time bases by label and sends their selection', () => {

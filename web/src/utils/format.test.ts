@@ -35,8 +35,21 @@ describe('formatBytes', () => {
 });
 
 describe('formatAbsoluteTime', () => {
+  // A browser zone behind UTC, so that a local time would read differently.
+  beforeEach(() => {
+    vi.stubEnv('TZ', 'America/New_York');
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it('returns a value that is not a date unchanged', () => {
     expect(formatAbsoluteTime('not a date')).toBe('not a date');
+  });
+
+  it('shows the time in UTC and says so', () => {
+    expect(formatAbsoluteTime('2026-08-28T09:13:16Z')).toBe('2026-08-28 09:13:16 UTC');
+    expect(formatAbsoluteTime('2026-08-28T11:55:03.5+02:00')).toBe('2026-08-28 09:55:03 UTC');
   });
 });
 

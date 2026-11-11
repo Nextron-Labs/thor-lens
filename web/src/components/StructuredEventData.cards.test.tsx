@@ -992,15 +992,17 @@ describe('ReferenceCard lookup', () => {
     expect(resolution()).toEqual([
       '2 matching timeline events · more matches available',
       '75',
-      '2024-01-10 12:00:00',
+      '2024-01-10 12:00:00 UTC',
       'file',
       'csrss.exe',
-      'MODIFIED',
-      '2024-01-10 12:00:00',
+      'Modified',
+      '2024-01-10 12:00:00 UTC',
       'process',
       'C:\\Windows\\System32\\csrss.exe',
-      'CREATED',
+      'Created',
     ]);
+    // The time kind as stored shows on hover.
+    expect(screen.getByText('Created').getAttribute('title')).toBe('CREATED');
     expect(screen.getByLabelText(`Events matching ${TARGET}`)).toBeTruthy();
 
     await act(async () => {

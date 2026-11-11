@@ -69,6 +69,15 @@ describe('buildEventsFilter', () => {
     });
   });
 
+  it('sends every spelling of a selected time kind', () => {
+    const filter = (selectedTimeKinds: string[]) => (
+      buildEventsFilter({ ...DEFAULT_FILTERS, selectedTimeKinds }, {}).timeKinds
+    );
+    expect(filter(['LAST_RUN', 'CREATED'])).toEqual(['LAST_RUN', 'LASTRUN', 'CREATED']);
+    expect(filter(['LASTRUN'])).toEqual(['LAST_RUN', 'LASTRUN']);
+    expect(filter(['UNTIMED', 'INVALID_OUT_OF_RANGE'])).toEqual(['UNTIMED', 'INVALID_OUT_OF_RANGE']);
+  });
+
   it('takes the date window from the scope, not from the filters', () => {
     const filters = { ...DEFAULT_FILTERS, from: '2026-05-01T00:00:00', to: '2026-05-02T00:00:00' };
 

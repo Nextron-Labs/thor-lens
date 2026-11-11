@@ -1701,10 +1701,8 @@ describe('NetworkIngestPanel seal review', () => {
 });
 
 describe('NetworkIngestPanel received scans', () => {
-  const DATE = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
-  const TIME = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
-  // A scan time as a cell shows it: the date above the time.
-  const shown = (value: string) => `${DATE.format(new Date(value))}${TIME.format(new Date(value))}`;
+  // A scan time as a cell shows it: the UTC date above the UTC time.
+  const shown = (value: string) => `${value.slice(0, 10)}${value.slice(11, 19)} UTC`;
 
   // A badge's text and the color it is drawn in.
   function coloredBadge(element: Element): [string, string | undefined] {

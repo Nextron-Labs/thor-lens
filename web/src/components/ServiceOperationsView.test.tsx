@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { MantineProvider } from '@mantine/core';
-import { act, cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   CaseMeta,
@@ -501,6 +501,46 @@ describe('ServiceOperationsView figures', () => {
       lastInput: ['2m ago', formatAbsoluteTime(ago(120))],
       errors: ['3', '1 transport · 2 rejected records'],
     });
+  });
+});
+
+// The times read in UTC, labelled, wherever the browser is: here, behind
+// UTC. The server sends them in UTC or with the offset of its own zone.
+describe('ServiceOperationsView times', () => {
+  beforeEach(() => {
+    vi.stubEnv('TZ', 'America/New_York');
+    vi.setSystemTime(NOW);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('shows when the storage was measured and the last input arrived in UTC', async () => {
+    const lastReceivedAt = '2026-08-24T02:30:00+02:00';
+    route('GET /api/ingest', () => receiving(
+      [{ scan_ref: 'scan-a', hostname: 'HOST-A', scan_id: 'scan-a', records: 4, last_received_at: lastReceivedAt }],
+      { identified_scans: 1, last_received_at: lastReceivedAt },
+    ));
+    renderView();
+    await settle();
+
+    expect(screen.getByText(/^Storage measured/).textContent).toBe('Storage measured 2026-06-01 00:00:00 UTC');
+    expect(figure('Last input', screen.getByRole('region', { name: 'Network receiver' })))
+      .toEqual(['11h ago', '2026-08-24 00:30:00 UTC']);
+
+    // A scan's last record: how long ago in the table, the time on hover.
+    const lastReceived = within(screen.getByRole('table')).getByText('11h ago');
+    fireEvent.mouseEnter(lastReceived);
+    await settle();
+    expect(screen.getByRole('tooltip').textContent).toBe('2026-08-24 00:30:00 UTC');
+  });
+
+  it('shows the time of the last refresh in UTC when the server sends no measuring time', async () => {
+    route('GET /api/operations', () => ({ ...operations, measured_at: '' }));
+    renderView();
+    await settle();
+
+    expect(screen.getByText(/^Storage measured/).textContent).toBe('Storage measured 2026-08-24 12:00:00 UTC');
   });
 });
 

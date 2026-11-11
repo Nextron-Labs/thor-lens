@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { MantineProvider } from '@mantine/core';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentRun } from '../api/types';
 import { theme } from '../theme';
@@ -87,5 +87,49 @@ describe('AgentRunCard details', () => {
     });
     expect(screen.getByText(/^Started:/)).toBeTruthy();
     expect(texts(/Dynamic Investigation|^0 \/ 1$/)).toEqual([]);
+  });
+});
+
+// The run times read in UTC, labelled, wherever the browser is: here, behind
+// UTC. The server sends them in UTC or with the offset of its own zone.
+describe('AgentRunCard times', () => {
+  beforeEach(() => {
+    vi.stubEnv('TZ', 'America/New_York');
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  const finishedRun: AgentRun = {
+    run_id: 'run-utc',
+    scenario_name: 'Triage',
+    scenario_path: 'triage.yaml',
+    status: 'completed',
+    started_at: '2026-08-28T09:13:16Z',
+    completed_at: '2026-08-28T11:55:03+02:00',
+    dry_run: true,
+  };
+
+  it('shows when the run started and finished in UTC', () => {
+    renderCard(finishedRun);
+    expect(texts(/^(Started|Finished):/)).toEqual([
+      'Started: 2026-08-28 09:13:16 UTC',
+      'Finished: 2026-08-28 09:55:03 UTC',
+    ]);
+  });
+
+  it('shows the time of each trace entry in UTC, with the date on hover', async () => {
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => (
+      String(input).includes('/agents/runs/run-utc/thinking')
+        ? Promise.resolve(new Response(JSON.stringify({
+          entries: [{ timestamp: '2026-08-28T01:20:00Z', phase: 'analyzing', summary: 'Looked at an event' }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+        : new Promise<Response>(() => {})
+    )));
+    renderCard(finishedRun);
+    fireEvent.click(screen.getByRole('button', { name: /Investigation Trace/ }));
+
+    const time = await screen.findByText('01:20:00 UTC');
+    expect(time.getAttribute('title')).toBe('2026-08-28 01:20:00 UTC');
   });
 });
