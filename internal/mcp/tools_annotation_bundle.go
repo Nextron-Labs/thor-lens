@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -14,7 +15,7 @@ import (
 // committed together by the annotations store.
 func (h *Handler) registerAnnotationBundleTools() {
 	options := []mcp.ToolOption{
-		mcp.WithDescription("Atomically apply a score-shadow agent tag/comment pair and optional bookmark with complete structured provenance."),
+		mcp.WithDescription("Atomically apply a score-shadow agent tag/comment pair and optional bookmark with complete structured provenance. " + canonicalTagHint + " The reply's tags are the stored tags, each once, and requested_tags the tags as sent when the two differ."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("Exact child event ID to annotate")),
 		mcp.WithArray("tags", mcp.Required(), mcp.Description("One or more agent tags"), mcp.WithStringItems()),
 		mcp.WithString("comment", mcp.Required(), mcp.Description("Factual comment linking the child to its evidence")),
@@ -34,16 +35,20 @@ func (h *Handler) handleApplyAgentAnnotationBundle(ctx context.Context, request 
 		return errResult, nil
 	}
 
-	tags, errResult := parseStrictStringArray(request, "tags")
+	requestedTags, errResult := parseStrictStringArray(request, "tags")
 	if errResult != nil {
 		return errResult, nil
 	}
-	for index, tag := range tags {
-		normalized, errResult := normalizeTextArgument(fmt.Sprintf("tags[%d]", index), tag, storage.NormalizeTag)
+	tags := make([]string, 0, len(requestedTags))
+	for index, value := range requestedTags {
+		tag, requested, errResult := normalizeTagArgument(fmt.Sprintf("tags[%d]", index), value)
 		if errResult != nil {
 			return errResult, nil
 		}
-		tags[index] = normalized
+		requestedTags[index] = requested
+		if !slices.Contains(tags, tag) {
+			tags = append(tags, tag)
+		}
 	}
 	comment, errResult := normalizeTextArgument("comment", mcp.ParseString(request, "comment", ""), storage.NormalizeComment)
 	if errResult != nil {
@@ -85,7 +90,7 @@ func (h *Handler) handleApplyAgentAnnotationBundle(ctx context.Context, request 
 	if !created {
 		status, message = "already_applied", fmt.Sprintf("Run %s already applied this bundle to event %s; nothing changed", provenance.RunID, eventID)
 	}
-	return toolResult(map[string]interface{}{
+	response := map[string]interface{}{
 		"success":       true,
 		"event_id":      eventID,
 		"tags":          tags,
@@ -94,5 +99,9 @@ func (h *Handler) handleApplyAgentAnnotationBundle(ctx context.Context, request 
 		"status":        status,
 		"provenance":    provenance,
 		"message":       message,
-	}), nil
+	}
+	if !slices.Equal(tags, requestedTags) {
+		response["requested_tags"] = requestedTags
+	}
+	return toolResult(response), nil
 }

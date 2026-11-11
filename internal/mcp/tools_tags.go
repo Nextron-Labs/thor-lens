@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -12,7 +13,7 @@ import (
 func (h *Handler) registerTagTools() {
 	// list_tags - List all tags with usage counts
 	h.addAnnotationTool(mcp.NewTool("list_tags",
-		mcp.WithDescription("List all tags with their usage counts. Shows how events have been categorized."),
+		mcp.WithDescription("List all tags with their usage counts. Shows how events have been categorized. Before adding a tag, reuse a listed tag for the same finding rather than a new spelling."),
 	), h.handleListTags)
 
 	// get_event_tags - Get tags for a specific event
@@ -23,7 +24,7 @@ func (h *Handler) registerTagTools() {
 
 	// add_tag - Add a tag to an event
 	addTagOptions := []mcp.ToolOption{
-		mcp.WithDescription("Add a tag to an event. Tags help categorize and filter events. The reply's added and status (applied or unchanged) say whether this call added the tag."),
+		mcp.WithDescription("Add a tag to an event. Tags help categorize and filter events. " + canonicalTagHint + " The reply's tag is the stored tag, and requested_tag the tag as sent when the two differ. The reply's added and status (applied or unchanged) say whether this call added the tag."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID to tag")),
 		mcp.WithString("tag", mcp.Required(), mcp.Description("The tag to add (e.g., 'suspicious', 'ioc', 'reviewed')")),
 		mcp.WithString("category", mcp.Description("Tag category: 'agent' (default) or 'human'"), mcp.Enum(storage.AnnotationCategoryAgent, storage.AnnotationCategoryHuman)),
@@ -33,14 +34,14 @@ func (h *Handler) registerTagTools() {
 
 	// remove_tag - Remove a tag from an event
 	h.addAnnotationTool(mcp.NewTool("remove_tag",
-		mcp.WithDescription("Remove an agent tag from an event. A tag an analyst added stays. The reply's removed and status (removed or unchanged) say whether anything was removed."),
+		mcp.WithDescription("Remove an agent tag from an event. A tag an analyst added stays. The tag is removed as sent and in its canonical form (see add_tag). The reply's removed and status (removed or unchanged) say whether anything was removed."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID")),
 		mcp.WithString("tag", mcp.Required(), mcp.Description("The tag to remove")),
 	), h.handleRemoveTag)
 
 	// get_events_by_tags - Get events with specified tags
 	h.addTool(mcp.NewTool("get_events_by_tags",
-		mcp.WithDescription("Get events that have specified tags, in timeline order, a page at a time. Supports AND/OR logic for multiple tags."),
+		mcp.WithDescription("Get events that have specified tags, in timeline order, a page at a time. Supports AND/OR logic for multiple tags. Each tag matches as sent and in its canonical form (see add_tag)."),
 		mcp.WithArray("tags", mcp.Required(), mcp.Description("Array of tags to search for"), mcp.WithStringItems()),
 		mcp.WithString("logic", mcp.Description("Tag matching logic: 'or' (any tag) or 'and' (all tags). Default: 'or'"), mcp.Enum("or", "and")),
 		mcp.WithNumber("limit", mcp.Description("Maximum results (default 100, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
@@ -50,7 +51,7 @@ func (h *Handler) registerTagTools() {
 
 	// bulk_add_tag - Add a tag to multiple events
 	h.addTool(mcp.NewTool("bulk_add_tag",
-		mcp.WithDescription("Add a tag to multiple events at once. Max 100 events per request. The reply lists every distinct event ID under results with its status: applied, unchanged, failed (with the reason in error), not_found, or invalid."),
+		mcp.WithDescription("Add a tag to multiple events at once. Max 100 events per request. "+canonicalTagHint+" The reply's tag is the stored tag, and requested_tag the tag as sent when the two differ. The reply lists every distinct event ID under results with its status: applied, unchanged, failed (with the reason in error), not_found, or invalid."),
 		mcp.WithArray("event_ids", mcp.Required(), mcp.Description("Array of event IDs to tag"), mcp.WithStringItems()),
 		mcp.WithString("tag", mcp.Required(), mcp.Description("The tag to add")),
 		mcp.WithString("category", mcp.Description("Tag category: 'agent' (default) or 'human'"), mcp.Enum(storage.AnnotationCategoryAgent, storage.AnnotationCategoryHuman)),
@@ -110,7 +111,7 @@ func (h *Handler) handleAddTag(ctx context.Context, request mcp.CallToolRequest)
 		return toolError("event_id is required"), nil
 	}
 
-	tag, errResult := normalizeTextArgument("tag", mcp.ParseString(request, "tag", ""), storage.NormalizeTag)
+	tag, requested, errResult := normalizeTagArgument("tag", mcp.ParseString(request, "tag", ""))
 	if errResult != nil {
 		return errResult, nil
 	}
@@ -139,15 +140,19 @@ func (h *Handler) handleAddTag(ctx context.Context, request mcp.CallToolRequest)
 	if err != nil {
 		return toolError("Failed to add tag", map[string]interface{}{"details": err.Error()}), nil
 	}
-	status, message := itemApplied, fmt.Sprintf("Tag '%s' (category: %s) added to event %s", tag, category, eventID)
+	described := "category: " + category
+	if requested != tag {
+		described += fmt.Sprintf(", sent as '%s'", requested)
+	}
+	status, message := itemApplied, fmt.Sprintf("Tag '%s' (%s) added to event %s", tag, described, eventID)
 	if !added {
-		status, message = itemUnchanged, fmt.Sprintf("Event %s already carries tag '%s' (category: %s); it was not added again", eventID, tag, category)
+		status, message = itemUnchanged, fmt.Sprintf("Event %s already carries tag '%s' (%s); it was not added again", eventID, tag, described)
 		if hasProvenance {
 			message += fmt.Sprintf(", and its attribution to run %s was recorded", provenance.RunID)
 		}
 	}
 
-	return toolResult(map[string]interface{}{
+	response := map[string]interface{}{
 		"success":  true,
 		"event_id": eventID,
 		"tag":      tag,
@@ -161,7 +166,11 @@ func (h *Handler) handleAddTag(ctx context.Context, request mcp.CallToolRequest)
 			return nil
 		}(),
 		"message": message,
-	}), nil
+	}
+	if requested != tag {
+		response["requested_tag"] = requested
+	}
+	return toolResult(response), nil
 }
 
 // handleRemoveTag handles the remove_tag tool
@@ -171,20 +180,30 @@ func (h *Handler) handleRemoveTag(ctx context.Context, request mcp.CallToolReque
 		return toolError("event_id is required"), nil
 	}
 
-	// The tag is trimmed as add_tag trims it, also for the reply.
-	tag := storage.TrimTag(mcp.ParseString(request, "tag", ""))
+	// The tag is trimmed as add_tag trims it, also for the reply, and goes in
+	// the spelling sent and in the canonical form add_tag stores.
+	spellings := tagSpellings(mcp.ParseString(request, "tag", ""))
+	tag := spellings[0]
 	if tag == "" {
 		return toolError("tag is required"), nil
 	}
 
-	removed, err := h.annotations.DeleteTagWithCategoryIfPresent(eventID, tag, storage.AnnotationCategoryAgent)
-	if err != nil {
-		return toolError("Failed to remove tag", map[string]interface{}{"details": err.Error()}), nil
+	removed := false
+	for _, spelling := range spellings {
+		removedSpelling, err := h.annotations.DeleteTagWithCategoryIfPresent(eventID, spelling, storage.AnnotationCategoryAgent)
+		if err != nil {
+			return toolError("Failed to remove tag", map[string]interface{}{"details": err.Error()}), nil
+		}
+		removed = removed || removedSpelling
 	}
 
+	named := fmt.Sprintf("'%s'", tag)
+	if len(spellings) > 1 {
+		named = fmt.Sprintf("'%s' or its canonical form '%s'", tag, spellings[1])
+	}
 	return removeResult(removed,
-		fmt.Sprintf("Tag '%s' removed from event %s", tag, eventID),
-		fmt.Sprintf("Event %s has no agent tag '%s'; nothing was removed. remove_tag removes only tags added by an agent; an analyst's tag stays.", eventID, tag),
+		fmt.Sprintf("Tag %s removed from event %s", named, eventID),
+		fmt.Sprintf("Event %s has no agent tag %s; nothing was removed. remove_tag removes only tags added by an agent; an analyst's tag stays.", eventID, named),
 		map[string]interface{}{"event_id": eventID, "tag": tag},
 	), nil
 }
@@ -218,7 +237,7 @@ func (h *Handler) handleGetEventsByTags(ctx context.Context, request mcp.CallToo
 	}
 
 	// Get event IDs matching the tags
-	eventIDs, err := h.annotations.GetEventIDsByTags(tags, logic)
+	eventIDs, err := h.eventIDsByTags(tags, logic)
 	if err != nil {
 		return toolError("Failed to get events by tags", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -258,7 +277,7 @@ func (h *Handler) handleBulkAddTag(ctx context.Context, request mcp.CallToolRequ
 		return toolError(fmt.Sprintf("Maximum %d event IDs allowed per request", MaxBulkItems)), nil
 	}
 
-	tag, errResult := normalizeTextArgument("tag", mcp.ParseString(request, "tag", ""), storage.NormalizeTag)
+	tag, requested, errResult := normalizeTagArgument("tag", mcp.ParseString(request, "tag", ""))
 	if errResult != nil {
 		return errResult, nil
 	}
@@ -276,5 +295,49 @@ func (h *Handler) handleBulkAddTag(ctx context.Context, request mcp.CallToolRequ
 		// has been written yet.
 		return toolError("Failed to verify event_ids; nothing was tagged", map[string]interface{}{"details": err.Error()}), nil
 	}
-	return outcome.toolResult(fmt.Sprintf("Tag '%s' was not added to any of the events", tag), map[string]interface{}{"tag": tag}), nil
+	fields := map[string]interface{}{"tag": tag}
+	if requested != tag {
+		fields["requested_tag"] = requested
+	}
+	return outcome.toolResult(fmt.Sprintf("Tag '%s' was not added to any of the events", tag), fields), nil
+}
+
+// eventIDsByTags returns the events that carry the tags with logic "or" (any
+// tag) or "and" (every tag), each tag in the spelling sent or in its canonical
+// form.
+func (h *Handler) eventIDsByTags(tags []string, logic string) ([]string, error) {
+	groups := make([][]string, 0, len(tags))
+	respelled := false
+	for _, tag := range tags {
+		spellings := tagSpellings(tag)
+		if spellings[0] == "" {
+			continue // GetEventIDsByTags ignores a blank tag too
+		}
+		groups = append(groups, spellings)
+		respelled = respelled || len(spellings) > 1
+	}
+	if !respelled {
+		return h.annotations.GetEventIDsByTags(tags, logic)
+	}
+	if logic != "and" {
+		return h.annotations.GetEventIDsByTags(slices.Concat(groups...), "or")
+	}
+	var eventIDs []string
+	for index, spellings := range groups {
+		found, err := h.annotations.GetEventIDsByTags(spellings, "or")
+		if err != nil {
+			return nil, err
+		}
+		if index > 0 {
+			kept := make(map[string]bool, len(found))
+			for _, eventID := range found {
+				kept[eventID] = true
+			}
+			found = slices.DeleteFunc(eventIDs, func(eventID string) bool { return !kept[eventID] })
+		}
+		if eventIDs = found; len(eventIDs) == 0 {
+			break
+		}
+	}
+	return eventIDs, nil
 }
