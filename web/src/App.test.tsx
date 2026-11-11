@@ -333,6 +333,7 @@ function renderApp(props: Partial<ComponentProps<typeof App>> = {}) {
           activeCaseName={CASE_NAME}
           caseActivationID="act-1"
           onCloseCase={async () => {}}
+          onSwitchCase={async () => {}}
           onServiceCaseChanged={() => {}}
           {...props}
         />
@@ -469,7 +470,7 @@ describe('App page shell', () => {
 
     fireEvent.click(screen.getByRole('button', { name: `Current case ${CASE_NAME}. Show case actions` }));
     const menu = await screen.findByRole('menu');
-    expect(readableText(menu)).toBe('Current case Close case…');
+    expect(readableText(menu)).toBe('Current case Switch case… Close case…');
     fireEvent.click(within(menu).getByRole('menuitem', { name: 'Close case…' }));
 
     const dialog = await screen.findByRole('dialog', { name: 'Close this case?' });

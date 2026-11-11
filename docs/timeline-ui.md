@@ -5,8 +5,11 @@ Without an open case, the launcher offers **Import logs**, **Open case**,
 **Network receiver**, and **Connect AI**. Once a case is open, the persistent
 case header names the **Current case** and switches between **Timeline**,
 **Case**, **Agents**, and **Operations** without leaving or closing that case.
-Its case-name menu has **Close case…**, which closes the case for the whole
-service without deleting it.
+Its case-name menu has **Switch case…**, which lists the other stored cases,
+the most recently opened first, and closes this case and opens the chosen one
+in one step, and **Close case…**, which closes the case for the whole service
+without deleting it. Both say what closing stops: MCP requests, AI workers, and
+the analysis in other tabs.
 
 The **Operations** view is the operator dashboard for the open case. It shows
 case and source size, source records, timed timeline points, observed hosts and

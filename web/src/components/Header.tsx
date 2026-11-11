@@ -13,6 +13,7 @@ import {
 } from '@mantine/core';
 import {
   IconActivity,
+  IconArrowsExchange,
   IconBriefcase,
   IconChevronDown,
   IconFolderOff,
@@ -25,6 +26,7 @@ import { APP_VERSION } from '../version';
 import thorLensLogo from '../assets/thor-lens-logo.png';
 import thorLensLogoRetina from '../assets/thor-lens-logo@2x.png';
 import { CaseCloseImpact } from './CaseCloseImpact';
+import { SwitchCaseModal } from './SwitchCaseModal';
 
 interface HeaderProps {
   meta: CaseMeta | null;
@@ -36,6 +38,8 @@ interface HeaderProps {
   onNavigateOperations: () => void;
   onRefreshServiceState?: () => Promise<void>;
   onCloseCase: (caseActivationID: string) => Promise<void>;
+  // Closes the case with this activation ID and opens the named case.
+  onSwitchCase: (caseActivationID: string, caseName: string) => Promise<void>;
   currentView?: 'timeline' | 'case' | 'agents' | 'operations';
 }
 
@@ -49,11 +53,13 @@ export function Header({
   onNavigateOperations,
   onRefreshServiceState,
   onCloseCase,
+  onSwitchCase,
   currentView,
 }: HeaderProps) {
   const [caseMenuOpened, setCaseMenuOpened] = useState(false);
   const [closingCase, setClosingCase] = useState(false);
   const [deactivateConfirmationOpen, setDeactivateConfirmationOpen] = useState(false);
+  const [switchCaseOpen, setSwitchCaseOpen] = useState(false);
   const [closeError, setCloseError] = useState<string | null>(null);
   const [refreshingServiceState, setRefreshingServiceState] = useState(false);
   const [serviceStateRefreshError, setServiceStateRefreshError] = useState<string | null>(null);
@@ -76,12 +82,10 @@ export function Header({
     }
   };
 
-  const requestCaseDeactivation = () => {
-    if (closingCase) return;
-    setCaseMenuOpened(false);
-    setCloseError(null);
+  // Both dialogs show the current MCP requests and AI workers, so both
+  // refresh them when they open.
+  const refreshServiceState = () => {
     setServiceStateRefreshError(null);
-    setDeactivateConfirmationOpen(true);
     if (onRefreshServiceState) {
       setRefreshingServiceState(true);
       void onRefreshServiceState()
@@ -92,6 +96,29 @@ export function Header({
         })
         .finally(() => setRefreshingServiceState(false));
     }
+  };
+
+  const requestCaseDeactivation = () => {
+    if (closingCase) return;
+    setCaseMenuOpened(false);
+    setCloseError(null);
+    setDeactivateConfirmationOpen(true);
+    refreshServiceState();
+  };
+
+  const requestCaseSwitch = () => {
+    if (closingCase) return;
+    setCaseMenuOpened(false);
+    setSwitchCaseOpen(true);
+    refreshServiceState();
+  };
+
+  const switchCase = async (targetCaseName: string) => {
+    const caseActivationID = mcpInfo?.case_activation_id?.trim();
+    if (!caseActivationID) {
+      throw new Error('THOR Lens could not confirm which case is open. Refresh the service state and confirm again.');
+    }
+    await onSwitchCase(caseActivationID, targetCaseName);
   };
 
   return (
@@ -158,6 +185,13 @@ export function Header({
               </Menu.Target>
               <Menu.Dropdown aria-busy={closingCase || undefined} aria-live="polite">
                 <Menu.Label>Current case</Menu.Label>
+                <Menu.Item
+                  leftSection={<IconArrowsExchange size={14} />}
+                  disabled={closingCase}
+                  onClick={requestCaseSwitch}
+                >
+                  Switch case…
+                </Menu.Item>
                 <Menu.Item
                   color="red"
                   leftSection={closingCase ? <Loader size={14} color="red" /> : <IconFolderOff size={14} />}
@@ -279,6 +313,16 @@ export function Header({
           </Group>
         </Stack>
       </Modal>
+
+      <SwitchCaseModal
+        opened={switchCaseOpen}
+        caseName={caseName}
+        mcpInfo={mcpInfo}
+        refreshingServiceState={refreshingServiceState}
+        serviceStateRefreshError={serviceStateRefreshError}
+        onClose={() => setSwitchCaseOpen(false)}
+        onSwitch={switchCase}
+      />
     </>
   );
 }

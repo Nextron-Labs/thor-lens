@@ -3,11 +3,13 @@ import { Alert, Box, Button, Center, Loader, Stack, Text } from '@mantine/core';
 import { IconAlertCircle, IconRefresh } from '@tabler/icons-react';
 import App, { type ViewMode } from './App';
 import { SetupPage, type SetupTab } from './components/SetupPage';
-import { bindCaseAPIToAppState, closeCase, getAppState } from './api/client';
+import type { CaseRemovalNotice } from './components/CaseList';
+import { activateCase, bindCaseAPIToAppState, closeCase, getAppState } from './api/client';
 import type { ServerAppState } from './api/types';
+import { readableError } from './utils/setupImport';
 
 type BootstrapState =
-  | { status: 'loading' }
+  | { status: 'loading'; message?: string }
   | { status: 'error'; title: string; message: string }
   | { status: 'setup'; appState: ServerAppState }
   | {
@@ -41,6 +43,7 @@ export default function RootApp() {
   const [bootstrap, setBootstrap] = useState<BootstrapState>({ status: 'loading' });
   const [reloadVersion, setReloadVersion] = useState(0);
   const [setupInitialTab, setSetupInitialTab] = useState<SetupTab>('import');
+  const [setupCaseNotice, setSetupCaseNotice] = useState<CaseRemovalNotice | undefined>();
 
   const showAppState = useCallback((
     appState: ServerAppState,
@@ -48,6 +51,7 @@ export default function RootApp() {
     requestedSetupTab?: SetupTab,
   ) => {
     bindCaseAPIToAppState(appState);
+    setSetupCaseNotice(undefined);
     const activeCaseName = appState.active_case?.name;
     if (appState.mode === 'ready' && activeCaseName) {
       setBootstrap({
@@ -74,9 +78,53 @@ export default function RootApp() {
     if (appState.mode !== 'setup') {
       throw new Error('THOR Lens did not return to the start page.');
     }
+    setSetupCaseNotice(undefined);
     setSetupInitialTab(targetTab);
     setBootstrap({ status: 'setup', appState });
   }, []);
+
+  // Switch case: close the current case with its activation ID, then open the
+  // other one through the setup page's route. A close that fails leaves the
+  // case open and rejects, so the dialog shows why. Once the case is closed,
+  // a failed open lands on the case list with the reason, as a failed open on
+  // the setup page does.
+  const handleSwitchCase = useCallback(async (
+    caseActivationID: string,
+    closingCaseName: string,
+    targetCaseName: string,
+  ) => {
+    const closedState = await closeCase(caseActivationID);
+    if (closedState.mode !== 'setup') {
+      throw new Error('THOR Lens did not close the case.');
+    }
+    setBootstrap({ status: 'loading', message: `Opening case “${targetCaseName}”…` });
+    try {
+      const openedState = await activateCase(targetCaseName);
+      if (openedState.mode !== 'ready') {
+        throw new Error('The server did not open the selected case.');
+      }
+      showAppState(openedState);
+    } catch (error: unknown) {
+      let appState = closedState;
+      try {
+        appState = await getAppState();
+      } catch {
+        // The close's answer is the last known state.
+      }
+      // Another tab may have opened it meanwhile.
+      if (appState.mode === 'ready' && appState.active_case?.name === targetCaseName) {
+        showAppState(appState);
+        return;
+      }
+      bindCaseAPIToAppState(appState);
+      setSetupCaseNotice({
+        kind: 'warning',
+        message: `Case “${closingCaseName}” was closed, but case “${targetCaseName}” could not be opened: ${readableError(error)}`,
+      });
+      setSetupInitialTab('cases');
+      setBootstrap({ status: 'setup', appState });
+    }
+  }, [showAppState]);
 
   const handleServiceCaseChanged = useCallback((appState: ServerAppState) => {
     showAppState(appState, 'timeline', 'cases');
@@ -126,6 +174,11 @@ export default function RootApp() {
         caseActivationID={bootstrap.appState.mcp?.case_activation_id || ''}
         initialView={bootstrap.initialView}
         onCloseCase={(caseActivationID) => handleCloseCase(caseActivationID, 'cases')}
+        onSwitchCase={(caseActivationID, targetCaseName) => handleSwitchCase(
+          caseActivationID,
+          bootstrap.appState.active_case?.name || bootstrap.caseKey,
+          targetCaseName,
+        )}
         onServiceCaseChanged={handleServiceCaseChanged}
       />
     );
@@ -139,6 +192,7 @@ export default function RootApp() {
         initialMCP={bootstrap.appState.mcp}
         initialActiveCase={bootstrap.appState.active_case}
         initialTab={setupInitialTab}
+        initialCaseNotice={setupCaseNotice}
         onReady={handleOpenAnalysis}
       />
     );
@@ -150,7 +204,7 @@ export default function RootApp() {
         {bootstrap.status === 'loading' ? (
           <Stack align="center" gap="sm" role="status" aria-live="polite">
             <Loader color="forensicBlue" />
-            <Text c="dimmed">Connecting to THOR Lens…</Text>
+            <Text c="dimmed">{bootstrap.message ?? 'Connecting to THOR Lens…'}</Text>
           </Stack>
         ) : (
           <Alert

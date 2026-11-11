@@ -58,6 +58,9 @@ interface SetupPageProps {
   initialMCP?: MCPInfo;
   initialActiveCase?: CaseSummary;
   initialTab?: SetupTab;
+  // Shown above the case list, for example why a case switch did not open
+  // the other case.
+  initialCaseNotice?: CaseRemovalNotice;
   onReady: (caseName: string, initialView?: 'timeline' | 'operations') => void;
 }
 
@@ -67,6 +70,7 @@ export function SetupPage({
   initialMCP,
   initialActiveCase,
   initialTab = 'import',
+  initialCaseNotice,
   onReady,
 }: SetupPageProps) {
   const pageRef = useRef<HTMLDivElement>(null);
@@ -78,7 +82,7 @@ export function SetupPage({
   const [caseToRemove, setCaseToRemove] = useState<CaseSummary | null>(null);
   const [removingCase, setRemovingCase] = useState(false);
   const [removeCaseError, setRemoveCaseError] = useState<string | null>(null);
-  const [caseRemovalNotice, setCaseRemovalNotice] = useState<CaseRemovalNotice | null>(null);
+  const [caseRemovalNotice, setCaseRemovalNotice] = useState<CaseRemovalNotice | null>(initialCaseNotice ?? null);
   const [closeActiveCaseConfirmationOpen, setCloseActiveCaseConfirmationOpen] = useState(false);
   const [closeActiveCaseTarget, setCloseActiveCaseTarget] = useState<ServiceCaseCloseTarget | null>(null);
   const [closingActiveCase, setClosingActiveCase] = useState(false);

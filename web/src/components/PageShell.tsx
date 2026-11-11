@@ -30,6 +30,7 @@ interface PageShellProps {
   onNavigate: (view: ViewMode) => void;
   onRefreshServiceState: () => Promise<void>;
   onCloseCase: (caseActivationID: string) => Promise<void>;
+  onSwitchCase: (caseActivationID: string, caseName: string) => Promise<void>;
   onSettingsOpenChange: (opened: boolean) => void;
   onSaveSettings: (config: UIConfig) => void;
   onRemoveExclusionFilter: (id: number) => void;
@@ -54,6 +55,7 @@ export function PageShell({
   onNavigate,
   onRefreshServiceState,
   onCloseCase,
+  onSwitchCase,
   onSettingsOpenChange,
   onSaveSettings,
   onRemoveExclusionFilter,
@@ -73,6 +75,7 @@ export function PageShell({
         onNavigateOperations={() => onNavigate('operations')}
         onRefreshServiceState={onRefreshServiceState}
         onCloseCase={onCloseCase}
+        onSwitchCase={onSwitchCase}
         currentView={currentView}
       />
       <LiveCaseStatus meta={meta} onReviewReceiver={() => onNavigate('operations')} />

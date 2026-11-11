@@ -372,8 +372,9 @@ batch, the case becomes queryable and—unless
 another case is already open—opens automatically for the
 Timeline, MCP, and built-in AI workers. This never displaces a case selected
 with `--case` or opened in the UI first. Opening Operations never stops receipt
-or closes that case. **Close case…** keeps receipt running
-but pauses the receiver case's automatic opening for the rest of the process. A case can
+or closes that case. **Close case…**, and **Switch case…**, which closes it
+first, keep receipt running
+but pause the receiver case's automatic opening for the rest of the process. A case can
 still be opened manually to restore MCP access; restarting restores automatic
 receiver binding.
 

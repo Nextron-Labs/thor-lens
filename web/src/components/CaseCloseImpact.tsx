@@ -8,17 +8,20 @@ interface CaseCloseImpactProps {
   mcpInfo?: MCPInfo;
   refreshing: boolean;
   refreshError: string | null;
+  // Said before what closing stops, for example that switching closes first.
+  lead?: string;
 }
 
 /**
  * What closing the current case stops and keeps, with the work it would
- * interrupt, as the header's Close case dialog says it.
+ * interrupt: the header's Close case and Switch case dialogs say the same.
  */
 export function CaseCloseImpact({
   caseName,
   mcpInfo,
   refreshing,
   refreshError,
+  lead,
 }: CaseCloseImpactProps) {
   const activeRequests = mcpInfo?.active_requests ?? 0;
   const activeAgentRuns = mcpInfo?.active_agent_runs ?? 0;
@@ -34,6 +37,7 @@ export function CaseCloseImpact({
       </Box>
 
       <Text size="sm">
+        {lead ? `${lead} ` : null}
         MCP will become unavailable for this case, current MCP requests will be interrupted,
         and running AI workers for this case will be stopped. Other browser tabs will also
         leave the active analysis.
