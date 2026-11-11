@@ -281,25 +281,25 @@ Color problems:
 
 #### M4 · Tag sprawl and the tag filter
 
-> **Fixed** in two parts. The Timeline's Tags filter is collapsible, and the
-> browser keeps the choice. Its search ignores case and separators. Each tag
-> shows whether a human, AI, or both added it, and **All** / **Human** / **AI**
-> narrow the list when the tags come from more than one origin. The list
-> scrolls after about a dozen tags. Verified on the Windows case: Exclusions
-> starts 776 px into the filter panel instead of 1,920 px at 1440×900 (1,903 px
-> at 375×812), and at 432 px with Tags closed. On the 193-tag case it starts at
-> 776 px instead of 4,482 px at both sizes.
+> **Fixed** in two parts (#299 and #298). The Timeline's Tags filter is
+> collapsible, and the browser keeps the choice. Its search ignores case and
+> separators. Each tag shows whether a human, AI, or both added it, and
+> **All** / **Human** / **AI** narrow the list when the tags come from more
+> than one origin. The list scrolls after about a dozen tags. Verified on the
+> Windows case: Exclusions starts 776 px into the filter panel instead of
+> 1,920 px at 1440×900 (1,903 px at 375×812), and at 432 px with Tags closed.
+> On the 193-tag case it starts at 776 px instead of 4,482 px at both sizes.
 >
-> A companion PR makes the MCP tools that add tags (`add_tag`, `bulk_add_tag`,
-> and the annotation bundle) store each tag in one canonical form: lower case,
-> words joined by single hyphens, one spelling for a word agents write several
-> ways (`cobaltstrike` becomes `cobalt-strike`), no trailing qualifier such as
+> #298 makes the MCP tools that add tags (`add_tag`, `bulk_add_tag`, and the
+> annotation bundle) store each tag in one canonical form: lower case, words
+> joined by single hyphens, one spelling for a word agents write several ways
+> (`cobaltstrike` becomes `cobalt-strike`), no trailing qualifier such as
 > `-indicator`, and one tag for synonyms (`host-compromised` becomes
 > `compromised-host`). The reply names the stored tag and what was sent, and
 > the tool descriptions ask agents to reuse the tags `list_tags` lists. The
-> rule folds the 515 distinct tags of the seven local cases that have tags into
-> 478, and the Windows case's 69 into 62. Stored tags are not rewritten, so an
-> existing case keeps its variants until they are removed.
+> rule folds the 515 distinct tags of the seven local cases that have tags
+> into 478, and the Windows case's 69 into 62. Stored tags are not rewritten,
+> so an existing case keeps its variants until they are removed.
 
 **Before the fix:** Agents created more than 80 tags, many of them near-duplicates:
 
@@ -424,12 +424,10 @@ exclusion actions, although `b`, `t`, `f`, and `p` offer them on the keyboard.
 
 ## Suggested order
 
-All five High findings, M1 to M3, M5 and L1 are done (H3 in #289, H4 in
-#290, H2 and M5 in #291, M2 in #292, M3 in #293, M1 in #294), and so is M8's
-Case view part (#294). For the rest:
-
-1. **M4, M6, M7,** and the rest of **M8**.
-2. The Low items.
+All five High findings, all eight Medium findings and L1 are done (H3 in
+#289, H4 in #290, H2 and M5 in #291, M2 in #292, M3 in #293, M1 and M8's Case
+view part in #294, the rest of M8 in #295, M6 in #296, M7 in #297, M4 in #298
+and #299). What is left is the Low items, L2 to L11.
 
 ## Side note
 
