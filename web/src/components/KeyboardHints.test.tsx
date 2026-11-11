@@ -10,12 +10,15 @@ const VISITS_KEY = 'thor-lens:keyboard-hint-visits:v1';
 const COLLAPSED_KEY = 'thor-lens:keyboard-hints-collapsed:v1';
 const SESSION_KEY = 'thor-lens:keyboard-hints-session-counted:v1';
 
+// Whether the primary pointer is a finger, as on a phone or a tablet.
+let coarsePointer = false;
+
 beforeAll(() => {
   // Mantine needs browser APIs that jsdom does not implement.
   Object.defineProperty(window, 'matchMedia', {
     configurable: true,
     value: (query: string) => ({
-      matches: false,
+      matches: query === '(pointer: coarse)' && coarsePointer,
       media: query,
       onchange: null,
       addEventListener: () => {},
@@ -28,6 +31,7 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+  coarsePointer = false;
   window.localStorage.clear();
   window.sessionStorage.clear();
 });
@@ -99,6 +103,29 @@ describe('KeyboardHints', () => {
       { count: '2', collapsed: false },
       { count: '3', collapsed: true },
     ]);
+  });
+
+  it('shows neither the hints nor their toggle on a touch screen', () => {
+    coarsePointer = true;
+    renderHints();
+    expect(shown()).toBe(false);
+    expect(collapsed()).toBe(false);
+    expect(document.querySelector('kbd')).toBeNull();
+  });
+
+  it('hides the collapsed toggle on a touch screen too', () => {
+    coarsePointer = true;
+    window.localStorage.setItem(COLLAPSED_KEY, 'true');
+    renderHints();
+    expect(collapsed()).toBe(false);
+  });
+
+  it('wraps the hints within the viewport', () => {
+    renderHints();
+    let bar = screen.getByRole('button', { name: 'Collapse keyboard shortcuts' }).parentElement;
+    while (bar && bar.style.position !== 'fixed') bar = bar.parentElement;
+    expect(bar?.style.maxWidth).toBe('calc(100vw - 16px)');
+    expect(bar?.querySelector('.mantine-Group-root')?.getAttribute('style')).toContain('--group-wrap: wrap');
   });
 
   it('stays collapsed once collapsed', () => {
