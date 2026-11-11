@@ -102,6 +102,95 @@ describe('EventContextMenu', () => {
     expect([...new Set(calls)]).toEqual([`${handler} ${value}`, 'onClose']);
   });
 
+  // Entities from the Windows and Linux cases (user and file names replaced):
+  // the element is the program or file they name, and the location its
+  // directory. Command-line switches (/2, /QuitInfo:, -k, --preload) are not
+  // paths.
+  it.each<[string, string, string | null, string | null]>([
+    ['eventlog entry', 'Sigma rule System Processes CLI Anomaly · \\ctfmon.exe · /QuitInfo:', 'ctfmon.exe', null],
+    ['process', '/QuitInfo:00000000000002B0;000000000000029C; ', null, null],
+    ['process', 'C:\\WINDOWS\\System32\\svchost.exe -k netsvcs -p -s Themes', 'svchost.exe', 'C:\\WINDOWS\\System32\\'],
+    ['process', '"C:\\WINDOWS\\System32\\Taskmgr.exe" /2', 'Taskmgr.exe', 'C:\\WINDOWS\\System32\\'],
+    [
+      'process', '"C:\\WINDOWS\\system32\\DllHost.exe" /Processid:{E6950302-61F0-4FEB-97DB-855E30D4A991}',
+      'DllHost.exe', 'C:\\WINDOWS\\system32\\',
+    ],
+    ['process', 'cmd.exe /s /c "test.exe"', 'cmd.exe', null],
+    [
+      'process', '"c:\\xampp\\mysql\\bin\\mysqld.exe" --defaults-file="c:\\xampp\\mysql\\bin\\my.ini" --standalone',
+      'mysqld.exe', 'c:\\xampp\\mysql\\bin\\',
+    ],
+    [
+      'process start', 'C:\\Program Files (x86)\\Microsoft\\EdgeUpdate\\MicrosoftEdgeUpdate.exe',
+      'MicrosoftEdgeUpdate.exe', 'C:\\Program Files (x86)\\Microsoft\\EdgeUpdate\\',
+    ],
+    [
+      'WMI startup command', '"C:\\Program Files\\KeePass Password Safe 2\\KeePass.exe" --preload',
+      'KeePass.exe', 'C:\\Program Files\\KeePass Password Safe 2\\',
+    ],
+    [
+      'AmCache entry', 'c:\\xampp\\filezillaftp\\filezilla server interface.exe',
+      'filezilla server interface.exe', 'c:\\xampp\\filezillaftp\\',
+    ],
+    [
+      'firewall rule',
+      'Network Discovery (WSD-Out) · OUT · UDP · remote:3702 · %SystemRoot%\\system32\\svchost.exe',
+      'svchost.exe', '%SystemRoot%\\system32\\',
+    ],
+    [
+      'firewall rule',
+      'Firefox (C:\\Program Files\\Mozilla Firefox) · IN · TCP · C:\\Program Files\\Mozilla Firefox\\firefox.exe',
+      'firefox.exe', 'C:\\Program Files\\Mozilla Firefox\\',
+    ],
+    [
+      'registry value',
+      'SOFTWARE\\Wow6432Node\\Microsoft\\Active Setup\\Installed Components\\{6BF52A52-394A-11d3-B153-00C04F79FAA6}'
+        + '\\StubPath = %SystemRoot%\\system32\\unregmp2.exe /FirstLogon',
+      'unregmp2.exe', '%SystemRoot%\\system32\\',
+    ],
+    [
+      'registry scheduled task', '\\Microsoft\\Windows\\UpdateOrchestrator\\Schedule Wake To Work\u0000',
+      'Schedule Wake To Work', '\\Microsoft\\Windows\\UpdateOrchestrator\\',
+    ],
+    ['named pipe', 'PIPE_EVENTROOT\\CIMV2SCM EVENT PROVIDER', 'CIMV2SCM EVENT PROVIDER', 'PIPE_EVENTROOT\\'],
+    ['eventlog entry', 'Sigma rule Suspicious Process By Web Server Process · \\cmd.exe · \\httpd.exe', 'cmd.exe', null],
+    [
+      'eventlog entry', 'Sigma rule Explorer Process Tree Break · /factory,{75dff2b7-6936-4c06-a8bb-676a7b00b24b} · explorer.exe',
+      null, null,
+    ],
+    [
+      'eventlog entry', 'Sigma rule Tor Client/Browser Execution · \\Tor Browser\\Browser\\firefox.exe',
+      'firefox.exe', '\\Tor Browser\\Browser\\',
+    ],
+    ['log line', 'Path:C:\\Windows\\System32\\cmd.exe /c echo oxhgad > \\\\.\\pipe\\oxhgad', 'cmd.exe', 'C:\\Windows\\System32\\'],
+    ['process', '/usr/sbin/wpa_supplicant -c /etc/wpa_supplicant/wpa_supplicant.conf -u -s', 'wpa_supplicant', '/usr/sbin/'],
+    ['process', '/usr/lib/systemd/systemd --user', 'systemd', '/usr/lib/systemd/'],
+    ['process', 'sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups', 'sshd', '/usr/sbin/'],
+    ['process', 'sudo ./thor-linux-64 --remote-log 192.168.178.36:9443:JSON:TCP', 'thor-linux-64', null],
+    ['systemd service', '/usr/bin/curl -s http://localhost:11434/api/generate', 'curl', '/usr/bin/'],
+    ['systemd service', '-/bin/sh', 'sh', '/bin/'],
+    [
+      'cron job', '/home/analyst/scans/daily-scan.sh >> /home/analyst/scans/cron.log 2>&1',
+      'daily-scan.sh', '/home/analyst/scans/',
+    ],
+    [
+      'file', '/home/analyst/.cache/gh/run-log.zip/Windows scripts (PowerShell_Batch)/8_Run Windows collectors.txt',
+      '8_Run Windows collectors.txt', '/home/analyst/.cache/gh/run-log.zip/Windows scripts (PowerShell_Batch)/',
+    ],
+  ])('%s %j: element %j, location %j', (objectType, entity, filename, location) => {
+    const handlers = renderMenu({ ...EVENT, object_type: objectType, entity });
+
+    const locationItem = screen.getByRole('menuitem', { name: 'Based on location' });
+    fireEvent.click(locationItem);
+    expect({
+      element: items().find((item) => item.startsWith('Filename: ') || item.startsWith('Based on element')),
+      location: handlers.onShowRelatedLocation.mock.calls[0]?.[0] ?? null,
+    }).toEqual({
+      element: filename === null ? 'Based on element (no data) (disabled)' : `Filename: ${filename}`,
+      location,
+    });
+  });
+
   it('closes on Escape', () => {
     const handlers = renderMenu();
 

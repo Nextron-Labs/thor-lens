@@ -47,6 +47,58 @@ describe('extractParentPath', () => {
     expect(parent).toBe(expected);
     expect(path.startsWith(parent)).toBe(true);
   });
+
+  // Entities from the Windows and Linux cases (user and file names replaced):
+  // the parent is the directory of the program or file they name, still a
+  // part of the entity, so that it matches it as a search or a path
+  // exclusion. Command-line switches are not paths; a plain path keeps its
+  // spaces.
+  it.each([
+    ['"C:\\WINDOWS\\System32\\Taskmgr.exe" /2', 'C:\\WINDOWS\\System32\\'],
+    ['"C:\\Program Files\\KeePass Password Safe 2\\KeePass.exe" --preload', 'C:\\Program Files\\KeePass Password Safe 2\\'],
+    [
+      'C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\4.18.26060.3008-0\\MpCmdRun.exe -IdleTask -TaskName WdVerification',
+      'C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\4.18.26060.3008-0\\',
+    ],
+    ['C:\\WINDOWS\\system32\\svchost.exe -k netsvcs -p -s Schedule', 'C:\\WINDOWS\\system32\\'],
+    ['\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4', '\\??\\C:\\WINDOWS\\system32\\'],
+    ['Path:C:\\Windows\\System32\\cmd.exe /c echo oxhgad > \\\\.\\pipe\\oxhgad', 'C:\\Windows\\System32\\'],
+    [
+      'Firefox (C:\\Program Files\\Mozilla Firefox) · IN · TCP · C:\\Program Files\\Mozilla Firefox\\firefox.exe',
+      'C:\\Program Files\\Mozilla Firefox\\',
+    ],
+    [
+      'Sigma rule Uncommon New Firewall Rule Added In Windows Firewall Exception List · C:\\Windows\\System32\\dllhost.exe',
+      'C:\\Windows\\System32\\',
+    ],
+    ['C:\\Users\\Admin\\Documents\\Quarterly report final.docx', 'C:\\Users\\Admin\\Documents\\'],
+    ['/usr/sbin/wpa_supplicant -c /etc/wpa_supplicant/wpa_supplicant.conf -u -s', '/usr/sbin/'],
+    ['/usr/bin/curl -s http://localhost:11434/api/generate', '/usr/bin/'],
+    ['/home/analyst/scans/daily-scan.sh >> /home/analyst/scans/cron.log 2>&1', '/home/analyst/scans/'],
+    ['sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups', '/usr/sbin/'],
+    ['-/bin/sh', '/bin/'],
+    [
+      '/home/analyst/.cache/gh/run-log.zip/Windows scripts (PowerShell_Batch)/8_Run Windows collectors.txt',
+      '/home/analyst/.cache/gh/run-log.zip/Windows scripts (PowerShell_Batch)/',
+    ],
+  ])('the parent of what %j names is %j', (entity, expected) => {
+    const parent = extractParentPath(entity);
+    expect(parent).toBe(expected);
+    expect(entity.includes(parent)).toBe(true);
+  });
+
+  // A switch, a program without a directory or a root alone has no parent:
+  // the input comes back unchanged.
+  it.each([
+    '/QuitInfo:00000000000002B0;000000000000029C; ',
+    'Sigma rule System Processes CLI Anomaly · \\ctfmon.exe · /QuitInfo:',
+    'Sigma rule PUA - AdvancedRun Suspicious Execution · /EXEFilename · /CommandLine · /RunAs 8',
+    'cmd.exe /s /c "test.exe"',
+    'sudo ./thor-linux-64 --remote-log 192.168.178.36:9443:JSON:TCP',
+    'Scanning / RECURSIVE',
+  ])('%j has no parent', (entity) => {
+    expect(extractParentPath(entity)).toBe(entity);
+  });
 });
 
 describe('useKeyboard', () => {
