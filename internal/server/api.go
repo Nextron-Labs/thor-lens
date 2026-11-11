@@ -909,9 +909,26 @@ func (h *APIHandler) HandleExportQuery(w http.ResponseWriter, r *http.Request) {
 	writeError(w, http.StatusNotImplemented, "Export not yet implemented")
 }
 
-// HandleListAllTags returns all unique tags with counts
+// HandleListAllTags returns all unique tags with counts. With include=origin
+// each tag maps to its storage.TagOriginCounts instead of its count.
 func (h *APIHandler) HandleListAllTags(w http.ResponseWriter, r *http.Request) {
-	tags, err := h.annotations.GetAllTagsWithCounts()
+	withOrigin := false
+	for _, raw := range r.URL.Query()["include"] {
+		for _, value := range splitTrimmed(raw, ",") {
+			if value != "origin" {
+				writeError(w, http.StatusBadRequest, "include must contain only origin")
+				return
+			}
+			withOrigin = true
+		}
+	}
+	var tags any
+	var err error
+	if withOrigin {
+		tags, err = h.annotations.GetAllTagOriginCounts()
+	} else {
+		tags, err = h.annotations.GetAllTagsWithCounts()
+	}
 	if err != nil {
 		writeInternalError(w, r, "Failed to load tags", err)
 		return

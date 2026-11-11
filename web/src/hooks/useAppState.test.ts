@@ -240,10 +240,12 @@ const latest = (minDate = MIN_DATE, maxDate = MAX_DATE) => list({
   limit: '1',
 });
 const detail = (eventId: string) => get(`/api/event/${eventId}`);
+// The case-wide tag counts, with the origin of each tag.
+const TAGS = get('/api/tags', { include: 'origin' });
 const BOOTSTRAP = [
   get('/api/meta'),
   get('/api/config'),
-  get('/api/tags'),
+  TAGS,
   get('/api/exclusion-filters'),
   get('/api/hostname-counts'),
 ];
@@ -1231,7 +1233,7 @@ describe('useAppState requests', () => {
         list({ ...LIST_SCOPE, selected_event_id: 'e1', selected_event_ts: '2026-05-10T10:00:00Z', ...SORT }),
         counts(LIST_SCOPE),
         histogram(HISTOGRAM_SCOPE),
-        get('/api/tags'),
+        TAGS,
         detail('e1'),
       ]);
     });
@@ -1250,7 +1252,7 @@ describe('useAppState requests', () => {
         histogram(HISTOGRAM_SCOPE),
         list({ ...LIST_SCOPE, min_score: '40', ...SORT }),
         counts({ ...LIST_SCOPE, min_score: '40' }),
-        get('/api/tags'),
+        TAGS,
         latest(),
       ]);
 
@@ -1260,7 +1262,7 @@ describe('useAppState requests', () => {
       await settle();
       rerender({ caseName: 'case-a', timelineActive: true });
       await settle();
-      expect(server.take()).toEqual([get('/api/tags')]);
+      expect(server.take()).toEqual([TAGS]);
     });
 
     it('reloads a hidden live Timeline once when it is shown after new data arrived', async () => {
@@ -1286,7 +1288,7 @@ describe('useAppState requests', () => {
         histogram(HISTOGRAM_SCOPE),
         list({ ...LIST_SCOPE, ...SORT }),
         counts(LIST_SCOPE),
-        get('/api/tags'),
+        TAGS,
         latest(),
       ]);
     });
@@ -1320,7 +1322,7 @@ describe('useAppState requests', () => {
       await settle();
       expect(server.take()).toEqual([
         list({ ...LIST_SCOPE, ...SORT, limit: '120' }),
-        get('/api/tags'),
+        TAGS,
       ]);
       expect(result.current.events).toHaveLength(120);
       expect(result.current.events[1].tags).toEqual(['seen']);
@@ -1339,7 +1341,7 @@ describe('useAppState requests', () => {
       tags = { reviewed: 1 };
       rerender({ caseName: 'case-a', timelineActive: true });
       await settle();
-      expect(server.take()).toEqual([get('/api/tags'), list({ ...LIST_SCOPE, ...SORT })]);
+      expect(server.take()).toEqual([TAGS, list({ ...LIST_SCOPE, ...SORT })]);
     });
 
     it('also reloads the counts and the histogram of a hidden Timeline with an annotation filter', async () => {
@@ -1361,7 +1363,7 @@ describe('useAppState requests', () => {
 
       rerender({ caseName: 'case-a', timelineActive: true });
       await settle();
-      expect(server.take()).toEqual([...filtered, get('/api/tags')]);
+      expect(server.take()).toEqual([...filtered, TAGS]);
     });
 
     it('reloads nothing for a live metadata update without new data', async () => {
@@ -1437,7 +1439,7 @@ describe('useAppState requests', () => {
       await run(() => result.current.clearAllTags());
       expect(server.take()).toEqual([
         { method: 'DELETE', path: '/api/tags', params: {} },
-        get('/api/tags'),
+        TAGS,
         detail('e1'),
         list({ ...LIST_SCOPE, selected_event_id: 'e1', selected_event_ts: '2026-05-10T10:00:00Z', ...SORT }),
       ]);
@@ -1457,7 +1459,7 @@ describe('useAppState requests', () => {
       expect(lists).toEqual([
         list({ ...LIST_SCOPE, selected_event_id: 'e1', selected_event_ts: '2026-05-10T10:00:00Z', ...SORT }),
       ]);
-      expect(sent.slice(0, 2)).toEqual([{ method: 'DELETE', path: '/api/tags', params: {} }, get('/api/tags')]);
+      expect(sent.slice(0, 2)).toEqual([{ method: 'DELETE', path: '/api/tags', params: {} }, TAGS]);
       expect(result.current.filters.selectedTags).toEqual([]);
       expect(result.current.filters.taggedBy).toEqual([]);
       expect(ids(result.current.events)).toEqual(['e1']);
@@ -1585,6 +1587,21 @@ describe('useAppState requests', () => {
       expect(result.current.bootstrapError).toBe(
         'Could not load the saved exclusion filters: API error: 500 Internal Server Error: busy',
       );
+    });
+
+    it('loads the count and the origin of each tag, and keeps both current', async () => {
+      let tags: Record<string, unknown> = { t1: { count: 2, human: 0, agent: 2 } };
+      server.route('GET /api/tags', () => tags);
+      server.route('POST /api/event/*', () => ({ created: true }));
+      const { result } = await mount();
+      expect(result.current.allTags).toEqual({ t1: 2 });
+      expect(result.current.tagOrigins).toEqual({ t1: 'agent' });
+
+      // An analyst adds the agent's tag to an event that carries it.
+      tags = { t1: { count: 2, human: 1, agent: 2 } };
+      await run(() => result.current.addTagToEvent('e1', 't1'));
+      expect(result.current.allTags).toEqual({ t1: 2 });
+      expect(result.current.tagOrigins).toEqual({ t1: 'both' });
     });
 
     it('keeps the tag counts when a tag refresh fails, and the refresh still resolves', async () => {
@@ -1840,6 +1857,7 @@ describe('useAppState requests', () => {
         'showTimelineView',
         'sortMode',
         'submitSearch',
+        'tagOrigins',
         'timelineView',
         'toggleBookmark',
         'totalEvents',
@@ -1925,7 +1943,7 @@ describe('useAppState requests', () => {
       expect(await added).toBe(true);
       expect(server.take()).toEqual([
         { method: 'POST', path: '/api/event/e1/tags', params: {}, body: { tag: 'seen' } },
-        get('/api/tags'),
+        TAGS,
       ]);
 
       created = false;
@@ -1935,7 +1953,7 @@ describe('useAppState requests', () => {
       expect(await added).toBe(false);
       expect(server.take()).toEqual([
         { method: 'POST', path: '/api/event/e2/tags', params: {}, body: { tag: 'seen' } },
-        get('/api/tags'),
+        TAGS,
       ]);
 
       await run(() => {
@@ -1947,7 +1965,7 @@ describe('useAppState requests', () => {
       await run(() => result.current.removeTagFromEvent('e1', 'a b'));
       expect(server.take()).toEqual([
         { method: 'DELETE', path: '/api/event/e1/tags/a%20b', params: {} },
-        get('/api/tags'),
+        TAGS,
       ]);
     });
 
@@ -2113,7 +2131,7 @@ describe('useAppState requests', () => {
       await run(() => result.current.noteAnnotationsChanged());
       rerender({ caseName: 'case-a', timelineActive: true });
       await settle();
-      expect(server.take()).toEqual([list({ ...LIST_SCOPE, ...SORT }), get('/api/tags')]);
+      expect(server.take()).toEqual([list({ ...LIST_SCOPE, ...SORT }), TAGS]);
     });
   });
 
@@ -2164,7 +2182,7 @@ describe('useAppState requests', () => {
 
       rerender({ caseName: 'case-a', timelineActive: true });
       await settle();
-      expect(server.take()).toEqual([get('/api/tags'), detail('e1')]);
+      expect(server.take()).toEqual([TAGS, detail('e1')]);
     });
   });
 

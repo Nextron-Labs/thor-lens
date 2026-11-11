@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as api from '../api/client';
-import type { CaseMeta, EventsFilter } from '../api/types';
+import type { CaseMeta, EventsFilter, TagOrigin } from '../api/types';
 import { isAbortError } from '../utils/abort';
 import { shallowEqual } from '../utils/shallowEqual';
 
 export type FacetCounts = ReturnType<typeof useFacetCounts>;
 
 // The counts the filter panel shows: the facet counts of the event list's
-// query and the case-wide tag counts.
+// query and the case-wide tag counts, with the origin of each tag.
 export function useFacetCounts() {
   const [objectTypeCounts, setObjectTypeCounts] = useState<Record<string, number>>({});
   const [objectTypeCountsReady, setObjectTypeCountsReady] = useState(false);
   const [allTags, setAllTags] = useState<Record<string, number>>({});
+  const [tagOrigins, setTagOrigins] = useState<Record<string, TagOrigin>>({});
   const [allTimeKinds, setAllTimeKinds] = useState<Record<string, number>>({});
   const [allTimeBases, setAllTimeBases] = useState<Record<string, number>>({});
   const [allRecordKinds, setAllRecordKinds] = useState<Record<string, number>>({});
@@ -85,13 +86,13 @@ export function useFacetCounts() {
     const controller = new AbortController();
     tagRefreshAbortController.current = controller;
     try {
-      const tags = await api.getAllTags(controller.signal);
+      const { counts: nextTags, origins: nextOrigins } = await api.getAllTags(controller.signal);
       if (controller.signal.aborted) return;
       // The Timeline polls tags every 5 s: keep the previous object when the
       // counts are unchanged so the poll does not re-render the whole tree.
-      const nextTags = tags || {};
       knownTagCountsRef.current = nextTags;
       setAllTags((previous) => (shallowEqual(previous, nextTags) ? previous : nextTags));
+      setTagOrigins((previous) => (shallowEqual(previous, nextOrigins) ? previous : nextOrigins));
     } catch (err) {
       if (isAbortError(err)) return;
       console.warn('Failed to refresh Timeline tags:', err);
@@ -106,6 +107,7 @@ export function useFacetCounts() {
     objectTypeCounts,
     objectTypeCountsReady,
     allTags,
+    tagOrigins,
     allTimeKinds,
     allTimeBases,
     allRecordKinds,
@@ -119,6 +121,7 @@ export function useFacetCounts() {
     facetCountsAppliedRef,
     knownTagCountsRef,
     setAllTags,
+    setTagOrigins,
     setHostnameCounts,
   };
 }

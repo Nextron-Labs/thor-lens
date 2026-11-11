@@ -43,6 +43,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     objectTypeCounts,
     objectTypeCountsReady,
     allTags,
+    tagOrigins,
     allTimeKinds,
     allTimeBases,
     allRecordKinds,
@@ -55,6 +56,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     facetCountsAppliedRef,
     knownTagCountsRef,
     setAllTags,
+    setTagOrigins,
     setHostnameCounts,
   } = useFacetCounts();
   const {
@@ -76,6 +78,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     facetCountsAppliedRef,
     knownTagCountsRef,
     setAllTags,
+    setTagOrigins,
     setHostnameCounts,
   });
   const {
@@ -240,6 +243,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     objectTypeCounts,
     objectTypeCountsReady,
     allTags,
+    tagOrigins,
     allTimeKinds,
     allTimeBases,
     allRecordKinds,

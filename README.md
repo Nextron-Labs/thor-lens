@@ -1118,6 +1118,13 @@ compared the stored tag exactly, so such a delete answered `ok` and removed
 nothing. `GET /api/tags` counts such a tag under its trimmed spelling, together
 with the trimmed copies; earlier versions listed each spelling separately.
 
+`GET /api/tags` answers `{"<tag>": <events>}`, the number of events that carry
+each tag. With `include=origin` each tag maps to `{"count": <events>, "human":
+<events>, "agent": <events>}` instead: all the events that carry it, those an
+analyst tagged, and those an agent tagged, so an event both tagged counts in
+`human` and in `agent`. Any other `include` value answers `400`. The web UI
+asks for the origins to mark each tag in its Tags filter.
+
 The web UI polls the case summaries, so they leave out lists that can be large.
 In a received case, `ingestion.scans` and `ingestion.sources` hold one entry per
 THOR scan, and so do `ingestion.session.scans` and `ingestion.session.sources`

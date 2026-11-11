@@ -1288,6 +1288,42 @@ func (s *AnnotationsStore) GetAllTagsWithCounts() (map[string]int64, error) {
 	return counts, rows.Err()
 }
 
+// TagOriginCounts counts the events that carry a tag: all of them, as
+// GetAllTagsWithCounts does, and those that an analyst (Human) and an agent
+// (Agent) tagged. An event that both tagged counts in Human and in Agent.
+type TagOriginCounts struct {
+	Count int64 `json:"count"`
+	Human int64 `json:"human"`
+	Agent int64 `json:"agent"`
+}
+
+// GetAllTagOriginCounts returns the counts of GetAllTagsWithCounts with the
+// events that each origin tagged.
+func (s *AnnotationsStore) GetAllTagOriginCounts() (map[string]TagOriginCounts, error) {
+	rows, err := s.db.Query(`
+		SELECT trim(tag, ?) AS name, COUNT(DISTINCT event_id),
+		       COUNT(DISTINCT CASE WHEN category = ? THEN event_id END),
+		       COUNT(DISTINCT CASE WHEN category = ? THEN event_id END)
+		FROM tags GROUP BY name`,
+		blanks, AnnotationCategoryHuman, AnnotationCategoryAgent,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	counts := make(map[string]TagOriginCounts)
+	for rows.Next() {
+		var tag string
+		var count TagOriginCounts
+		if err := rows.Scan(&tag, &count.Count, &count.Human, &count.Agent); err != nil {
+			return nil, err
+		}
+		counts[tag] = count
+	}
+	return counts, rows.Err()
+}
+
 // DeleteAllTagsWithCategory removes all tags owned by one category.
 func (s *AnnotationsStore) DeleteAllTagsWithCategory(category string) error {
 	category, err := normalizeAnnotationCategory(category)

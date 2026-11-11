@@ -138,6 +138,18 @@ and Hosts appears, expanded, only for multi-host cases. Counts are loaded
 independently from the current evidence page, so a brief loading state is
 normal when a case opens. The refresh button reloads evidence and annotations.
 
+Tags starts expanded, and the browser keeps whether you closed it. Its list
+scrolls after about a dozen tags, so Exclusions stays close below it. **Search
+tags** narrows the list and ignores case, blanks, hyphens, and underscores, so
+`cobalt strike` finds `cobalt-strike` and `cobaltstrike`; selected tags stay
+listed. A person icon marks a tag that an analyst added and a robot icon one
+that AI added; a tag both added shows both. When the tags come from more than
+one origin, **All**, **Human**, and **AI** narrow the list to the tags that
+origin added. Neither the search nor the origin choice filters the evidence:
+selecting a tag finds every event that carries it, whoever added it, while
+**Show Only**'s **Tagged** finds the events that an analyst or AI tagged with
+any tag.
+
 Selecting a counted value lists the events counted for it, and excluding it
 lists the rest. Object Types ignores case and the blanks around a type, so it
 lists each type once, under its most common spelling. Hosts lists every

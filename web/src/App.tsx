@@ -229,6 +229,7 @@ function App({
     objectTypeCounts,
     objectTypeCountsReady,
     allTags,
+    tagOrigins,
     allTimeKinds,
     allTimeBases,
     allRecordKinds,
@@ -1188,6 +1189,7 @@ function App({
       recordKindCounts={allRecordKinds}
       assessmentRoleAvailable={(meta?.record_kind_counts?.assessment || 0) > 0}
       tagCounts={allTags}
+      tagOrigins={tagOrigins}
       hostnames={meta?.hostnames || []}
       hostnameCounts={hostnameCounts}
       scanStateCounts={networkIngestion ? scanStateCounts : {}}
