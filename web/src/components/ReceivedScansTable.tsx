@@ -22,6 +22,7 @@ import {
 } from 'react';
 import type { IngestScanSummary } from '../api/types';
 import { getHostnameColor } from '../theme';
+import { formatUtcDate, formatUtcTime, parseAsUtc } from '../utils/eventTime';
 import { formatAbsoluteTime, formatCount, formatRelativeTime } from '../utils/format';
 import {
   recentScanOrder,
@@ -99,19 +100,15 @@ const MAX_SCAN_LIST_HEIGHT = 496;
 const SCAN_TABLE_HEADER_HEIGHT = 56;
 const ESTIMATED_SCAN_ROW_HEIGHT = 88;
 const MAX_SECTION_LIST_HEIGHT = 440;
-// Constructing an Intl formatter costs far more than formatting with one, and
-// the scans table formats several timestamps per row on every render.
-const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
-const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
 
+// A scan time in UTC: the date above the time of day.
 export function ScanTime({ value }: { value?: string }) {
   if (!value) return <Text size="xs" c="dimmed">—</Text>;
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
+  if (Number.isNaN(parseAsUtc(value).getTime())) {
     return <Text size="xs" ff="monospace">{value}</Text>;
   }
-  const dateLabel = DATE_FORMAT.format(date);
-  const timeLabel = TIME_FORMAT.format(date);
+  const dateLabel = formatUtcDate(value);
+  const timeLabel = formatUtcTime(value);
   return (
     <Text
       component="time"

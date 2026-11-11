@@ -2,6 +2,7 @@ import type { ExclusionFilter } from '../api/types';
 import type { Filters } from '../hooks/useAppState';
 import { formatUtcDate, formatUtcDateTime, parseAsUtc } from './eventTime';
 import { formatMinScore, getThorScoreBand, scoreBandColor } from './thorScore';
+import { timeKindLabel } from './timeKind';
 
 export interface ActiveFilterItem {
   key: string;
@@ -148,7 +149,7 @@ export function getActiveFilters(
   addValueList(
     'time-kinds',
     filters.timeKindMode === 'exclude' ? 'Time kinds excluded' : 'Time kinds',
-    filters.selectedTimeKinds,
+    [...new Set(filters.selectedTimeKinds.map(timeKindLabel))],
   );
   addValueList(
     'time-bases',

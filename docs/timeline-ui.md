@@ -19,7 +19,8 @@ For file imports, the host total comes from THOR log metadata. Audit-trail
 imports, whose envelope has no hostname field, show an inferred total only when
 each source file contains one consistent `COMPUTERNAME` or `HOSTNAME` value;
 otherwise the host total remains unknown rather than displaying a misleading
-zero.
+zero. Like the Timeline, Operations, Agents, and the receiver show times in UTC
+and name the zone: `2026-08-24 12:33:17 UTC`.
 
 ## Case setup
 
@@ -158,9 +159,14 @@ lists the rest. Object Types ignores case and the blanks around a type, so it
 lists each type once, under its most common spelling. Hosts lists every
 hostname as stored, blanks around it included, and filters by that spelling.
 
-The Time Kind facet counts rows by their stored kind. `UNTIMED` rows have no
-usable timestamp, and `INVALID_OUT_OF_RANGE` rows have one that cannot be stored.
-Neither has a timeline time.
+The Time Kind facet counts rows by their stored kind and names each kind by a
+label, such as **Image accessed** for `IMAGE_ACCESSED`; the stored value shows on
+hover, and the filter chip and the inspector use the same label. THOR stores a
+scheduled task's last run as `LASTRUN` or `LAST_RUN`, depending on where it read
+the task: the facet lists both as one **Last run** entry with one count, and
+selecting it filters on both. **Untimed** (`UNTIMED`) rows have no usable
+timestamp, and **Out-of-range timestamp** (`INVALID_OUT_OF_RANGE`) rows have one
+that cannot be stored. Neither has a timeline time.
 
 The scope bar above the table shows one count, the **table results**, and the
 active filters. Its information button opens the breakdown, and its other buttons
@@ -518,7 +524,7 @@ annotated; a run that left nothing, a run whose changes were undone, and a dry
 run say so. The heading says when the outcome is partial: **so far** while the
 run works, **incomplete** for a partial run, and **before the stop** for a
 cancelled or failed one. Runtime, LLM calls, tokens, and actions follow; the
-other counters, and the start and end times, are under **Run details**.
+other counters, and the start and end times in UTC, are under **Run details**.
 
 See [agent configuration](agents/config.md) and
 [agent scenarios](agents/scenarios.md) for setup and safety details.

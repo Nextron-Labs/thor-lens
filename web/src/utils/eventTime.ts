@@ -27,6 +27,13 @@ export function formatUtcDate(value: string): string {
   return Number.isNaN(date.getTime()) ? value : date.toISOString().slice(0, 10);
 }
 
+// The time of day of formatUtcDateTime, for a line under its date or in a
+// list of one day.
+export function formatUtcTime(value: string): string {
+  const date = parseAsUtc(value);
+  return Number.isNaN(date.getTime()) ? value : `${date.toISOString().slice(11, 19)} UTC`;
+}
+
 export function getEventTimeState(event: EventTimeFields): EventTimeState {
   if (event.time_kind === 'UNTIMED' || event.ts_precision === 'none') {
     return 'untimed';

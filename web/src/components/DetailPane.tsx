@@ -49,6 +49,7 @@ import { formatEventTime, formatUtcDateTime, getEventTimeState } from '../utils/
 import { prettifyJSON } from '../utils/rawJson';
 import { keySubjectFieldLines } from '../utils/structuredData';
 import { getThorScoreColor } from '../utils/thorScore';
+import { timeKindLabel } from '../utils/timeKind';
 import {
   OverviewDetails,
   ReasonsDetails,
@@ -375,7 +376,7 @@ function getDetailContent(event: EventDetail, tab: string): string {
         tags.length > 0 ? `Tags: ${tags.join(', ')}` : '',
         `Type: ${event.object_type}`,
         `Timeline time: ${formatEventTime(event)}`,
-        `Time kind: ${event.time_kind}`,
+        `Time kind: ${timeKindLabel(event.time_kind)} (${event.time_kind})`,
         event.time_basis ? `Time basis: ${event.time_basis}` : '',
         event.observed_at ? `Observed at: ${formatUtcDateTime(event.observed_at)}` : '',
         event.record_kind ? `Record role: ${event.record_kind}` : '',

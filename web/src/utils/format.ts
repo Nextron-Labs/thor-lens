@@ -1,13 +1,9 @@
+import { formatUtcDateTime } from './eventTime';
+
 // Display formatters shared by the Receiver, Operations, setup and live case
 // screens, so the same value reads the same everywhere.
 
 const NUMBER_FORMAT = new Intl.NumberFormat();
-// Constructing an Intl formatter costs far more than formatting with one, and
-// the scan tables format timestamps per row on every render.
-const DATE_TIME_FORMAT = new Intl.DateTimeFormat(undefined, {
-  dateStyle: 'medium',
-  timeStyle: 'medium',
-});
 const BYTE_UNITS = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
 
 export function formatCount(value: number | undefined): string {
@@ -23,10 +19,9 @@ export function formatBytes(value: number | undefined): string {
   return `${scaled >= 10 || exponent === 0 ? scaled.toFixed(0) : scaled.toFixed(1)} ${BYTE_UNITS[exponent]}`;
 }
 
+// In UTC, as the Timeline shows times: "2026-08-24 12:33:17 UTC".
 export function formatAbsoluteTime(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return DATE_TIME_FORMAT.format(date);
+  return formatUtcDateTime(value);
 }
 
 // "5 minutes ago", or "5m ago" with `short` where space is tight.

@@ -47,7 +47,6 @@ import { Metric } from './Metric';
 import { ReceivedScansTable } from './ReceivedScansTable';
 
 const POLL_INTERVAL_MS = 5_000;
-const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
 // The case's scans with their completion and health, as an overview.
 const CASE_SCAN_COLUMNS = [
   { kind: 'host' },
@@ -348,7 +347,7 @@ export function ServiceOperationsView({
   const refreshTime = measuredAt
     ? formatAbsoluteTime(measuredAt)
     : lastRefreshAt
-      ? TIME_FORMAT.format(lastRefreshAt)
+      ? formatAbsoluteTime(lastRefreshAt.toISOString())
       : undefined;
 
   return (

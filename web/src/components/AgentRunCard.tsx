@@ -43,6 +43,7 @@ import {
 } from '../api/agents';
 import { usePolling } from '../hooks/usePolling';
 import { formatCount, formatTokenCount } from '../utils/agentBudget';
+import { formatUtcDateTime, formatUtcTime } from '../utils/eventTime';
 import { getThorScoreColor } from '../utils/thorScore';
 import { DeleteRunModal, UndoRunModal, type UndoRunResult } from './AgentRunModals';
 
@@ -876,11 +877,11 @@ export const AgentRunCard = memo(function AgentRunCard({
           <Stack gap="xs" mt="sm">
             {expanded ? <RunTelemetry run={run} /> : null}
             <Text size="xs" c="dimmed">
-              Started: {new Date(run.started_at).toLocaleString()}
+              Started: {formatUtcDateTime(run.started_at)}
             </Text>
             {run.completed_at && (
               <Text size="xs" c="dimmed">
-                Finished: {new Date(run.completed_at).toLocaleString()}
+                Finished: {formatUtcDateTime(run.completed_at)}
               </Text>
             )}
           </Stack>
@@ -892,7 +893,7 @@ export const AgentRunCard = memo(function AgentRunCard({
 
 function ThinkingEntryItem({ entry }: { entry: ThinkingEntry }) {
   const phaseColor = getPhaseColor(entry.phase);
-  const time = new Date(entry.timestamp).toLocaleTimeString();
+  const time = formatUtcTime(entry.timestamp);
   
   return (
     <Box
@@ -907,7 +908,7 @@ function ThinkingEntryItem({ entry }: { entry: ThinkingEntry }) {
         <Badge size="xs" color={phaseColor} variant="light">
           {entry.phase}
         </Badge>
-        <Text size="xs" c="dimmed">{time}</Text>
+        <Text size="xs" c="dimmed" title={formatUtcDateTime(entry.timestamp)}>{time}</Text>
         {entry.tool_name && (
           <Badge size="xs" color="cyan" variant="outline">
             {entry.tool_name}

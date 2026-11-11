@@ -24,7 +24,7 @@ import {
 import type { ReferenceTargetMatch } from '../api/types';
 import { useReferenceResolution } from '../hooks/useReferenceResolution';
 import { getComparisonHostnameColor, getObjectTypeColor } from '../theme';
-import { formatEventTime } from '../utils/eventTime';
+import { formatEventTime, formatUtcDateTime, getEventTimeState } from '../utils/eventTime';
 import {
   firstScalar,
   humanizeKey,
@@ -41,6 +41,7 @@ import {
   type StructuredValue,
 } from '../utils/structuredData';
 import { getThorScoreColor, getThorScoreLabel } from '../utils/thorScore';
+import { timeKindLabel } from '../utils/timeKind';
 
 const URL_PATTERN = /^https?:\/\//i;
 // What the cards read from a record: for each field a card shows, the keys
@@ -155,7 +156,8 @@ function ScalarValue({ value }: { value: StructuredScalar }) {
   );
 }
 
-function FieldGrid({ entries }: { entries: Array<[string, StructuredScalar]> }) {
+// An entry's third item, when given, shows on hover over its value.
+function FieldGrid({ entries }: { entries: Array<[string, StructuredScalar, string?]> }) {
   if (entries.length === 0) return null;
 
   const wideFields = entries.map(
@@ -180,7 +182,7 @@ function FieldGrid({ entries }: { entries: Array<[string, StructuredScalar]> }) 
 
   return (
     <Box component="dl" className="structured-field-grid">
-      {entries.map(([key, value], index) => {
+      {entries.map(([key, value, title], index) => {
         return (
           <Box
             component="div"
@@ -190,7 +192,7 @@ function FieldGrid({ entries }: { entries: Array<[string, StructuredScalar]> }) 
             <Text component="dt" className="structured-key">
               {humanizeKey(key)}
             </Text>
-            <Box component="dd">
+            <Box component="dd" title={title}>
               <ScalarValue value={value} />
             </Box>
           </Box>
@@ -566,10 +568,11 @@ export function OverviewDetails({
 }) {
   // A subject can be large, and the pane renders again after every write.
   const keyFields = useMemo(() => keySubjectFields(rawSubject), [rawSubject]);
-  const fields: Array<[string, StructuredScalar]> = [
+  const fields: Array<[string, StructuredScalar, string?]> = [
     ['type', objectType],
     ['timeline_time', time],
-    ['time_kind', timeKind],
+    // Named as the Time Kind filter names it, the stored value on hover.
+    ['time_kind', timeKindLabel(timeKind), timeKind],
   ];
   if (timeBasis) fields.push(['time_basis', timeBasis]);
   if (observedAt) fields.push(['observed_at', observedAt]);
@@ -1092,7 +1095,9 @@ function ReferenceMatchList({
               <Box style={{ minWidth: 0, flex: 1 }}>
                 <Group gap={6} wrap="wrap">
                   <Text size="xs" c="dimmed" ff="monospace">
-                    {formatEventTime(event, true)}
+                    {getEventTimeState(event) === 'timed'
+                      ? formatUtcDateTime(event.ts)
+                      : formatEventTime(event, true)}
                   </Text>
                   <Badge
                     size="xs"
@@ -1106,8 +1111,8 @@ function ReferenceMatchList({
                 <Text size="xs" fw={600} lineClamp={1} mt={2}>
                   {event.title || event.entity || 'Untitled event'}
                 </Text>
-                <Text size="xs" c="dimmed" lineClamp={1}>
-                  {event.time_kind}
+                <Text size="xs" c="dimmed" lineClamp={1} title={event.time_kind}>
+                  {timeKindLabel(event.time_kind)}
                 </Text>
               </Box>
               {opening ? (

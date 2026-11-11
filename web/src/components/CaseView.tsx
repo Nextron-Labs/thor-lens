@@ -191,12 +191,12 @@ function formatDayLabel(dayKey: string): string {
   if (dayKey === 'untimed') return 'NO TIMELINE TIME';
   if (dayKey === 'invalid') return 'INVALID TIMESTAMPS';
   const date = new Date(`${dayKey}T00:00:00Z`);
-  return date.toLocaleDateString('en-GB', {
+  return `${date.toLocaleDateString('en-GB', {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
     timeZone: 'UTC',
-  }).toUpperCase();
+  }).toUpperCase()} UTC`;
 }
 
 function formatEventClock(event: CaseEvent): string {
