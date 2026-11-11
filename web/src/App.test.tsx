@@ -11,6 +11,7 @@ import type {
   CaseEvent,
   CaseIngestionMeta,
   CaseMeta,
+  CaseSummary,
   EventSummary,
   ExclusionFilter,
   FilteredCounts,
@@ -728,6 +729,172 @@ describe('RootApp', () => {
 
     expect(await screen.findByText('Event 0 title')).toBeTruthy();
     expect(currentViews()).toEqual(['Timeline']);
+  });
+});
+
+// Switch case… in the header's case menu closes the current case with its
+// activation ID and then opens the other one, through the routes the close
+// dialog and the setup page use.
+describe('RootApp case switching', { timeout: 15_000 }, () => {
+  const OTHER = 'case2';
+  let storedCases: CaseSummary[];
+  let switchRequests: Array<{ method: string; path: string; ifMatch: string | null }>;
+  let closeReply: () => Response;
+  let activateReply: (name: string) => Response;
+
+  function renderRoot() {
+    return render(
+      <MantineProvider theme={theme} defaultColorScheme="dark">
+        <RootApp />
+      </MantineProvider>,
+    );
+  }
+
+  beforeEach(() => {
+    storedCases = [
+      { name: CASE_NAME, source_records: 3, import_time: '2026-11-01T10:00:00Z', last_opened: '2026-11-11T09:00:00Z' },
+      { name: 'never-opened', source_records: 10, import_time: '2026-09-01T10:00:00Z' },
+      { name: OTHER, source_records: 764_338, import_time: '2026-08-28T09:11:57Z', last_opened: '2026-11-10T08:30:00Z' },
+    ] as CaseSummary[];
+    switchRequests = [];
+    closeReply = () => json({
+      mode: 'setup',
+      mcp: { ...MCP_INFO, available: false, active_case: '', case_activation_id: undefined, status_reason: 'deactivated' },
+    });
+    activateReply = (name) => json({
+      mode: 'ready',
+      active_case: { name },
+      mcp: { ...MCP_INFO, active_case: name, case_activation_id: `act-${name}` },
+    });
+    const caseAPI = globalThis.fetch;
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), window.location.origin);
+      const method = (init?.method || 'GET').toUpperCase();
+      const record = () => switchRequests.push({
+        method,
+        path: url.pathname,
+        ifMatch: new Headers(init?.headers).get('If-Match'),
+      });
+      if (method === 'GET' && url.pathname === '/api/cases') return json(storedCases);
+      if (method === 'POST' && url.pathname === '/api/case/close') {
+        record();
+        const reply = closeReply();
+        if (reply.ok) server.appState = await reply.clone().json() as ServerAppState;
+        return reply;
+      }
+      const activation = url.pathname.match(/^\/api\/cases\/([^/]+)\/activate$/);
+      if (method === 'POST' && activation) {
+        record();
+        const name = decodeURIComponent(activation[1]);
+        const reply = activateReply(name);
+        if (reply.ok) {
+          server.appState = await reply.clone().json() as ServerAppState;
+          server.meta = caseMeta({ case_name: name });
+        }
+        return reply;
+      }
+      return caseAPI(input, init);
+    }));
+  });
+
+  async function openSwitchDialog(): Promise<HTMLElement> {
+    renderRoot();
+    // The header names the case once its metadata is loaded; a receiver case
+    // opens on Operations.
+    fireEvent.click(await screen.findByRole('button', { name: `Current case ${CASE_NAME}. Show case actions` }));
+    const menu = await screen.findByRole('menu');
+    expect(readableText(menu)).toBe('Current case Switch case… Close case…');
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Switch case…' }));
+    return screen.findByRole('dialog', { name: 'Switch case' });
+  }
+
+  function switchButtons(list: HTMLElement): string[] {
+    return within(list).getAllByRole('listitem')
+      .map((item) => within(item).getByRole('button').getAttribute('aria-label') ?? '');
+  }
+
+  it('lists the other cases, says what switching stops and switches in one step', async () => {
+    const dialog = await openSwitchDialog();
+    // What switching stops, in the close dialog's words.
+    expect(readableText(dialog)).toContain(`Current case ${CASE_NAME}`);
+    expect(readableText(dialog)).toContain(
+      'MCP will become unavailable for this case, current MCP requests will be interrupted, '
+        + 'and running AI workers for this case will be stopped. Other browser tabs will also '
+        + 'leave the active analysis.',
+    );
+    // The other stored cases, the most recently opened first.
+    const list = await within(dialog).findByRole('list', { name: 'Other cases' });
+    expect(switchButtons(list)).toEqual([`Switch to case ${OTHER}`, 'Switch to case never-opened']);
+    expect(readableText(list)).toContain(`${OTHER} 764,338 records · Last opened 2026-11-10 08:30 UTC`);
+    expect(readableText(list)).toContain('never-opened 10 records · Created 2026-09-01 10:00 UTC');
+    expect(switchRequests).toEqual([]);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: `Switch to case ${OTHER}` }));
+    expect(await screen.findByRole('button', { name: `Current case ${OTHER}. Show case actions` })).toBeTruthy();
+    expect(switchRequests).toEqual([
+      { method: 'POST', path: '/api/case/close', ifMatch: '"act-1"' },
+      { method: 'POST', path: `/api/cases/${OTHER}/activate`, ifMatch: null },
+    ]);
+    expect(screen.queryByRole('dialog', { name: 'Switch case' })).toBeNull();
+    expect(currentViews()).toEqual(['Timeline']);
+  });
+
+  it('keeps the current case open when it cannot be closed', async () => {
+    closeReply = () => json(
+      { error: 'the current case changed after confirmation; refresh the service state and confirm again' },
+      412,
+      'Precondition Failed',
+    );
+    const dialog = await openSwitchDialog();
+    await within(dialog).findByRole('list', { name: 'Other cases' });
+    fireEvent.click(within(dialog).getByRole('button', { name: `Switch to case ${OTHER}` }));
+
+    const failure = await within(dialog).findByText(/^The case could not be switched: .*the current case changed after confirmation/);
+    expect(failure.closest('[role="alert"]')).toBeTruthy();
+    expect(switchRequests.map((request) => request.path)).toEqual(['/api/case/close']);
+    expect(screen.getByRole('button', { name: `Current case ${CASE_NAME}. Show case actions` })).toBeTruthy();
+  });
+
+  it('opens the case list with the reason when the other case does not open', async () => {
+    activateReply = () => json({ error: `could not open case ${OTHER}` }, 500, 'Internal Server Error');
+    const dialog = await openSwitchDialog();
+    await within(dialog).findByRole('list', { name: 'Other cases' });
+    fireEvent.click(within(dialog).getByRole('button', { name: `Switch to case ${OTHER}` }));
+
+    const notice = await screen.findByText(
+      new RegExp(`^Case “${CASE_NAME}” was closed, but case “${OTHER}” could not be opened: .*could not open case ${OTHER}`),
+    );
+    expect(notice.closest('[role="status"]')).toBeTruthy();
+    expect(screen.getByRole('tab', { name: /Open case/ }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.queryByRole('button', { name: 'Timeline' })).toBeNull();
+    expect(switchRequests.map((request) => request.path)).toEqual(['/api/case/close', `/api/cases/${OTHER}/activate`]);
+  });
+
+  it('marks the network receiver case among the other cases', async () => {
+    server.appState = {
+      ...server.appState,
+      mcp: { ...MCP_INFO, status_reason: 'blocked_by_active_case' },
+      ingestion: { enabled: true, case_name: OTHER },
+    };
+    const dialog = await openSwitchDialog();
+    const list = await within(dialog).findByRole('list', { name: 'Other cases' });
+    const receiverRow = within(list).getByRole('button', { name: `Switch to case ${OTHER}` }).closest('li');
+    expect(readableText(receiverRow)).toContain('Network receiver');
+    expect(readableText(dialog)).not.toContain('is not reopened automatically');
+  });
+
+  it('says that the network receiver does not reopen its case after a switch', async () => {
+    server.appState = {
+      ...server.appState,
+      mcp: { ...MCP_INFO, binding_mode: 'receiver' },
+      ingestion: { enabled: true, case_name: CASE_NAME },
+    };
+    const dialog = await openSwitchDialog();
+    await within(dialog).findByRole('list', { name: 'Other cases' });
+    expect(readableText(dialog)).toContain(
+      'The network receiver keeps collecting into this case, but it is not reopened automatically '
+        + 'until the service restarts. Switch back to it here.',
+    );
   });
 });
 
