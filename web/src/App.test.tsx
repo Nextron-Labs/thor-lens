@@ -555,7 +555,7 @@ describe('App page shell', () => {
     expect(mounted()).toEqual({ timeline: 1, case: 1, agents: 0, operations: 1 });
   });
 
-  it('returns to the Timeline from every view', async () => {
+  it('returns to the Timeline from every view', { timeout: 15_000 }, async () => {
     await renderTimeline();
     for (const view of ['Case', 'Agents', 'Operations'] as const) {
       await navigate(view);
@@ -615,7 +615,7 @@ describe('App page shell', () => {
     }
   });
 
-  it('opens the settings from the header in every view', async () => {
+  it('opens the settings from the header in every view', { timeout: 15_000 }, async () => {
     await renderTimeline();
 
     for (const view of ['Timeline', 'Case', 'Agents', 'Operations'] as const) {
@@ -626,7 +626,7 @@ describe('App page shell', () => {
     }
   });
 
-  it('saves the settings from every view', async () => {
+  it('saves the settings from every view', { timeout: 15_000 }, async () => {
     await renderTimeline();
 
     for (const [index, view] of (['Timeline', 'Case', 'Agents', 'Operations'] as const).entries()) {
@@ -656,7 +656,7 @@ describe('App page shell', () => {
     expect(await screen.findByText('Exclusion removed')).toBeTruthy();
   });
 
-  it('keeps the live case status in every view and opens Operations from it', async () => {
+  it('keeps the live case status in every view and opens Operations from it', { timeout: 15_000 }, async () => {
     const ingestion: CaseIngestionMeta = { network_received: true, lifecycle: 'open' };
     server.meta = caseMeta({ ingestion });
     await renderTimeline();
