@@ -281,7 +281,27 @@ Color problems:
 
 #### M4 · Tag sprawl and the tag filter
 
-Agents created more than 80 tags, many of them near-duplicates:
+> **Fixed** in two parts. The Timeline's Tags filter is collapsible, and the
+> browser keeps the choice. Its search ignores case and separators. Each tag
+> shows whether a human, AI, or both added it, and **All** / **Human** / **AI**
+> narrow the list when the tags come from more than one origin. The list
+> scrolls after about a dozen tags. Verified on the Windows case: Exclusions
+> starts 776 px into the filter panel instead of 1,920 px at 1440×900 (1,903 px
+> at 375×812), and at 432 px with Tags closed. On the 193-tag case it starts at
+> 776 px instead of 4,482 px at both sizes.
+>
+> A companion PR makes the MCP tools that add tags (`add_tag`, `bulk_add_tag`,
+> and the annotation bundle) store each tag in one canonical form: lower case,
+> words joined by single hyphens, one spelling for a word agents write several
+> ways (`cobaltstrike` becomes `cobalt-strike`), no trailing qualifier such as
+> `-indicator`, and one tag for synonyms (`host-compromised` becomes
+> `compromised-host`). The reply names the stored tag and what was sent, and
+> the tool descriptions ask agents to reuse the tags `list_tags` lists. The
+> rule folds the 515 distinct tags of the seven local cases that have tags into
+> 478, and the Windows case's 69 into 62. Stored tags are not rewritten, so an
+> existing case keeps its variants until they are removed.
+
+**Before the fix:** Agents created more than 80 tags, many of them near-duplicates:
 
 - `cobalt-strike` (140), `cobaltstrike` (10), `cobaltstrike-indicator` (1);
 - `compromised-host` (9), `host-compromised` (8).
