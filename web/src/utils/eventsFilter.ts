@@ -1,5 +1,6 @@
 import type { EventsFilter } from '../api/types';
 import type { Filters } from '../hooks/useAppState';
+import { expandTimeKinds } from './timeKind';
 
 // The part of a Timeline query that is not a filter of the filter panel: the
 // date window. The histogram and the event list cover different windows.
@@ -19,7 +20,8 @@ export function buildEventsFilter(filters: Filters, scope: EventsFilterScope): E
     ...scope,
     objectTypes: nonEmpty(filters.selectedTypes),
     objectTypeMode: filters.objectTypeMode,
-    timeKinds: nonEmpty(filters.selectedTimeKinds),
+    // The Time Kind filter lists the spellings of a time kind as one entry.
+    timeKinds: nonEmpty(expandTimeKinds(filters.selectedTimeKinds)),
     timeKindMode: filters.timeKindMode,
     timeBases: nonEmpty(filters.selectedTimeBases),
     timeBasisMode: filters.timeBasisMode,

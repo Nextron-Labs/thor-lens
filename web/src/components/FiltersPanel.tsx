@@ -8,6 +8,7 @@ import { getComparisonHostnameColor } from '../theme';
 import { NO_TIMELINE_TIME_KINDS } from '../utils/caseCoverage';
 import { hasMeaningfulFacetValue } from '../utils/facets';
 import { formatMinScore, getThorScoreBand, scoreBandColor, THOR_SCORE_BANDS } from '../utils/thorScore';
+import { canonicalTimeKind, mergeTimeKindCounts, timeKindLabel, timeKindRawValues } from '../utils/timeKind';
 
 // Truncate string in the middle, showing start and end
 function truncateMiddle(str: string, maxLength: number = 40): string {
@@ -566,7 +567,13 @@ export function FiltersPanel({
     .map((hostname) => [hostname, hostnameCounts[hostname] || 0] as const)
     .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]));
   const objectTypeEntries = facetEntries(objectTypeCounts, filters.selectedTypes);
-  const timeKindEntries = facetEntries(timeKindCounts, filters.selectedTimeKinds);
+  // One entry per time kind, its spellings counted and selected together.
+  const selectedTimeKinds = [...new Set(filters.selectedTimeKinds.map(canonicalTimeKind))];
+  const timeKindEntries = facetEntries(mergeTimeKindCounts(timeKindCounts), selectedTimeKinds);
+  const timeKindLabels = Object.fromEntries(timeKindEntries.map(([kind]) => [kind, {
+    label: timeKindLabel(kind),
+    description: `Stored as ${timeKindRawValues(kind).join(' or ')}`,
+  }]));
   const timeBasisEntries = facetEntries(timeBasisCounts, filters.selectedTimeBases);
   const recordKindEntries = facetEntries(recordKindCounts, filters.selectedRecordKinds);
   const timelineMeaningAvailable = assessmentRoleAvailable
@@ -767,7 +774,7 @@ export function FiltersPanel({
               title="Time Kind"
               expanded={timeKindsExpanded}
               onToggle={() => setTimeKindsExpanded(!timeKindsExpanded)}
-              count={filters.selectedTimeKinds.length}
+              count={selectedTimeKinds.length}
               onClear={() => onFiltersChange({ ...filters, selectedTimeKinds: [] })}
             >
               <IncludeExcludeToggle
@@ -777,15 +784,16 @@ export function FiltersPanel({
               />
               <FacetCheckboxList
                 entries={timeKindEntries}
-                selected={filters.selectedTimeKinds}
+                selected={selectedTimeKinds}
+                labels={timeKindLabels}
                 onToggle={(kind, checked) => onFiltersChange({
                   ...filters,
-                  selectedTimeKinds: toggleValue(filters.selectedTimeKinds, kind, checked),
+                  selectedTimeKinds: toggleValue(selectedTimeKinds, kind, checked),
                 })}
               />
               {timeKindEntries.some(([kind]) => NO_TIMELINE_TIME_KINDS.includes(kind)) ? (
                 <Text size="xs" c="dimmed" mt={4}>
-                  UNTIMED has no usable timestamp. INVALID_OUT_OF_RANGE has one that cannot be stored.
+                  Untimed rows have no usable timestamp; an out-of-range timestamp cannot be stored.
                   Neither has a timeline time.
                 </Text>
               ) : null}
