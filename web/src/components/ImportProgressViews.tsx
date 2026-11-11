@@ -109,7 +109,7 @@ export function ImportProgressView({
 
         <Box>
           <Group justify="space-between" mb={7}>
-            <Text size="sm" fw={600} tt="capitalize">{phase}</Text>
+            <Text size="sm" fw={600}>{phase}</Text>
             <Text size="xs" c="dimmed" ff="monospace">
               {formatBytes(processedBytes)} / {formatBytes(totalBytes)}
             </Text>

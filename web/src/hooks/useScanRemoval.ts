@@ -69,7 +69,7 @@ export function useScanRemoval({
       await api.removeNetworkIngestScan(scanRef, token);
       const removedScan = removalPreview.scan;
       announce(
-        `Removed scan ${removedScan.scan_id || scanRef} from ${removedScan.hostname || 'the receiver case'}.`,
+        `Deleted scan ${removedScan.scan_id || scanRef} from ${removedScan.hostname || 'the receiver case'}.`,
       );
       removalRequestSequenceRef.current += 1;
       setRemovalTarget(null);

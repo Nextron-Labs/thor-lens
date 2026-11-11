@@ -87,9 +87,31 @@ export function formatImportTime(value: string | undefined): string | null {
   }).format(date);
 }
 
+// The phases the service reports for a browser import: the importer's
+// progress phases and the job's own steps around them.
+const IMPORT_PHASE_LABELS: Record<string, string> = {
+  queued: 'Waiting to start',
+  starting: 'Starting the import',
+  detecting: 'Detecting the log format',
+  processing: 'Importing records',
+  finalizing: 'Finishing the timeline files',
+  persisting: 'Writing the case summary',
+  publishing: 'Saving the case',
+  activating: 'Opening the case',
+  activation_failed: 'Opening the case failed',
+  completed: 'Import completed',
+  failed: 'Import failed',
+  cancelled: 'Import cancelled',
+};
+
 export function displayPhase(job: ImportJob): string {
-  if (job.phase.trim()) {
-    return job.phase.replace(/_/g, ' ');
+  const phase = job.phase.trim();
+  if (phase) {
+    const label = IMPORT_PHASE_LABELS[phase];
+    if (label) return label;
+    // A phase this page does not know yet reads as a sentence.
+    const words = phase.replace(/_/g, ' ');
+    return words.charAt(0).toUpperCase() + words.slice(1);
   }
   switch (job.status) {
     case 'queued':
@@ -97,7 +119,7 @@ export function displayPhase(job: ImportJob): string {
     case 'importing':
       return 'Importing records';
     case 'activating':
-      return 'Preparing the Timeline';
+      return 'Opening the case';
     case 'completed':
       return 'Import completed';
     case 'failed':

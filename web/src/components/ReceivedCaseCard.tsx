@@ -333,7 +333,7 @@ export function ReceivedCaseCard({
           onRequestRemoval={(scan) => void requestScanRemoval(scan)}
           removalDisabledReason={state === 'open'
             ? undefined
-            : 'Scans can only be removed while the receiver case is open.'}
+            : 'Scans can only be deleted while the receiver case is open.'}
         />
 
         {(recordsNeedingAttention ?? 0) > 0 || connectionIssues > 0 ? (

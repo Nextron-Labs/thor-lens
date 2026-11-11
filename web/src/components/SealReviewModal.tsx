@@ -105,11 +105,11 @@ function SealScanReview({
                   : previewState?.error
                     ? previewState.error
                     : preview?.removable === false
-                      ? preview.blocking_reason || 'This attempt cannot be removed.'
+                      ? preview.blocking_reason || 'This attempt cannot be deleted.'
                       : !scanRef
-                        ? 'This attempt has no stable scan reference and cannot be removed.'
+                        ? 'This attempt has no stable scan reference and cannot be deleted.'
                         : unchecked
-                          ? `Not checked: one seal removes at most ${formatCount(MAX_SEAL_CLEANUP_SCANS)} scan attempts.`
+                          ? `Not checked: one seal deletes at most ${formatCount(MAX_SEAL_CLEANUP_SCANS)} scan attempts.`
                           : undefined;
                 const attemptKey = scanRowKey(attempt, index);
                 return (
@@ -117,7 +117,7 @@ function SealScanReview({
                     <Group align="flex-start" gap="sm" wrap="nowrap">
                       {hostCovered ? (
                         <Tooltip
-                          label={removalReason || 'Remove this attempt before sealing'}
+                          label={removalReason || 'Delete this attempt before sealing'}
                           disabled={!removalReason}
                         >
                           <span>
@@ -128,7 +128,7 @@ function SealScanReview({
                               onChange={(event) => {
                                 if (scanRef) onToggle(scanRef, event.currentTarget.checked);
                               }}
-                              aria-label={`Remove scan attempt ${attempt.scan_id || 'with unknown ID'} from ${group.hostname} before sealing`}
+                              aria-label={`Delete scan attempt ${attempt.scan_id || 'with unknown ID'} from ${group.hostname} before sealing`}
                             />
                           </span>
                         </Tooltip>
@@ -162,18 +162,18 @@ function SealScanReview({
                           </Text>
                         ) : (
                           <Text size="xs" c="orange.3" mt={4}>
-                            Removing it would leave no completed evidence source for this host.
+                            Deleting it would leave no completed evidence source for this host.
                           </Text>
                         )}
                         {hostCovered && previewsPending && !previewState && !unchecked ? (
-                          <Text size="xs" c="dimmed" mt={4}>Checking removal safety…</Text>
+                          <Text size="xs" c="dimmed" mt={4}>Checking whether it can be deleted…</Text>
                         ) : removalReason ? (
                           <Text size="xs" c={previewState?.error ? 'red.3' : 'orange.3'} mt={4}>
                             {removalReason}
                           </Text>
                         ) : preview ? (
                           <Text size="xs" c="dimmed" mt={4}>
-                            Removal check passed · {formatCount(preview.affected_events)} events affected
+                            Deletion check passed · {formatCount(preview.affected_events)} events affected
                             {(preview.annotation_references ?? 0) === 0
                               ? ' · no analyst annotation references'
                               : ` · ${formatCount(preview.annotation_references)} annotation references`}
@@ -253,7 +253,7 @@ export function SealReviewModal({
               <Text size="xs" mt={4}>
                 {formatCount(hostCoverageSummary.retainedIncompleteAttemptCount)} earlier or failed scan{' '}
                 {hostCoverageSummary.retainedIncompleteAttemptCount === 1 ? 'attempt remains' : 'attempts remain'}.
-                Keep them as context, or remove the safe cleanup candidates below.
+                Keep them as context, or delete the safe cleanup candidates below.
               </Text>
             ) : null}
           </Alert>
@@ -300,10 +300,10 @@ export function SealReviewModal({
                 </Text>
                 {uncheckedCleanupRefs.size > 0 ? (
                   <Text size="xs" c="orange.3" mt={4}>
-                    Removal is checked for the first {formatCount(cleanupCandidateScans.length)} of{' '}
+                    Deletion is checked for the first {formatCount(cleanupCandidateScans.length)} of{' '}
                     {formatCount(cleanupCandidateScans.length + uncheckedCleanupRefs.size)} cleanup
-                    candidates: one seal removes at most {formatCount(MAX_SEAL_CLEANUP_SCANS)} scan
-                    attempts. Remove others under Received scans before sealing, or keep them.
+                    candidates: one seal deletes at most {formatCount(MAX_SEAL_CLEANUP_SCANS)} scan
+                    attempts. Delete others under Received scans before sealing, or keep them.
                   </Text>
                 ) : null}
               </Box>
@@ -353,9 +353,9 @@ export function SealReviewModal({
           <Alert color="red" variant="light" icon={<IconTrash size={16} />}>
             {formatCount(selectedCleanupRequests.length)} selected scan{' '}
             {selectedCleanupRequests.length === 1 ? 'attempt' : 'attempts'} and{' '}
-            {formatCount(selectedCleanupEventCount)} received events will be permanently removed
-            before the case is sealed. If any safety check has changed, THOR Lens will not perform
-            the cleanup or seal the case.
+            {formatCount(selectedCleanupEventCount)} received events will be permanently deleted
+            before the case is sealed. This cannot be undone. If any safety check has changed,
+            THOR Lens will not perform the cleanup or seal the case.
           </Alert>
         ) : null}
 
@@ -395,7 +395,7 @@ export function SealReviewModal({
                 selectedCleanupRequests,
               )}
             >
-              Remove {formatCount(selectedCleanupRequests.length)} and seal
+              Delete {formatCount(selectedCleanupRequests.length)} and seal
             </Button>
           ) : null}
         </Group>
