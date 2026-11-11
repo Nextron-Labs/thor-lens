@@ -317,6 +317,7 @@ func registerCaseAPIRoutes(mux *http.ServeMux, api *APIHandler, agentsAvailable 
 	mux.HandleFunc("GET /api/agents/runs/{run_id}/stats", api.HandleGetAgentRunStats)
 	mux.HandleFunc("GET /api/agents/runs/{run_id}/thinking", api.HandleGetAgentThinking)
 	mux.HandleFunc("GET /api/agents/runs/{run_id}/annotations", api.HandleGetAgentRunAnnotations)
+	mux.HandleFunc("GET /api/agents/runs/{run_id}/outcome", api.HandleGetAgentRunOutcome)
 	mux.HandleFunc("POST /api/agents/runs/{run_id}/revert-annotations", api.HandleRevertAgentRunAnnotations)
 	mux.HandleFunc("GET /api/agents/runs/{run_id}/progress", api.HandleGetAgentProgress)
 	mux.HandleFunc("DELETE /api/agents/runs/{run_id}", api.HandleDeleteAgentRun)

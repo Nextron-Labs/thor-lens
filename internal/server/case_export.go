@@ -32,6 +32,9 @@ type caseEventsSelection struct {
 	Disposition     string
 	Lane            string
 	SortDirection   string
+	// RunID, when set, keeps only the events that agent run assessed or
+	// annotated (Agents, View in Case).
+	RunID string
 }
 
 type caseEventsMembership struct {
@@ -180,6 +183,7 @@ func (h *APIHandler) parseCaseEventsSelection(r *http.Request) (caseEventsSelect
 		Disposition:     disposition,
 		Lane:            lane,
 		SortDirection:   sortDirection,
+		RunID:           strings.TrimSpace(r.URL.Query().Get("run_id")),
 	}, nil
 }
 
@@ -218,6 +222,22 @@ func (h *APIHandler) selectCaseEvents(selection caseEventsSelection) (*caseEvent
 			eventIDSet[eventID] = struct{}{}
 		}
 	}
+	// A run filter narrows the candidates before they are classified, so the
+	// lane totals count the run's events only. Each event keeps the lane that
+	// every run's assessments and the analyst's annotations give it.
+	var runEventIDs map[string]struct{}
+	if selection.RunID != "" {
+		runEvents, err := h.annotations.GetAgentRunEvents(selection.RunID)
+		if err != nil {
+			return nil, fmt.Errorf("load agent run case event IDs: %w", err)
+		}
+		runEventIDs = stringSet(runEvents.CaseEventIDs())
+		for eventID := range eventIDSet {
+			if !hasStringSetValue(runEventIDs, eventID) {
+				delete(eventIDSet, eventID)
+			}
+		}
+	}
 
 	humanEventIDs, err := h.caseAnnotationEventIDs(
 		[]string{"comment", "tag", "bookmark"},
@@ -247,7 +267,8 @@ func (h *APIHandler) selectCaseEvents(selection caseEventsSelection) (*caseEvent
 	if caseSelectionIncludes(selection.AnnotationTypes, "comment") &&
 		caseSelectionIncludes(selection.Categories, storage.AnnotationCategoryHuman) {
 		for eventID, disposition := range dispositions {
-			if disposition.Status != storage.CaseDispositionActive {
+			if disposition.Status != storage.CaseDispositionActive &&
+				(runEventIDs == nil || hasStringSetValue(runEventIDs, eventID)) {
 				eventIDSet[eventID] = struct{}{}
 			}
 		}
@@ -842,7 +863,11 @@ func caseExportFilterLabel(selection caseEventsSelection) string {
 		categoryLabels = append(categoryLabels, annotationCategoryLabel(category))
 	}
 	laneLabel := strings.ReplaceAll(selection.selectedLane(), "_", " ")
-	return typeLabel + " · " + strings.Join(categoryLabels, " + ") + " · " + laneLabel
+	label := typeLabel + " · " + strings.Join(categoryLabels, " + ") + " · " + laneLabel
+	if selection.RunID != "" {
+		label += " · agent run " + selection.RunID
+	}
+	return label
 }
 
 func buildCaseHTML(
