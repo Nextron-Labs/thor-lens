@@ -1383,6 +1383,239 @@ describe('App right-click menus', () => {
   });
 });
 
+// The event menu acts on the row it opened on, which need not be the
+// selected one, and does there what that row's shortcut does: the same
+// writes, the same notice, the same Undo.
+describe('App event menu actions', { timeout: 15_000 }, () => {
+  const id = (index: number) => server.events[index].event_id;
+  const row = (index: number) => screen.getAllByRole('row')
+    .find((candidate) => within(candidate).queryByText(`Event ${index} title`))!;
+  const selectedTitles = () => screen.getAllByRole('row')
+    .filter((candidate) => candidate.getAttribute('aria-current') === 'true')
+    .map((candidate) => within(candidate).getByText(/^Event \d+ title$/).textContent);
+  // The event the details show: its title outside the table and the menu.
+  const shownInDetails = () => screen.queryAllByText(/^Event \d+ title$/)
+    .filter((node) => !node.closest('tr, [role="menu"]'))
+    .map((node) => node.textContent);
+  // The writes since the call numbered `from`: method, path and body.
+  const writesSince = (from: number) => vi.mocked(fetch).mock.calls.slice(from)
+    .filter(([, init]) => (init?.method || 'GET') !== 'GET')
+    .map(([input, init]) => [
+      init?.method,
+      new URL(String(input), window.location.origin).pathname,
+      init?.body ?? null,
+    ]);
+  const callCount = () => vi.mocked(fetch).mock.calls.length;
+  // An item as a reader sees it: its label, and its key in brackets.
+  const describeItem = (item: HTMLElement) => {
+    const key = item.getAttribute('aria-keyshortcuts');
+    const text = item.textContent || '';
+    const label = key ? text.slice(0, -key.length) : text;
+    return `${label}${key ? ` [${key}]` : ''}${item.hasAttribute('data-disabled') ? ' (disabled)' : ''}`;
+  };
+
+  // The fake API saves an exclusion, so that its Undo removes it.
+  beforeEach(() => {
+    const answerBefore = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), window.location.origin);
+      if ((init?.method || 'GET') !== 'POST' || url.pathname !== '/api/exclusion-filters') {
+        return answerBefore(input, init);
+      }
+      server.requests.push({ method: 'POST', url });
+      const { pattern, filter_type: filterType } = JSON.parse(String(init?.body)) as {
+        pattern: string;
+        filter_type: 'entity' | 'path';
+      };
+      const filterId = server.exclusionFilters.length + 1;
+      server.exclusionFilters = [
+        ...server.exclusionFilters,
+        { id: filterId, pattern, filter_type: filterType, created_at: '2026-01-01T00:00:00Z' },
+      ];
+      return json({ id: filterId, created: true });
+    });
+  });
+
+  // Shows the event in the details, with its tag field ready.
+  async function showEvent(index: number) {
+    await renderTimeline();
+    fireEvent.click(row(index));
+    await waitFor(() => expect(shownInDetails()).toEqual([`Event ${index} title`]));
+    await screen.findByPlaceholderText('Add tag...');
+  }
+
+  async function openMenu(index: number) {
+    fireEvent.contextMenu(within(row(index)).getByText(`Event ${index} title`), { clientX: 40, clientY: 60 });
+    const menu = await screen.findByRole('menu');
+    // The menu focuses itself after it opens.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    return menu;
+  }
+
+  it('groups the annotation, pivot, copy and exclusion actions, with their keys', async () => {
+    await renderTimeline();
+    const menu = await openMenu(2);
+
+    expect(within(menu).getAllByRole('menuitem').map(describeItem)).toEqual([
+      'Bookmark [b]',
+      'Tag… [t]',
+      'Based on location',
+      'Based on time',
+      'Filename: file2.exe',
+      'Copy event ID',
+      'Copy entity',
+      'Exclude entity [f]',
+      'Exclude path [p]',
+    ]);
+  });
+
+  const ACTIONS = [
+    {
+      item: 'Bookmark',
+      key: 'b',
+      notice: 'Analyst bookmark added',
+      writes: () => [['PUT', `/api/event/${id(2)}/bookmark`, '{}']],
+      undo: () => [['DELETE', `/api/event/${id(2)}/bookmark`, null]],
+    },
+    {
+      item: 'Exclude entity',
+      key: 'f',
+      notice: 'Entity exclusion added',
+      writes: () => [[
+        'POST', '/api/exclusion-filters', JSON.stringify({ pattern: 'C:\\Users\\Admin\\file2.exe', filter_type: 'entity' }),
+      ]],
+      undo: () => [['DELETE', '/api/exclusion-filters/1', null]],
+    },
+    {
+      item: 'Exclude path',
+      key: 'p',
+      notice: 'Path exclusion added',
+      writes: () => [[
+        'POST', '/api/exclusion-filters', JSON.stringify({ pattern: 'C:\\Users\\Admin\\', filter_type: 'path' }),
+      ]],
+      undo: () => [['DELETE', '/api/exclusion-filters/1', null]],
+    },
+  ];
+
+  async function writesAndUndo(perform: () => void, notice: string) {
+    const before = callCount();
+    perform();
+    await screen.findByText(notice);
+    const writes = writesSince(before);
+    const beforeUndo = callCount();
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(writesSince(beforeUndo)).not.toEqual([]));
+    return { writes, undo: writesSince(beforeUndo) };
+  }
+
+  describe.each(ACTIONS)('$item', ({ item, key, notice, writes, undo }) => {
+    it(`does what ${key} does on the selected row`, async () => {
+      await showEvent(2);
+
+      const result = await writesAndUndo(() => fireEvent.keyDown(document.body, { key }), notice);
+
+      expect(result).toEqual({ writes: writes(), undo: undo() });
+    });
+
+    it('does it on the row it opened on, leaving the selection and the details alone', async () => {
+      await showEvent(0);
+      const menu = await openMenu(2);
+
+      const result = await writesAndUndo(
+        () => fireEvent.click(within(menu).getByRole('menuitem', { name: item })),
+        notice,
+      );
+
+      expect({ ...result, selected: selectedTitles(), details: shownInDetails() }).toEqual({
+        writes: writes(),
+        undo: undo(),
+        selected: ['Event 0 title'],
+        details: ['Event 0 title'],
+      });
+    });
+
+    it(`does it on the menu's row when ${key} is pressed in the menu`, async () => {
+      await showEvent(0);
+      const menu = await openMenu(2);
+      const before = callCount();
+
+      fireEvent.keyDown(document.activeElement || menu, { key });
+
+      await screen.findByText(notice);
+      expect({ writes: writesSince(before), menu: screen.queryByRole('menu') })
+        .toEqual({ writes: writes(), menu: null });
+    });
+  });
+
+  it('says Remove bookmark on a row the analyst bookmarked, and removes it', async () => {
+    server.events[2] = { ...server.events[2], bookmarked: true, bookmark_categories: ['human'] };
+    await showEvent(0);
+    const menu = await openMenu(2);
+    const before = callCount();
+
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Remove bookmark' }));
+
+    await screen.findByText('Analyst bookmark removed');
+    expect(writesSince(before)).toEqual([['DELETE', `/api/event/${id(2)}/bookmark`, null]]);
+  });
+
+  // Tag… opens what t opens: the details of the menu's event with the tag
+  // field focused, so the tag goes to that event.
+  it.each(['t on the selected row', 'Tag… on another row'])('%s focuses the tag field of that event', async (from) => {
+    if (from.startsWith('t')) {
+      await showEvent(2);
+      fireEvent.keyDown(document.body, { key: 't' });
+    } else {
+      await showEvent(0);
+      const menu = await openMenu(2);
+      fireEvent.click(within(menu).getByRole('menuitem', { name: 'Tag…' }));
+    }
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByPlaceholderText('Add tag...')));
+    const field = screen.getByPlaceholderText('Add tag...');
+    fireEvent.change(field, { target: { value: 'dropper' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    await screen.findByText('Tag “dropper” added');
+
+    expect({
+      selected: selectedTitles(),
+      details: shownInDetails(),
+      tagged: [...server.eventTags.keys()],
+    }).toEqual({ selected: ['Event 2 title'], details: ['Event 2 title'], tagged: [id(2)] });
+  });
+
+  it.each<[string, Partial<KeyboardEventInit>]>([
+    ['Shift+F10', { key: 'F10', shiftKey: true }],
+    ['the context-menu key', { key: 'ContextMenu' }],
+  ])('opens on the focused row with %s, moves with the arrow keys and gives the focus back', async (_, keyInit) => {
+    await renderTimeline();
+    const target = row(1);
+    act(() => target.focus());
+
+    fireEvent.keyDown(target, keyInit);
+    const menu = await screen.findByRole('menu');
+    await waitFor(() => expect(menu.contains(document.activeElement)).toBe(true));
+    const focused: string[] = [];
+    for (const key of ['ArrowDown', 'ArrowDown', 'ArrowUp']) {
+      fireEvent.keyDown(document.activeElement!, { key });
+      focused.push(describeItem(document.activeElement as HTMLElement));
+    }
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+
+    expect({
+      title: within(menu).getAllByText(/^Event \d+ title$/).map((node) => node.textContent),
+      focused,
+      focusBack: document.activeElement === target,
+      selected: selectedTitles(),
+    }).toEqual({
+      title: ['Event 1 title'],
+      focused: ['Bookmark [b]', 'Tag… [t]', 'Bookmark [b]'],
+      focusBack: true,
+      selected: [],
+    });
+  });
+});
+
 describe('App facet semantics', () => {
   // App shows the assessment presets and the Time Basis column when the case
   // metadata or the filtered counts carry a meaningful record role or time
