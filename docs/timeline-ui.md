@@ -442,6 +442,14 @@ source, and object ID, so the cards show only the path and the points' times.
 The selected Case lane can be exported as CSV or a printable HTML report.
 Exports honor the lane, selected annotation types, origins, and sort direction.
 
+**View in Case** on an agent run card opens the Case view on that run's items:
+the events it assessed or still annotates. A bar under the toolbar names the
+run, and **Show all items** clears it. While the filter is on, the lane counts,
+the pages, the item rows, and the exports cover only the run's items, and each
+item stays in the lane that every run's assessments and the analyst's verdicts
+give it. An item holds the run's timeline points of its record, so a verdict
+covers those points.
+
 ![Assessment-aware Case review](../images/case-review.jpg)
 
 ## Agent Management
@@ -450,6 +458,24 @@ Agent Management configures model providers, views and edits existing scenario
 files, starts one or more scenario runs, and shows live status, investigation
 steps, traces, statistics, and attributed annotations. Completed run
 annotations can be rolled back without changing the immutable timeline.
+
+**Start Agent** shows each selected scenario's description, the limits a run
+starts with (runtime, LLM calls, actions, steps, and depth), and a cost guide.
+The guide is an estimate from the case's completed and partial runs of the
+scenario: the median of their tokens and LLM calls, the range of their tokens,
+and how many stopped at the LLM call limit. Without such runs it says that
+there is no estimate and which limits end a run. **Max actions** shows the
+scenario's limit; leave it empty to use that limit.
+
+A run card leads with its **Outcome**: the run's AI verdicts (malicious,
+suspicious, benign), how many of its items an analyst confirmed or dismissed
+and how many are open, and its three most severe items that are not dismissed.
+A run that only tagged, commented, or bookmarked says how many events it
+annotated; a run that left nothing, a run whose changes were undone, and a dry
+run say so. The heading says when the outcome is partial: **so far** while the
+run works, **incomplete** for a partial run, and **before the stop** for a
+cancelled or failed one. Runtime, LLM calls, tokens, and actions follow; the
+other counters, and the start and end times, are under **Run details**.
 
 See [agent configuration](agents/config.md) and
 [agent scenarios](agents/scenarios.md) for setup and safety details.
