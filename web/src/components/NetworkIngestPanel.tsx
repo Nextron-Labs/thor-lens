@@ -41,6 +41,26 @@ import { RoleAlert } from './RoleAlert';
 import { ScanRemovalModal } from './ScanRemovalModal';
 import { SealReviewModal } from './SealReviewModal';
 
+// Whether the analyst last opened or closed the setup details of a receiver
+// that is not configured. Without a stored choice they are open.
+const SETUP_DETAILS_STORAGE_KEY = 'thor-lens:receiver-setup-details:v1';
+
+function storedSetupDetailsOpen(): boolean {
+  try {
+    return window.localStorage.getItem(SETUP_DETAILS_STORAGE_KEY) !== 'closed';
+  } catch {
+    return true;
+  }
+}
+
+function storeSetupDetailsOpen(open: boolean) {
+  try {
+    window.localStorage.setItem(SETUP_DETAILS_STORAGE_KEY, open ? 'open' : 'closed');
+  } catch {
+    // The choice then lasts until the page is left.
+  }
+}
+
 interface NetworkIngestPanelProps {
   // False while the panel's tab is hidden: the panel then stops polling and
   // follows initialState only to report new receiver data to onCasesChanged.
@@ -77,7 +97,12 @@ export function NetworkIngestPanel({
     onCasesChanged,
     announce: setAnnouncement,
   });
-  const [disabledDetailsOpen, setDisabledDetailsOpen] = useState(false);
+  const [disabledDetailsOpen, setDisabledDetailsOpen] = useState(storedSetupDetailsOpen);
+  const toggleDisabledDetails = () => {
+    const open = !disabledDetailsOpen;
+    setDisabledDetailsOpen(open);
+    storeSetupDetailsOpen(open);
+  };
   const currentSnapshot = ingestResponse?.session;
   const currentScans = useMemo(
     () => currentSnapshot?.scans ?? [],
@@ -111,6 +136,9 @@ export function NetworkIngestPanel({
   });
   const { finalizePending, openFinalizeReview, performFinalize } = sealReview;
 
+  // Not configured: the service answers enabled: false when it was started
+  // without --ingest-listen, so nothing listens until it restarts with one.
+  // The instructions for that are the only content here, so they start open.
   if (ingestResponse && !ingestResponse.enabled) {
     return (
       <Paper component="section" p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
@@ -142,7 +170,7 @@ export function NetworkIngestPanel({
                   style={{ transform: disabledDetailsOpen ? 'rotate(180deg)' : undefined }}
                 />
               )}
-              onClick={() => setDisabledDetailsOpen((open) => !open)}
+              onClick={toggleDisabledDetails}
               aria-expanded={disabledDetailsOpen}
               aria-controls="network-receiving-setup-details"
             >
