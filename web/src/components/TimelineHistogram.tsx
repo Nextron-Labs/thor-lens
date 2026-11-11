@@ -44,6 +44,7 @@ import { DateWindowStatus, HistogramFitStatus } from './DateWindowStatus';
 import { BucketSizeSelect, RangePresets, SelectionButtons, ViewToggle } from './HistogramControls';
 import { HostBreakdownLegend, HostBreakdownPicker, HostCountBadge } from './HistogramHostBreakdown';
 import { HistogramResizeHandle } from './HistogramResizeHandle';
+import './TimelineHistogram.css';
 
 interface TimelineHistogramProps {
   buckets: TimeBucket[];
@@ -409,6 +410,7 @@ export function TimelineHistogram({
           >
             <ActionIcon
               size="xs"
+              className="timeline-touch-target"
               variant="transparent"
               color="gray"
               aria-label="Explain timeline scope"
@@ -419,6 +421,7 @@ export function TimelineHistogram({
           {narrowScreen ? (
             <Button
               size="compact-xs"
+              className="timeline-touch-target"
               variant="subtle"
               color="gray"
               rightSection={chartShown ? <IconChevronUp size={12} /> : <IconChevronDown size={12} />}
@@ -519,6 +522,7 @@ export function TimelineHistogram({
                 </Text>
                 <Button
                   size="compact-xs"
+                  className="timeline-touch-target"
                   variant="light"
                   color="forensicYellow"
                   leftSection={<IconRefresh size={12} />}
