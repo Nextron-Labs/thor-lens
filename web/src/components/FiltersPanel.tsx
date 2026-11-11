@@ -284,9 +284,11 @@ function FacetCheckboxList<Value extends string>({
             styles={{ label: { width: '100%' } }}
           />
         );
+        // Checkbox would hand the tooltip to its box alone: the whole row
+        // opens it, and it opens beside the row instead of over the label.
         return copy ? (
           <Tooltip key={value} label={copy.description} position="right" withArrow>
-            {checkbox}
+            <Box>{checkbox}</Box>
           </Tooltip>
         ) : checkbox;
       })}
