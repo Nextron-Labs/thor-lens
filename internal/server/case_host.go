@@ -243,7 +243,7 @@ func (h *caseHost) handleCaseAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if expectedActivationID := strings.TrimSpace(r.Header.Get(mcpprotocol.CaseActivationIDHeader)); expectedActivationID != "" && expectedActivationID != runtime.activationID {
 		h.runtimeMu.RUnlock()
-		writeError(w, http.StatusConflict, "active service case changed; return to Operations and reopen the intended case")
+		writeError(w, http.StatusConflict, "the current case changed; return to Operations and reopen the intended case")
 		return
 	}
 	request, release, acquired := runtime.acquireRequest(r)

@@ -172,11 +172,11 @@ export function SetupPage({
           reportReady(activeCaseName);
           return;
         }
-        throw new Error(`Case “${activeCaseName || 'another case'}” is the active service case. Return to its analysis or deactivate it before activating another case.`);
+        throw new Error(`Case “${activeCaseName || 'another case'}” is already open. Return to its analysis or close it before opening another case.`);
       }
       const appState = await api.activateCase(existingCaseName);
       if (appState.mode !== 'ready') {
-        throw new Error('The server did not activate the selected case.');
+        throw new Error('The server did not open the selected case.');
       }
       reportReady(appState.active_case?.name || existingCaseName);
     } catch (error: unknown) {
@@ -188,9 +188,9 @@ export function SetupPage({
             reportReady(activeCaseName);
             return;
           }
-          throw new Error(`Case “${activeCaseName || 'another case'}” became the active service case. Return to its analysis or deactivate it before activating another case.`);
+          throw new Error(`Case “${activeCaseName || 'another case'}” is now open. Return to its analysis or close it before opening another case.`);
         }
-        throw new Error('Another case was active when this request started. Review the service state and try again.');
+        throw new Error('Another case was open when this request started. Review the service state and try again.');
       }
       throw error;
     } finally {
@@ -236,11 +236,11 @@ export function SetupPage({
     try {
       const caseActivationID = closeActiveCaseTarget.activationID;
       if (!caseActivationID) {
-        throw new Error('The current service-case identity is unavailable. Refresh the service state and confirm again.');
+        throw new Error('THOR Lens could not confirm which case is open. Refresh the service state and confirm again.');
       }
       const appState = await api.closeCase(caseActivationID);
       if (appState.mode !== 'setup') {
-        throw new Error('THOR Lens did not release the active case.');
+        throw new Error('THOR Lens did not close the case.');
       }
       applyAppState(appState);
       setCloseActiveCaseConfirmationOpen(false);
@@ -287,7 +287,7 @@ export function SetupPage({
       setRemoveCaseError(null);
       setCaseRemovalNotice({
         kind: 'warning',
-        message: 'The case list was out of date. Nothing was removed. Review the updated case and confirm again.',
+        message: 'The case list was out of date. Nothing was deleted. Review the updated case and confirm again.',
       });
       void loadCases();
       return;
@@ -303,7 +303,7 @@ export function SetupPage({
       setCaseToRemove(null);
       setCaseRemovalNotice({
         kind: 'success',
-        message: `Case “${caseNameToRemove}” was permanently removed.`,
+        message: `Case “${caseNameToRemove}” was permanently deleted.`,
       });
     } catch (error: unknown) {
       const message = readableError(error);
@@ -315,7 +315,7 @@ export function SetupPage({
         setRemoveCaseError(null);
         setCaseRemovalNotice({
           kind: 'warning',
-          message: `Case “${caseNameToRemove}” changed during removal and could not be restored to the case list. Its original files may remain hidden in the cases folder and require manual cleanup. Review the refreshed list before taking further action.`,
+          message: `Case “${caseNameToRemove}” changed during deletion and could not be restored to the case list. Its original files may remain hidden in the cases folder and require manual cleanup. Review the refreshed list before taking further action.`,
         });
         void loadCases();
       } else if (requiresFreshConfirmation) {
@@ -323,7 +323,7 @@ export function SetupPage({
         setRemoveCaseError(null);
         setCaseRemovalNotice({
           kind: 'warning',
-          message: `Case “${caseNameToRemove}” changed after the list was loaded. Nothing was removed. Review the updated case and confirm again.`,
+          message: `Case “${caseNameToRemove}” changed after the list was loaded. Nothing was deleted. Review the updated case and confirm again.`,
         });
         void loadCases();
       } else if (message.includes('removed from the case list')) {
@@ -334,7 +334,7 @@ export function SetupPage({
         setRemoveCaseError(null);
         setCaseRemovalNotice({
           kind: 'warning',
-          message: `Case “${caseNameToRemove}” was removed from the list, but some files could not be deleted. Manual cleanup of the cases folder may be required.`,
+          message: `Case “${caseNameToRemove}” is no longer listed, but some of its files could not be deleted. Manual cleanup of the cases folder may be required.`,
         });
         void loadCases();
       } else {
@@ -488,8 +488,8 @@ export function SetupPage({
             </Title>
             <Text c="dimmed" size="md" mt="xs">
               {activeServiceCase
-                ? 'Monitor receiver operations and AI access without deactivating the service case.'
-                : 'Import THOR logs, reopen a saved case, or receive scans over the network. Connect an AI assistant after activating a service case.'}
+                ? 'Monitor receiver operations and AI access without closing the case.'
+                : 'Import THOR logs, reopen a saved case, or receive scans over the network. Connect an AI assistant after opening a case.'}
             </Text>
           </Box>
           {contentMode === 'setup' && activeServiceCase ? (
@@ -497,19 +497,19 @@ export function SetupPage({
               color="forensicBlue"
               variant="light"
               icon={<IconFolderOpen size={18} />}
-              title="Active service case"
+              title="Current case"
               role="status"
             >
               <Stack gap="sm">
                 <Text size="sm">
                   Case <Text component="span" inherit fw={700}>{activeServiceCase.name}</Text>{' '}
-                  remains available to the analysis APIs, MCP, and AI workers while you review
-                  these operations. Imports and other case changes are paused.
+                  stays open for the analysis APIs, MCP, and AI workers while you review
+                  these operations. Imports and other case changes are paused until it is closed.
                 </Text>
                 {files.length > 0 ? (
                   <Text size="xs" c="dimmed">
                     Your {files.length} selected {files.length === 1 ? 'file is' : 'files are'} still here.
-                    Deactivating the service case will not start the import automatically.
+                    Closing the case will not start the import automatically.
                   </Text>
                 ) : null}
                 <Group gap="xs">
@@ -531,7 +531,7 @@ export function SetupPage({
                     onClick={requestCloseActiveCase}
                     disabled={closingActiveCase}
                   >
-                    Deactivate service case…
+                    Close case…
                   </Button>
                 </Group>
               </Stack>
@@ -541,7 +541,7 @@ export function SetupPage({
             <RoleAlert color="gray" icon={<IconAlertTriangle size={16} />} role="status">
               <Group justify="space-between" align="center" gap="sm" wrap="wrap">
                 <Text size="sm">
-                  The active service-case status could not be refreshed. Controls reflect the last known state.
+                  THOR Lens could not refresh which case is open. Controls reflect the last known state.
                   {' '}{launcherStateError}
                 </Text>
                 <Button

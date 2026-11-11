@@ -338,7 +338,7 @@ export async function activateCase(caseName: string): Promise<ServerAppState> {
 
 export async function closeCase(caseActivationID: string): Promise<ServerAppState> {
   if (!caseActivationID.trim()) {
-    throw new Error('The active service-case identity is unavailable. Refresh the service state and try again.');
+    throw new Error('THOR Lens could not confirm which case is open. Refresh the service state and try again.');
   }
   const appState = await fetchJSON<ServerAppState>(`${API_BASE}/case/close`, {
     method: 'POST',

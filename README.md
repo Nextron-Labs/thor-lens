@@ -12,7 +12,7 @@ work separate from the immutable evidence.
 - Receives THOR JSON Log v3 streams over TCP or TLS and tracks each host/scan
   attempt independently through receiving, complete, partial, or unknown
   states while retaining reported THOR errors separately.
-- Starts without an active case so audit trails can be imported and saved cases can be opened directly in the browser.
+- Starts without an open case so audit trails can be imported and saved cases can be opened directly in the browser.
 - Expands one source record into multiple timeline events when several timestamps are present.
 - Stores immutable timeline evidence in partitioned Parquet queried through DuckDB.
 - Stores mutable analyst work, including tags, comments, bookmarks, selections,
@@ -25,7 +25,7 @@ work separate from the immutable evidence.
   untimed/outlier handling, reference drill-down, four assessment-aware Case
   lanes, keyboard navigation, report exports, scenario editing, and agent run
   monitoring.
-- Exposes a local MCP server so compatible AI clients can query and annotate the active case, with copy-ready local and SSH-tunnel setup guidance in the web UI.
+- Exposes a local MCP server so compatible AI clients can query and annotate the open case, with copy-ready local and SSH-tunnel setup guidance in the web UI.
 
 ## Documentation
 
@@ -85,18 +85,18 @@ Select one or more THOR logs in the browser, review the suggested case name, and
 start the import. All selected files form one atomic case, so multi-host reports
 can be reviewed together. THOR Lens shows aggregate upload progress and the file
 currently being processed, preserves the case below `./cases/`, and opens the
-timeline only after every input has imported successfully. Use the case-name
-menu in the timeline header to deactivate the active case and return to the selector;
-deactivating a case does not delete it. From the selector, saved cases can be reopened
-or permanently removed after reviewing a detailed warning. See
-[Managing cases](#managing-cases) for the difference between deactivating and removing
+timeline only after every input has imported successfully. Use **Close case…** in the
+case-name menu of the timeline header to close the case and return to the selector;
+closing a case does not delete it. From the selector, saved cases can be reopened
+or permanently deleted after reviewing a detailed warning. See
+[Managing cases](#managing-cases) for the difference between closing and deleting
 a case.
 
 In **Open an existing case**, cases with one known host have an expandable
 **System & scan details** row. It reads the latest recorded THOR `Init` startup
 information to show the operating system, hardware, network addresses, scanner
 versions, and scan settings. Details load when expanded and are available for
-existing imports without reimporting or activating the case. Cases with several
+existing imports without reimporting or opening the case. Cases with several
 hosts or an unknown host do not show this single-system summary; older logs
 without startup information show an empty-state explanation.
 
@@ -361,7 +361,7 @@ appended if that name is taken), and the import summary prints its path. It stil
 holds everything the old case had: the Parquet events, `meta.json`, and the
 SQLite stores `annotations.sqlite` (tags, comments, bookmarks, dispositions,
 exclusion filters, AI assessments) and `agent_status.sqlite` (agent runs). The
-start page lists only the new case and can neither open nor remove the hidden
+start page lists only the new case and can neither open nor delete the hidden
 one; run `./thorlens serve --case ./cases/.replaced-investigation1-20261022T101500Z`
 to open it like any other case.
 
@@ -432,7 +432,7 @@ Serve options:
 | `--scenario-dir` | Path to scenarios for the agent UI. Default: `./scenarios`. |
 | `--mcp-stdio` | Run MCP over stdio only; no web server is started. Requires `--case`. |
 | `--mcp-port` | MCP HTTP port. Default: same as the web UI; `0` disables MCP, and with it the start of built-in agent runs; a positive different port starts a separate loopback-only MCP listener. Preferred endpoint: `/mcp`. |
-| `--ingest-listen` | Enable the separate TCP/TLS receiver at this address. Without an explicit `--case`, its destination becomes the active service case after the first queryable batch. If no source CIDR is supplied, any source that can reach this listener may connect. The web UI remains bound to loopback. |
+| `--ingest-listen` | Enable the separate TCP/TLS receiver at this address. Without an explicit `--case`, THOR Lens opens its destination case after the first queryable batch. If no source CIDR is supplied, any source that can reach this listener may connect. The web UI remains bound to loopback. |
 | `--ingest-sender-address` | Reachable `host:port` shown in THOR sender instructions when it differs from the bind address, especially for wildcard binds, containers, or NAT. |
 | `--ingest-case` | Case name used for the incrementally queryable received scan population. If omitted, Lens resumes one unfinished automatically managed receive case or starts `live-thor-network-YYYY-MM-DD`, adding `-2`, `-3`, and so on when needed. A name that no receive session or case uses yet must also be a valid Windows folder name, as for `import --case`; a session or case that already uses a name keeps it. |
 | `--ingest-tls-cert`, `--ingest-tls-key` | TLS certificate and key for the receiver. They must be supplied together. |
@@ -457,7 +457,7 @@ Windows folder name is refused at once: case names must not contain
 `< > : " | ? *`, end with a period, or be a Windows device name such as `CON`,
 `NUL`, `COM1`, or `LPT1`, also with an extension, so that a case folder can be
 moved to any system. Existing cases with such names are still listed and open.
-While an upload is being received, opening or removing a case and starting
+While an upload is being received, opening or deleting a case and starting
 another import are refused instead of waiting for it. When the disk of
 `--cases-dir` is full, the upload ends with `not enough disk space in the cases
 directory to store the upload`.
@@ -471,7 +471,7 @@ then stops the import until the service starts to open the new case: no
 case is created, the service deletes the upload and what it imported so
 far, and the form returns with the selected files and settings. A cancel
 that arrives as the case is being created does not undo it: the import
-completes, and the case can be removed under **Open case**. When the
+completes, and the case can be deleted under **Open case**. When the
 service no longer knows the import, for example after a restart, the page
 says so and offers **Back to import**; the case exists only if the import
 finished before the restart. The completion report separates records
@@ -578,11 +578,11 @@ received is valid evidence; the still-changing scan population is what remains
 provisional.
 
 When the receiver is started without an explicit `--case`, Lens automatically
-activates its destination as the service case after the first non-empty batch
+opens its destination case after the first non-empty batch
 has been published. MCP clients and built-in AI workers can then use the live
 case without a browser action. Until that first batch exists, the setup page's
 **Connect AI** tab reports **Waiting for receiver data**. The receiver never
-silently displaces another service case, whether it was selected with `--case` or opened
+silently displaces another open case, whether it was selected with `--case` or opened
 in the UI before the first batch arrived. Operations shows both the receiver
 destination and the case MCP is actually serving.
 
@@ -618,13 +618,13 @@ without changing the stored name.
 
 | Action | Where | Result |
 |--------|-------|--------|
-| Open | **Open** beside a saved case | Activates the case and opens its timeline. A case that another THOR Lens process has open is refused. |
-| Operations | **Operations** in the case header | Opens the in-case operator dashboard with case and volume capacity, receiver/scans, MCP binding, requests, and workers. The active case and current analysis state remain available. |
-| Deactivate | Case-name menu in the case header | Releases the active service case, interrupts MCP requests, cancels active built-in AI runs, and returns to the case launcher. No case files are deleted and the receiver continues independently. Open a case manually to restore MCP; automatic receiver binding resumes only after a service restart. |
-| Remove | Trash button beside a saved case | Opens a confirmation dialog and, after confirmation, permanently deletes that case folder. |
+| Open | **Open** beside a saved case | Opens the case and its timeline. A case that another THOR Lens process has open is refused. |
+| Operations | **Operations** in the case header | Opens the in-case operator dashboard with case and volume capacity, receiver/scans, MCP binding, requests, and workers. The open case and current analysis state remain available. |
+| Close | **Close case…** in the case-name menu of the case header | Closes the current case for the whole service, interrupts MCP requests, cancels active built-in AI runs, and returns to the case launcher. No case files are deleted and the receiver continues independently. Open a case manually to restore MCP; automatic receiver binding resumes only after a service restart. |
+| Delete | Trash button beside a saved case | Opens a confirmation dialog that names the case and, after confirmation, permanently deletes that case folder. |
 
-Removal is deliberately separate from deactivation and cannot be undone. The warning
-identifies the exact case and explains that removal includes:
+Deleting is deliberately separate from closing and cannot be undone. The warning
+identifies the exact case and explains that all case data is deleted, including:
 
 - normalized timeline and event files;
 - import metadata and diagnostics;
@@ -632,14 +632,14 @@ identifies the exact case and explains that removal includes:
 - structured AI assessments, evidence references, and human dispositions; and
 - case-bound agent run history, traces, logs, and status.
 
-An original audit log stored outside the case folder is not removed. Back up the
+An original audit log stored outside the case folder is not deleted. Back up the
 case directory first if any of its generated data or analyst work must be kept.
-THOR Lens refuses removal while a case is active or an import is running, and it
-asks for a fresh confirmation if the listed case changed in the meantime. Deactivate
-the active case before removing it from the start page.
+THOR Lens refuses to delete a case while a case is open or an import is running, and it
+asks for a fresh confirmation if the listed case changed in the meantime. Close
+the current case before deleting a case from the start page.
 
 MCP routes are exposed by default when serving over HTTP and become available
-after a case is active. The standard MCP HTTP endpoint is
+after a case is open. The standard MCP HTTP endpoint is
 `http://127.0.0.1:<port>/mcp`; SSE compatibility endpoints are also available
 under `/mcp/sse` and `/mcp/message`. The **Connect AI** tab on the setup page
 shows the effective endpoint, client-specific configuration, and SSH-tunnel
@@ -722,7 +722,7 @@ state in `.live/`; its receive session stays in `cases/.incoming/<name>/` (see
 [Network ingestion](docs/network-ingestion.md#session-and-storage-model)).
 
 A case is open in one THOR Lens service at a time. The service holds an advisory lock
-on `.thorlens.lock` from activation until it deactivates the case or exits; the
+on `.thorlens.lock` from opening the case until it closes the case or exits; the
 operating system releases the lock even if the process is killed, so the file is never
 stale. Do not delete it while a service is running. File systems that cannot take the
 lock are covered under
@@ -732,8 +732,8 @@ lock are covered under
 
 The web UI is organized around analyst review workflows:
 
-- Start page for browser imports and opening or permanently removing saved cases.
-- Header with case metadata, a deactivate-case menu, and navigation between Timeline, Case, Agents, and Operations.
+- Start page for browser imports and opening or permanently deleting saved cases.
+- Header with case metadata, a case-name menu with **Close case…**, and navigation between Timeline, Case, Agents, and Operations.
 - Histogram with count and score modes, a selected-versus-total baseline, stable host accents, active-filter parity, brush selection, bucket zooming, and date presets.
 - Filter panel for object types, time kinds and bases, assessment versus scan activity, detection-bearing evidence, counted hostnames, search, scores, annotations, and exclusions.
 - Evidence table with resizable columns, multi-host visibility, observation-time sorting, source provenance, and infinite scrolling.
@@ -766,7 +766,7 @@ Keyboard shortcuts:
 ## Agentic Workflows
 
 THOR Lens includes an agent system that can run YAML investigation scenarios
-against the active case. Agents use the MCP server, an LLM provider, and
+against the open case. Agents use the MCP server, an LLM provider, and
 case-specific scenarios to inspect events. Non-dry runs started from Agent
 Management persist a structured assessment for every completed decision (runs
 of the standalone CLI do not) and may add tags, comments, or bookmarks only
@@ -1034,7 +1034,7 @@ and a **Disposition** line.
 `file` parts and refuses as soon as it can, without reading the rest of the
 upload: `400` for an invalid name or timezone, a file before `case_name`, an
 invalid or duplicate file name, or more than 256 files, `409` for a taken
-name, an active case, or another upload or import that is running, `507` when
+name, an open case, or another upload or import that is running, `507` when
 the disk of the cases directory is full, and `503` when THOR Lens stops while
 the upload arrives. When more than 256 KB of the upload is left, the server
 closes the connection after the answer. A script that uploads with curl should pass `-H 'Expect:'`;
@@ -1113,7 +1113,7 @@ lists, `[]` while they are empty. Earlier versions of `GET /api/app-state`
 always sent `ingestion.session.scans`, `ingestion.session.sources`,
 `active_case.hostnames`, and `active_case.source_files`.
 
-Deactivating a service case is guarded against stale clients. Read the current
+Closing a case is guarded against stale clients. Read the current
 `mcp.case_activation_id` from `GET /api/app-state`, then send it quoted in the
 close request as `If-Match: "<case_activation_id>"`. `POST /api/case/close`
 returns `428 Precondition Required` when the header is missing and `412
@@ -1168,9 +1168,9 @@ different one:
 A case can be open in only one THOR Lens service at a time: opening it marks agent
 runs that are still recorded as running as interrupted by the previous service, which
 is only true if no other service has the case. `serve --case`, **Open** on the start
-page (HTTP 409), and the receiver's automatic activation therefore refuse a case that
+page (HTTP 409), and the receiver's automatic opening therefore refuse a case that
 another `thorlens` process has open, with `case demo is already open by another THOR
-Lens process`. Nothing has been opened or changed. Deactivate the case in the other
+Lens process`. Nothing has been opened or changed. Close the case in the other
 service, or stop that process, and open it again. Choosing another `--port` does not
 help, because the case is what is held. A crash or `kill -9` leaves nothing to clean
 up: the operating system releases the lock with the process.
@@ -1277,7 +1277,7 @@ With `--discard-previous` the previous case is deleted instead.
 
 ### Hidden directories in the cases directory use disk space
 
-Imports, browser uploads, and case removals work in hidden directories next to
+Imports, browser uploads, and case deletions work in hidden directories next to
 the cases: `.uploads/upload-*`, `.<name>.import-*`, and `.thorlens-removing-*`.
 Each is deleted when its work finishes or fails. Ctrl-C or `SIGTERM` stops a
 `thorlens import` and deletes its `.<name>.import-*` directory; a second signal

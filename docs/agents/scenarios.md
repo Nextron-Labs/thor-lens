@@ -303,7 +303,7 @@ Both exit unsuccessfully for a `--scenario-dir` that does not exist.
 
 ### Agent Management
 
-1. Start THOR Lens and activate a case.
+1. Start THOR Lens and open a case.
 2. Configure and select an enabled default provider.
 3. Choose one or more scenarios and whether to use dry-run mode.
 4. Start a single run or a parallel batch.

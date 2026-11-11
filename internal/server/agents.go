@@ -63,7 +63,7 @@ func (s *AgentService) ReferencedEventIDs() ([]string, error) {
 
 const (
 	restartInterruptionMessage  = "Interrupted by service restart"
-	shutdownInterruptionMessage = "Interrupted because the service case was closed"
+	shutdownInterruptionMessage = "Interrupted because the case was closed"
 	orphanedWorkerMessage       = "Stopped after worker was no longer available"
 )
 

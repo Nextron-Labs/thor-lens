@@ -41,12 +41,12 @@ export interface CaseRemovalNotice {
 }
 
 interface CaseActions {
-  // The lower-cased name of the receiver's case, which cannot be removed.
+  // The lower-cased name of the receiver's case, which cannot be deleted.
   receiverBoundCaseName: string;
   // The case being opened, if any; no other case can be opened meanwhile.
   activatingCase: string | null;
   removingCase: boolean;
-  // A service case is active: cases can be neither opened nor removed.
+  // A case is open: no other case can be opened or deleted.
   importBlocked: boolean;
   onOpenCase: (existingCase: CaseSummary) => void;
   onRemoveCase: (existingCase: CaseSummary) => void;
@@ -219,8 +219,8 @@ function CaseListItem({
           </Button>
           <Tooltip
             label={receiverBound
-              ? 'This case belongs to the configured network receiver and cannot be removed while the receiver is bound to it.'
-              : 'Remove case'}
+              ? 'This case belongs to the configured network receiver and cannot be deleted while the receiver is bound to it.'
+              : 'Delete case'}
           >
             <ActionIcon
               variant="light"
@@ -229,8 +229,8 @@ function CaseListItem({
               disabled={importBlocked || activatingCase !== null || removingCase || receiverBound}
               onClick={() => onRemoveCase(existingCase)}
               aria-label={receiverBound
-                ? `Case ${existingCase.name} is bound to the network receiver and cannot be removed`
-                : `Remove case ${existingCase.name}`}
+                ? `Case ${existingCase.name} is bound to the network receiver and cannot be deleted`
+                : `Delete case ${existingCase.name}`}
             >
               <IconTrash size={16} />
             </ActionIcon>
@@ -255,7 +255,7 @@ interface CaseListProps extends CaseActions {
   onRetry: () => void;
 }
 
-/** The "Open case" tab: the stored cases, each with Open and Remove. */
+/** The "Open case" tab: the stored cases, each with Open and Delete. */
 export function CaseList({
   cases,
   casesLoading,

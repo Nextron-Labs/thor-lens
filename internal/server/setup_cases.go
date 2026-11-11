@@ -442,11 +442,11 @@ func (h *caseHost) handleCloseCase(w http.ResponseWriter, r *http.Request) {
 	}
 	expectedActivationID, ok := parseCaseRemovalPrecondition(r.Header.Get("If-Match"))
 	if !ok {
-		writeError(w, http.StatusPreconditionRequired, "deactivating a service case requires its current activation identity; refresh the service state and confirm again")
+		writeError(w, http.StatusPreconditionRequired, "closing a case requires its current activation identity; refresh the service state and confirm again")
 		return
 	}
 	if expectedActivationID != runtime.activationID {
-		writeError(w, http.StatusPreconditionFailed, "the active service case changed after confirmation; refresh the service state and confirm again")
+		writeError(w, http.StatusPreconditionFailed, "the current case changed after confirmation; refresh the service state and confirm again")
 		return
 	}
 	// An explicit close is an operator override, see serviceCase.

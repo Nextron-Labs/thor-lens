@@ -871,12 +871,12 @@ describe('SetupPage import flow', () => {
 
     await screen.findByText(/Import is paused while case/);
     expect(FakeXMLHttpRequest.sent).toHaveLength(0);
-    // Only the two service-case notices, no form error.
+    // Only the two open-case notices, no form error.
     expect({ alerts: alertTexts(), statuses: statusTexts() }).toEqual({
       alerts: [],
       statuses: [
-        expect.stringMatching(/^Active service caseCase other remains available/),
-        expect.stringMatching(/^Import is paused while case other is the active service case/),
+        expect.stringMatching(/^Current caseCase other stays open/),
+        expect.stringMatching(/^Import is paused while case other is open\. /),
       ],
     });
     expect(importButton().disabled).toBe(true);
@@ -898,7 +898,7 @@ describe('SetupPage import flow', () => {
         'THOR Lens could not verify that imports are available. No file was uploaded. Refresh the service state and try again.',
       ],
       statuses: [
-        'The active service-case status could not be refreshed. Controls reflect the last known state. '
+        'THOR Lens could not refresh which case is open. Controls reflect the last known state. '
           + 'API error: 503 Service Unavailable: shutting downRefresh status',
       ],
     });
@@ -996,15 +996,15 @@ describe('SetupPage case list', () => {
     expect(within(liveRow).getByText('Network receiver')).toBeTruthy();
     expect(within(liveRow).getByText('Open for receiving')).toBeTruthy();
     expect(liveRow.textContent).toContain('· 1 complete · 1 receiving');
-    await screen.findByRole('button', { name: 'Case live is bound to the network receiver and cannot be removed' });
+    await screen.findByRole('button', { name: 'Case live is bound to the network receiver and cannot be deleted' });
     expect(screen.getByRole<HTMLButtonElement>(
       'button',
-      { name: 'Case live is bound to the network receiver and cannot be removed' },
+      { name: 'Case live is bound to the network receiver and cannot be deleted' },
     ).disabled).toBe(true);
 
     expect(within(sealedRow).getByText('Sealed · host coverage complete')).toBeTruthy();
     expect(within(sealedRow).getByText('1 incomplete attempt retained')).toBeTruthy();
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Remove case sealed' }).disabled).toBe(false);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Delete case sealed' }).disabled).toBe(false);
   });
 
   it('opens a case through the server', async () => {
@@ -1033,28 +1033,28 @@ describe('SetupPage case list', () => {
       before: () => json(readyState('other')),
       activate: null,
       after: null,
-      message: 'Case “other” is the active service case. Return to its analysis or deactivate it before activating another case.',
+      message: 'Case “other” is already open. Return to its analysis or close it before opening another case.',
     },
     {
       name: 'another case became active',
       before: () => json(setupState),
       activate: () => apiFailure(409, 'Conflict', 'a case is already active'),
       after: () => json(readyState('other')),
-      message: 'Case “other” became the active service case. Return to its analysis or deactivate it before activating another case.',
+      message: 'Case “other” is now open. Return to its analysis or close it before opening another case.',
     },
     {
       name: 'a conflict ended before the state was read',
       before: () => json(setupState),
       activate: () => apiFailure(409, 'Conflict', 'a case is already active'),
       after: () => json(setupState),
-      message: 'Another case was active when this request started. Review the service state and try again.',
+      message: 'Another case was open when this request started. Review the service state and try again.',
     },
     {
       name: 'the server did not activate the case',
       before: () => json(setupState),
       activate: () => json(setupState),
       after: null,
-      message: 'The server did not activate the selected case.',
+      message: 'The server did not open the selected case.',
     },
     {
       name: 'the case cannot be opened',
@@ -1080,11 +1080,11 @@ describe('SetupPage case list', () => {
     expect(requestsTo('GET /api/cases')).toHaveLength(2);
   });
 
-  async function confirmRemoval(caseName = 'alpha') {
-    fireEvent.click(screen.getByRole('button', { name: `Remove case ${caseName}` }));
-    const dialog = await screen.findByRole('dialog', { name: 'Permanently remove case?' });
+  async function confirmDeletion(caseName = 'alpha') {
+    fireEvent.click(screen.getByRole('button', { name: `Delete case ${caseName}` }));
+    const dialog = await screen.findByRole('dialog', { name: 'Permanently delete case?' });
     expect(within(dialog).getByText(caseName)).toBeTruthy();
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Permanently remove case' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Permanently delete case' }));
     await settle();
   }
 
@@ -1094,10 +1094,10 @@ describe('SetupPage case list', () => {
     return within(list).getAllByRole('listitem').map((row) => row.querySelector('p[title]')?.getAttribute('title') ?? '');
   }
 
-  it('removes a case with its confirmation token', async () => {
+  it('deletes a case with its confirmation token', async () => {
     await renderCaseList();
     route('DELETE /api/cases/alpha', () => json({ removed_case: 'alpha' }));
-    await confirmRemoval();
+    await confirmDeletion();
 
     const [removal] = requestsTo('DELETE /api/cases/alpha');
     expect(removal.headers.get('If-Match')).toBe('"token-alpha"');
@@ -1105,9 +1105,9 @@ describe('SetupPage case list', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     expect({ alerts: alertTexts(), statuses: statusTexts() }).toEqual({
       alerts: [],
-      statuses: ['Case “alpha” was permanently removed.'],
+      statuses: ['Case “alpha” was permanently deleted.'],
     });
-    expect(document.activeElement).toBe(statusWith('Case “alpha” was permanently removed.'));
+    expect(document.activeElement).toBe(statusWith('Case “alpha” was permanently deleted.'));
     expect(caseNames()).toEqual(['bravo']);
     expect(requestsTo('GET /api/cases')).toHaveLength(1);
   });
@@ -1115,34 +1115,34 @@ describe('SetupPage case list', () => {
   it.each([
     {
       reply: [500, 'Internal Server Error', 'case changed during removal and could not be restored automatically'],
-      notice: 'Case “alpha” changed during removal and could not be restored to the case list. Its original files may remain hidden in the cases folder and require manual cleanup. Review the refreshed list before taking further action.',
+      notice: 'Case “alpha” changed during deletion and could not be restored to the case list. Its original files may remain hidden in the cases folder and require manual cleanup. Review the refreshed list before taking further action.',
       listed: ['alpha', 'bravo'],
     },
     {
       reply: [428, 'Precondition Required', 'case removal requires a current case-list confirmation token; refresh the case list and try again'],
-      notice: 'Case “alpha” changed after the list was loaded. Nothing was removed. Review the updated case and confirm again.',
+      notice: 'Case “alpha” changed after the list was loaded. Nothing was deleted. Review the updated case and confirm again.',
       listed: ['alpha', 'bravo'],
     },
     {
       reply: [412, 'Precondition Failed', 'case changed after it was listed; refresh the case list and confirm removal again'],
-      notice: 'Case “alpha” changed after the list was loaded. Nothing was removed. Review the updated case and confirm again.',
+      notice: 'Case “alpha” changed after the list was loaded. Nothing was deleted. Review the updated case and confirm again.',
       listed: ['alpha', 'bravo'],
     },
     {
       reply: [409, 'Conflict', 'case changed while removal was being prepared; no case data was deleted'],
-      notice: 'Case “alpha” changed after the list was loaded. Nothing was removed. Review the updated case and confirm again.',
+      notice: 'Case “alpha” changed after the list was loaded. Nothing was deleted. Review the updated case and confirm again.',
       listed: ['alpha', 'bravo'],
     },
     {
       reply: [500, 'Internal Server Error', 'case was removed from the case list, but some files could not be deleted; manual cleanup may be required'],
-      notice: 'Case “alpha” was removed from the list, but some files could not be deleted. Manual cleanup of the cases folder may be required.',
+      notice: 'Case “alpha” is no longer listed, but some of its files could not be deleted. Manual cleanup of the cases folder may be required.',
       listed: ['bravo'],
     },
   ] as const)('reports "$reply.2" as a notice and reloads the list', async ({ reply, notice, listed }) => {
     await renderCaseList();
     route('DELETE /api/cases/alpha', () => apiFailure(reply[0], reply[1], reply[2]));
     route('GET /api/cases', () => json(listed.map((name) => (name === 'alpha' ? alpha : bravo))));
-    await confirmRemoval();
+    await confirmDeletion();
 
     expect(screen.queryByRole('dialog')).toBeNull();
     expect({ alerts: alertTexts(), statuses: statusTexts() }).toEqual({ alerts: [], statuses: [notice] });
@@ -1154,12 +1154,12 @@ describe('SetupPage case list', () => {
   it('keeps the dialog open with the reason for any other failure', async () => {
     await renderCaseList();
     route('DELETE /api/cases/alpha', () => apiFailure(409, 'Conflict', 'a case import is currently running'));
-    await confirmRemoval();
+    await confirmDeletion();
 
-    const dialog = screen.getByRole('dialog', { name: 'Permanently remove case?' });
+    const dialog = screen.getByRole('dialog', { name: 'Permanently delete case?' });
     expect(within(dialog).getAllByRole('alert').map((alert) => alert.textContent)).toEqual([
       'This action cannot be undone.',
-      'The case could not be removed: API error: 409 Conflict: a case import is currently running',
+      'The case could not be deleted: API error: 409 Conflict: a case import is currently running',
     ]);
     expect(requestsTo('GET /api/cases')).toHaveLength(1);
     expect(caseNames()).toEqual(['alpha', 'bravo']);
@@ -1168,20 +1168,20 @@ describe('SetupPage case list', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('asks for a fresh confirmation when the listed case has no removal token', async () => {
+  it('asks for a fresh confirmation when the listed case has no deletion token', async () => {
     await renderCaseList([{ name: 'alpha' }, bravo]);
-    await confirmRemoval();
+    await confirmDeletion();
 
     expect(requestsTo('DELETE /api/cases/alpha')).toHaveLength(0);
     expect(screen.queryByRole('dialog')).toBeNull();
     expect({ alerts: alertTexts(), statuses: statusTexts() }).toEqual({
       alerts: [],
-      statuses: ['The case list was out of date. Nothing was removed. Review the updated case and confirm again.'],
+      statuses: ['The case list was out of date. Nothing was deleted. Review the updated case and confirm again.'],
     });
     expect(requestsTo('GET /api/cases')).toHaveLength(2);
   });
 
-  // The receiver fills a case while no service case is active. Each launcher
+  // The receiver fills a case while no case is open. Each launcher
   // poll that brings a new data revision reloads the case list.
   function receivingState(dataRevision: number): ServerAppState {
     return {
@@ -1260,7 +1260,7 @@ describe('SetupPage case list', () => {
   });
 });
 
-describe('SetupPage active service case', () => {
+describe('SetupPage with an open case', () => {
   const activeCase: CaseSummary = { name: 'alpha' };
   const activeMCP = mcpInfo({
     available: true,
@@ -1270,7 +1270,7 @@ describe('SetupPage active service case', () => {
     active_agent_runs: 1,
   });
 
-  it('deactivates the service case after confirmation', async () => {
+  it('closes the case after confirmation', async () => {
     route('GET /api/app-state', () => json({ mode: 'ready', active_case: activeCase, mcp: activeMCP }));
     const { onReady } = renderSetupPage({ initialActiveCase: activeCase, initialMCP: activeMCP });
     await settle();
@@ -1278,53 +1278,62 @@ describe('SetupPage active service case', () => {
     expect(onReady).toHaveBeenCalledTimes(1);
     expect(onReady).toHaveBeenCalledWith('alpha', 'timeline');
     expect(screen.getByText(/Import is paused while case/)).toBeTruthy();
+    expect(screen.getByText('Monitor receiver operations and AI access without closing the case.')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Deactivate service case…' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Deactivate the active service case?' });
+    fireEvent.click(screen.getByRole('button', { name: 'Close case…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Close this case?' });
     await settle();
+    expect(dialog.textContent).toContain('Current casealpha');
+    expect(dialog.textContent).toContain(
+      'current MCP requests will be interrupted, and running AI workers for this case will be stopped.',
+    );
+    expect(dialog.textContent).not.toMatch(/service case|deactivat/i);
     expect(within(dialog).getByText('2 active MCP requests')).toBeTruthy();
     expect(within(dialog).getByText('1 running AI worker')).toBeTruthy();
 
     route('POST /api/case/close', () => json({ mode: 'setup', mcp: mcpInfo() }));
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Deactivate service case' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close case' }));
     await settle();
 
     expect(requestsTo('POST /api/case/close')[0].headers.get('If-Match')).toBe('"activation-1"');
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.queryByText(/Import is paused while case/)).toBeNull();
     expect(screen.getByRole('heading', { name: 'Start or continue an investigation' })).toBeTruthy();
+    expect(screen.getByText(
+      'Import THOR logs, reopen a saved case, or receive scans over the network. Connect an AI assistant after opening a case.',
+    )).toBeTruthy();
   });
 
-  it('keeps the dialog open when the service refuses to deactivate', async () => {
+  it('keeps the dialog open when the service refuses to close the case', async () => {
     route('GET /api/app-state', () => json({ mode: 'ready', active_case: activeCase, mcp: activeMCP }));
     renderSetupPage({ initialActiveCase: activeCase, initialMCP: activeMCP });
     await settle();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Deactivate service case…' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Deactivate the active service case?' });
+    fireEvent.click(screen.getByRole('button', { name: 'Close case…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Close this case?' });
     route('POST /api/case/close', () => apiFailure(412, 'Precondition Failed', 'the active case changed'));
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Deactivate service case' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close case' }));
     await settle();
 
     expect(within(dialog).getByText(
-      'The active case could not be closed: API error: 412 Precondition Failed: the active case changed',
+      'The case could not be closed: API error: 412 Precondition Failed: the active case changed',
     )).toBeTruthy();
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Keep service case active' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Keep case open' }));
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.getByText(/Import is paused while case/)).toBeTruthy();
   });
 
-  it('refuses to deactivate a service case that changed after the dialog opened', async () => {
+  it('refuses to close a case that changed after the dialog opened', async () => {
     route('GET /api/app-state', () => json({ mode: 'ready', active_case: activeCase, mcp: activeMCP }));
     renderSetupPage({ initialActiveCase: activeCase, initialMCP: activeMCP });
     await settle();
 
     const refresh = heldReply();
     route('GET /api/app-state', () => refresh.promise);
-    fireEvent.click(screen.getByRole('button', { name: 'Deactivate service case…' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Deactivate the active service case?' });
+    fireEvent.click(screen.getByRole('button', { name: 'Close case…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Close this case?' });
     expect(within(dialog).getByText('Refreshing active MCP requests and AI workers…')).toBeTruthy();
-    expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Deactivate service case' }).disabled).toBe(false);
+    expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Close case' }).disabled).toBe(false);
 
     await act(async () => refresh.resolve(json({
       mode: 'ready',
@@ -1333,9 +1342,9 @@ describe('SetupPage active service case', () => {
     })));
     await settle();
     expect(within(dialog).queryByText('Refreshing active MCP requests and AI workers…')).toBeNull();
-    expect(within(dialog).getByText(/The active service case changed after this confirmation opened/)).toBeTruthy();
+    expect(within(dialog).getByText(/The current case changed after this confirmation opened/)).toBeTruthy();
     expect(within(dialog).queryByText('2 active MCP requests')).toBeNull();
-    expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Deactivate service case' }).disabled).toBe(true);
+    expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Close case' }).disabled).toBe(true);
   });
 });
 
@@ -1366,12 +1375,12 @@ describe('SetupPage Connect AI tab', () => {
     {
       name: 'a failed activation',
       mcp: { status_reason: 'activation_failed', binding_mode: 'receiver' },
-      status: ['Activation failed', 'red'],
+      status: ['Opening failed', 'red'],
     },
     {
       name: 'a deactivated receiver binding',
       mcp: { status_reason: 'deactivated', binding_mode: 'receiver' },
-      status: ['Deactivated', 'orange'],
+      status: ['Case closed', 'orange'],
     },
     {
       name: 'MCP ready',
@@ -1385,9 +1394,9 @@ describe('SetupPage Connect AI tab', () => {
       status: ['Waiting for receiver data', 'blue'],
     },
     {
-      name: 'no service case',
+      name: 'no open case',
       mcp: { status_reason: 'waiting_for_service_case', binding_mode: 'manual' },
-      status: ['Waiting for service case', 'gray'],
+      status: ['Waiting for a case', 'gray'],
     },
   ] as Array<{ name: string; mcp?: Partial<MCPInfo>; status: string[] }>)('labels $name', async ({ mcp, status }) => {
     route('GET /api/app-state', () => json({ ...setupState, mcp: mcp && mcpInfo(mcp) }));
@@ -1632,7 +1641,7 @@ describe('SetupPage import form', { timeout: 15_000 }, () => {
     await screen.findByText(/Import is paused while case/);
 
     expect(screen.getByText(
-      'Your 1 selected file is still here. Deactivating the service case will not start the import automatically.',
+      'Your 1 selected file is still here. Closing the case will not start the import automatically.',
     )).toBeTruthy();
     expect(fileInput().disabled).toBe(true);
     expect(dropzone().disabled).toBe(true);
@@ -1731,7 +1740,7 @@ describe('SetupPage import progress', () => {
   it('shows a failed import without a reason from the service', async () => {
     renderSetupPage({ initialImport: importJob({ status: 'failed' }) });
     await screen.findByRole('heading', { name: 'Import failed' });
-    expect(screen.getByText('No incomplete case was activated. You can correct the problem and try again.')).toBeTruthy();
+    expect(screen.getByText('No incomplete case was opened. You can correct the problem and try again.')).toBeTruthy();
     expect(alertTexts()).toEqual(['The import stopped before it could be completed.']);
     expect(screen.queryByRole('progressbar')).toBeNull();
     expect(requestsTo('GET /api/imports/job-1')).toHaveLength(0);

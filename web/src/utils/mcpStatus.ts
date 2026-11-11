@@ -11,7 +11,7 @@ export interface MCPStatusPresentation {
 }
 
 /**
- * The MCP status badge. `activeCaseName` is the service case the page knows
+ * The MCP status badge. `activeCaseName` is the case the page knows
  * to be active: MCP that serves no case while one is active needs its
  * connection checked.
  */
@@ -21,8 +21,8 @@ export function mcpStatus(
 ): MCPStatusPresentation {
   if (!info) return { label: 'Status unknown', color: 'gray' };
   if (info.enabled === false) return { label: 'Disabled', color: 'gray' };
-  if (info.status_reason === 'activation_failed') return { label: 'Activation failed', color: 'red' };
-  if (info.status_reason === 'deactivated') return { label: 'Deactivated', color: 'orange' };
+  if (info.status_reason === 'activation_failed') return { label: 'Opening failed', color: 'red' };
+  if (info.status_reason === 'deactivated') return { label: 'Case closed', color: 'orange' };
   if (info.available) return { label: 'Ready', color: 'green' };
   if (info.active_case?.trim() || activeCaseName?.trim()) {
     return { label: 'Check connection', color: 'orange' };
@@ -30,7 +30,7 @@ export function mcpStatus(
   if (info.status_reason === 'waiting_for_first_batch') {
     return { label: 'Waiting for receiver data', color: 'blue' };
   }
-  return { label: 'Waiting for service case', color: 'gray' };
+  return { label: 'Waiting for a case', color: 'gray' };
 }
 
 /** How MCP chooses the case it serves. */
@@ -38,8 +38,8 @@ export function mcpBindingLabel(info: MCPInfo | undefined): string {
   if (info?.binding_mode === 'receiver') {
     return info.status_reason === 'deactivated' ? 'Receiver following paused' : 'Follows receiver';
   }
-  if (info?.binding_mode === 'manual') return 'Manual service case';
-  return 'Active service case';
+  if (info?.binding_mode === 'manual') return 'Follows the open case';
+  return 'Current case';
 }
 
 /**

@@ -207,7 +207,7 @@ func printServeBanner(stdout, stderr io.Writer, cfg server.Config) {
 	}
 	if cfg.CaseDir == "" {
 		if strings.TrimSpace(cfg.IngestListen) != "" {
-			fmt.Fprintln(stdout, "   Open the URL to monitor Operations; the receiver case activates after its first queryable batch.")
+			fmt.Fprintln(stdout, "   Open the URL to monitor Operations; the receiver case opens after its first queryable batch.")
 		} else {
 			fmt.Fprintln(stdout, "   Open the URL to import one or more THOR logs or open an existing case.")
 		}
