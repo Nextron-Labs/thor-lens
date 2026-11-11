@@ -41,6 +41,7 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   delete (navigator as { clipboard?: unknown }).clipboard;
+  window.localStorage.clear();
 });
 
 // The server's message while it retries preparing received records.
@@ -435,6 +436,13 @@ function badges(container: HTMLElement = document.body): string[] {
   return [...container.querySelectorAll('.mantine-Badge-label')].map((badge) => badge.textContent ?? '');
 }
 
+// Whether the setup details of a receiver that is not configured are shown:
+// a collapsed section keeps its content at height 0.
+function setupDetailsShown(): boolean {
+  const details = document.getElementById('network-receiving-setup-details');
+  return details?.parentElement?.style.height !== '0px';
+}
+
 describe('NetworkIngestPanel collection setup', () => {
   it('shows the sender commands and settings of a TLS receiver with a sender address', async () => {
     serveReceiver(tlsReceiver());
@@ -644,11 +652,31 @@ describe('NetworkIngestPanel collection setup', () => {
     const details = await screen.findByRole('button', { name: 'Setup details' });
     expect(badges()).toEqual(['Off']);
     expect(textOf('Optionally receive THOR JSON or SYSLOGJSON over TCP or TCP-TLS.')).toBeTruthy();
-    expect(details.getAttribute('aria-expanded')).toBe('false');
-    fireEvent.click(details);
     expect(details.getAttribute('aria-expanded')).toBe('true');
+    expect(setupDetailsShown()).toBe(true);
     expect(textOf('Network receiving is not configured for this THOR Lens service.')).toBeTruthy();
     expect(textOf('Simplest setup: --ingest-listen <THOR_LENS_IP>:9443. The resolved case, timezone, transport, and source policy are shown at startup.')).toBeTruthy();
+    fireEvent.click(details);
+    expect(details.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('keeps the setup details as the analyst left them', async () => {
+    serveReceiver({ enabled: false });
+    renderReceiverPanel();
+    const details = await screen.findByRole('button', { name: 'Setup details' });
+    fireEvent.click(details);
+    expect(details.getAttribute('aria-expanded')).toBe('false');
+
+    cleanup();
+    renderReceiverPanel();
+    const closed = await screen.findByRole('button', { name: 'Setup details' });
+    expect([closed.getAttribute('aria-expanded'), setupDetailsShown()]).toEqual(['false', false]);
+    fireEvent.click(closed);
+
+    cleanup();
+    renderReceiverPanel();
+    const opened = await screen.findByRole('button', { name: 'Setup details' });
+    expect([opened.getAttribute('aria-expanded'), setupDetailsShown()]).toEqual(['true', true]);
   });
 
   it.each([
