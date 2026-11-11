@@ -110,6 +110,13 @@ instead of using the desktop resizable columns. The details drawer keeps
 keyboard focus inside it; `Esc` closes it unless focus is in a text field or an
 open menu, or a referenced event is open: then `Esc` goes back first.
 
+Below 768 px wide, as on a phone, the histogram's chart and its controls fold
+away behind **Show chart**, so that the evidence table starts on the first
+screen; the heading and the date-window status stay. The browser remembers
+whether the chart was shown or hidden. Touch screens do not show the bar of
+keyboard-shortcut hints, and they give the histogram's controls at least 24 px
+each way.
+
 Switching to another view and back keeps the Timeline as it was left: the
 loaded rows and their scroll position, the expanded filter sections, and the
 histogram. It queries again only when its filters changed meanwhile (a pivot
@@ -307,7 +314,9 @@ because the newest timeline times are often future scheduled runs without a scor
 The order an investigator chooses is remembered for that case and wins from then
 on. Columns are resizable; Host is enabled by
 default for multi-host cases, and Level and Module are recommended for standard
-THOR logs. Time basis, record role, observation time, and source file/line are
+THOR logs. A host name too long for its column shortens the words it shares
+with another host of the case first, so that the part that tells them apart
+stays visible (`wi…19-col-1`); its tooltip names it in full. Time basis, record role, observation time, and source file/line are
 available explicitly. Selecting a row opens its detail view. A right click on
 a row, on the details, or on a Case card opens the event menu, and so do the
 context-menu key and `Shift+F10` on a focused row. In order, it offers

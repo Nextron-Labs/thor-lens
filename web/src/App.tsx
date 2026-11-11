@@ -1315,6 +1315,7 @@ function App({
         caseStorageKey={meta?.case_name || null}
         multiHost={availableHostnames.length > 1}
         comparedHostnames={comparedHostnames}
+        hostnames={availableHostnames}
         hostnameAvailable={availableHostnames.length > 0}
         semanticTimeAvailable={timeBasisSemanticsAvailable}
         recordRoleSemanticsAvailable={recordRoleSemanticsAvailable}
@@ -1431,7 +1432,8 @@ function App({
       {compactLayout ? (
         <>
           {timelineHistogram}
-          <Box style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
+          {/* A column: the event list takes the screen's width and scrolls sideways. */}
+          <Box style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, overflow: 'hidden' }}>
             <WhileShown shown={timelineShown}>{centerPanel}</WhileShown>
           </Box>
         </>

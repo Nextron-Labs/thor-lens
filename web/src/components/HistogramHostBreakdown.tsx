@@ -220,6 +220,7 @@ export function HostBreakdownPicker({
                           </Group>
                         )}
                         size="xs"
+                        classNames={{ body: 'timeline-touch-checkbox', label: 'timeline-touch-target timeline-touch-label' }}
                       />
                     );
                   })
@@ -236,6 +237,7 @@ export function HostBreakdownPicker({
                 variant="subtle"
                 color="gray"
                 size="compact-xs"
+                className="timeline-touch-target"
                 disabled={comparedHostnames.length === 0}
                 onClick={() => onComparedHostnamesChange([])}
               >

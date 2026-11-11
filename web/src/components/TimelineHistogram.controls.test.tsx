@@ -550,6 +550,37 @@ describe('TimelineHistogram width', () => {
     reportWidth(10);
     expect(bucketCells()).toHaveLength(2);
   });
+
+  it('measures the chart before it draws the bars and their axis', () => {
+    // A 343 px chart, as on a 375 px phone; its 4 px padding leaves 335 px.
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.querySelector(':scope > [data-timeline-bucket]') ? 343 : 0;
+      },
+    });
+    try {
+      const onMaxBucketsChange = vi.fn();
+      const hours: TimeBucket[] = Array.from({ length: 48 }, (_, index) => ({
+        bucket: new Date(Date.UTC(2024, 2, 1, index)).toISOString().replace('.000Z', 'Z'),
+        total: index + 1,
+        type_counts: { file: index + 1 },
+        hostname_counts: {},
+        max_score: 0,
+      }));
+      renderHistogram({ buckets: hours, bucketSize: 'hour', onMaxBucketsChange });
+
+      // No ResizeObserver report yet: the first width is measured on mount.
+      expect(onMaxBucketsChange).toHaveBeenCalledWith(109);
+      // The axis is no wider than the chart. Drawn at the 800 px default
+      // first, it was 792 px wide and widened a phone's page.
+      const axis = screen.getByText('2024-03-01 00:00 UTC').parentElement!;
+      expect(Number.parseFloat(axis.style.minWidth)).toBeLessThanOrEqual(335);
+    } finally {
+      // Back to jsdom's own clientWidth (0) on Element.prototype.
+      Reflect.deleteProperty(HTMLElement.prototype, 'clientWidth');
+    }
+  });
 });
 
 describe('TimelineHistogram height handle', () => {

@@ -114,6 +114,7 @@ export function ViewToggle({
           },
         ]}
         size="xs"
+        classNames={{ label: 'timeline-touch-target timeline-touch-label' }}
         color={histogramMode === 'score' ? 'forensicYellow' : 'forensicBlue'}
       />
     </Stack>

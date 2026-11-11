@@ -74,6 +74,7 @@ export function HistogramFitStatus({
       >
         <Button
           size="compact-xs"
+          className="timeline-touch-target"
           variant="light"
           color="gray"
           onClick={onShowCaseRange}
@@ -87,7 +88,13 @@ export function HistogramFitStatus({
   if (!offered) return null;
   return (
     <Tooltip label="Fit the axis to the stretch that holds most of the timeline points of this view" withArrow multiline maw={360}>
-      <Button size="compact-xs" variant="light" color="gray" onClick={onFitToResult}>
+      <Button
+        size="compact-xs"
+        className="timeline-touch-target"
+        variant="light"
+        color="gray"
+        onClick={onFitToResult}
+      >
         Fit axis to evidence
       </Button>
     </Tooltip>
@@ -123,6 +130,7 @@ export function DateWindowStatus(props: DateWindowStatusProps) {
         >
           <Button
             size="compact-xs"
+            className="timeline-touch-target"
             variant="light"
             color="forensicYellow"
             onClick={onReset}
@@ -150,6 +158,7 @@ export function DateWindowStatus(props: DateWindowStatusProps) {
         >
           <Button
             size="compact-xs"
+            className="timeline-touch-target"
             variant="light"
             color="forensicYellow"
             onClick={onReset}
@@ -168,6 +177,7 @@ export function DateWindowStatus(props: DateWindowStatusProps) {
         >
           <Button
             size="compact-xs"
+            className="timeline-touch-target"
             variant="light"
             color="forensicYellow"
             onClick={onReset}

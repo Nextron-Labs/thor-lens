@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef } from 'react';
 import { ActionIcon, Box, Group, Kbd, Text, Tooltip } from '@mantine/core';
-import { useLocalStorage } from '@mantine/hooks';
+import { useLocalStorage, useMediaQuery } from '@mantine/hooks';
 import { IconKeyboard, IconX } from '@tabler/icons-react';
 import { SHORTCUTS, shortcutKeyLabel } from '../hooks/shortcuts';
 
@@ -34,6 +34,9 @@ export function KeyboardHints({ visible = true }: KeyboardHintsProps) {
     defaultValue: false,
     getInitialValueInEffect: false,
   });
+  // A finger has no keys to press: on touch screens the hints would only
+  // cover the event list.
+  const coarsePointer = useMediaQuery('(pointer: coarse)', false, { getInitialValueInEffect: false });
   const countedVisit = useRef(false);
 
   useEffect(() => {
@@ -55,7 +58,7 @@ export function KeyboardHints({ visible = true }: KeyboardHintsProps) {
     }
   }, [setCollapsed, setVisitCount, visitCount]);
 
-  if (!visible) return null;
+  if (!visible || coarsePointer) return null;
 
   if (collapsed) {
     return (
@@ -86,12 +89,14 @@ export function KeyboardHints({ visible = true }: KeyboardHintsProps) {
       py="xs"
       style={{
         zIndex: 200,
+        // A narrow window wraps the hints instead of pushing them off screen.
+        maxWidth: 'calc(100vw - 16px)',
         background: 'var(--mantine-color-dark-7)',
         border: '1px solid var(--mantine-color-dark-5)',
         borderRadius: 'var(--mantine-radius-sm)',
       }}
     >
-      <Group gap="md" wrap="nowrap">
+      <Group gap="md" wrap="wrap">
         {HINTS.map(({ keys, label }) => (
           <Group key={label} gap={4}>
             {keys.map((key, index) => (

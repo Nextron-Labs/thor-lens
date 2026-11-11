@@ -1,7 +1,9 @@
-import { useMemo, useRef, useCallback } from 'react';
+import { useId, useMemo, useRef, useCallback } from 'react';
 import { ActionIcon, Box, Group, Button, Loader, Tooltip, Text } from '@mantine/core';
-import { useLocalStorage } from '@mantine/hooks';
+import { useLocalStorage, useMediaQuery } from '@mantine/hooks';
 import {
+  IconChevronDown,
+  IconChevronUp,
   IconRefresh,
   IconInfoCircle,
 } from '@tabler/icons-react';
@@ -42,6 +44,7 @@ import { DateWindowStatus, HistogramFitStatus } from './DateWindowStatus';
 import { BucketSizeSelect, RangePresets, SelectionButtons, ViewToggle } from './HistogramControls';
 import { HostBreakdownLegend, HostBreakdownPicker, HostCountBadge } from './HistogramHostBreakdown';
 import { HistogramResizeHandle } from './HistogramResizeHandle';
+import './TimelineHistogram.css';
 
 interface TimelineHistogramProps {
   buckets: TimeBucket[];
@@ -87,6 +90,10 @@ interface TimelineHistogramProps {
   onComparedHostnamesChange: (hostnames: string[]) => void;
   onReset: () => void;
 }
+
+// Below Mantine's sm breakpoint the chart and its controls take most of the
+// first screen, and the event list starts under them.
+const NARROW_SCREEN_QUERY = '(max-width: 47.99em)';
 
 const SCORE_COLOR_LEGEND = THOR_SCORE_LEGEND.map(({ band, label }) => ({
   color: scoreBandColor(band, 'css'),
@@ -138,8 +145,18 @@ export function TimelineHistogram({
     defaultValue: 120,
     getInitialValueInEffect: false,
   });
+  // On a narrow screen the chart and its controls fold away behind a toggle,
+  // folded until the viewer opens them. The browser remembers the choice.
+  const narrowScreen = useMediaQuery(NARROW_SCREEN_QUERY, false, { getInitialValueInEffect: false }) ?? false;
+  const [chartCollapsed, setChartCollapsed] = useLocalStorage({
+    key: 'thor-lens:histogram-chart-collapsed:v1',
+    defaultValue: true,
+    getInitialValueInEffect: false,
+  });
+  const chartShown = !narrowScreen || !chartCollapsed;
+  const chartId = useId();
   const histogramContainerRef = useRef<HTMLDivElement>(null);
-  const containerWidth = useHistogramWidth(histogramContainerRef, onMaxBucketsChange);
+  const containerWidth = useHistogramWidth(histogramContainerRef, onMaxBucketsChange, chartShown);
 
   const countBucketsByTime = useMemo(
     () => new Map(buckets.map((bucket) => [bucket.bucket, bucket])),
@@ -393,6 +410,7 @@ export function TimelineHistogram({
           >
             <ActionIcon
               size="xs"
+              className="timeline-touch-target"
               variant="transparent"
               color="gray"
               aria-label="Explain timeline scope"
@@ -400,7 +418,23 @@ export function TimelineHistogram({
               <IconInfoCircle size={13} />
             </ActionIcon>
           </Tooltip>
-          <HostCountBadge availableHostnames={availableHostnames} comparedHostnames={effectiveComparedHostnames} />
+          {narrowScreen ? (
+            <Button
+              size="compact-xs"
+              className="timeline-touch-target"
+              variant="subtle"
+              color="gray"
+              rightSection={chartShown ? <IconChevronUp size={12} /> : <IconChevronDown size={12} />}
+              aria-expanded={chartShown}
+              aria-controls={chartId}
+              onClick={() => setChartCollapsed(chartShown)}
+            >
+              {chartShown ? 'Hide chart' : 'Show chart'}
+            </Button>
+          ) : null}
+          {chartShown ? (
+            <HostCountBadge availableHostnames={availableHostnames} comparedHostnames={effectiveComparedHostnames} />
+          ) : null}
           <DateWindowStatus
             fullCaseRange={fullCaseRange}
             from={from}
@@ -411,16 +445,18 @@ export function TimelineHistogram({
             error={error}
             onReset={onReset}
           />
-          <HistogramFitStatus
-            fittedRange={histogramFit && !loading
-              ? `${histogramFit.from.slice(0, 10)} to ${histogramFit.to.slice(0, 10)}`
-              : null}
-            drawnPoints={chartEventCount}
-            selectedPoints={histogramFit?.selectedPoints ?? 0}
-            offered={fitOffered}
-            onShowCaseRange={onShowCaseRange}
-            onFitToResult={onFitToResult}
-          />
+          {chartShown ? (
+            <HistogramFitStatus
+              fittedRange={histogramFit && !loading
+                ? `${histogramFit.from.slice(0, 10)} to ${histogramFit.to.slice(0, 10)}`
+                : null}
+              drawnPoints={chartEventCount}
+              selectedPoints={histogramFit?.selectedPoints ?? 0}
+              offered={fitOffered}
+              onShowCaseRange={onShowCaseRange}
+              onFitToResult={onFitToResult}
+            />
+          ) : null}
         </Group>
         <Group gap={8} visibleFrom="sm">
           <Text size="xs" c="dimmed">
@@ -441,141 +477,148 @@ export function TimelineHistogram({
         </Group>
       </Group>
 
-      <HostBreakdownLegend
-        comparedHostnames={effectiveComparedHostnames}
-        includeOther={comparisonHasOtherHosts}
-        histogramMode={histogramMode}
-      />
-
-      {/* Histogram with brush selection */}
-      <Box
-        ref={histogramContainerRef}
-        onMouseDown={histogramInteractive ? handleChartMouseDown : undefined}
-        onDoubleClick={histogramInteractive ? handleDoubleClick : undefined}
-        onBlur={handleChartBlur}
-        style={{
-          height: histogramHeight,
-          background: 'var(--mantine-color-dark-6)',
-          borderRadius: 'var(--mantine-radius-sm)',
-          display: 'flex',
-          alignItems: 'flex-end',
-          justifyContent: 'center',
-          gap: HISTOGRAM_BAR_GAP,
-          padding: 4,
-          overflow: 'hidden',
-          position: 'relative',
-          cursor: histogramInteractive ? (isDragging ? 'col-resize' : 'crosshair') : 'default',
-          userSelect: 'none',
-        }}
-      >
-        {error ? (
-          <Group
-            h="100%"
-            justify="center"
-            gap="xs"
-            px="xs"
-            wrap="nowrap"
-            role="alert"
-            style={{ minWidth: 0 }}
-          >
-            <Text size="xs" c="forensicYellow.3" truncate title={error}>
-              Timeline could not be loaded
-            </Text>
-            <Button
-              size="compact-xs"
-              variant="light"
-              color="forensicYellow"
-              leftSection={<IconRefresh size={12} />}
-              onClick={onRetry}
-              style={{ flexShrink: 0 }}
-            >
-              Retry
-            </Button>
-          </Group>
-        ) : loading && currentBuckets.length === 0 ? (
-          <Group h="100%" justify="center" gap="xs" role="status" aria-live="polite">
-            <Loader size={13} color="forensicBlue" />
-            <Text size="xs" c="dimmed">Loading timeline…</Text>
-          </Group>
-        ) : currentBuckets.length === 0 ? (
-          <Text size="xs" c="dimmed">No timeline points match the active filters</Text>
-        ) : (
-          barModels.map((model, i) => {
-            const selected = selectionRange !== null
-              && i >= selectionRange.startIdx
-              && i <= selectionRange.endIdx;
-            return (
-              <HistogramBar
-                key={model.key}
-                model={model}
-                index={i}
-                width={barWidth}
-                tabbable={tabbableBucketIndex === i}
-                selected={selected}
-                dimmed={hasSelection && !selected}
-                dragging={isDragging}
-                bucketSize={bucketSize}
-                comparedHostnames={effectiveComparedHostnames}
-                includeOther={comparisonHasOtherHosts}
-                registerBucket={registerBucket}
-                onFocusBucket={setFocusedBucketIndex}
-                onBucketKeyDown={handleBucketKeyDown}
-              />
-            );
-          })
-        )}
-      </Box>
-
-      <HistogramAxis
-        currentBuckets={currentBuckets}
-        bucketSize={bucketSize}
-        barWidth={barWidth}
-        barsWidth={barsWidth}
-        containerWidth={containerWidth}
-        currentSelection={currentSelection}
-      />
-
-      {/* Resize handle */}
-      <HistogramResizeHandle histogramHeight={histogramHeight} setHistogramHeight={setHistogramHeight} />
-
-      {/* Timeline controls */}
-      <Group mt="xs" gap="xs" align="flex-end" justify="space-between">
-        <Group gap="xs" align="flex-end">
-          <BucketSizeSelect
-            bucketSize={bucketSize}
-            bucketSizeOverride={bucketSizeOverride}
-            bucketSizeAvailability={bucketSizeAvailability}
-            onBucketSizeChange={onBucketSizeChange}
-          />
-
-          <ViewToggle
-            histogramMode={histogramMode}
-            onHistogramModeChange={onHistogramModeChange}
-          />
-
-          <HostBreakdownPicker
-            availableHostnames={availableHostnames}
+      <Box id={chartId}>
+        {chartShown ? (
+          <>
+          <HostBreakdownLegend
             comparedHostnames={effectiveComparedHostnames}
-            onComparedHostnamesChange={onComparedHostnamesChange}
+            includeOther={comparisonHasOtherHosts}
+            histogramMode={histogramMode}
           />
 
-          <SelectionButtons
-            canNavigateSelectionBack={canNavigateSelectionBack}
-            canNavigateSelectionForward={canNavigateSelectionForward}
-            onNavigateSelectionBack={onNavigateSelectionBack}
-            onNavigateSelectionForward={onNavigateSelectionForward}
-            hasSelection={Boolean(brushSelection)}
-            onClearSelection={() => onBrushSelectionChange(null)}
-          />
-        </Group>
+          {/* Histogram with brush selection */}
+          <Box
+            ref={histogramContainerRef}
+            onMouseDown={histogramInteractive ? handleChartMouseDown : undefined}
+            onDoubleClick={histogramInteractive ? handleDoubleClick : undefined}
+            onBlur={handleChartBlur}
+            style={{
+              height: histogramHeight,
+              background: 'var(--mantine-color-dark-6)',
+              borderRadius: 'var(--mantine-radius-sm)',
+              display: 'flex',
+              alignItems: 'flex-end',
+              justifyContent: 'center',
+              gap: HISTOGRAM_BAR_GAP,
+              padding: 4,
+              overflow: 'hidden',
+              position: 'relative',
+              cursor: histogramInteractive ? (isDragging ? 'col-resize' : 'crosshair') : 'default',
+              userSelect: 'none',
+            }}
+          >
+            {error ? (
+              <Group
+                h="100%"
+                justify="center"
+                gap="xs"
+                px="xs"
+                wrap="nowrap"
+                role="alert"
+                style={{ minWidth: 0 }}
+              >
+                <Text size="xs" c="forensicYellow.3" truncate title={error}>
+                  Timeline could not be loaded
+                </Text>
+                <Button
+                  size="compact-xs"
+                  className="timeline-touch-target"
+                  variant="light"
+                  color="forensicYellow"
+                  leftSection={<IconRefresh size={12} />}
+                  onClick={onRetry}
+                  style={{ flexShrink: 0 }}
+                >
+                  Retry
+                </Button>
+              </Group>
+            ) : loading && currentBuckets.length === 0 ? (
+              <Group h="100%" justify="center" gap="xs" role="status" aria-live="polite">
+                <Loader size={13} color="forensicBlue" />
+                <Text size="xs" c="dimmed">Loading timeline…</Text>
+              </Group>
+            ) : currentBuckets.length === 0 ? (
+              <Text size="xs" c="dimmed">No timeline points match the active filters</Text>
+            ) : (
+              barModels.map((model, i) => {
+                const selected = selectionRange !== null
+                  && i >= selectionRange.startIdx
+                  && i <= selectionRange.endIdx;
+                return (
+                  <HistogramBar
+                    key={model.key}
+                    model={model}
+                    index={i}
+                    width={barWidth}
+                    tabbable={tabbableBucketIndex === i}
+                    selected={selected}
+                    dimmed={hasSelection && !selected}
+                    dragging={isDragging}
+                    bucketSize={bucketSize}
+                    comparedHostnames={effectiveComparedHostnames}
+                    includeOther={comparisonHasOtherHosts}
+                    registerBucket={registerBucket}
+                    onFocusBucket={setFocusedBucketIndex}
+                    onBucketKeyDown={handleBucketKeyDown}
+                  />
+                );
+              })
+            )}
+          </Box>
 
-        <RangePresets
-          presetAnchor={presetAnchor}
-          onDateRangeChange={onDateRangeChange}
-          onShowCaseRange={onShowCaseRange}
-          configuredWindowDescription={configuredWindowDescription}
-        />
-      </Group>
+          <HistogramAxis
+            currentBuckets={currentBuckets}
+            bucketSize={bucketSize}
+            barWidth={barWidth}
+            barsWidth={barsWidth}
+            containerWidth={containerWidth}
+            currentSelection={currentSelection}
+          />
+
+          {/* Resize handle */}
+          <HistogramResizeHandle histogramHeight={histogramHeight} setHistogramHeight={setHistogramHeight} />
+
+          {/* Timeline controls */}
+          <Group mt="xs" gap="xs" align="flex-end" justify="space-between">
+            <Group gap="xs" align="flex-end">
+              <BucketSizeSelect
+                bucketSize={bucketSize}
+                bucketSizeOverride={bucketSizeOverride}
+                bucketSizeAvailability={bucketSizeAvailability}
+                onBucketSizeChange={onBucketSizeChange}
+              />
+
+              <ViewToggle
+                histogramMode={histogramMode}
+                onHistogramModeChange={onHistogramModeChange}
+              />
+
+              <HostBreakdownPicker
+                availableHostnames={availableHostnames}
+                comparedHostnames={effectiveComparedHostnames}
+                onComparedHostnamesChange={onComparedHostnamesChange}
+              />
+
+              <SelectionButtons
+                canNavigateSelectionBack={canNavigateSelectionBack}
+                canNavigateSelectionForward={canNavigateSelectionForward}
+                onNavigateSelectionBack={onNavigateSelectionBack}
+                onNavigateSelectionForward={onNavigateSelectionForward}
+                hasSelection={Boolean(brushSelection)}
+                onClearSelection={() => onBrushSelectionChange(null)}
+              />
+            </Group>
+
+            <RangePresets
+              presetAnchor={presetAnchor}
+              onDateRangeChange={onDateRangeChange}
+              onShowCaseRange={onShowCaseRange}
+              configuredWindowDescription={configuredWindowDescription}
+            />
+          </Group>
+          </>
+        ) : null}
+      </Box>
     </Box>
   );
 }
