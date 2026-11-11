@@ -5,19 +5,20 @@ import { maxBarsForWidth } from '../utils/histogramLayout';
  * The measured width of the timeline histogram's chart, 800 px until it is
  * measured. Each measurement also reports how many bars of the smallest width
  * fit, which sizes the buckets the histogram asks for. The chart is measured
- * on mount, before it is drawn: drawn at the default width first, its axis
- * made a phone's page wider than the screen.
+ * when it is shown, before it is drawn: drawn at the default width first, its
+ * axis made a phone's page wider than the screen.
  */
 export function useHistogramWidth(
   histogramContainerRef: RefObject<HTMLDivElement>,
   onMaxBucketsChange: (maxBuckets: number) => void,
+  shown = true,
 ): number {
   const [containerWidth, setContainerWidth] = useState(800);
 
   // Track container width for responsive bar sizing
   useLayoutEffect(() => {
     const container = histogramContainerRef.current;
-    if (!container) return;
+    if (!shown || !container) return;
 
     const report = (width: number) => {
       setContainerWidth(width);
@@ -39,7 +40,7 @@ export function useHistogramWidth(
 
     resizeObserver.observe(container);
     return () => resizeObserver.disconnect();
-  }, [histogramContainerRef, onMaxBucketsChange]);
+  }, [histogramContainerRef, onMaxBucketsChange, shown]);
 
   return containerWidth;
 }
