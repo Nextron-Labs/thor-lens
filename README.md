@@ -712,7 +712,7 @@ cases/<name>/
 ├── annotations.sqlite       # Analyst work, dispositions, and structured AI assessments
 ├── agent_status.sqlite      # Agent runs, traces, steps, and statistics
 ├── ui_config.json           # Timeline settings, once saved in the Settings dialog
-├── .thorlens.lock           # Advisory lock held while a THOR Lens service has the case open
+├── .thorlens.lock           # Advisory lock held while a THOR Lens service has the case open; its modification time is when a service last opened the case
 └── import_diagnostics.jsonl # Import diagnostics when needed
 ```
 
@@ -1139,6 +1139,13 @@ app state without the lists. `GET /api/ingest` always sends the receiver's
 lists, `[]` while they are empty. Earlier versions of `GET /api/app-state`
 always sent `ingestion.session.scans`, `ingestion.session.sources`,
 `active_case.hostnames`, and `active_case.source_files`.
+
+`GET /api/cases` lists the stored cases, the newest created first. Each case's
+`last_opened` is when a THOR Lens service last opened it, in UTC: the modification
+time of its `.thorlens.lock`, which every service writes when it opens the case.
+It is absent for a case that no service which locks cases has opened. An open
+that fails after taking the lock, and `import --replace` of the case, which locks
+it too, also set it. `GET /api/app-state` does not send it.
 
 Closing a case is guarded against stale clients. Read the current
 `mcp.case_activation_id` from `GET /api/app-state`, then send it quoted in the
