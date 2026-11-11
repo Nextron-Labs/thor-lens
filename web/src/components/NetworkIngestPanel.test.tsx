@@ -41,6 +41,7 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   delete (navigator as { clipboard?: unknown }).clipboard;
+  window.localStorage.clear();
 });
 
 // The server's message while it retries preparing received records.
@@ -237,13 +238,13 @@ describe('NetworkIngestPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Select cleanup candidates' }));
     // The review lists the attempts oldest first.
     const attemptSelected = (index: number) => document.querySelector<HTMLInputElement>(
-      `input[aria-label="Remove scan attempt failed-${index} from HOST-A before sealing"]`,
+      `input[aria-label="Delete scan attempt failed-${index} from HOST-A before sealing"]`,
     )?.checked;
     const review = {
-      limitShown: screen.queryByText(/^Removal is checked for the first 256 of 300 cleanup candidates/) !== null,
+      limitShown: screen.queryByText(/^Deletion is checked for the first 256 of 300 cleanup candidates/) !== null,
       selected: [0, 255, 256, 299].map(attemptSelected),
     };
-    fireEvent.click(screen.getByRole('button', { name: /^Remove \d+ and seal$/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Delete \d+ and seal$/ }));
     await waitFor(() => expect(server.seals).toHaveLength(1));
 
     expect({
@@ -433,6 +434,13 @@ function button(name: string | RegExp): HTMLButtonElement {
 
 function badges(container: HTMLElement = document.body): string[] {
   return [...container.querySelectorAll('.mantine-Badge-label')].map((badge) => badge.textContent ?? '');
+}
+
+// Whether the setup details of a receiver that is not configured are shown:
+// a collapsed section keeps its content at height 0.
+function setupDetailsShown(): boolean {
+  const details = document.getElementById('network-receiving-setup-details');
+  return details?.parentElement?.style.height !== '0px';
 }
 
 describe('NetworkIngestPanel collection setup', () => {
@@ -644,11 +652,31 @@ describe('NetworkIngestPanel collection setup', () => {
     const details = await screen.findByRole('button', { name: 'Setup details' });
     expect(badges()).toEqual(['Off']);
     expect(textOf('Optionally receive THOR JSON or SYSLOGJSON over TCP or TCP-TLS.')).toBeTruthy();
-    expect(details.getAttribute('aria-expanded')).toBe('false');
-    fireEvent.click(details);
     expect(details.getAttribute('aria-expanded')).toBe('true');
+    expect(setupDetailsShown()).toBe(true);
     expect(textOf('Network receiving is not configured for this THOR Lens service.')).toBeTruthy();
     expect(textOf('Simplest setup: --ingest-listen <THOR_LENS_IP>:9443. The resolved case, timezone, transport, and source policy are shown at startup.')).toBeTruthy();
+    fireEvent.click(details);
+    expect(details.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('keeps the setup details as the analyst left them', async () => {
+    serveReceiver({ enabled: false });
+    renderReceiverPanel();
+    const details = await screen.findByRole('button', { name: 'Setup details' });
+    fireEvent.click(details);
+    expect(details.getAttribute('aria-expanded')).toBe('false');
+
+    cleanup();
+    renderReceiverPanel();
+    const closed = await screen.findByRole('button', { name: 'Setup details' });
+    expect([closed.getAttribute('aria-expanded'), setupDetailsShown()]).toEqual(['false', false]);
+    fireEvent.click(closed);
+
+    cleanup();
+    renderReceiverPanel();
+    const opened = await screen.findByRole('button', { name: 'Setup details' });
+    expect([opened.getAttribute('aria-expanded'), setupDetailsShown()]).toEqual(['true', true]);
   });
 
   it.each([
@@ -864,8 +892,8 @@ describe('NetworkIngestPanel received case', () => {
       ['HOST-Bscan-b', expect.stringContaining('First record received'), expect.any(String), '—', '2', 'Receiving', ''],
     ]);
     expect(textOf('2 scans', card)).toBeTruthy();
-    expect(button('Remove scan scan-a from HOST-A').disabled).toBe(false);
-    expect(button('Remove scan scan-b from HOST-B').disabled).toBe(true);
+    expect(button('Delete scan scan-a from HOST-A').disabled).toBe(false);
+    expect(button('Delete scan scan-b from HOST-B').disabled).toBe(true);
   });
 
   it.each([
@@ -972,7 +1000,7 @@ describe('NetworkIngestPanel received case', () => {
       caption: textOf(caption, card).tagName,
       shown: shown.map((text) => hasText(text)),
       hidden: (hidden ?? []).map((text) => hasText(text)),
-      removable: !button('Remove scan scan-a from HOST-A').disabled,
+      removable: !button('Delete scan scan-a from HOST-A').disabled,
     }).toEqual({
       badge,
       finalize,
@@ -1157,10 +1185,10 @@ describe('NetworkIngestPanel scan removal', () => {
   }
 
   function removalDialog(): HTMLElement {
-    return screen.getByRole('dialog', { name: 'Remove received scan?' });
+    return screen.getByRole('dialog', { name: 'Delete received scan?' });
   }
 
-  function removeButton(dialog: HTMLElement, name = 'Remove scan'): HTMLButtonElement {
+  function removeButton(dialog: HTMLElement, name = 'Delete scan'): HTMLButtonElement {
     return within(dialog).getByRole('button', { name }) as HTMLButtonElement;
   }
 
@@ -1170,10 +1198,10 @@ describe('NetworkIngestPanel scan removal', () => {
 
     await screen.findByRole('region', { name: 'live' });
     expect([
-      'Remove scan scan-a from HOST-A',
-      'Remove scan scan-b from HOST-A',
-      'Remove scan scan-c from HOST-B',
-      'Remove scan no-ref from HOST-C',
+      'Delete scan scan-a from HOST-A',
+      'Delete scan scan-b from HOST-A',
+      'Delete scan scan-c from HOST-B',
+      'Delete scan no-ref from HOST-C',
     ].map((name) => !button(name).disabled)).toEqual([true, true, false, false]);
   });
 
@@ -1190,25 +1218,25 @@ describe('NetworkIngestPanel scan removal', () => {
     });
     const { onCasesChanged } = renderReceiverPanel();
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Remove scan scan-a from HOST-A' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete scan scan-a from HOST-A' }));
     const dialog = removalDialog();
-    expect(textOf('Checking whether this scan can be removed…', dialog).closest('[role]')?.getAttribute('role')).toBe('status');
-    expect(within(dialog).getByText('Events to remove').nextElementSibling?.textContent).toBe('7');
+    expect(textOf('Checking whether this scan can be deleted…', dialog).closest('[role]')?.getAttribute('role')).toBe('status');
+    expect(within(dialog).getByText('Events to delete').nextElementSibling?.textContent).toBe('7');
     expect(removeButton(dialog).disabled).toBe(true);
     await waitFor(() => expect(server.sent('POST', '/api/ingest/scans/scan-a/removal-preview')).toHaveLength(1));
     releasePreview();
 
-    await within(dialog).findByText('This permanently removes the scan and all of its received events from this network case. This action cannot be undone.');
+    await within(dialog).findByText('This permanently deletes the scan and all of its received events from this network case. This action cannot be undone.');
     expect(textOf('Use this only for an abandoned or accidental scan. Other scans can continue receiving data while THOR Lens rebuilds the case without this scan.', dialog)).toBeTruthy();
-    expect(within(dialog).getByText('Events to remove').nextElementSibling?.textContent).toBe('9');
+    expect(within(dialog).getByText('Events to delete').nextElementSibling?.textContent).toBe('9');
     expect(textOf('HOST-A', dialog)).toBeTruthy();
     const gets = server.sent('GET', '/api/ingest').length;
     onCasesChanged.mockClear();
     fireEvent.click(removeButton(dialog));
 
-    await screen.findByText('Removed scan scan-a from HOST-A.');
+    await screen.findByText('Deleted scan scan-a from HOST-A.');
     expect(server.sent('DELETE', '/api/ingest/scans/scan-a').map((request) => request.ifMatch)).toEqual(['"token-a"']);
-    expect(screen.queryByRole('dialog', { name: 'Remove received scan?' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Delete received scan?' })).toBeNull();
     expect(onCasesChanged).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(server.sent('GET', '/api/ingest').length).toBe(gets + 1));
   });
@@ -1223,11 +1251,11 @@ describe('NetworkIngestPanel scan removal', () => {
     });
     renderReceiverPanel();
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Remove scan scan-b from HOST-A' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete scan scan-b from HOST-A' }));
     const dialog = removalDialog();
-    await within(dialog).findByText('THOR reported this scan complete. Continuing permanently removes a complete evidence source and all of its received events from this network case. This action cannot be undone.');
-    fireEvent.click(removeButton(dialog, 'Remove complete scan'));
-    await screen.findByText('Removed scan scan-b from HOST-A.');
+    await within(dialog).findByText('THOR reported this scan complete. Continuing permanently deletes a complete evidence source and all of its received events from this network case. This action cannot be undone.');
+    fireEvent.click(removeButton(dialog, 'Delete complete scan'));
+    await screen.findByText('Deleted scan scan-b from HOST-A.');
     expect(server.sent('DELETE', '/api/ingest/scans/scan-b').map((request) => request.ifMatch)).toEqual(['"token-b"']);
   });
 
@@ -1241,13 +1269,13 @@ describe('NetworkIngestPanel scan removal', () => {
     {
       name: 'a refusal without a reason',
       preview: { removable: false, annotation_references: 1 },
-      shown: 'This scan cannot be removed.1 analyst annotation refers to events from this scan.',
+      shown: 'This scan cannot be deleted.1 analyst annotation refers to events from this scan.',
       role: 'status',
     },
     {
       name: 'a removable scan without a confirmation token',
       preview: { removable: true, affected_events: 2 },
-      shown: 'The server did not provide a removal confirmation token. Refresh the preview and try again.',
+      shown: 'The server did not provide a confirmation token for this deletion. Refresh the preview and try again.',
       role: 'alert',
     },
   ])('does not remove $name', async ({ preview, shown, role }) => {
@@ -1255,7 +1283,7 @@ describe('NetworkIngestPanel scan removal', () => {
     server.preview = (scanRef) => ({ scan: { scan_ref: scanRef, hostname: 'HOST-A', scan_id: 'scan-a' }, ...preview });
     renderReceiverPanel();
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Remove scan scan-a from HOST-A' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete scan scan-a from HOST-A' }));
     const dialog = removalDialog();
     const message = await within(dialog).findByText((_, element) => element?.textContent === shown
       && ![...(element?.children ?? [])].some((child) => child.textContent === shown));
@@ -1269,11 +1297,11 @@ describe('NetworkIngestPanel scan removal', () => {
     server.preview = () => json({ error: 'scan is busy' }, 409, 'Conflict');
     renderReceiverPanel();
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Remove scan scan-a from HOST-A' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete scan scan-a from HOST-A' }));
     expect((await within(removalDialog()).findByText('API error: 409 Conflict: scan is busy')).closest('[role="alert"]')).toBeTruthy();
     expect(removeButton(removalDialog()).disabled).toBe(true);
     fireEvent.click(within(removalDialog()).getByRole('button', { name: 'Cancel' }));
-    expect(screen.queryByRole('dialog', { name: 'Remove received scan?' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Delete received scan?' })).toBeNull();
 
     server.preview = (scanRef) => ({
       scan: { scan_ref: scanRef, hostname: 'HOST-A', scan_id: 'scan-a' },
@@ -1282,12 +1310,12 @@ describe('NetworkIngestPanel scan removal', () => {
       confirmation_token: 'token-a',
     });
     server.remove = () => json({ error: 'confirmation expired' }, 412, 'Precondition Failed');
-    fireEvent.click(button('Remove scan scan-a from HOST-A'));
+    fireEvent.click(button('Delete scan scan-a from HOST-A'));
     await waitFor(() => expect(removeButton(removalDialog()).disabled).toBe(false));
     expect(hasText('API error: 409 Conflict: scan is busy')).toBe(false);
     fireEvent.click(removeButton(removalDialog()));
     expect((await within(removalDialog()).findByText('API error: 412 Precondition Failed: confirmation expired')).closest('[role="alert"]')).toBeTruthy();
-    expect(hasText('Removed scan scan-a from HOST-A.')).toBe(false);
+    expect(hasText('Deleted scan scan-a from HOST-A.')).toBe(false);
   });
 
   it('ignores the check of a scan whose dialog was closed', async () => {
@@ -1303,23 +1331,23 @@ describe('NetworkIngestPanel scan removal', () => {
     });
     renderReceiverPanel();
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Remove scan scan-a from HOST-A' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete scan scan-a from HOST-A' }));
     fireEvent.click(within(removalDialog()).getByRole('button', { name: 'Cancel' }));
-    fireEvent.click(button('Remove scan scan-b from HOST-A'));
+    fireEvent.click(button('Delete scan scan-b from HOST-A'));
     await waitFor(() => expect(releases.size).toBe(2));
     releases.get('scan-a')!();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect({
-      checking: hasText('Checking whether this scan can be removed…'),
+      checking: hasText('Checking whether this scan can be deleted…'),
       scan: within(removalDialog()).queryByText('scan-a') === null,
-      events: within(removalDialog()).getByText('Events to remove').nextElementSibling?.textContent,
+      events: within(removalDialog()).getByText('Events to delete').nextElementSibling?.textContent,
     }).toEqual({ checking: true, scan: true, events: '2' });
     releases.get('scan-b')!();
 
-    await within(removalDialog()).findByText('THOR reported this scan complete. Continuing permanently removes a complete evidence source and all of its received events from this network case. This action cannot be undone.');
-    expect(within(removalDialog()).getByText('Events to remove').nextElementSibling?.textContent).toBe('3');
-    fireEvent.click(removeButton(removalDialog(), 'Remove complete scan'));
-    await screen.findByText('Removed scan scan-b from HOST-A.');
+    await within(removalDialog()).findByText('THOR reported this scan complete. Continuing permanently deletes a complete evidence source and all of its received events from this network case. This action cannot be undone.');
+    expect(within(removalDialog()).getByText('Events to delete').nextElementSibling?.textContent).toBe('3');
+    fireEvent.click(removeButton(removalDialog(), 'Delete complete scan'));
+    await screen.findByText('Deleted scan scan-b from HOST-A.');
     expect(server.requests.filter((request) => request.method === 'DELETE').map((request) => request.ifMatch)).toEqual(['"token-scan-b"']);
   });
 });
@@ -1357,7 +1385,7 @@ describe('NetworkIngestPanel seal review', () => {
 
   function attemptCheckbox(scanID: string, hostname = 'HOST-A'): HTMLInputElement {
     return within(sealDialog()).getByRole('checkbox', {
-      name: `Remove scan attempt ${scanID} from ${hostname} before sealing`,
+      name: `Delete scan attempt ${scanID} from ${hostname} before sealing`,
     }) as HTMLInputElement;
   }
 
@@ -1370,7 +1398,7 @@ describe('NetworkIngestPanel seal review', () => {
   async function openReview() {
     fireEvent.click(await screen.findByRole('button', { name: 'Stop receiving and seal case live' }));
     const dialog = sealDialog();
-    await waitFor(() => expect(hasText('Checking removal safety…')).toBe(false));
+    await waitFor(() => expect(hasText('Checking whether it can be deleted…')).toBe(false));
     return dialog;
   }
 
@@ -1432,7 +1460,7 @@ describe('NetworkIngestPanel seal review', () => {
     const dialog = await openReview();
     expect(textOf('Sealing stops this receive session from accepting more data. Findings already received remain valid and available. A scan attempt without a completion marker only means that more evidence might have arrived from that attempt.', dialog)).toBeTruthy();
     expect(textOf('Every observed host has a successful completed scan.', dialog)).toBeTruthy();
-    expect(textOf('1 earlier or failed scan attempt remains. Keep them as context, or remove the safe cleanup candidates below.', dialog)).toBeTruthy();
+    expect(textOf('1 earlier or failed scan attempt remains. Keep them as context, or delete the safe cleanup candidates below.', dialog)).toBeTruthy();
     expect({
       covered: tile('Observed hosts covered', dialog),
       successful: tile('Successful scan attempts', dialog),
@@ -1450,21 +1478,21 @@ describe('NetworkIngestPanel seal review', () => {
     expect(textOf('2 scan attempts observed', dialog)).toBeTruthy();
     expect(textOf('connection reset', dialog)).toBeTruthy();
     expect(textOf('Later successful scan: retry-a', dialog)).toBeTruthy();
-    expect(textOf('Removal check passed · 2 events affected · no analyst annotation references', dialog)).toBeTruthy();
+    expect(textOf('Deletion check passed · 2 events affected · no analyst annotation references', dialog)).toBeTruthy();
     expect(previewPaths(server)).toEqual(['/api/ingest/scans/attempt-a/removal-preview']);
-    const remove = within(dialog).getByRole('button', { name: 'Remove 0 and seal' }) as HTMLButtonElement;
+    const remove = within(dialog).getByRole('button', { name: 'Delete 0 and seal' }) as HTMLButtonElement;
     expect(remove.disabled).toBe(true);
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Select cleanup candidates' }));
     expect(attemptCheckbox('attempt-a').checked).toBe(true);
-    expect(textOf('1 selected scan attempt and 2 received events will be permanently removed before the case is sealed. If any safety check has changed, THOR Lens will not perform the cleanup or seal the case.', dialog)).toBeTruthy();
+    expect(textOf('1 selected scan attempt and 2 received events will be permanently deleted before the case is sealed. This cannot be undone. If any safety check has changed, THOR Lens will not perform the cleanup or seal the case.', dialog)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Clear cleanup selection' }));
     expect(attemptCheckbox('attempt-a').checked).toBe(false);
     fireEvent.click(attemptCheckbox('attempt-a'));
     expect(attemptCheckbox('attempt-a').checked).toBe(true);
     expect(within(dialog).getByRole('button', { name: 'Clear cleanup selection' })).toBeTruthy();
 
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove 1 and seal' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete 1 and seal' }));
     await screen.findByText('Sealing requested. THOR Lens is stopping receipt and sealing the case.');
     expect(server.sent('POST', '/api/ingest/finalize').map((request) => request.body)).toEqual([
       { allow_partial: false, cleanup_scans: [{ scan_ref: 'attempt-a', confirmation_token: 'token-attempt-a' }] },
@@ -1480,7 +1508,7 @@ describe('NetworkIngestPanel seal review', () => {
 
     const dialog = await openReview();
     fireEvent.click(attemptCheckbox('attempt-b'));
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove 1 and seal' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete 1 and seal' }));
     await screen.findByText('Sealing requested. THOR Lens is stopping receipt and sealing the case.');
     expect(server.sent('POST', '/api/ingest/finalize').map((request) => request.body)).toEqual([
       { allow_partial: true, cleanup_scans: [{ scan_ref: 'attempt-b', confirmation_token: 'token-attempt-b' }] },
@@ -1532,13 +1560,13 @@ describe('NetworkIngestPanel seal review', () => {
       ],
     });
     expect(textOf('1 scan attempt observed', dialog)).toBeTruthy();
-    expect(textOf('Removing it would leave no completed evidence source for this host.', dialog)).toBeTruthy();
+    expect(textOf('Deleting it would leave no completed evidence source for this host.', dialog)).toBeTruthy();
     expect(textOf('Keep this attempt: this host has no successful completed scan.', dialog)).toBeTruthy();
     expect(within(dialog).queryByRole('checkbox', { name: /attempt-b/ })).toBeNull();
     expect(previewPaths(server)).toEqual(['/api/ingest/scans/attempt-a/removal-preview']);
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Select cleanup candidates' }));
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove 1 and seal' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete 1 and seal' }));
     await screen.findByText('Sealing requested. THOR Lens is stopping receipt and sealing the case.');
     expect(server.sent('POST', '/api/ingest/finalize').map((request) => request.body)).toEqual([
       { allow_partial: true, cleanup_scans: [{ scan_ref: 'attempt-a', confirmation_token: 'token-attempt-a' }] },
@@ -1612,13 +1640,13 @@ describe('NetworkIngestPanel seal review', () => {
     {
       name: 'a refusal without a reason',
       preview: { removable: false },
-      reason: 'This attempt cannot be removed.',
+      reason: 'This attempt cannot be deleted.',
       selectable: false,
     },
     {
       name: 'a removal with annotation references',
       preview: { removable: true, affected_events: 4, annotation_references: 3, confirmation_token: 'token-a' },
-      reason: 'Removal check passed · 4 events affected · 3 annotation references',
+      reason: 'Deletion check passed · 4 events affected · 3 annotation references',
       selectable: true,
     },
   ])('shows the check of $name', async ({ preview, reason, selectable }) => {
@@ -1641,7 +1669,7 @@ describe('NetworkIngestPanel seal review', () => {
 
     const dialog = await openReview();
     expect(textOf('API error: 503 Service Unavailable: receiver busy', dialog)).toBeTruthy();
-    expect(textOf('This attempt has no stable scan reference and cannot be removed.', dialog)).toBeTruthy();
+    expect(textOf('This attempt has no stable scan reference and cannot be deleted.', dialog)).toBeTruthy();
     expect(textOf('THOR Lens could not check the cleanup candidates. You can keep them and seal, or try again.', dialog)).toBeTruthy();
     expect(attemptCheckbox('attempt-a').disabled).toBe(true);
   });
@@ -1666,12 +1694,12 @@ describe('NetworkIngestPanel seal review', () => {
     await waitFor(() => expect(releases).toHaveLength(2));
     releases[0]();
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(textOf('Checking removal safety…', sealDialog())).toBeTruthy();
+    expect(textOf('Checking whether it can be deleted…', sealDialog())).toBeTruthy();
     releases[1]();
 
-    expect(await within(sealDialog()).findByText('Removal check passed · 2 events affected · no analyst annotation references')).toBeTruthy();
+    expect(await within(sealDialog()).findByText('Deletion check passed · 2 events affected · no analyst annotation references')).toBeTruthy();
     fireEvent.click(within(sealDialog()).getByRole('button', { name: 'Select cleanup candidates' }));
-    fireEvent.click(within(sealDialog()).getByRole('button', { name: 'Remove 1 and seal' }));
+    fireEvent.click(within(sealDialog()).getByRole('button', { name: 'Delete 1 and seal' }));
     await waitFor(() => expect(server.sent('POST', '/api/ingest/finalize')).toHaveLength(1));
     expect(server.sent('POST', '/api/ingest/finalize')[0].body).toEqual({
       allow_partial: false,
@@ -1694,7 +1722,7 @@ describe('NetworkIngestPanel seal review', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Keep receiving' }));
     expect(screen.queryByRole('dialog')).toBeNull();
     fireEvent.click(button('Stop receiving and seal case live'));
-    await waitFor(() => expect(hasText('Checking removal safety…')).toBe(false));
+    await waitFor(() => expect(hasText('Checking whether it can be deleted…')).toBe(false));
     expect(previewPaths(server)).toHaveLength(2);
     expect(hasText('API error: 409 Conflict: sealing refused')).toBe(false);
   });
@@ -1814,10 +1842,10 @@ describe('NetworkIngestPanel received scans', () => {
         [],
       ],
       removal: [
-        ['Remove scan scan-a from HOST-A', true],
-        ['Remove scan scan-b from HOST-B', false],
-        ['Remove scan scan-c from HOST-C', false],
-        ['Remove scan with unknown ID from Unknown host', true],
+        ['Delete scan scan-a from HOST-A', true],
+        ['Delete scan scan-b from HOST-B', false],
+        ['Delete scan scan-c from HOST-C', false],
+        ['Delete scan with unknown ID from Unknown host', true],
       ],
     });
   });

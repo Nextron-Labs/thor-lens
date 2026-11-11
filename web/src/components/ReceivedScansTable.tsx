@@ -280,8 +280,8 @@ function scanCell(kind: ScanColumnKind, scan: IngestScanSummary, row: ScanRowCon
           <Box ta="center">
             <Tooltip
               label={removalBlockReason || (scanIsComplete(scan)
-                ? 'Remove this completed scan and all of its received evidence'
-                : 'Remove this incomplete scan and all of its received evidence')}
+                ? 'Delete this completed scan and all of its received evidence'
+                : 'Delete this incomplete scan and all of its received evidence')}
             >
               <span>
                 <ActionIcon
@@ -290,7 +290,7 @@ function scanCell(kind: ScanColumnKind, scan: IngestScanSummary, row: ScanRowCon
                   color="red"
                   disabled={Boolean(removalBlockReason)}
                   onClick={() => row.onRequestRemoval(scan)}
-                  aria-label={`Remove scan ${scan.scan_id || 'with unknown ID'} from ${hostname}`}
+                  aria-label={`Delete scan ${scan.scan_id || 'with unknown ID'} from ${hostname}`}
                 >
                   <IconTrash size={14} />
                 </ActionIcon>

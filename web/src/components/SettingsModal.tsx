@@ -9,6 +9,7 @@ import {
   Kbd,
   Modal,
   NumberInput,
+  Paper,
   ScrollArea,
   Stack,
   Table,
@@ -18,6 +19,7 @@ import {
 } from '@mantine/core';
 import { DateInput } from '@mantine/dates';
 import {
+  IconAlertTriangle,
   IconChevronDown,
   IconChevronRight,
   IconClock,
@@ -29,7 +31,9 @@ import {
 } from '@tabler/icons-react';
 import type { ExclusionFilter, MCPInfo, UIConfig } from '../api/types';
 import { SHORTCUTS, shortcutKeyLabel } from '../hooks/shortcuts';
+import { useDeleteHumanTags } from '../hooks/useDeleteHumanTags';
 import { ConnectAIPanel } from './ConnectAIPanel';
+import { DeleteHumanTagsModal } from './DeleteHumanTagsModal';
 
 // Truncate string in the middle, showing start and end
 function truncateMiddle(str: string, maxLength: number = 60): string {
@@ -138,8 +142,12 @@ export function SettingsModal({
   const [minDate, setMinDate] = useState<Date | null>(null);
   const [futureDays, setFutureDays] = useState<number | string>(7);
   const [activeTab, setActiveTab] = useState<string | null>('general');
+  const deleteTags = useDeleteHumanTags();
 
+  // The form shows the saved settings each time the dialog opens, so that
+  // Cancel discards what was not saved, a reset of the time window among it.
   useEffect(() => {
+    if (!opened) return;
     if (config.timeline_min_date) {
       setMinDate(new Date(config.timeline_min_date));
     } else {
@@ -150,7 +158,7 @@ export function SettingsModal({
     } else {
       setFutureDays(config.timeline_future_days);
     }
-  }, [config]);
+  }, [config, opened]);
 
   const handleSave = () => {
     onSave({
@@ -159,24 +167,25 @@ export function SettingsModal({
     });
   };
 
-  const handleShowAll = () => {
+  // Like the other fields, the reset waits for Save Settings.
+  const handleResetTimeWindow = () => {
     setMinDate(null);
     setFutureDays('');
   };
 
-  const handleClearAllTags = () => {
-    const confirmed = window.confirm(
-      'Clear all human tags for every event? AI tags will be kept. This cannot be undone.'
-    );
-    if (confirmed) {
-      onClearAllTags();
-    }
+  const confirmDeleteTags = () => {
+    deleteTags.close();
+    onClearAllTags();
   };
 
   return (
     <Modal
       opened={opened}
       onClose={onClose}
+      // The tag deletion's confirmation handles Escape and the focus while
+      // it is open above this dialog.
+      closeOnEscape={!deleteTags.opened}
+      trapFocus={!deleteTags.opened}
       title={
         <Group gap="xs">
           <IconSettings size={18} />
@@ -237,6 +246,13 @@ export function SettingsModal({
           <Tabs.Tab value="mcp" leftSection={<IconRobot size={16} />}>
             Connect AI
           </Tabs.Tab>
+          <Tabs.Tab
+            value="danger"
+            leftSection={<IconAlertTriangle size={16} />}
+            style={{ color: 'var(--mantine-color-red-4)' }}
+          >
+            Danger zone
+          </Tabs.Tab>
         </Tabs.List>
 
         {/* General Tab */}
@@ -291,31 +307,23 @@ export function SettingsModal({
             <Divider />
 
             <Box>
-              <Text size="xs" fw={500} mb={4}>
-                Tags
-              </Text>
-              <Text size="xs" c="dimmed" mb="xs">
-                Remove human-applied tags. AI tags and protected case-decision tags are kept.
-              </Text>
-              <Button variant="light" color="red" size="xs" onClick={handleClearAllTags}>
-                Clear human tags
+              <Button variant="light" color="forensicYellow" size="xs" onClick={handleResetTimeWindow}>
+                Reset time window
               </Button>
+              <Text size="xs" c="dimmed" mt="xs">
+                Clears the minimum date and the future days buffer. Save Settings applies it; Cancel keeps the saved window.
+              </Text>
             </Box>
 
             <Divider />
 
-            <Group justify="space-between" mt="md">
-              <Button variant="light" color="forensicYellow" onClick={handleShowAll}>
-                Show All
+            <Group justify="flex-end" gap="xs" mt="md">
+              <Button variant="subtle" color="gray" onClick={onClose}>
+                Cancel
               </Button>
-              <Group gap="xs">
-                <Button variant="subtle" color="gray" onClick={onClose}>
-                  Cancel
-                </Button>
-                <Button color="forensicBlue" onClick={handleSave}>
-                  Save Settings
-                </Button>
-              </Group>
+              <Button color="forensicBlue" onClick={handleSave}>
+                Save Settings
+              </Button>
             </Group>
           </Stack>
         </Tabs.Panel>
@@ -415,6 +423,38 @@ export function SettingsModal({
               <ConnectAIPanel info={mcpInfo} activeCaseName={activeCaseName} />
             </Box>
           </ScrollArea.Autosize>
+        </Tabs.Panel>
+
+        {/* Danger Zone Tab: actions that permanently delete case data */}
+        <Tabs.Panel value="danger">
+          <Stack gap="md">
+            <Box>
+              <Text size="sm" fw={600} c="red.4" mb="xs">Danger zone</Text>
+              <Text size="xs" c="dimmed">
+                These actions permanently delete data from the open case.
+              </Text>
+            </Box>
+
+            <Paper p={{ base: 'xs', sm: 'md' }} withBorder style={{ borderColor: 'var(--mantine-color-red-8)' }}>
+              <Group justify="space-between" align="flex-start" gap="sm">
+                <Box style={{ flex: '1 1 160px', minWidth: 0 }}>
+                  <Text size="sm" fw={600}>Delete human tags</Text>
+                  <Text size="xs" c="dimmed" mt={4}>
+                    Deletes every tag an analyst added to an event in this case. Tags added by AI agents and the case:not-relevant tag of dismissed events are kept. This cannot be undone.
+                  </Text>
+                </Box>
+                <Button variant="outline" color="red" size="xs" onClick={deleteTags.open}>
+                  Delete human tags…
+                </Button>
+              </Group>
+            </Paper>
+          </Stack>
+          <DeleteHumanTagsModal
+            opened={deleteTags.opened}
+            count={deleteTags.count}
+            onClose={deleteTags.close}
+            onConfirm={confirmDeleteTags}
+          />
         </Tabs.Panel>
       </Tabs>
     </Modal>

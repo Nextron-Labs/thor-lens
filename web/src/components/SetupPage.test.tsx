@@ -374,7 +374,7 @@ describe('SetupPage import flow', () => {
       current_file: 'C:\\evidence\\host-a.jsonl.gz',
       current_file_index: 1,
     }))));
-    await screen.findByRole('progressbar', { name: 'reading records: 40 percent' });
+    await screen.findByRole('progressbar', { name: 'Reading records: 40 percent' });
     expect(screen.getByText('File 1 of 1 · Creating case host-a')).toBeTruthy();
 
     // completed: the summary loads the diagnostic preview.
@@ -825,7 +825,7 @@ describe('SetupPage import flow', () => {
     act(() => {
       vi.advanceTimersByTime(750);
     });
-    await screen.findByRole('progressbar', { name: 'activating: 100 percent' });
+    await screen.findByRole('progressbar', { name: 'Opening the case: 100 percent' });
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Cancel import' }).disabled).toBe(true);
     expect(requestsTo('POST /api/imports/job-1/cancel')).toHaveLength(1);
   });
@@ -1857,7 +1857,7 @@ describe('SetupPage import progress', () => {
     })));
     await screen.findByRole('heading', { name: 'Importing host-b.jsonl' });
     expect(screen.getByText('File 2 of 2 · Creating case host-a')).toBeTruthy();
-    expect(screen.getByRole('progressbar', { name: 'reading records: 75 percent' })).toBeTruthy();
+    expect(screen.getByRole('progressbar', { name: 'Reading records: 75 percent' })).toBeTruthy();
     expect(screen.getByText(`${formatBytes(750)} / ${formatBytes(1000)}`)).toBeTruthy();
     expect(progressMetrics.map(metric)).toEqual([formatCount(1234), '90 / 100', '7', '80', '3']);
 
@@ -1869,7 +1869,7 @@ describe('SetupPage import progress', () => {
       current_file: 'host-b.jsonl',
       current_file_index: 3,
     })));
-    await screen.findByRole('progressbar', { name: 'Preparing the Timeline: 100 percent' });
+    await screen.findByRole('progressbar', { name: 'Opening the case: 100 percent' });
     expect(screen.getByText('Creating case host-a')).toBeTruthy();
   });
 

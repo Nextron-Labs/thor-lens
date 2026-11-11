@@ -42,29 +42,44 @@ afterEach(() => {
     .split('\n')[0]);
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   expect(errors).toEqual([]);
 });
 
-function renderSettings(config: UIConfig = { timeline_min_date: '', timeline_future_days: 7 }) {
+// The dialog with its callbacks; setOpened opens or closes it as the app
+// does, keeping it mounted.
+function mountSettings(config: UIConfig = { timeline_min_date: '', timeline_future_days: 7 }) {
   const noop = () => {};
   const onSave = vi.fn<(saved: UIConfig) => void>();
-  render(
+  const onClose = vi.fn<() => void>();
+  const onClearAllTags = vi.fn<() => void>();
+  const dialog = (opened: boolean) => (
     <MantineProvider theme={theme} env="test">
       {/* The settings of the app's provider in main.tsx. */}
       <DatesProvider settings={{ firstDayOfWeek: 1, timezone: 'UTC' }}>
         <SettingsModal
-          opened
+          opened={opened}
           config={config}
           exclusionFilters={[]}
-          onClose={noop}
+          onClose={onClose}
           onSave={onSave}
           onRemoveExclusionFilter={noop}
-          onClearAllTags={noop}
+          onClearAllTags={onClearAllTags}
         />
       </DatesProvider>
-    </MantineProvider>,
+    </MantineProvider>
   );
-  return onSave;
+  const { rerender } = render(dialog(true));
+  return {
+    onSave,
+    onClose,
+    onClearAllTags,
+    setOpened: (opened: boolean) => rerender(dialog(opened)),
+  };
+}
+
+function renderSettings(config?: UIConfig) {
+  return mountSettings(config).onSave;
 }
 
 // The rows of the shortcuts tab: the keys of a row and its action.
@@ -171,5 +186,146 @@ describe.each([
     const onSave = renderSettings({ timeline_min_date: '2025-03-14T00:00:00Z', timeline_future_days: 7 });
     fireEvent.change(minDateField(), { target: { value: '' } });
     expect(save(onSave)).toBe('');
+  });
+});
+
+function daysField(): HTMLInputElement {
+  return screen.getByPlaceholderText('Days') as HTMLInputElement;
+}
+
+// The reset clears the form; Save applies it and Cancel keeps the saved
+// window, also when the dialog opens again.
+describe('SettingsModal time window reset', { timeout: 15_000 }, () => {
+  const saved: UIConfig = { timeline_min_date: '2000-01-01T00:00:00Z', timeline_future_days: 7 };
+
+  it('clears both fields and says that Save applies it', () => {
+    const { onSave } = mountSettings(saved);
+    expect(screen.queryByRole('button', { name: 'Show All' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reset time window' }));
+
+    expect([minDateField().value, daysField().value]).toEqual(['', '']);
+    expect(onSave).not.toHaveBeenCalled();
+    expect(screen.getByText(
+      'Clears the minimum date and the future days buffer. Save Settings applies it; Cancel keeps the saved window.',
+    )).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
+    expect(onSave).toHaveBeenCalledWith({ timeline_min_date: '', timeline_future_days: -1 });
+  });
+
+  it('keeps the saved window after a reset is cancelled', () => {
+    const { onSave, onClose, setOpened } = mountSettings(saved);
+    fireEvent.click(screen.getByRole('button', { name: 'Reset time window' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    setOpened(false);
+
+    setOpened(true);
+
+    expect([minDateField().value, daysField().value]).toEqual(['2000-01-01', '7 days']);
+    expect(onSave).not.toHaveBeenCalled();
+  });
+});
+
+// GET /api/tags?include=origin answers `answer`; the dialog asks for nothing
+// else.
+function serveTags(answer: () => Response) {
+  const requests: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(input instanceof Request ? input.url : String(input), window.location.origin);
+    requests.push(`${url.pathname}${url.search}`);
+    if (url.pathname === '/api/tags' && url.searchParams.get('include') === 'origin') return answer();
+    return json({ error: 'not served' }, 404, 'Not Found');
+  }));
+  return requests;
+}
+
+function json(body: unknown, status = 200, statusText = 'OK'): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    statusText,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+// Two human tags on dropper and one on lateral-movement. Agent tags and the
+// case:not-relevant tag of dismissed events are kept, so they do not count.
+const HUMAN_TAGS = {
+  dropper: { count: 3, human: 2, agent: 1 },
+  'lateral-movement': { count: 1, human: 1, agent: 0 },
+  'cobalt-strike': { count: 140, human: 0, agent: 140 },
+  'case:not-relevant': { count: 4, human: 4, agent: 0 },
+};
+
+function openDangerZone(): HTMLElement {
+  fireEvent.click(screen.getByRole('tab', { name: 'Danger zone' }));
+  return screen.getByRole('tabpanel', { name: 'Danger zone' });
+}
+
+function deleteTagsDialog(): HTMLElement {
+  return screen.getByRole('dialog', { name: 'Delete all human tags?' });
+}
+
+describe('SettingsModal danger zone', { timeout: 15_000 }, () => {
+  it('keeps deleting tags out of the General tab', () => {
+    mountSettings();
+    const general = screen.getByRole('tabpanel', { name: 'General' });
+    expect(within(general).queryByRole('button', { name: /tags/i })).toBeNull();
+
+    const panel = openDangerZone();
+
+    expect(within(panel).getByText(
+      'Deletes every tag an analyst added to an event in this case. Tags added by AI agents and the case:not-relevant tag of dismissed events are kept. This cannot be undone.',
+    )).toBeTruthy();
+    expect(within(panel).getByRole('button', { name: 'Delete human tags…' })).toBeTruthy();
+  });
+
+  it('confirms in the app with the number of tags it deletes', async () => {
+    const confirm = vi.spyOn(window, 'confirm');
+    const requests = serveTags(() => json(HUMAN_TAGS));
+    const { onClearAllTags } = mountSettings();
+    fireEvent.click(within(openDangerZone()).getByRole('button', { name: 'Delete human tags…' }));
+
+    const dialog = deleteTagsDialog();
+    expect(within(dialog).getByText('This action cannot be undone.')).toBeTruthy();
+    expect(await within(dialog).findByText('3 human tags on 2 tag names will be deleted.')).toBeTruthy();
+    expect(requests).toEqual(['/api/tags?include=origin']);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog', { name: 'Delete all human tags?' })).toBeNull();
+    expect(onClearAllTags).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete human tags…' }));
+    fireEvent.click(await within(deleteTagsDialog()).findByRole('button', { name: 'Delete 3 human tags' }));
+
+    expect(onClearAllTags).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog', { name: 'Delete all human tags?' })).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'Settings' })).toBeTruthy();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it('offers nothing to delete when there are no human tags', async () => {
+    serveTags(() => json({
+      'cobalt-strike': HUMAN_TAGS['cobalt-strike'],
+      'case:not-relevant': HUMAN_TAGS['case:not-relevant'],
+    }));
+    mountSettings();
+    fireEvent.click(within(openDangerZone()).getByRole('button', { name: 'Delete human tags…' }));
+
+    const dialog = deleteTagsDialog();
+    expect(await within(dialog).findByText('This case has no human tags to delete.')).toBeTruthy();
+    expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Delete human tags' }).disabled).toBe(true);
+  });
+
+  it('still deletes when the tags cannot be counted', async () => {
+    serveTags(() => json({ error: 'database is locked' }, 500, 'Internal Server Error'));
+    const { onClearAllTags } = mountSettings();
+    fireEvent.click(within(openDangerZone()).getByRole('button', { name: 'Delete human tags…' }));
+
+    const dialog = deleteTagsDialog();
+    expect(await within(dialog).findByText(
+      'The human tags could not be counted (API error: 500 Internal Server Error: database is locked). Deleting still deletes all of them.',
+    )).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete human tags' }));
+    expect(onClearAllTags).toHaveBeenCalledTimes(1);
   });
 });

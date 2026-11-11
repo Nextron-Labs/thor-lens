@@ -129,14 +129,32 @@ describe('formatImportTime', () => {
 });
 
 describe('displayPhase', () => {
-  it('shows the server phase with spaces', () => {
-    expect(displayPhase(job({ phase: 'reading_source_records' }))).toBe('reading source records');
+  // Every phase the service reports for a browser import.
+  it.each([
+    ['queued', 'Waiting to start'],
+    ['starting', 'Starting the import'],
+    ['detecting', 'Detecting the log format'],
+    ['processing', 'Importing records'],
+    ['finalizing', 'Finishing the timeline files'],
+    ['persisting', 'Writing the case summary'],
+    ['publishing', 'Saving the case'],
+    ['activating', 'Opening the case'],
+    ['activation_failed', 'Opening the case failed'],
+    ['completed', 'Import completed'],
+    ['failed', 'Import failed'],
+    ['cancelled', 'Import cancelled'],
+  ])('names the server phase %s', (phase, expected) => {
+    expect(displayPhase(job({ phase }))).toBe(expected);
+  });
+
+  it('shows another server phase as a sentence', () => {
+    expect(displayPhase(job({ phase: 'reading_source_records' }))).toBe('Reading source records');
   });
 
   it.each([
     ['queued', 'Waiting to start'],
     ['importing', 'Importing records'],
-    ['activating', 'Preparing the Timeline'],
+    ['activating', 'Opening the case'],
     ['completed', 'Import completed'],
     ['failed', 'Import failed'],
     ['cancelled', 'Import cancelled'],

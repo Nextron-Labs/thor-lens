@@ -186,7 +186,7 @@ export function scanRemovalBlockReason(scan: IngestScanSummary): string | undefi
     return 'This receiver has not provided a stable reference for this scan yet.';
   }
   if (scanIsConnected(scan)) {
-    return 'Wait until this scan is no longer connected before removing it.';
+    return 'Wait until this scan is no longer connected before deleting it.';
   }
   return undefined;
 }

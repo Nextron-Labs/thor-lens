@@ -18,7 +18,7 @@ import { scanIsComplete } from '../utils/ingestScan';
 import { ScanTime } from './ReceivedScansTable';
 import { RoleAlert } from './RoleAlert';
 
-// The Receiver panel's dialog that removes one received scan.
+// The Receiver panel's dialog that permanently deletes one received scan.
 export function ScanRemovalModal({ removal }: { removal: ScanRemoval }) {
   const {
     removalTarget,
@@ -38,7 +38,7 @@ export function ScanRemovalModal({ removal }: { removal: ScanRemoval }) {
     <Modal
       opened={removalTarget !== null}
       onClose={closeRemovalDialog}
-      title="Remove received scan?"
+      title="Delete received scan?"
       centered
       closeOnClickOutside={!removalPending}
       closeOnEscape={!removalPending}
@@ -74,7 +74,7 @@ export function ScanRemovalModal({ removal }: { removal: ScanRemoval }) {
                 <ScanTime value={removalScan.startup_observed_at || removalScan.first_received_at} />
               </Box>
               <Box>
-                <Text size="xs" c="dimmed">Events to remove</Text>
+                <Text size="xs" c="dimmed">Events to delete</Text>
                 <Text size="xs" ff="monospace" fw={700}>
                   {formatCount(removalPreview?.affected_events ?? removalScan.records)}
                 </Text>
@@ -86,11 +86,11 @@ export function ScanRemovalModal({ removal }: { removal: ScanRemoval }) {
         {removalPreviewPending ? (
           <Group justify="center" py="md" role="status">
             <Loader size="sm" />
-            <Text size="sm" c="dimmed">Checking whether this scan can be removed…</Text>
+            <Text size="sm" c="dimmed">Checking whether this scan can be deleted…</Text>
           </Group>
         ) : removalPreview?.removable === false ? (
           <RoleAlert color="orange" icon={<IconAlertTriangle size={17} />} role="status">
-            {removalPreview.blocking_reason || 'This scan cannot be removed.'}
+            {removalPreview.blocking_reason || 'This scan cannot be deleted.'}
             {(removalPreview.annotation_references ?? 0) > 0 ? (
               <Text size="xs" mt={5}>
                 {formatCount(removalPreview.annotation_references)} analyst{' '}
@@ -103,8 +103,8 @@ export function ScanRemovalModal({ removal }: { removal: ScanRemoval }) {
           <>
             <Alert color="red" variant="light" icon={<IconAlertTriangle size={17} />}>
               {removalScanComplete
-                ? 'THOR reported this scan complete. Continuing permanently removes a complete evidence source and all of its received events from this network case. This action cannot be undone.'
-                : 'This permanently removes the scan and all of its received events from this network case. This action cannot be undone.'}
+                ? 'THOR reported this scan complete. Continuing permanently deletes a complete evidence source and all of its received events from this network case. This action cannot be undone.'
+                : 'This permanently deletes the scan and all of its received events from this network case. This action cannot be undone.'}
             </Alert>
             <Text id="network-scan-removal-description" size="sm">
               Use this only for an abandoned or accidental scan. Other scans can continue
@@ -112,7 +112,7 @@ export function ScanRemovalModal({ removal }: { removal: ScanRemoval }) {
             </Text>
             {!removalPreview.confirmation_token ? (
               <Alert color="red" icon={<IconAlertCircle size={16} />} role="alert">
-                The server did not provide a removal confirmation token. Refresh the preview and try again.
+                The server did not provide a confirmation token for this deletion. Refresh the preview and try again.
               </Alert>
             ) : null}
           </>
@@ -135,7 +135,7 @@ export function ScanRemovalModal({ removal }: { removal: ScanRemoval }) {
             loading={removalPending}
             onClick={() => void confirmScanRemoval()}
           >
-            {removalScanComplete ? 'Remove complete scan' : 'Remove scan'}
+            {removalScanComplete ? 'Delete complete scan' : 'Delete scan'}
           </Button>
         </Group>
       </Stack>
