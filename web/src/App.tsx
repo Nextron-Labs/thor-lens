@@ -1310,6 +1310,7 @@ function App({
         caseStorageKey={meta?.case_name || null}
         multiHost={availableHostnames.length > 1}
         comparedHostnames={comparedHostnames}
+        hostnames={availableHostnames}
         hostnameAvailable={availableHostnames.length > 0}
         semanticTimeAvailable={timeBasisSemanticsAvailable}
         recordRoleSemanticsAvailable={recordRoleSemanticsAvailable}

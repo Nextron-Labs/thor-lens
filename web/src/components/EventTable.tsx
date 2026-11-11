@@ -6,6 +6,7 @@ import type { EventSummary, ExclusionFilter } from '../api/types';
 import type { EventSortMode, Filters } from '../hooks/useAppState';
 import { getComparisonHostnameColor, getObjectTypeColor } from '../theme';
 import { formatEventTime, formatUtcDateTime } from '../utils/eventTime';
+import { hostnameTailStarts } from '../utils/hostnameLabel';
 import { getThorLevelBand, getThorScoreColor, scoreBandColor } from '../utils/thorScore';
 import { ActiveFilterSummary } from './ActiveFilterSummary';
 
@@ -16,6 +17,8 @@ const MULTI_HOST_SCORE_WIDTH = 44;
 // What a cell shows besides its event.
 interface ColumnContext {
   comparedHostnames: string[];
+  // Where each host name's distinguishing tail begins (hostnameTailStarts).
+  hostnameTails: ReadonlyMap<string, number>;
 }
 
 interface ColumnDescriptor<Id extends string = string> {
@@ -105,8 +108,9 @@ const COLUMN_DESCRIPTORS = [
     label: 'Host',
     defaultVisible: false,
     defaultWidth: 110,
+    cellTitle: (event) => event.hostname || undefined,
     text: (event) => event.hostname || '-',
-    render: (event, { comparedHostnames }) => (
+    render: (event, { comparedHostnames, hostnameTails }) => (
       <Group gap={5} wrap="nowrap" style={{ minWidth: 0 }}>
         {event.hostname ? (
           <Box
@@ -114,9 +118,7 @@ const COLUMN_DESCRIPTORS = [
             style={{ width: 7, height: 7, borderRadius: 2, background: getComparisonHostnameColor(event.hostname, comparedHostnames), flexShrink: 0 }}
           />
         ) : null}
-        <Text size="xs" c="dimmed" ff="monospace" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-          {event.hostname || '-'}
-        </Text>
+        <HostnameText hostname={event.hostname || '-'} tailStart={hostnameTails.get(event.hostname || '') ?? 0} />
       </Group>
     ),
   },
@@ -287,6 +289,7 @@ const COLUMN_DESCRIPTORS = [
 ] as const satisfies readonly ColumnDescriptor[];
 
 type ColumnId = typeof COLUMN_DESCRIPTORS[number]['id'];
+const NO_HOSTNAMES: readonly string[] = [];
 const ALL_COLUMNS: readonly ColumnDescriptor<ColumnId>[] = COLUMN_DESCRIPTORS;
 type RecommendedColumnGroup =
   | 'multi-host'
@@ -371,6 +374,23 @@ function formatSource(event: EventSummary): string {
   return event.source_line ? `${fileName}:${event.source_line}` : fileName;
 }
 
+const ELLIPSIS_STYLE: React.CSSProperties = { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' };
+// The words a host name shares with other hosts give way long before its
+// tail, down to their ellipsis; then the tail loses its end.
+const HOSTNAME_HEAD_STYLE: React.CSSProperties = { ...ELLIPSIS_STYLE, flex: '0 1000000 auto', minWidth: '1ch' };
+const HOSTNAME_TAIL_STYLE: React.CSSProperties = { ...ELLIPSIS_STYLE, flex: '0 1 auto', minWidth: 0 };
+
+// A host name that too narrow a column shortens in the middle, so that the
+// tail that tells the hosts of a case apart stays visible.
+function HostnameText({ hostname, tailStart }: { hostname: string; tailStart: number }) {
+  return (
+    <Text component="span" size="xs" c="dimmed" ff="monospace" style={{ fontSize: 11, display: 'flex', minWidth: 0 }}>
+      {tailStart > 0 ? <span style={HOSTNAME_HEAD_STYLE}>{hostname.slice(0, tailStart)}</span> : null}
+      <span style={HOSTNAME_TAIL_STYLE}>{hostname.slice(tailStart)}</span>
+    </Text>
+  );
+}
+
 // Body rows are plain <tr>/<td> elements carrying what Table.Tr/Table.Td would
 // render: Mantine's classes, the row data attributes of this table's
 // highlightOnHover and (default) withRowBorders, and the shared cell style.
@@ -423,6 +443,7 @@ interface EventRowProps {
   rowRef?: React.Ref<HTMLTableRowElement>;
   visibleColumns: Set<ColumnId>;
   comparedHostnames: string[];
+  hostnameTails: ReadonlyMap<string, number>;
   onSelectEvent: (event: EventSummary) => void;
   onCopyRow: (text: string) => void;
   onOpenContextMenu?: (event: EventSummary, position: { x: number; y: number }) => void;
@@ -437,12 +458,13 @@ const EventRow = memo(function EventRow({
   rowRef,
   visibleColumns,
   comparedHostnames,
+  hostnameTails,
   onSelectEvent,
   onCopyRow,
   onOpenContextMenu,
 }: EventRowProps) {
   const receiving = event.scan_state === 'receiving';
-  const context = { comparedHostnames };
+  const context = { comparedHostnames, hostnameTails };
   return (
     <tr
       ref={rowRef}
@@ -525,6 +547,8 @@ interface EventTableProps {
   caseStorageKey: string | null;
   multiHost: boolean;
   comparedHostnames: string[];
+  // The case's host names, which the Host column tells apart.
+  hostnames?: readonly string[];
   hostnameAvailable: boolean;
   semanticTimeAvailable: boolean;
   recordRoleSemanticsAvailable: boolean;
@@ -553,6 +577,7 @@ export function EventTable({
   caseStorageKey,
   multiHost,
   comparedHostnames,
+  hostnames = NO_HOSTNAMES,
   hostnameAvailable,
   semanticTimeAvailable,
   recordRoleSemanticsAvailable,
@@ -563,6 +588,7 @@ export function EventTable({
 }: EventTableProps) {
   const selectedRef = useRef<HTMLTableRowElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
+  const hostnameTails = useMemo(() => hostnameTailStarts(hostnames), [hostnames]);
   const storageScope = encodeURIComponent(caseStorageKey || 'loading');
   const [visibleColumnIds, setVisibleColumnIds] = useLocalStorage<ColumnId[]>({
     key: `thor-lens:table-columns:v3:${storageScope}`,
@@ -1007,6 +1033,7 @@ export function EventTable({
                   rowRef={isSelected ? selectedRef : undefined}
                   visibleColumns={visibleColumns}
                   comparedHostnames={comparedHostnames}
+                  hostnameTails={hostnameTails}
                   onSelectEvent={onSelectEvent}
                   onCopyRow={copyRow}
                   onOpenContextMenu={onOpenContextMenu}

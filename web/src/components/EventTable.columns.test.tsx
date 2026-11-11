@@ -101,7 +101,7 @@ const ASSESSED: EventSummary = {
   tags: ['triage'],
 };
 
-function renderTable(events: EventSummary[]) {
+function renderTable(events: EventSummary[], hostnames?: string[]) {
   const noop = () => {};
   render(
     <MantineProvider theme={theme} env="test">
@@ -120,6 +120,7 @@ function renderTable(events: EventSummary[]) {
         caseStorageKey="case"
         multiHost={false}
         comparedHostnames={['host-a', 'host-b']}
+        hostnames={hostnames}
         hostnameAvailable
         semanticTimeAvailable
         recordRoleSemanticsAvailable
@@ -259,6 +260,7 @@ describe('EventTable columns', { timeout: 15_000 }, () => {
       'Observed (UTC)': { text: ['2024-03-02 08:00:00'], colors: [DIMMED], fonts: [MONO] },
       Host: {
         text: ['host-b'],
+        titles: ['host-b'],
         backgrounds: [hostSwatch('host-b')],
         colors: [DIMMED],
         fonts: [MONO],
@@ -285,6 +287,7 @@ describe('EventTable columns', { timeout: 15_000 }, () => {
       'Observed (UTC)': { text: ['-'], colors: [DIMMED], fonts: [MONO] },
       Host: {
         text: ['host-a'],
+        titles: ['host-a'],
         backgrounds: [hostSwatch('host-a')],
         colors: [DIMMED],
         fonts: [MONO],
@@ -310,5 +313,23 @@ describe('EventTable columns', { timeout: 15_000 }, () => {
       Entity: { text: ['C:\\Windows\\rich.exe'], titles: ['C:\\Windows\\rich.exe'], colors: [DIMMED] },
       Tags: { text: ['dropper', 'persistence', '+1'], colors: [DIMMED] },
     }]);
+  });
+
+  it('splits a host name after the words it shares with another host, and names it in full on hover', () => {
+    window.localStorage.setItem('thor-lens:table-columns:v3:case', JSON.stringify(['hostname']));
+    const hosts = ['colossus', 'winsrv-19-col-1', 'winsrv-25-col-1'];
+    renderTable(
+      hosts.map((hostname, index) => ({ ...PLAIN, event_id: `host-${index}`, hostname })),
+      hosts,
+    );
+    // The shared words give way first, to their ellipsis; the tail stays.
+    expect(rowViews().map(({ Host }) => [Host.text, Host.titles])).toEqual([
+      [['colossus'], ['colossus']],
+      [['winsrv-', '19-col-1'], ['winsrv-19-col-1']],
+      [['winsrv-', '25-col-1'], ['winsrv-25-col-1']],
+    ]);
+    const [head, tail] = screen.getAllByText('winsrv-')[0].parentElement!.children as HTMLCollectionOf<HTMLElement>;
+    expect([head.style.flexShrink, head.style.minWidth, head.style.textOverflow]).toEqual(['1000000', '1ch', 'ellipsis']);
+    expect([tail.style.flexShrink, tail.style.minWidth, tail.style.textOverflow]).toEqual(['1', '0px', 'ellipsis']);
   });
 });
