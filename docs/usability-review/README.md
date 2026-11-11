@@ -365,7 +365,24 @@ exclusion actions, although `b`, `t`, `f`, and `p` offer them on the keyboard.
 
 #### M7 · Agents: launching is blind and results are telemetry, not outcomes
 
-**Start Agent dialog** (`web/src/components/AgentTaskModal.tsx:253, 345`):
+> **Fixed.** **Start Agent** shows each selected scenario's description, the
+> limits a run starts with, and an estimate from the case's past runs of the
+> scenario (the median tokens and LLM calls, the token range, and how many
+> stopped at the LLM call limit), or says that there are none. It counts the
+> agents of a multiple start, and **Max actions** shows the scenario default and
+> stays empty to use it. A run card leads with its outcome: the AI verdicts,
+> how many of its items are open, confirmed, or dismissed, and its three most
+> severe items; runtime, LLM calls, tokens, and actions follow, and the other
+> counters are under **Run details**. **View in Case** opens the Case view on
+> the run's items, with the filter named and **Show all items** to clear it.
+> Verified on the Windows case: the partial top-score run reads "87 malicious ·
+> 69 suspicious · 16 benign", and View in Case gives 154 Actionable + 1 Needs
+> review + 17 AI-cleared = its 172 items; the dialog estimates about 3.1 M
+> tokens and 1,080 LLM calls for the rabbit-hole scenario, whose one past run
+> stopped at the limit. A card takes 441 px instead of 536 at 1440×900, and
+> 501 px instead of 592 at 375×812, with "LLM calls" once.
+
+**Before the fix:** **Start Agent dialog** (`web/src/components/AgentTaskModal.tsx:253, 345`):
 
 - It shows the scenario name, the model, and the redaction settings, but no
   description, goal, limits, or cost guidance. The descriptions are on the

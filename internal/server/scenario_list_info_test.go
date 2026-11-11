@@ -123,3 +123,66 @@ func TestScenarioListReportsParsedGoalsLimitsAndAnnotationContext(t *testing.T) 
 		})
 	}
 }
+
+// The Start Agent dialog shows the budget a run starts with and matches past
+// runs to the scenario by its id: each entry carries both, the budget being
+// the file's limits with the runtime defaults for the ones it leaves out.
+func TestScenarioListReportsIDAndEffectiveLimits(t *testing.T) {
+	root := t.TempDir()
+	for name, content := range map[string]string{
+		"goals-without-limits.yaml": goalsWithoutLimitsYAML,
+		"comment-in-prose.yaml":     commentInProseYAML,
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	handler := &APIHandler{agentService: &AgentService{scenarioDir: root}}
+
+	recorder := httptest.NewRecorder()
+	handler.HandleListScenarios(recorder, httptest.NewRequest(http.MethodGet, "/api/agents/scenarios", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("list scenarios status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	var response struct {
+		Scenarios []struct {
+			Path            string         `json:"path"`
+			ID              string         `json:"id"`
+			EffectiveLimits map[string]any `json:"effective_limits"`
+		} `json:"scenarios"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode scenario list: %v", err)
+	}
+	want := map[string]struct {
+		id     string
+		limits map[string]any
+	}{
+		// No limits section: every runtime default.
+		"goals-without-limits.yaml": {"goals-without-limits", map[string]any{
+			"max_runtime_seconds": float64(1800), "max_llm_calls": float64(100), "max_actions": float64(500),
+			"max_steps": float64(1000), "max_depth": float64(4),
+		}},
+		// max_total_actions and max_runtime declared; max_steps only in prose.
+		"comment-in-prose.yaml": {"comment-in-prose", map[string]any{
+			"max_runtime_seconds": float64(900), "max_llm_calls": float64(100), "max_actions": float64(25),
+			"max_steps": float64(1000), "max_depth": float64(4),
+		}},
+	}
+	if len(response.Scenarios) != len(want) {
+		t.Fatalf("scenarios = %+v, want %d", response.Scenarios, len(want))
+	}
+	for _, info := range response.Scenarios {
+		expected, ok := want[info.Path]
+		if !ok {
+			t.Errorf("unexpected scenario %q", info.Path)
+			continue
+		}
+		if info.ID != expected.id {
+			t.Errorf("%s: id = %q, want %q", info.Path, info.ID, expected.id)
+		}
+		if !reflect.DeepEqual(info.EffectiveLimits, expected.limits) {
+			t.Errorf("%s: effective_limits = %v, want %v", info.Path, info.EffectiveLimits, expected.limits)
+		}
+	}
+}

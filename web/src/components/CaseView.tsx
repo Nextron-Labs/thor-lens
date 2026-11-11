@@ -50,6 +50,7 @@ import {
   IconUser,
   IconUserScan,
   IconWorldDownload,
+  IconX,
 } from '@tabler/icons-react';
 import * as api from '../api/client';
 import type {
@@ -84,12 +85,21 @@ type CaseSortDirection = 'asc' | 'desc';
 // A compact row per item, or a card with its narrative.
 type CaseLayout = 'list' | 'cards';
 
+// The agent run whose items the view shows (Agents, View in Case).
+export interface CaseRunFilter {
+  runId: string;
+  // The run's scenario, which the filter names.
+  label: string;
+}
+
 interface CaseViewProps {
   selectedEventId: string | null;
   refreshVersion: number;
   onSelectEvent: (event: EventSummary) => void;
   onAnnotationsChanged?: () => void | Promise<void>;
   onOpenContextMenu?: (event: CaseEvent, position: { x: number; y: number }) => void;
+  runFilter?: CaseRunFilter | null;
+  onClearRunFilter?: () => void;
 }
 
 const PAGE_SIZE = 50;
@@ -1137,6 +1147,8 @@ export function CaseView({
   onSelectEvent,
   onAnnotationsChanged,
   onOpenContextMenu,
+  runFilter = null,
+  onClearRunFilter,
 }: CaseViewProps) {
   const [typeFilter, setTypeFilter] = useState<CaseTypeFilter>('all');
   const [lane, setLane] = useState<CaseLane>('actionable');
@@ -1191,6 +1203,7 @@ export function CaseView({
         types: queryTypes,
         categories,
         lane,
+        runId,
         sortDirection,
       });
     } catch (exportFailure: unknown) {
@@ -1209,13 +1222,14 @@ export function CaseView({
     () => typeFilter === 'all' ? ALL_ANNOTATION_TYPES : [typeFilter],
     [typeFilter],
   );
-  const datasetKey = `${queryTypes.join(',')}|${categories.join(',')}|${lane}|${sortDirection}`;
+  const runId = runFilter?.runId;
+  const datasetKey = `${queryTypes.join(',')}|${categories.join(',')}|${lane}|${sortDirection}|${runId ?? ''}`;
   const datasetKeyRef = useRef(datasetKey);
   datasetKeyRef.current = datasetKey;
   const filterKey = `${datasetKey}|${refreshVersion}|${retryVersion}`;
   const caseQuery = useMemo<CaseEventsQuery>(
-    () => ({ types: queryTypes, categories, lane, sortDirection }),
-    [categories, lane, queryTypes, sortDirection],
+    () => ({ types: queryTypes, categories, lane, runId, sortDirection }),
+    [categories, lane, queryTypes, runId, sortDirection],
   );
 
   // Shows the totals of a case events answer.
@@ -1571,6 +1585,44 @@ export function CaseView({
           </Tooltip>
         </Group>
       </Group>
+
+      {runFilter ? (
+        <Group
+          role="status"
+          aria-label="Agent run filter"
+          justify="space-between"
+          gap="xs"
+          px="md"
+          py={6}
+          wrap="nowrap"
+          style={{
+            flexShrink: 0,
+            borderBottom: '1px solid var(--mantine-color-dark-5)',
+            background: 'var(--mantine-color-forensicBlue-light)',
+          }}
+        >
+          <Group gap={6} wrap="nowrap" miw={0}>
+            <IconRobot size={14} style={{ flexShrink: 0 }} />
+            <Text size="xs" fw={600} truncate title={`${runFilter.label} · ${runFilter.runId}`}>
+              {`Agent run: ${runFilter.label}`}
+            </Text>
+            {/* Runs of one scenario share its name; the ID tells them apart. */}
+            <Text size="xs" c="dimmed" ff="monospace" truncate visibleFrom="sm">
+              {runFilter.runId}
+            </Text>
+          </Group>
+          <Button
+            size="compact-xs"
+            variant="subtle"
+            color="gray"
+            leftSection={<IconX size={12} />}
+            onClick={onClearRunFilter}
+            style={{ flexShrink: 0 }}
+          >
+            Show all items
+          </Button>
+        </Group>
+      ) : null}
 
       {exportError ? (
         <Alert color="red" variant="light" icon={<IconAlertCircle size={16} />} role="alert">

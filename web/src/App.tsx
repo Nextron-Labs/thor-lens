@@ -19,7 +19,7 @@ import { ResizableLayout } from './components/ResizableLayout';
 import { TextSelectionMenu } from './components/TextSelectionMenu';
 import { EventContextMenu } from './components/EventContextMenu';
 import { AgentManagementPage } from './components/AgentManagementPage';
-import { CaseView } from './components/CaseView';
+import { CaseView, type CaseRunFilter } from './components/CaseView';
 import { CompactDetailDrawer } from './components/CompactDetailDrawer';
 import { CaseWarnings } from './components/CaseWarnings';
 import { EvidenceScopeBar } from './components/EvidenceScopeBar';
@@ -27,7 +27,7 @@ import { PageShell, type UndoNotice } from './components/PageShell';
 import { ServiceOperationsView } from './components/ServiceOperationsView';
 import { ViewRouter, WhileShown } from './components/ViewRouter';
 import * as api from './api/client';
-import type { CaseDecision, EventDetail, EventSummary, MCPInfo, ServerAppState } from './api/types';
+import type { AgentRun, CaseDecision, EventDetail, EventSummary, MCPInfo, ServerAppState } from './api/types';
 import {
   DEFAULT_FILTERS,
   DEFAULT_SORT_MODE,
@@ -445,6 +445,14 @@ function App({
     if (view === 'case' && viewMode !== 'case') setShowDetailPanel(false);
     setViewMode(view);
   }, [setShowDetailPanel, viewMode]);
+
+  // The agent run whose items the Case view shows, until the analyst clears it.
+  const [caseRunFilter, setCaseRunFilter] = useState<CaseRunFilter | null>(null);
+  const clearCaseRunFilter = useCallback(() => setCaseRunFilter(null), []);
+  const viewRunInCase = useCallback((run: AgentRun) => {
+    setCaseRunFilter({ runId: run.run_id, label: run.scenario_name });
+    navigate('case');
+  }, [navigate]);
 
   const handleAgentAnnotationsChanged = useCallback(async () => {
     setCaseRefreshVersion((version) => version + 1);
@@ -1366,6 +1374,8 @@ function App({
       onSelectEvent={selectEvent}
       onAnnotationsChanged={handleCaseAnnotationsChanged}
       onOpenContextMenu={(event, position) => openContextMenu(event, position.x, position.y)}
+      runFilter={caseRunFilter}
+      onClearRunFilter={clearCaseRunFilter}
     />
   );
 
@@ -1461,7 +1471,12 @@ function App({
         view={viewMode}
         timeline={timelineView}
         caseView={caseView}
-        agents={<AgentManagementPage onAnnotationsChanged={handleAgentAnnotationsChanged} />}
+        agents={(
+          <AgentManagementPage
+            onAnnotationsChanged={handleAgentAnnotationsChanged}
+            onViewRunInCase={viewRunInCase}
+          />
+        )}
         operations={(
           <ServiceOperationsView
             meta={meta}

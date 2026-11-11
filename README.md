@@ -987,7 +987,7 @@ The local HTTP API has these route groups; the web UI uses most of them:
 | Network ingestion | `GET /api/ingest`, `POST /api/ingest/finalize`, `POST /api/ingest/scans/{scan_ref}/removal-preview`, `DELETE /api/ingest/scans/{scan_ref}` |
 | Case and counts | `GET /api/meta`, `/api/time-kinds`, `/api/hostname-counts`, `/api/filtered-counts` |
 | Buckets | `GET /api/buckets`, `/api/buckets-by-type`, `/api/buckets-by-score` |
-| Events | `GET /api/events`, `GET /api/event/{id}`, `GET /api/reference-targets`, and lane-aware `GET /api/case-events` (`actionable`, `needs_review`, `ai_cleared`, or `dismissed`; annotation `types` include `assessment`) |
+| Events | `GET /api/events`, `GET /api/event/{id}`, `GET /api/reference-targets`, and lane-aware `GET /api/case-events` (`actionable`, `needs_review`, `ai_cleared`, or `dismissed`; annotation `types` include `assessment`; `run_id` keeps one agent run's events) |
 | Tags and comments | `GET/POST /api/event/{id}/tags`, `DELETE /api/event/{id}/tags/{tag}`, `GET/POST /api/event/{id}/comments`, `GET/DELETE /api/tags` |
 | Bookmarks | `PUT/DELETE /api/event/{id}/bookmark` |
 | Case disposition | `PUT/DELETE /api/event/{id}/case-disposition` (an analyst's verdict; see below) |
@@ -1079,6 +1079,26 @@ worker has not returned yet (a stop records the run as cancelled at once),
 and for a run whose annotations were undone already. The scenario editor's `GET` and `PUT
 /api/agents/scenarios/content` answer `404` for a missing file and `500` when
 the file cannot be read or written.
+
+`GET /api/agents/scenarios` gives each scenario its `id`, which the runs of it
+record as `scenario_id`, and `effective_limits`: the budget a run starts with
+when the request does not override `max_actions` (`max_runtime_seconds`,
+`max_llm_calls`, `max_actions`, `max_steps`, `max_depth`, as in a run's
+`limits`). Its `limits` remain the values the file declares. Earlier versions
+sent neither field.
+
+`GET /api/agents/runs/{id}/outcome` answers what a run left in the case:
+`verdicts` counts its assessments that were not undone by verdict
+(`malicious`, `suspicious`, `benign`, `unknown`), `annotated_events` counts the
+events that still carry one of its tags, comments, or bookmarks, `case_events`
+counts its timeline points in the Case view, `decisions` splits those into
+`open`, `confirmed`, and `dismissed`, and `top` lists up to three of its items
+that are not dismissed, one per source record: malicious, then suspicious, then
+unknown verdicts, then events it annotated without one, each by score. It
+answers `404` for a run that does not exist. `GET /api/case-events` and
+`GET /api/case-events/export` take `run_id` to keep the events that run
+assessed outside a dry run or still annotates; the lane totals, pages, and
+exports then count those events only, and an unknown run selects none.
 
 Earlier versions also routed `POST /api/agents/runs/all`, which started
 nothing and always answered `501`. The route is gone, so such a request now

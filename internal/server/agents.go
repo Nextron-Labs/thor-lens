@@ -786,9 +786,18 @@ func (s *AgentService) SaveConfig(cfg *config.Config) error {
 
 // ScenarioListResult holds the result of listing scenarios, including validation errors
 type ScenarioListResult struct {
-	Scenarios []scenario.ScenarioInfo
+	Scenarios []ScenarioListEntry
 	Errors    []string
 	Directory string
+}
+
+// ScenarioListEntry is a scenario of the list: its metadata, its id, which
+// the runs of it record as scenario_id, and the budget a run of it starts
+// with when the request does not override max_actions.
+type ScenarioListEntry struct {
+	ID string `json:"id"`
+	scenario.ScenarioInfo
+	EffectiveLimits status.AgentRunLimits `json:"effective_limits"`
 }
 
 // ScenarioDocument is the editable representation of a scenario file.
@@ -870,7 +879,7 @@ func (s *AgentService) ListScenarios() (*ScenarioListResult, error) {
 	}
 
 	// Initialize as empty slice (not nil) so JSON marshals to [] not null
-	scenarios := make([]scenario.ScenarioInfo, 0)
+	scenarios := make([]ScenarioListEntry, 0)
 	loadErrors := make([]string, 0)
 
 	for _, loaded := range loadedScenarios {
@@ -900,7 +909,11 @@ func (s *AgentService) ListScenarios() (*ScenarioListResult, error) {
 			Int("steps", len(sc.Steps)).
 			Msg("Scenario loaded successfully")
 
-		scenarios = append(scenarios, sc.Info(clientPath))
+		scenarios = append(scenarios, ScenarioListEntry{
+			ID:              sc.ID,
+			ScenarioInfo:    sc.Info(clientPath),
+			EffectiveLimits: effectiveRunLimits(sc, 0),
+		})
 	}
 
 	// Combine all errors

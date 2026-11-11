@@ -23,12 +23,75 @@ import {
   startMultipleAgentRuns,
   type BatchRunFailure,
 } from '../api/agents';
-import type { AgentConfig, ScenarioInfo } from '../api/types';
+import type { AgentConfig, AgentRun, ScenarioInfo } from '../api/types';
+import { costEstimate, formatCount, formatTokenCount, limitsText } from '../utils/agentBudget';
 
 interface AgentTaskModalProps {
   opened: boolean;
   onClose: () => void;
   onStart: () => void;
+  // The case's runs, whose usage gives the cost guide.
+  runs?: AgentRun[];
+}
+
+// What a scenario does and costs, shown before it starts.
+function ScenarioBrief({
+  scenario,
+  runs,
+  showName,
+}: {
+  scenario: ScenarioInfo;
+  runs: AgentRun[];
+  showName: boolean;
+}) {
+  const limits = scenario.effective_limits;
+  return (
+    <Box
+      role="group"
+      aria-label={`About ${scenario.name}`}
+      p="xs"
+      style={{ background: 'var(--mantine-color-dark-7)', borderRadius: 'var(--mantine-radius-sm)' }}
+    >
+      {showName ? <Text size="sm" fw={600} mb={2}>{scenario.name}</Text> : null}
+      <Text size="xs" c="gray.3">
+        {scenario.description || 'This scenario has no description.'}
+      </Text>
+      {limits ? (
+        <Text size="xs" c="dimmed" mt={4}>{`Limits: ${limitsText(limits)}`}</Text>
+      ) : null}
+      <Text size="xs" c="dimmed" mt={4}>{costEstimate(scenario, runs).text}</Text>
+    </Box>
+  );
+}
+
+// The placeholder of the max actions field: the limit each selected
+// scenario uses when the field is empty.
+function maxActionsPlaceholder(selected: ScenarioInfo[]): string {
+  const defaults = [...new Set(selected
+    .map((scenario) => scenario.effective_limits?.max_actions)
+    .filter((value): value is number => typeof value === 'number'))];
+  if (defaults.length === 0) return 'Scenario default';
+  if (defaults.length === 1) return `Scenario default: ${formatCount(defaults[0])}`;
+  return `Scenario defaults: ${defaults.map(formatCount).join(' / ')}`;
+}
+
+function parallelText(selectedCount: number): string {
+  if (selectedCount === 0) return 'Up to 10 agents run in parallel, one scenario each';
+  if (selectedCount === 1) return '1 agent runs one scenario';
+  return `${selectedCount} agents run in parallel, one scenario each`;
+}
+
+// The sum of the estimates of the selected scenarios that have past runs.
+function totalEstimateText(selected: ScenarioInfo[], runs: AgentRun[]): string | null {
+  if (selected.length < 2) return null;
+  const tokens = selected
+    .map((scenario) => costEstimate(scenario, runs).tokens)
+    .filter((value): value is number => value !== null);
+  if (tokens.length === 0) return null;
+  const total = formatTokenCount(tokens.reduce((sum, value) => sum + value, 0));
+  const without = selected.length - tokens.length;
+  if (without === 0) return `Together: about ${total} tokens.`;
+  return `Together: about ${total} tokens for the ${tokens.length} scenario${tokens.length === 1 ? '' : 's'} with past runs; ${without} ${without === 1 ? 'has' : 'have'} none.`;
 }
 
 type ExecutionMode = 'single' | 'multiple';
@@ -40,7 +103,7 @@ const redactionOptions = [
   { key: 'strip_ips', label: 'IP addresses' },
 ] as const;
 
-export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps) {
+export function AgentTaskModal({ opened, onClose, onStart, runs = [] }: AgentTaskModalProps) {
   const [scenarios, setScenarios] = useState<ScenarioInfo[]>([]);
   const [scenarioDir, setScenarioDir] = useState<string>('');
   const [loading, setLoading] = useState(false);
@@ -106,6 +169,9 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
     }
   }, [opened, loadScenarios]);
 
+  // An empty field leaves each scenario's own limit.
+  const maxActionsOverride = typeof maxActions === 'number' && maxActions > 0 ? maxActions : undefined;
+
   const handleStart = async () => {
     setStarting(true);
     setError(null);
@@ -119,7 +185,7 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
         await startAgentRun({
           scenario_path: selectedScenario,
           dry_run: dryRun,
-          max_actions: typeof maxActions === 'number' ? maxActions : undefined,
+          max_actions: maxActionsOverride,
         });
       } else if (mode === 'multiple') {
         if (selectedScenarios.length === 0) {
@@ -129,7 +195,7 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
         const result = await startMultipleAgentRuns({
           scenario_paths: selectedScenarios,
           dry_run: dryRun,
-          max_actions: typeof maxActions === 'number' ? maxActions : undefined,
+          max_actions: maxActionsOverride,
         });
         const failed = result.failed ?? [];
         if (failed.length > 0) {
@@ -155,6 +221,10 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
     value: s.path,
     label: s.name,
   }));
+  const selected = (mode === 'single' ? [selectedScenario] : selectedScenarios)
+    .map((path) => scenarios.find((s) => s.path === path))
+    .filter((scenario): scenario is ScenarioInfo => scenario !== undefined);
+  const totalEstimate = mode === 'multiple' ? totalEstimateText(selected, runs) : null;
   const configuredProvider = agentConfig?.default_provider || '';
   const providerModel = configuredProvider
     ? agentConfig?.providers[configuredProvider]?.model
@@ -250,7 +320,7 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
               label={
                 <Box>
                   <Text size="sm" fw={500}>Multiple Agents, One Scenario Each</Text>
-                  <Text size="xs" c="dimmed">X agents run in parallel, each processing one scenario</Text>
+                  <Text size="xs" c="dimmed">{parallelText(selectedScenarios.length)}</Text>
                 </Box>
               }
             />
@@ -268,6 +338,9 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
             disabled={loading || scenarios.length === 0}
           />
         )}
+        {mode === 'single' && selected.length === 1 && (
+          <ScenarioBrief scenario={selected[0]} runs={runs} showName={false} />
+        )}
 
         {mode === 'multiple' && (
           <Stack gap="xs">
@@ -281,19 +354,10 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
               searchable
               clearable
             />
-            {selectedScenarios.length > 0 && (
-              <Box p="xs" style={{ background: 'var(--mantine-color-dark-7)', borderRadius: 'var(--mantine-radius-sm)' }}>
-                <Text size="xs" c="dimmed" mb={4}>Selected scenarios:</Text>
-                {selectedScenarios.map((path, idx) => {
-                  const scenario = scenarios.find((s) => s.path === path);
-                  return (
-                    <Text key={path} size="xs" ff="monospace">
-                      Agent {idx + 1}: {scenario?.name || path}
-                    </Text>
-                  );
-                })}
-              </Box>
-            )}
+            {selected.map((scenario) => (
+              <ScenarioBrief key={scenario.path} scenario={scenario} runs={runs} showName />
+            ))}
+            {totalEstimate ? <Text size="xs" c="dimmed">{totalEstimate}</Text> : null}
           </Stack>
         )}
 
@@ -341,12 +405,14 @@ export function AgentTaskModal({ opened, onClose, onStart }: AgentTaskModalProps
         />
 
         <NumberInput
-          label="Max Actions Override"
-          description="Override scenario limit (0 = use scenario default)"
+          label="Max actions"
+          description="Tags, comments and bookmarks one run may add. Leave empty to use the scenario's limit."
           value={maxActions}
           onChange={setMaxActions}
-          min={0}
-          placeholder="0"
+          min={1}
+          allowDecimal={false}
+          allowNegative={false}
+          placeholder={maxActionsPlaceholder(selected)}
         />
 
         <Group justify="flex-end" mt="md">
