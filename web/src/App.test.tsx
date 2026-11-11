@@ -16,6 +16,7 @@ import type {
   FilteredCounts,
   MCPInfo,
   ServerAppState,
+  TagOriginCounts,
 } from './api/types';
 
 // These tests render the whole App against a fake API and pin each view's
@@ -97,6 +98,8 @@ interface FakeServer {
   eventsFail: boolean;
   filteredCounts: FilteredCounts;
   exclusionFilters: ExclusionFilter[];
+  // The case's tags, as GET /api/tags?include=origin answers them.
+  tags: Record<string, TagOriginCounts>;
   // The Case view's actionable lane, newest first; dismissing moves an event
   // to the dismissed lane.
   caseEvents: CaseEvent[];
@@ -141,7 +144,7 @@ async function respond(method: string, url: URL, body?: string): Promise<Respons
       case '/api/config':
         return json({ timeline_min_date: '2000-01-01T00:00:00Z', timeline_future_days: 7 });
       case '/api/tags':
-        return json({});
+        return json(server.tags);
       case '/api/exclusion-filters':
         return json(server.exclusionFilters);
       case '/api/hostname-counts':
@@ -292,6 +295,7 @@ beforeEach(() => {
     eventsFail: false,
     filteredCounts: { object_types: { file: 3 }, time_kinds: { MODIFIED: 3 } },
     exclusionFilters: [],
+    tags: {},
     caseEvents: [],
     dismissedCaseEvents: new Set(),
     eventTags: new Map(),
@@ -380,6 +384,15 @@ const ALL_TIMELINE_PARTS = { histogram: true, filters: true, table: true, keyboa
 async function openSettings() {
   fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
   return screen.findByRole('dialog', { name: 'Settings' });
+}
+
+// Deletes the human tags from the open settings: the danger zone's button
+// opens the confirmation, whose button `confirm` names the count.
+async function deleteHumanTags(confirm: string) {
+  fireEvent.click(screen.getByRole('tab', { name: 'Danger zone' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Delete human tags…' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Delete all human tags?' });
+  fireEvent.click(await within(dialog).findByRole('button', { name: confirm }));
 }
 
 async function closeSettings() {
@@ -642,13 +655,15 @@ describe('App page shell', () => {
     server.exclusionFilters = [
       { id: 7, pattern: 'C:\\Temp\\', filter_type: 'path', created_at: '2026-01-01T00:00:00Z' },
     ];
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    server.tags = { dropper: { count: 2, human: 2, agent: 0 } };
+    const confirm = vi.spyOn(window, 'confirm');
     await renderTimeline();
     await navigate('Agents');
     await openSettings();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Clear human tags' }));
+    await deleteHumanTags('Delete 2 human tags');
     await waitFor(() => expect(requestsTo('DELETE', '/api/tags')).toHaveLength(1));
+    expect(confirm).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('tab', { name: /Exclusions/ }));
     fireEvent.click(await screen.findByRole('button', { name: 'Remove exclusion C:\\Temp\\' }));
@@ -2185,12 +2200,12 @@ describe('App annotation writes', { timeout: 15_000 }, () => {
   });
 
   it('reports tags that could not be cleared', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    server.tags = { dropper: { count: 1, human: 1, agent: 0 } };
     route('DELETE', /^\/api\/tags$/, rejected);
     await renderTimeline();
     await openSettings();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Clear human tags' }));
+    await deleteHumanTags('Delete 1 human tag');
 
     await failureNotice(`Tags could not be cleared: ${REJECTION}`);
   });
