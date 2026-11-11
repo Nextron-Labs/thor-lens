@@ -589,8 +589,8 @@ destination and the case MCP is actually serving.
 Finalization stops receipt, catches up any remaining committed records, and
 seals the existing case without re-importing it. Partial finalization must be
 requested explicitly. The pre-seal review groups attempts by host, identifies
-failed attempts that have a successful same-host retry, and can remove selected
-safe candidates atomically before sealing. A retained failed attempt is reported
+failed attempts that have a successful same-host retry, and can permanently
+delete selected safe candidates atomically before sealing. A retained failed attempt is reported
 separately when that host also has a completed scan; only a host without any
 usable completed scan makes host coverage partial. Population analysis keeps
 complete and incomplete attempts separate because absence from an incomplete

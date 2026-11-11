@@ -245,7 +245,7 @@ are consistent, and receiver health is clean. Otherwise the analyst must choose
 partial finalization explicitly. Before sealing, the setup page groups attempts
 by host and shows whether an incomplete or failed attempt has a successful scan
 from that same host. The analyst can retain those attempts as context or select
-safe cleanup candidates for removal and sealing in one operation.
+safe cleanup candidates to delete them and seal in one operation.
 
 Case-level host coverage is derived per host, not by treating every scan attempt
 as a separate endpoint. If every observed host has at least one population-eligible
@@ -456,10 +456,11 @@ evidence.
 
 ![Network receiver and received-scan status](../images/network-receiver.jpg)
 
-Any accidentally included scan can be removed while the receiver case remains
-open, including one for which THOR reported completion. Lens first previews the
-exact number of affected events and then requires a separate confirmation.
-Removal remains unavailable while a sender connection is associated with that
+Any accidentally included scan can be deleted while the receiver case remains
+open, including one for which THOR reported completion. **Delete scan** first
+previews the exact number of affected events and then requires a separate
+confirmation; the deletion cannot be undone.
+Deletion remains unavailable while a sender connection is associated with that
 scan. It is also blocked when an event from the scan is referenced by analyst
 annotations, selections, dispositions, structured AI assessments or their
 evidence references, provenance, or an AI investigation trace, or while an AI
@@ -467,13 +468,13 @@ run is active for the case.
 
 On confirmation, Lens rebuilds the queryable case atomically from the remaining
 receive spools. Other scans can continue to receive records during that work.
-The removed scan is tombstoned before its projection is rebuilt, so replaying
+The deleted scan is tombstoned before its projection is rebuilt, so replaying
 or reconnecting with the same hostname and scan ID cannot silently restore it.
-Records that arrive for the removed scan afterwards are dropped; the receive
+Records that arrive for the deleted scan afterwards are dropped; the receive
 session's manifest counts them for that scan, but the setup page and
 `GET /api/ingest` do not show that count.
 If Lens stops before the rebuilt case is published, or the rebuild fails after
-the removal can no longer be rolled back, the next live projection update
+the deletion can no longer be rolled back, the next live projection update
 finishes the rebuild.
 Its protected receive spool is discarded only after the new case generation is
 published successfully.
@@ -495,7 +496,7 @@ and receives what it sent. This
 supports the common workflow of removing failed attempts after successful
 same-host retries without a sequence of separate rebuilds. One seal removes at
 most 256 scans. When more attempts qualify, the review checks and offers the
-first 256 in the order it lists them; remove the others under **Received
+first 256 in the order it lists them; delete the others under **Received
 scans** before sealing, or keep them.
 
 After a receive case is sealed, a later receiver without an explicit case name
