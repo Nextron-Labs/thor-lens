@@ -1375,6 +1375,27 @@ describe('SetupPage case list search, sort and cards', () => {
   });
 });
 
+describe('SetupPage header', () => {
+  it('names no state in a badge that looks like a button', async () => {
+    renderSetupPage();
+    await settle();
+    const header = screen.getByRole('banner');
+    expect(within(header).queryByText(/workspace|service operations/i)).toBeNull();
+    expect(screen.getByText('Investigation workspace')).toBeTruthy();
+  });
+
+  it('says a case is open in the glossary of the rest of the app', async () => {
+    const activeCase: CaseSummary = { name: 'alpha' };
+    const activeMCP = mcpInfo({ available: true, active_case: 'alpha', case_activation_id: 'activation-1' });
+    route('GET /api/app-state', () => json({ mode: 'ready', active_case: activeCase, mcp: activeMCP }));
+    renderSetupPage({ initialActiveCase: activeCase, initialMCP: activeMCP });
+    await settle();
+    expect(within(screen.getByRole('banner')).queryByText(/workspace|service operations/i)).toBeNull();
+    expect(screen.queryByText(/service operations/i)).toBeNull();
+    expect(screen.getByText('Investigation workspace')).toBeTruthy();
+  });
+});
+
 describe('SetupPage with an open case', () => {
   const activeCase: CaseSummary = { name: 'alpha' };
   const activeMCP = mcpInfo({
