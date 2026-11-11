@@ -12,7 +12,6 @@ import {
 } from '@mantine/core';
 import {
   IconAlertTriangle,
-  IconDatabase,
   IconFileImport,
   IconFolderOff,
   IconFolderOpen,
@@ -454,6 +453,7 @@ export function SetupPage({
     <Box ref={pageRef} className="setup-page">
       <Box className="setup-header" component="header">
         <Container size="xl" h="100%">
+          {/* The page names itself below; the header carries only the brand. */}
           <Group h="100%" justify="space-between">
             <Group gap="xs">
               <img
@@ -466,13 +466,6 @@ export function SetupPage({
               />
               <Badge variant="outline" size="xs" color="forensicBlue">v{APP_VERSION}</Badge>
             </Group>
-            <Badge
-              variant="light"
-              color={activeServiceCase ? 'forensicBlue' : 'gray'}
-              leftSection={<IconDatabase size={12} />}
-            >
-              {activeServiceCase ? 'Service operations' : 'Workspace'}
-            </Badge>
           </Group>
         </Container>
       </Box>
@@ -481,7 +474,7 @@ export function SetupPage({
         <Stack gap="xl">
           <Box maw={720}>
             <Text tt="uppercase" size="xs" fw={700} c="forensicBlue.3" lts="0.08em">
-              {activeServiceCase ? 'Service operations' : 'Investigation workspace'}
+              Investigation workspace
             </Text>
             <Title order={1} mt={6}>
               {activeServiceCase ? 'Monitor this THOR Lens service' : 'Start or continue an investigation'}
