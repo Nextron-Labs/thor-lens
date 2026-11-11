@@ -3,7 +3,7 @@ import { MantineProvider } from '@mantine/core';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { ComponentType } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AgentRun, ScenarioInfo } from '../api/types';
+import type { AgentRun, AgentRunOutcome, ScenarioInfo } from '../api/types';
 import { theme } from '../theme';
 import { AgentManagementPage } from './AgentManagementPage';
 
@@ -143,11 +143,24 @@ function agentRun(runId: string, status: AgentRun['status'], overrides: Partial<
   };
 }
 
-// Serves the run list and each run's detail and live data.
+// What every run of these tests left in the case.
+function outcomeOf(runId: string): AgentRunOutcome {
+  return {
+    run_id: runId,
+    verdicts: { malicious: 2, suspicious: 1, benign: 0, unknown: 0 },
+    annotated_events: 3,
+    case_events: 3,
+    decisions: { open: 3, confirmed: 0, dismissed: 0 },
+    top: [{ event_id: 'event-1', title: 'Encoded PowerShell', score: 90, verdict: 'malicious' }],
+  };
+}
+
+// Serves the run list and each run's detail, outcome and live data.
 function serveRuns(runs: () => AgentRun[]) {
   route('GET /api/agents/runs', () => runs());
   for (const run of runs()) {
     route(`GET /api/agents/runs/${run.run_id}`, () => runs().find((item) => item.run_id === run.run_id));
+    route(`GET /api/agents/runs/${run.run_id}/outcome`, () => outcomeOf(run.run_id));
     route(`GET /api/agents/runs/${run.run_id}/thinking`, () => ({
       entries: [{ timestamp: now.toISOString(), phase: 'analyzing', summary: 'Reading events' }],
       count: 1,
@@ -176,10 +189,10 @@ const scenario: ScenarioInfo = {
 
 const onAnnotationsChanged = vi.fn();
 
-function renderPage() {
+function renderPage(onViewRunInCase?: (run: AgentRun) => void) {
   render(
     <MantineProvider theme={theme} env="test">
-      <AgentManagementPage onAnnotationsChanged={onAnnotationsChanged} />
+      <AgentManagementPage onAnnotationsChanged={onAnnotationsChanged} onViewRunInCase={onViewRunInCase} />
     </MantineProvider>,
   );
 }
@@ -351,6 +364,46 @@ describe('AgentManagementPage run cards', () => {
     await advance(3000);
     expect(requestsTo('GET /api/agents/runs')).toBe(3);
     expect(cardRenders.count - rendersBefore).toBe(0);
+  });
+
+  it('loads a finished run’s outcome once and opens the run in the Case view', async () => {
+    serveRuns(() => [agentRun('run-done', 'completed')]);
+    const onViewRunInCase = vi.fn();
+    renderPage(onViewRunInCase);
+    await settle();
+    openTab(/Finished/);
+    await settle();
+
+    expect(screen.getByText('2 malicious · 1 suspicious · 0 benign')).toBeTruthy();
+    expect(screen.getByText('Encoded PowerShell')).toBeTruthy();
+    // Switching tabs shows the loaded outcome again; nothing polls it.
+    openTab(/All/);
+    await settle();
+    await advance(10_000);
+    expect(screen.getByText('2 malicious · 1 suspicious · 0 benign')).toBeTruthy();
+    expect(requestsTo('GET /api/agents/runs/run-done/outcome')).toBe(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'View in Case' }));
+    expect(onViewRunInCase).toHaveBeenCalledWith(expect.objectContaining({ run_id: 'run-done' }));
+  });
+
+  it('reloads a running run’s outcome when the run changes', async () => {
+    let llmCalls = 3;
+    serveRuns(() => [agentRun('run-active', 'running', {
+      stats: { events_analyzed: 10, tags_applied: 1, comments_added: 2, bookmarks_set: 0, llm_calls: llmCalls },
+    })]);
+    renderPage();
+    await settle();
+    const outcomeLoads = () => requestsTo('GET /api/agents/runs/run-active/outcome');
+    expect(outcomeLoads()).toBe(1);
+    expect(screen.getByText('Outcome so far')).toBeTruthy();
+
+    // An unchanged run keeps its outcome; a run that worked reloads it.
+    await advance(3000);
+    expect(outcomeLoads()).toBe(1);
+    llmCalls = 4;
+    await advance(3000);
+    expect(outcomeLoads()).toBe(2);
   });
 
   it('keeps unsaved scenario YAML when switching tabs', async () => {
