@@ -1425,7 +1425,8 @@ function App({
       {compactLayout ? (
         <>
           {timelineHistogram}
-          <Box style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
+          {/* A column: the event list takes the screen's width and scrolls sideways. */}
+          <Box style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, overflow: 'hidden' }}>
             <WhileShown shown={timelineShown}>{centerPanel}</WhileShown>
           </Box>
         </>
