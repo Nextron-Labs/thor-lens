@@ -758,9 +758,9 @@ The scope is applied before counting neighbors or applying the result limit.
 
 | Tool | Parameters | Result or effect |
 |---|---|---|
-| `list_tags` | none | All tag names, each with the number of events that carry it, the highest count first and equal counts by name. A tag that an older version stored with blanks around it counts under its name without them, as `get_events_by_tags` finds it. |
+| `list_tags` | none | All tag names, each with the number of events that carry it, the highest count first and equal counts by name. A tag that an older version stored with blanks around it counts under its name without them, as `get_events_by_tags` finds it. Its description asks agents to reuse a listed tag for the same finding. |
 | `get_event_tags` | `event_id` | Tags and their human/agent category and provenance. |
-| `add_tag` | `event_id, tag`, `{category}` | Adds a tag. MCP defaults the category to `agent`. The reply's `added` and `status` (`applied` or `unchanged`) say whether the event already carried the tag in that category. |
+| `add_tag` | `event_id, tag`, `{category}` | Adds a tag in its [canonical form](#canonical-tags). MCP defaults the category to `agent`. The reply's `added` and `status` (`applied` or `unchanged`) say whether the event already carried the tag in that category. |
 | `remove_tag` | `event_id, tag` | Removes the agent-category copy of the tag and ends the run attribution recorded for it; see [Remove results](#remove-results). |
 | `bulk_add_tag` | `event_ids[], tag`, `{category}` | Adds one tag to up to 100 events and reports the outcome of each ID; see [Bulk write results](#bulk-write-results). |
 | `get_event_comments` | `event_id` | Comments with category and provenance. |
@@ -776,6 +776,52 @@ A repeated `add_tag` is not an error: it answers `success: true`,
 not added again. With run provenance the call still records the run's
 attribution for the tag. Earlier versions answered every call with
 "Tag ... added".
+
+#### Canonical tags
+
+`add_tag`, `bulk_add_tag`, and `apply_agent_annotation_bundle` store a tag in
+a canonical form, so that the spellings agents produce for one finding are one
+tag in the Timeline's Tags filter:
+
+- lower case;
+- words joined by single hyphens: blanks, underscores, and runs of hyphens
+  become one hyphen, and no hyphen starts or ends the tag. Dots, colons, and
+  slashes stay, as in `t1059.003`;
+- one spelling for a word that agents write several ways: `cobaltstrike` is
+  `cobalt-strike`, `webshell` is `web-shell`, `uacbypass` is `uac-bypass`,
+  `hktl` and `hack-tool` are `hacktool`, `win-sx-s` is `winsxs`, and `xamp` is
+  `xampp`, also inside a longer tag;
+- no trailing `-related`, `-linked`, `-indicator`, or `-indicators`, so
+  `cobaltstrike-indicator` is `cobalt-strike`. A trailing `-context` stays,
+  because `system-context` or `user-context` names an execution context;
+- one tag for synonyms: `host-compromised` and `host-compromise` are
+  `compromised-host`, `system-compromise` is `compromised-system`,
+  `web-server-compromise` is `compromised-web-server`, `tampered-binary` is
+  `binary-tampering`, `tampered-driver` is `driver-tampering`, `dll-hijacking`
+  is `dll-hijack`, `defensive-evasion` is `defense-evasion`,
+  `remote-code-execution` is `rce`, `hacking-tools` is `hacktool`,
+  `potential-persistence` is `persistence-potential`, and
+  `cobalt-strike-context`, `web-shell-context`, `post-exploitation-context`,
+  `winlogon-context`, and `winlogon-compromise-context` lose their `-context`.
+
+The lists hold the variants that agents created in the test cases. The rule
+applies to the `human` category too, because an MCP client writes the tag
+either way; a tag that an analyst adds in the web UI is stored as typed. A tag
+made only of separators, or whose canonical form would exceed 64 bytes, is
+stored as sent. The reply's `tag` (`tags` for the bundle) is the stored tag;
+when that differs from what was sent, `requested_tag` (`requested_tags`) holds
+what was sent, trimmed, and the `add_tag` message says `sent as '...'`. The
+bundle stores and lists each canonical tag once. `remove_tag` and
+`get_events_by_tags` match each tag as sent and in its canonical form, so an
+agent removes and finds a tag by the spelling it gave `add_tag`.
+
+Stored tags are not rewritten. A case that agents tagged with an earlier
+version keeps its variants, such as `cobaltstrike` beside `cobalt-strike`,
+until they are removed, and each variant is found and removed by its own
+spelling. Earlier versions stored a tag as sent. The bundle's repeated-delivery
+check compares the canonical tags, so a run that resends, after an upgrade, a
+bundle with a variant that an earlier version applied gets a `conflict`
+instead of `already_applied`; nothing is written either way.
 
 ### Bulk write results
 
