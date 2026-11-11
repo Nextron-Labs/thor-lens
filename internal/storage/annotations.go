@@ -2310,6 +2310,25 @@ func (s *AnnotationsStore) GetNotedEventIDsByCategories(categories []string) ([]
 	return s.getEventIDsByAnnotationCategories("comments", categories, caseDecisionComment)
 }
 
+// currentProvenance holds for a provenance record p that was not reverted and
+// whose annotation is still on its event.
+const currentProvenance = `p.reverted_at IS NULL AND (
+	(p.annotation_type = 'tag' AND EXISTS (
+		SELECT 1 FROM tags t
+		WHERE t.event_id = p.event_id AND t.tag = p.value AND t.category = p.category
+	)) OR
+	(p.annotation_type = 'comment' AND EXISTS (
+		SELECT 1 FROM comments c
+		WHERE c.id = p.annotation_row_id AND c.event_id = p.event_id
+		  AND c.comment = p.value AND c.category = p.category
+	)) OR
+	(p.annotation_type = 'bookmark' AND EXISTS (
+		SELECT 1 FROM bookmarks b
+		WHERE b.event_id = p.event_id AND b.category = p.category
+		  AND COALESCE(b.label, '') = p.value
+	))
+)`
+
 // GetAnnotationProvenance returns append-only agent attribution records. This
 // is the authoritative read path when multiple runs or scenarios annotate the
 // same logical tag or bookmark. Empty filter fields match all records.
@@ -2351,22 +2370,7 @@ func (s *AnnotationsStore) GetAnnotationProvenance(filter AnnotationProvenanceFi
 		args = append(args, filter.AfterID)
 	}
 	if filter.CurrentOnly {
-		conditions = append(conditions, `p.reverted_at IS NULL AND (
-			(p.annotation_type = 'tag' AND EXISTS (
-				SELECT 1 FROM tags t
-				WHERE t.event_id = p.event_id AND t.tag = p.value AND t.category = p.category
-			)) OR
-			(p.annotation_type = 'comment' AND EXISTS (
-				SELECT 1 FROM comments c
-				WHERE c.id = p.annotation_row_id AND c.event_id = p.event_id
-				  AND c.comment = p.value AND c.category = p.category
-			)) OR
-			(p.annotation_type = 'bookmark' AND EXISTS (
-				SELECT 1 FROM bookmarks b
-				WHERE b.event_id = p.event_id AND b.category = p.category
-				  AND COALESCE(b.label, '') = p.value
-			))
-		)`)
+		conditions = append(conditions, currentProvenance)
 	}
 	if len(conditions) > 0 {
 		query += " WHERE " + strings.Join(conditions, " AND ")
