@@ -99,8 +99,8 @@ func TestActivateCaseRouteReportsACaseThatIsOpenElsewhere(t *testing.T) {
 	request.Header.Set(setupRequestHeader, "1")
 	response := serveSetupRequest(mux, request)
 
-	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "already open by another THOR Lens process") {
-		t.Errorf("activate status = %d, body = %s; want 409 naming the other process", response.Code, response.Body.String())
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "already open by another THOR Lens process; stop that process or close the case there") {
+		t.Errorf("activate status = %d, body = %s; want 409 naming the other process and how to close the case there", response.Code, response.Body.String())
 	}
 	if second.runtime != nil {
 		t.Error("the refused activation left a runtime behind")

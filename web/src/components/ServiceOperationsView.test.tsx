@@ -361,7 +361,7 @@ describe('ServiceOperationsView scans table', () => {
     expect({
       description: within(section).getByText('Receiver progress by source host and THOR scan.').tagName,
       count: badge(within(section).getByText('4 scans')),
-      scrollLabel: section.querySelectorAll('[aria-label="Received scans in the active case"]').length,
+      scrollLabel: section.querySelectorAll('[aria-label="Received scans in this case"]').length,
       // The column headers stay in view while the rows scroll, as in the Receiver.
       sticky: table.querySelector('thead')?.hasAttribute('data-sticky'),
       headers: within(table).getAllByRole('columnheader').map((header) => header.textContent),
@@ -468,7 +468,7 @@ describe('ServiceOperationsView figures', () => {
     );
     await settle();
 
-    const summary = screen.getByLabelText('Active case summary');
+    const summary = screen.getByLabelText('Case summary');
     const volume = screen.getByRole('region', { name: 'Storage volume' });
     const receiverSection = screen.getByRole('region', { name: 'Network receiver' });
     expect({
@@ -527,31 +527,31 @@ describe('ServiceOperationsView MCP status', () => {
       name: 'no MCP status',
       mcp: undefined,
       status: ['Status unknown', 'gray'],
-      binding: ['Active service case', 'No MCP data source'],
+      binding: ['Current case', 'No MCP data source'],
     },
     {
       name: 'MCP disabled',
       mcp: { enabled: false },
       status: ['Disabled', 'gray'],
-      binding: ['Active service case', 'No MCP data source'],
+      binding: ['Current case', 'No MCP data source'],
     },
     {
       name: 'a failed activation',
       mcp: { status_reason: 'activation_failed', binding_mode: 'receiver' },
-      status: ['Activation failed', 'red'],
+      status: ['Opening failed', 'red'],
       binding: ['Follows receiver', 'No MCP data source'],
     },
     {
       name: 'a deactivated receiver binding',
       mcp: { status_reason: 'deactivated', binding_mode: 'receiver' },
-      status: ['Deactivated', 'orange'],
+      status: ['Case closed', 'orange'],
       binding: ['Receiver following paused', 'No MCP data source'],
     },
     {
       name: 'MCP ready on the active case',
       mcp: { available: true, active_case: 'case-a', binding_mode: 'manual', active_requests: 2, active_agent_runs: 1 },
       status: ['Ready', 'green'],
-      binding: ['Manual service case', 'case-a'],
+      binding: ['Follows the open case', 'case-a'],
       requests: '2',
       workers: '1',
     },
@@ -559,7 +559,7 @@ describe('ServiceOperationsView MCP status', () => {
       name: 'an active case MCP does not serve',
       mcp: { active_case: 'case-a' },
       status: ['Check connection', 'orange'],
-      binding: ['Active service case', 'case-a'],
+      binding: ['Current case', 'case-a'],
     },
     {
       name: 'the first receiver batch',
@@ -568,16 +568,17 @@ describe('ServiceOperationsView MCP status', () => {
       binding: ['Follows receiver', 'No MCP data source'],
     },
     {
-      name: 'no service case',
+      name: 'no open case',
       mcp: { status_reason: 'waiting_for_service_case', binding_mode: 'manual' },
       status: ['Check connection', 'orange'],
-      binding: ['Manual service case', 'No MCP data source'],
+      binding: ['Follows the open case', 'No MCP data source'],
     },
   ])('shows $name', async ({ mcp, status, binding, requests, workers }) => {
     renderView(mcp ? { ...mcpBase, ...mcp } as MCPInfo : undefined);
     await settle();
 
     const section = screen.getByRole('region', { name: 'MCP & AI workers' });
+    expect(within(section).getByText('Access to this case from connected AI clients.')).toBeTruthy();
     expect({
       status: [...section.querySelectorAll('.mantine-Badge-root')].map(badge),
       binding: figure('Case binding', section),

@@ -1037,6 +1037,10 @@ func TestCaseHostCloseCaseRejectsStaleActivationWithoutChangingCurrentCase(t *te
 	if response.Code != http.StatusPreconditionFailed {
 		t.Fatalf("status = %d, want 412; body=%s", response.Code, response.Body.String())
 	}
+	// The setup page shows this body in the close dialog.
+	if body := response.Body.String(); !strings.Contains(body, "the current case changed after confirmation; refresh the service state and confirm again") {
+		t.Errorf("body = %s, want it to say that the current case changed", body)
+	}
 	host.runtimeMu.RLock()
 	stillActive := host.runtime
 	host.runtimeMu.RUnlock()
@@ -1063,6 +1067,9 @@ func TestCaseHostCloseCaseRequiresCurrentActivationIdentity(t *testing.T) {
 
 	if response.Code != http.StatusPreconditionRequired {
 		t.Fatalf("status = %d, want 428; body=%s", response.Code, response.Body.String())
+	}
+	if body := response.Body.String(); !strings.Contains(body, "closing a case requires its current activation identity; refresh the service state and confirm again") {
+		t.Errorf("body = %s, want it to ask for the activation identity of the case to close", body)
 	}
 	if host.runtime != runtime {
 		t.Fatal("close without activation identity changed the active runtime")

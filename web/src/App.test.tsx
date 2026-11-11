@@ -450,12 +450,44 @@ describe('App page shell', () => {
     await renderTimeline();
 
     expect(currentViews()).toEqual(['Timeline']);
-    expect(screen.getByRole('button', { name: `Active service case ${CASE_NAME}. Open case actions` })).toBeTruthy();
+    expect(screen.getByRole('button', { name: `Current case ${CASE_NAME}. Show case actions` })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Settings' })).toBeTruthy();
     expect(timelineParts()).toEqual(ALL_TIMELINE_PARTS);
     expect(screen.getByText('3 table results')).toBeTruthy();
     // A case without network ingestion has no live status bar.
     expect(screen.queryByRole('region', { name: 'Live case status' })).toBeNull();
+  });
+
+  // The header says "current case" and "Close case", not "service case" and
+  // "Deactivate", and the dialog still says what closing stops.
+  it('names the current case in the header and closes it from its menu', async () => {
+    const onCloseCase = vi.fn(async () => {});
+    renderApp({ onCloseCase });
+    await screen.findByText('Event 0 title');
+    expect(screen.getByText('Current case:')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: `Current case ${CASE_NAME}. Show case actions` }));
+    const menu = await screen.findByRole('menu');
+    expect(readableText(menu)).toBe('Current case Close case…');
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Close case…' }));
+
+    const dialog = await screen.findByRole('dialog', { name: 'Close this case?' });
+    expect(readableText(dialog)).toContain(`Current case ${CASE_NAME}`);
+    expect(readableText(dialog)).toContain(
+      'MCP will become unavailable for this case, current MCP requests will be interrupted, '
+        + 'and running AI workers for this case will be stopped.',
+    );
+    expect(readableText(dialog)).not.toMatch(/service case|deactivat/i);
+    expect(within(dialog).getByRole('button', { name: 'Keep case open' })).toBeTruthy();
+
+    onCloseCase.mockRejectedValueOnce(new Error('the case is busy'));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close case' }));
+    const failure = await within(dialog).findByText('The case could not be closed: the case is busy');
+    expect(failure.closest('[role="alert"]')).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close case' }));
+    await waitFor(() => expect(onCloseCase).toHaveBeenCalledTimes(2));
+    expect(onCloseCase).toHaveBeenLastCalledWith('act-1');
   });
 
   it('shows the Case view without the Timeline parts', async () => {
@@ -547,11 +579,11 @@ describe('App page shell', () => {
     server.metaGate = new Promise((resolve) => { releaseMeta = resolve; });
     renderApp();
 
-    const caseButton = await screen.findByRole('button', { name: 'Active service case Loading.... Open case actions' });
+    const caseButton = await screen.findByRole('button', { name: 'Current case Loading.... Show case actions' });
     expect(caseButton.hasAttribute('disabled')).toBe(true);
 
     releaseMeta();
-    const loadedButton = await screen.findByRole('button', { name: `Active service case ${CASE_NAME}. Open case actions` });
+    const loadedButton = await screen.findByRole('button', { name: `Current case ${CASE_NAME}. Show case actions` });
     expect(loadedButton.hasAttribute('disabled')).toBe(false);
   });
 
@@ -564,11 +596,11 @@ describe('App page shell', () => {
 
     const alert = await screen.findByRole('alert', { name: 'Case details could not be loaded' });
     expect(readableText(alert)).toContain('API error: 500 Internal Server Error: database is locked');
-    expect(screen.getByRole('button', { name: 'Active service case Loading.... Open case actions' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Current case Loading.... Show case actions' })).toBeTruthy();
 
     server.metaFails = false;
     fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
-    const loadedButton = await screen.findByRole('button', { name: `Active service case ${CASE_NAME}. Open case actions` });
+    const loadedButton = await screen.findByRole('button', { name: `Current case ${CASE_NAME}. Show case actions` });
     expect(loadedButton.hasAttribute('disabled')).toBe(false);
     expect(alertWithTitle('Case details could not be loaded')).toBeNull();
   });
@@ -2251,7 +2283,7 @@ describe('App host comparison', { timeout: 15_000 }, () => {
   async function renderCase() {
     renderApp();
     await screen.findByText('Event 0 title');
-    await screen.findByRole('button', { name: `Active service case ${CASE_NAME}. Open case actions` });
+    await screen.findByRole('button', { name: `Current case ${CASE_NAME}. Show case actions` });
   }
 
   // The hosts the open picker shows checked, in its order.

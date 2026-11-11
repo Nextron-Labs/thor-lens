@@ -307,7 +307,7 @@ func TestPrintServeBannerExplainsReceiverCaseActivation(t *testing.T) {
 	banner := stdout.String()
 	for _, want := range []string{
 		"monitor Operations",
-		"receiver case activates after its first queryable batch",
+		"receiver case opens after its first queryable batch",
 		"MCP:  http://127.0.0.1:8080/mcp (available after the first receiver batch is queryable)",
 	} {
 		if !strings.Contains(banner, want) {

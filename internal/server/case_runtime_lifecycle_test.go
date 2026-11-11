@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +29,10 @@ func TestCaseAPIRejectsRequestPinnedToPreviousActivation(t *testing.T) {
 
 	if response.Code != http.StatusConflict {
 		t.Fatalf("status = %d, want 409; body=%s", response.Code, response.Body.String())
+	}
+	// The browser shows this body in the view whose request was refused.
+	if body := response.Body.String(); !strings.Contains(body, "the current case changed; return to Operations and reopen the intended case") {
+		t.Errorf("body = %s, want it to say that the current case changed", body)
 	}
 	if called {
 		t.Fatal("stale case-bound request reached the replacement runtime")

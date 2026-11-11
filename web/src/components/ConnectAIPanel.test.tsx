@@ -90,19 +90,29 @@ function copyControlFor(text: string | RegExp): HTMLButtonElement {
 const SSH_COMMAND = /^ssh -N /;
 const SSH_CONFIG = /^Host thor-lens/;
 
-describe('ConnectAIPanel without an active case', () => {
+describe('ConnectAIPanel without an open case', () => {
   // A failed activation is an alert, which a screen reader reads at once;
   // the other reasons are status messages, read when the user is idle.
   it.each<[MCPInfo['status_reason'], string, string]>([
     [
       'activation_failed',
       'alert',
-      'THOR Lens could not activate the receiver case automatically. Review the service log before relying on AI queries.',
+      'THOR Lens could not open the receiver case automatically. Review the service log before relying on AI queries.',
     ],
     [
       'waiting_for_first_batch',
       'status',
-      'The receiver is waiting for its first committed batch. THOR Lens will activate that case for MCP automatically; no browser action is required.',
+      'The receiver is waiting for its first committed batch. THOR Lens will open that case for MCP automatically; no browser action is required.',
+    ],
+    [
+      'deactivated',
+      'status',
+      'The case was closed, so MCP has no data source. Open a case to restore access. Automatic receiver following stays paused until THOR Lens restarts.',
+    ],
+    [
+      'waiting_for_service_case',
+      'status',
+      'Open or import a case first. Connection details are available now, but evidence tools need an open case.',
     ],
   ])('explains %s with the %s role', (statusReason, role, message) => {
     renderPanel({ active_case: '', available: false, status_reason: statusReason });
@@ -233,8 +243,8 @@ describe('ConnectAIPanel MCP status', () => {
       name: 'no MCP status',
       mcp: undefined,
       status: ['Status unknown', 'gray'],
-      binding: ['Active service case'],
-      source: ['No active case'],
+      binding: ['Current case'],
+      source: ['No case open'],
     },
     {
       name: 'MCP disabled',
@@ -244,29 +254,29 @@ describe('ConnectAIPanel MCP status', () => {
     {
       name: 'a failed activation',
       mcp: { active_case: '', available: false, status_reason: 'activation_failed', binding_mode: 'receiver' },
-      status: ['Activation failed', 'red'],
+      status: ['Opening failed', 'red'],
       binding: ['Follows receiver'],
-      source: ['No active case'],
+      source: ['No case open'],
     },
     {
       name: 'a deactivated receiver binding',
       mcp: { active_case: '', available: false, status_reason: 'deactivated', binding_mode: 'receiver' },
-      status: ['Deactivated', 'orange'],
+      status: ['Case closed', 'orange'],
       binding: ['Receiver following paused'],
-      source: ['No active case'],
+      source: ['No case open'],
     },
     {
       name: 'MCP ready',
       mcp: { binding_mode: 'manual', active_requests: 2, active_agent_runs: 1 },
       status: ['Ready', 'green'],
-      binding: ['Manual service case'],
+      binding: ['Follows the open case'],
       source: ['alpha', '2 active MCP requests · 1 running AI worker'],
     },
     {
       name: 'an active case MCP does not serve',
       mcp: { available: false, active_requests: 1, active_agent_runs: 0 },
       status: ['Check connection', 'orange'],
-      binding: ['Active service case'],
+      binding: ['Current case'],
       source: ['alpha', '1 active MCP request · 0 running AI workers'],
     },
     {
@@ -274,14 +284,14 @@ describe('ConnectAIPanel MCP status', () => {
       mcp: { active_case: '', available: false, status_reason: 'waiting_for_first_batch', binding_mode: 'receiver' },
       status: ['Waiting for receiver data', 'blue'],
       binding: ['Follows receiver'],
-      source: ['No active case'],
+      source: ['No case open'],
     },
     {
-      name: 'no service case',
+      name: 'no open case',
       mcp: { active_case: '', available: false, status_reason: 'waiting_for_service_case', binding_mode: 'manual' },
-      status: ['Waiting for service case', 'gray'],
-      binding: ['Manual service case'],
-      source: ['No active case'],
+      status: ['Waiting for a case', 'gray'],
+      binding: ['Follows the open case'],
+      source: ['No case open'],
     },
   ])('shows $name', ({ mcp, status, binding, source }) => {
     render(

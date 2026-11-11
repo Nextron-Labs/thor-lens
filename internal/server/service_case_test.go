@@ -341,8 +341,9 @@ func TestExplicitCloseInterruptsMCPRequestsAndAgentRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.Status != "cancelled" || run.ErrorMessage != shutdownInterruptionMessage {
-		t.Fatalf("run after the close = %q %q, want cancelled %q", run.Status, run.ErrorMessage, shutdownInterruptionMessage)
+	// The Agents page shows the run's message: it says "case", not "service case".
+	if want := "Interrupted because the case was closed"; run.Status != "cancelled" || run.ErrorMessage != want {
+		t.Fatalf("run after the close = %q %q, want cancelled %q", run.Status, run.ErrorMessage, want)
 	}
 
 	response, err := http.Post(server.URL+"/mcp", "application/json", strings.NewReader(`{}`))
