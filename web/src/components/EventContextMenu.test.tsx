@@ -42,6 +42,10 @@ function renderMenu(event: EventSummary = EVENT) {
     onShowRelatedLocation: vi.fn(),
     onShowRelatedTime: vi.fn(),
     onShowRelatedElement: vi.fn(),
+    onToggleBookmark: vi.fn(),
+    onTag: vi.fn(),
+    onExcludeEntity: vi.fn(),
+    onExcludePath: vi.fn(),
   };
   const menuAt = (position: { x: number; y: number } | null) => (
     <MantineProvider theme={theme} defaultColorScheme="dark">
@@ -57,11 +61,15 @@ function renderMenu(event: EventSummary = EVENT) {
   return { ...handlers, container, reopen };
 }
 
-const items = () => within(screen.getByRole('menu')).getAllByRole('menuitem')
-  .map((item) => `${item.textContent}${item.hasAttribute('data-disabled') ? ' (disabled)' : ''}`);
+// Each item's label, its key in brackets, and whether it is disabled.
+const items = () => within(screen.getByRole('menu')).getAllByRole('menuitem').map((item) => {
+  const key = item.getAttribute('aria-keyshortcuts');
+  const label = key ? item.textContent!.slice(0, -key.length) : item.textContent;
+  return `${label}${key ? ` [${key}]` : ''}${item.hasAttribute('data-disabled') ? ' (disabled)' : ''}`;
+});
 
 describe('EventContextMenu', () => {
-  it('opens at the pointer with the related-event pivots', () => {
+  it('opens at the pointer with the annotation actions, pivots, copies and exclusions', () => {
     const { container } = renderMenu();
 
     const anchor = container.querySelector<HTMLElement>('[style*="position: fixed"]');
@@ -69,21 +77,54 @@ describe('EventContextMenu', () => {
       .toEqual({ left: '40px', top: '60px', transform: '' });
     expect(within(screen.getByRole('menu')).getByText('Dropped payload')).toBeTruthy();
     expect(items()).toEqual([
-      'Based on location', 'Based on time', 'Filename: payload.exe', 'Copy event ID', 'Copy entity',
+      'Bookmark [b]', 'Tag… [t]',
+      'Based on location', 'Based on time', 'Filename: payload.exe',
+      'Copy event ID', 'Copy entity',
+      'Exclude entity [f]', 'Exclude path [p]',
     ]);
   });
 
-  it('disables the pivots an event has no value for', () => {
+  it('disables the pivots and the exclusion an event has no value for', () => {
     renderMenu({ ...EVENT, object_type: 'mutex', entity: 'PendingRenameMutex' });
     expect(items()).toEqual([
+      'Bookmark [b]', 'Tag… [t]',
       'Based on location (disabled)', 'Based on time', 'Based on element (no data) (disabled)',
       'Copy event ID', 'Copy entity',
+      'Exclude entity [f]', 'Exclude path [p] (disabled)',
     ]);
   });
 
-  it('disables the entity copy for an event without an entity', () => {
+  it('disables the entity copy and exclusions for an event without an entity', () => {
     renderMenu({ ...EVENT, object_type: 'mutex', entity: '' });
-    expect(items().slice(-2)).toEqual(['Copy event ID', 'Copy entity (disabled)']);
+    expect(items().slice(-4)).toEqual([
+      'Copy event ID', 'Copy entity (disabled)', 'Exclude entity [f] (disabled)', 'Exclude path [p] (disabled)',
+    ]);
+  });
+
+  it('says Remove bookmark for an event the analyst bookmarked', () => {
+    renderMenu({ ...EVENT, bookmarked: true, bookmark_categories: ['agent', 'human'] });
+    expect(items()[0]).toBe('Remove bookmark [b]');
+  });
+
+  // Each action and its key act on the menu's event, and the menu closes
+  // afterwards.
+  it.each<[string, 'onToggleBookmark' | 'onTag' | 'onExcludeEntity' | 'onExcludePath']>([
+    ['Bookmark', 'onToggleBookmark'],
+    ['Tag…', 'onTag'],
+    ['Exclude entity', 'onExcludeEntity'],
+    ['Exclude path', 'onExcludePath'],
+  ])('"%s" and its key act on the menu\'s event, then close the menu', (name, handler) => {
+    const handlers = renderMenu();
+    const calls: string[] = [];
+    handlers[handler].mockImplementation((event: EventSummary) => { calls.push(`${handler} ${event.event_id}`); });
+    handlers.onClose.mockImplementation(() => { calls.push('onClose'); });
+    const item = screen.getByRole('menuitem', { name });
+
+    fireEvent.click(item);
+    const notTaken = fireEvent.keyDown(screen.getByRole('menu'), { key: item.getAttribute('aria-keyshortcuts') });
+
+    expect({ calls: [...new Set(calls)], actions: handlers[handler].mock.calls.length, keyTaken: !notTaken })
+      .toEqual({ calls: [`${handler} ${EVENT.event_id}`, 'onClose'], actions: 2, keyTaken: true });
   });
 
   // Each pivot acts within its click, and the menu closes afterwards.
@@ -100,6 +141,95 @@ describe('EventContextMenu', () => {
     fireEvent.click(screen.getByRole('menuitem', { name }));
 
     expect([...new Set(calls)]).toEqual([`${handler} ${value}`, 'onClose']);
+  });
+
+  // Entities from the Windows and Linux cases (user and file names replaced):
+  // the element is the program or file they name, and the location its
+  // directory. Command-line switches (/2, /QuitInfo:, -k, --preload) are not
+  // paths.
+  it.each<[string, string, string | null, string | null]>([
+    ['eventlog entry', 'Sigma rule System Processes CLI Anomaly · \\ctfmon.exe · /QuitInfo:', 'ctfmon.exe', null],
+    ['process', '/QuitInfo:00000000000002B0;000000000000029C; ', null, null],
+    ['process', 'C:\\WINDOWS\\System32\\svchost.exe -k netsvcs -p -s Themes', 'svchost.exe', 'C:\\WINDOWS\\System32\\'],
+    ['process', '"C:\\WINDOWS\\System32\\Taskmgr.exe" /2', 'Taskmgr.exe', 'C:\\WINDOWS\\System32\\'],
+    [
+      'process', '"C:\\WINDOWS\\system32\\DllHost.exe" /Processid:{E6950302-61F0-4FEB-97DB-855E30D4A991}',
+      'DllHost.exe', 'C:\\WINDOWS\\system32\\',
+    ],
+    ['process', 'cmd.exe /s /c "test.exe"', 'cmd.exe', null],
+    [
+      'process', '"c:\\xampp\\mysql\\bin\\mysqld.exe" --defaults-file="c:\\xampp\\mysql\\bin\\my.ini" --standalone',
+      'mysqld.exe', 'c:\\xampp\\mysql\\bin\\',
+    ],
+    [
+      'process start', 'C:\\Program Files (x86)\\Microsoft\\EdgeUpdate\\MicrosoftEdgeUpdate.exe',
+      'MicrosoftEdgeUpdate.exe', 'C:\\Program Files (x86)\\Microsoft\\EdgeUpdate\\',
+    ],
+    [
+      'WMI startup command', '"C:\\Program Files\\KeePass Password Safe 2\\KeePass.exe" --preload',
+      'KeePass.exe', 'C:\\Program Files\\KeePass Password Safe 2\\',
+    ],
+    [
+      'AmCache entry', 'c:\\xampp\\filezillaftp\\filezilla server interface.exe',
+      'filezilla server interface.exe', 'c:\\xampp\\filezillaftp\\',
+    ],
+    [
+      'firewall rule',
+      'Network Discovery (WSD-Out) · OUT · UDP · remote:3702 · %SystemRoot%\\system32\\svchost.exe',
+      'svchost.exe', '%SystemRoot%\\system32\\',
+    ],
+    [
+      'firewall rule',
+      'Firefox (C:\\Program Files\\Mozilla Firefox) · IN · TCP · C:\\Program Files\\Mozilla Firefox\\firefox.exe',
+      'firefox.exe', 'C:\\Program Files\\Mozilla Firefox\\',
+    ],
+    [
+      'registry value',
+      'SOFTWARE\\Wow6432Node\\Microsoft\\Active Setup\\Installed Components\\{6BF52A52-394A-11d3-B153-00C04F79FAA6}'
+        + '\\StubPath = %SystemRoot%\\system32\\unregmp2.exe /FirstLogon',
+      'unregmp2.exe', '%SystemRoot%\\system32\\',
+    ],
+    [
+      'registry scheduled task', '\\Microsoft\\Windows\\UpdateOrchestrator\\Schedule Wake To Work\u0000',
+      'Schedule Wake To Work', '\\Microsoft\\Windows\\UpdateOrchestrator\\',
+    ],
+    ['named pipe', 'PIPE_EVENTROOT\\CIMV2SCM EVENT PROVIDER', 'CIMV2SCM EVENT PROVIDER', 'PIPE_EVENTROOT\\'],
+    ['eventlog entry', 'Sigma rule Suspicious Process By Web Server Process · \\cmd.exe · \\httpd.exe', 'cmd.exe', null],
+    [
+      'eventlog entry', 'Sigma rule Explorer Process Tree Break · /factory,{75dff2b7-6936-4c06-a8bb-676a7b00b24b} · explorer.exe',
+      null, null,
+    ],
+    [
+      'eventlog entry', 'Sigma rule Tor Client/Browser Execution · \\Tor Browser\\Browser\\firefox.exe',
+      'firefox.exe', '\\Tor Browser\\Browser\\',
+    ],
+    ['log line', 'Path:C:\\Windows\\System32\\cmd.exe /c echo oxhgad > \\\\.\\pipe\\oxhgad', 'cmd.exe', 'C:\\Windows\\System32\\'],
+    ['process', '/usr/sbin/wpa_supplicant -c /etc/wpa_supplicant/wpa_supplicant.conf -u -s', 'wpa_supplicant', '/usr/sbin/'],
+    ['process', '/usr/lib/systemd/systemd --user', 'systemd', '/usr/lib/systemd/'],
+    ['process', 'sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups', 'sshd', '/usr/sbin/'],
+    ['process', 'sudo ./thor-linux-64 --remote-log 192.168.178.36:9443:JSON:TCP', 'thor-linux-64', null],
+    ['systemd service', '/usr/bin/curl -s http://localhost:11434/api/generate', 'curl', '/usr/bin/'],
+    ['systemd service', '-/bin/sh', 'sh', '/bin/'],
+    [
+      'cron job', '/home/analyst/scans/daily-scan.sh >> /home/analyst/scans/cron.log 2>&1',
+      'daily-scan.sh', '/home/analyst/scans/',
+    ],
+    [
+      'file', '/home/analyst/.cache/gh/run-log.zip/Windows scripts (PowerShell_Batch)/8_Run Windows collectors.txt',
+      '8_Run Windows collectors.txt', '/home/analyst/.cache/gh/run-log.zip/Windows scripts (PowerShell_Batch)/',
+    ],
+  ])('%s %j: element %j, location %j', (objectType, entity, filename, location) => {
+    const handlers = renderMenu({ ...EVENT, object_type: objectType, entity });
+
+    const locationItem = screen.getByRole('menuitem', { name: 'Based on location' });
+    fireEvent.click(locationItem);
+    expect({
+      element: items().find((item) => item.startsWith('Filename: ') || item.startsWith('Based on element')),
+      location: handlers.onShowRelatedLocation.mock.calls[0]?.[0] ?? null,
+    }).toEqual({
+      element: filename === null ? 'Based on element (no data) (disabled)' : `Filename: ${filename}`,
+      location,
+    });
   });
 
   it('closes on Escape', () => {

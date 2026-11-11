@@ -277,11 +277,22 @@ The order an investigator chooses is remembered for that case and wins from then
 on. Columns are resizable; Host is enabled by
 default for multi-host cases, and Level and Module are recommended for standard
 THOR logs. Time basis, record role, observation time, and source file/line are
-available explicitly. Selecting a row opens its detail view; a right
-click on a row, on the details, or on a Case card opens actions to show related
-events and to copy the event ID or entity. `Command/Ctrl+C` on a focused row
-copies its visible cells, separated by tabs, unless text is selected.
-Selecting useful text also offers quick search/filter actions.
+available explicitly. Selecting a row opens its detail view. A right click on
+a row, on the details, or on a Case card opens the event menu, and so do the
+context-menu key and `Shift+F10` on a focused row. In order, it offers
+**Bookmark** (**Remove bookmark** once the analyst bookmarked the event) and
+**Tag…**; the **Show related events** pivots; **Copy event ID** and **Copy
+entity**; and **Exclude entity** and **Exclude path**. Bookmark, Tag…, and the
+exclusions do what `b`, `t`, `f`, and `p` do, shown beside them, but to the
+event the menu opened on, which need not be the selected one: the selection and
+the details stay, and the notice's **Undo** reverts that event's change. Only
+**Tag…** selects the event, to open its details with the tag field focused.
+While the menu is open, those four keys act on its event, the arrow keys move
+through it, and `Esc` closes it and returns the focus. On a touch screen the
+menu opens where the browser turns a long press into a right click (Chrome on
+Android does; Safari on iOS does not). `Command/Ctrl+C` on a focused row copies
+its visible cells, separated by tabs, unless text is selected. Selecting useful
+text also offers quick search/filter actions.
 
 The inspector can follow resolvable references into another event while keeping
 a bounded back stack. Use **Reveal in timeline** to reset incompatible filters,
@@ -345,7 +356,12 @@ The inspector's **Location**, **±30 min**, and **Entity** buttons and the right
 click's **Show related events** actions replace the filters with what the event
 relates to: its parent path, the 30 minutes on either side of it, or a value of
 it as the search. Saved exclusions stay. A notice names what the pivot shows and
-the filters it cleared.
+the filters it cleared. Of a command line or a detection summary, the parent
+path and the **Filename** are those of the program or file it names, which `p`
+and **Exclude path** use too: `C:\WINDOWS\System32\` and `Taskmgr.exe` for
+`"C:\WINDOWS\System32\Taskmgr.exe" /2`, and `ctfmon.exe` without a location
+for `Sigma rule … · \ctfmon.exe · /QuitInfo:`. Switches such as `/2`, `-k`, or
+`--user` are not paths; an unquoted Windows path keeps its spaces.
 
 - **±30 min** and **Based on time** select the event, list the window oldest
   first, and bring the event into view; scrolling up loads the rows before it.
@@ -464,7 +480,8 @@ details drawer is open, `b` and `t` act on the event it shows, `Left` and `Esc`
 go back in reference inspection, and `Esc` closes the drawer when there is
 nothing to go back to. While the filters drawer is open, `/` and `c` focus and
 clear its search box. The other shortcuts would change the timeline behind a
-drawer and do nothing.
+drawer and do nothing. While the event menu is open, `b`, `t`, `f`, and `p` act
+on the event it opened on, and the other shortcuts do nothing.
 
 | Key | Action |
 |---|---|

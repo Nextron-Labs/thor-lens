@@ -408,6 +408,12 @@ function isRowCopyKey(keyboardEvent: React.KeyboardEvent): boolean {
   return !selection || selection.isCollapsed || !selection.toString();
 }
 
+// The context-menu key and Shift+F10 open a row's event menu.
+function isMenuKey(keyboardEvent: React.KeyboardEvent): boolean {
+  if (keyboardEvent.ctrlKey || keyboardEvent.metaKey || keyboardEvent.altKey) return false;
+  return keyboardEvent.key === 'ContextMenu' || (keyboardEvent.key === 'F10' && keyboardEvent.shiftKey);
+}
+
 type RowCopyStatus = 'copied' | 'failed' | null;
 
 interface EventRowProps {
@@ -454,6 +460,15 @@ const EventRow = memo(function EventRow({
         } else if (isRowCopyKey(keyboardEvent)) {
           keyboardEvent.preventDefault();
           onCopyRow(rowText(event, visibleColumns));
+        } else if (isMenuKey(keyboardEvent) && onOpenContextMenu) {
+          // Not every browser opens a menu for these keys (macOS has no
+          // context-menu key): open the event menu below the row. The menu
+          // closes on a key pressed outside it, which this one would be if
+          // it reached the document.
+          keyboardEvent.preventDefault();
+          keyboardEvent.stopPropagation();
+          const rect = keyboardEvent.currentTarget.getBoundingClientRect();
+          onOpenContextMenu(event, { x: rect.left + 16, y: rect.bottom });
         }
       }}
       tabIndex={tabbable ? 0 : -1}

@@ -185,9 +185,10 @@ function App({
   const fullHeightDetails = useMediaQuery('(min-width: 90em)', false, { getInitialValueInEffect: false }) ?? false;
   const [filtersDrawerOpen, setFiltersDrawerOpen] = useState(false);
   // `/` opens the compact layout's filter drawer with the search box focused,
-  // and `t` opens closed details with the tag field focused.
+  // and `t` or the event menu's Tag… opens closed details with the tag field
+  // of the event (by ID) focused.
   const [searchFocusRequested, setSearchFocusRequested] = useState(false);
-  const [tagFocusRequested, setTagFocusRequested] = useState(false);
+  const [tagFocusEventId, setTagFocusEventId] = useState<string | null>(null);
   const [undoNotice, setUndoNotice] = useState<UndoNotice | null>(null);
   const [caseRefreshVersion, setCaseRefreshVersion] = useState(0);
   const [importWarningDismissed, setImportWarningDismissed] = useState(false);
@@ -312,6 +313,7 @@ function App({
     refreshInspectedEvent,
     inspectRelatedEvent,
     inspectPreviousEvent,
+    inspectSelectedEvent,
   } = useInspectorStack(selectedEvent, eventDetail, setDetailPanelVisible);
 
   // Invalidate pending drill-downs at the start of a navigation action, even
@@ -424,12 +426,14 @@ function App({
     setShowDetailPanel(false);
   }, [setShowDetailPanel]);
 
-  // A tag field focus request ends when the details close or show another
-  // event.
+  // A tag field focus request ends when the details close or another event
+  // is selected than the one it is for.
   useEffect(() => {
-    if (!showDetailPanel) setTagFocusRequested(false);
+    if (!showDetailPanel) setTagFocusEventId(null);
   }, [showDetailPanel]);
-  useEffect(() => setTagFocusRequested(false), [selectedEvent?.event_id]);
+  useEffect(() => {
+    setTagFocusEventId((eventId) => (eventId === selectedEvent?.event_id ? eventId : null));
+  }, [selectedEvent?.event_id]);
 
   const closeFiltersDrawer = useCallback(() => {
     setFiltersDrawerOpen(false);
@@ -575,10 +579,12 @@ function App({
     setCaseRefreshVersion((version) => version + 1);
   }, [inspectedEvent?.event_id, noteAnnotationsChanged, refreshAnnotatedEvent]);
 
-  const handleToggleInspectedBookmark = useCallback(async () => {
-    if (!inspectedEvent) return;
-    const eventId = inspectedEvent.event_id;
-    const previousState = inspectedEvent.bookmark_categories?.includes('human') || false;
+  // The details' bookmark button, b while they are open, and the event
+  // menu's Bookmark toggle the analyst bookmark of the event they show; Undo
+  // and the reloaded details are that event's too.
+  const toggleEventBookmark = useCallback(async (event: EventSummary) => {
+    const eventId = event.event_id;
+    const previousState = event.bookmark_categories?.includes('human') || false;
     try {
       await setHumanBookmark(eventId, !previousState);
     } catch (error) {
@@ -595,7 +601,11 @@ function App({
         setCaseRefreshVersion((version) => version + 1);
       },
     );
-  }, [inspectedEvent, refreshAnnotatedEvent, reportFailure, setHumanBookmark, showUndo]);
+  }, [refreshAnnotatedEvent, reportFailure, setHumanBookmark, showUndo]);
+
+  const handleToggleInspectedBookmark = useCallback(async () => {
+    if (inspectedEvent) await toggleEventBookmark(inspectedEvent);
+  }, [inspectedEvent, toggleEventBookmark]);
 
   // The analyst's case verdict from the inspector; a failed write is shown
   // there. Undo returns the decision the event had before.
@@ -858,22 +868,39 @@ function App({
   // Keep that expansion local to this view instead of rewriting user settings.
   const showHiddenEvents = showFullCaseRange;
 
-  // Add entity to exclusion filters
-  const addEntityToExclusion = useCallback(() => {
-    if (selectedEvent?.entity) {
-      void handleAddExclusion(selectedEvent.entity, 'entity');
+  // f and p exclude the selected event's entity or its parent path, the
+  // event menu's Exclude entity and Exclude path the menu event's.
+  const excludeEntityOf = useCallback((event: EventSummary) => {
+    if (event.entity) {
+      void handleAddExclusion(event.entity, 'entity');
     }
-  }, [selectedEvent, handleAddExclusion]);
+  }, [handleAddExclusion]);
 
-  // Add parent path to exclusion filters
-  const addPathToExclusion = useCallback(() => {
-    if (selectedEvent?.entity) {
-      const parentPath = extractParentPath(selectedEvent.entity);
-      if (parentPath && parentPath !== selectedEvent.entity) {
-        void handleAddExclusion(parentPath, 'path');
-      }
+  const excludePathOf = useCallback((event: EventSummary) => {
+    const parentPath = extractParentPath(event.entity);
+    if (parentPath && parentPath !== event.entity) {
+      void handleAddExclusion(parentPath, 'path');
     }
-  }, [selectedEvent, handleAddExclusion]);
+  }, [handleAddExclusion]);
+
+  // t and the event menu's Tag…: the tag field of the event's details. An
+  // event the details do not show is selected first, and a referenced event
+  // above the selected one is left; its details open with the field focused.
+  const focusTagOf = useCallback((event: EventSummary) => {
+    const eventId = event.event_id;
+    if (inspectedEvent?.event_id === eventId) {
+      if (showDetailPanel && tagInputRef.current) {
+        tagInputRef.current.focus();
+        return;
+      }
+    } else if (selectedEvent?.event_id === eventId) {
+      if (inspectedEvent) inspectSelectedEvent();
+    } else {
+      selectEvent(event);
+    }
+    setTagFocusEventId(eventId);
+    setShowDetailPanel(true);
+  }, [inspectSelectedEvent, inspectedEvent, selectEvent, selectedEvent?.event_id, setShowDetailPanel, showDetailPanel]);
 
   // Clear search
   const clearSearch = useCallback(() => {
@@ -881,7 +908,6 @@ function App({
   }, [applySearch]);
 
   // Keyboard handlers
-  const eventSelected = Boolean(selectedEvent);
   const keyboardHandlers = useMemo(
     () => ({
       onNext: selectNext,
@@ -900,12 +926,8 @@ function App({
         searchInputRef.current?.focus();
       },
       onFocusTag: () => {
-        if (tagInputRef.current) {
-          tagInputRef.current.focus();
-        } else if (eventSelected) {
-          setTagFocusRequested(true);
-          setShowDetailPanel(true);
-        }
+        const event = inspectedEvent ?? selectedEvent;
+        if (event) focusTagOf(event);
       },
       onOpenDetail: () => setShowDetailPanel(true),
       onCloseDetail: () => setShowDetailPanel(false),
@@ -914,8 +936,12 @@ function App({
           ? FULL_CASE_TIMELINE_SELECTION
           : CONFIGURED_TIMELINE_SELECTION,
       ),
-      onAddEntityToExclusion: addEntityToExclusion,
-      onAddPathToExclusion: addPathToExclusion,
+      onAddEntityToExclusion: () => {
+        if (selectedEvent) excludeEntityOf(selectedEvent);
+      },
+      onAddPathToExclusion: () => {
+        if (selectedEvent) excludePathOf(selectedEvent);
+      },
       onClearSearch: clearSearch,
     }),
     [
@@ -923,16 +949,17 @@ function App({
       selectPrev,
       showDetailPanel,
       inspectedEvent,
+      selectedEvent,
       handleToggleBookmark,
       handleToggleInspectedBookmark,
       compactLayout,
       filtersDrawerOpen,
-      eventSelected,
+      focusTagOf,
       setShowDetailPanel,
       applyTimelineSelection,
       forceIncludeOutliers,
-      addEntityToExclusion,
-      addPathToExclusion,
+      excludeEntityOf,
+      excludePathOf,
       clearSearch,
     ]
   );
@@ -1304,7 +1331,7 @@ function App({
       showScanStatus={standardLog || Boolean(networkIngestion)}
       comparedHostnames={comparedHostnames}
       tagInputRef={tagInputRef}
-      autoFocusTag={tagFocusRequested}
+      autoFocusTag={tagFocusEventId === inspectedEvent.event_id}
       onClose={closeDetailPanel}
       onAddTag={handleAddInspectedTag}
       onRemoveTag={handleRemoveInspectedTag}
@@ -1498,6 +1525,10 @@ function App({
               showRelatedByElement(value);
               setViewMode('timeline');
             }}
+            onToggleBookmark={(event) => void toggleEventBookmark(event)}
+            onTag={focusTagOf}
+            onExcludeEntity={excludeEntityOf}
+            onExcludePath={excludePathOf}
           />
         </>
       ) : null}

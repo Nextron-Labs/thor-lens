@@ -119,6 +119,10 @@ function TimelinePage({ drillDown = false, contextMenu = false }: { drillDown?: 
           onShowRelatedLocation={() => {}}
           onShowRelatedTime={() => {}}
           onShowRelatedElement={() => {}}
+          onToggleBookmark={() => {}}
+          onTag={() => {}}
+          onExcludeEntity={() => {}}
+          onExcludePath={() => {}}
         />
       ) : null}
     </>
