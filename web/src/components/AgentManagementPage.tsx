@@ -16,8 +16,8 @@ import { AgentRunCard } from './AgentRunCard';
 import { AgentConfigModal } from './AgentConfigModal';
 import { AgentTaskModal } from './AgentTaskModal';
 import { ScenarioManager } from './ScenarioManager';
-import { listAgentRuns, getAgentRun } from '../api/agents';
-import type { AgentRun } from '../api/types';
+import { listAgentRuns, getAgentRun, getAgentRunOutcome } from '../api/agents';
+import type { AgentRun, AgentRunOutcome } from '../api/types';
 import { usePolling } from '../hooks/usePolling';
 
 function EmptyRuns({
@@ -81,11 +81,51 @@ function reuseUnchangedRuns(previous: AgentRun[], next: AgentRun[]): AgentRun[] 
   return unchanged ? previous : merged;
 }
 
-interface AgentManagementPageProps {
-  onAnnotationsChanged?: () => void | Promise<void>;
+// What an outcome depends on: a run that changed may have changed the case.
+// A pending run and a dry run leave nothing in the case to load.
+function outcomeKey(run: AgentRun): string | null {
+  if (run.status === 'pending' || run.dry_run) return null;
+  return JSON.stringify([run.status, run.annotation_revert_status ?? '', run.stats ?? null]);
 }
 
-export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPageProps) {
+// Loads the outcome of each run once, and again when the run changes. An
+// equal answer keeps the previous object, so the memoized card of a run
+// whose outcome did not change does not render again.
+function useRunOutcomes(runs: AgentRun[]): Map<string, AgentRunOutcome> {
+  const [outcomes, setOutcomes] = useState<Map<string, AgentRunOutcome>>(() => new Map());
+  // The key of the outcome each run has, or is loading.
+  const loadedKeys = useRef(new Map<string, string>());
+
+  useEffect(() => {
+    for (const run of runs) {
+      const key = outcomeKey(run);
+      if (key === null || loadedKeys.current.get(run.run_id) === key) continue;
+      loadedKeys.current.set(run.run_id, key);
+      getAgentRunOutcome(run.run_id).then((outcome) => {
+        if (loadedKeys.current.get(run.run_id) !== key) return;
+        setOutcomes((current) => {
+          const previous = current.get(run.run_id);
+          if (previous && JSON.stringify(previous) === JSON.stringify(outcome)) return current;
+          return new Map(current).set(run.run_id, outcome);
+        });
+      }).catch((err: unknown) => {
+        // The next change of the run loads it again.
+        if (loadedKeys.current.get(run.run_id) === key) loadedKeys.current.delete(run.run_id);
+        console.debug('Failed to load agent run outcome:', err);
+      });
+    }
+  }, [runs]);
+
+  return outcomes;
+}
+
+interface AgentManagementPageProps {
+  onAnnotationsChanged?: () => void | Promise<void>;
+  // Opens the Case view on the items of one run.
+  onViewRunInCase?: (run: AgentRun) => void;
+}
+
+export function AgentManagementPage({ onAnnotationsChanged, onViewRunInCase }: AgentManagementPageProps) {
   const [runs, setRuns] = useState<AgentRun[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -164,6 +204,7 @@ export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPag
   // list when one becomes active, so the first poll waits.
   const hasActiveRuns = runs.some((r) => r.status === 'running' || r.status === 'pending');
   usePolling(loadRuns, { baseMs: 3000, enabled: hasActiveRuns, immediate: false });
+  const outcomes = useRunOutcomes(runs);
 
   const historyUnavailable = loadError !== null && runs.length === 0;
   const activeRuns = runs.filter((r) => r.status === 'running' || r.status === 'pending');
@@ -317,9 +358,11 @@ export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPag
                     <AgentRunCard
                       key={run.run_id}
                       run={run}
+                      outcome={outcomes.get(run.run_id)}
                       onStop={loadRuns}
                       onDelete={loadRuns}
                       onAnnotationsReverted={handleAnnotationsReverted}
+                      onViewInCase={onViewRunInCase}
                     />
                   ))}
                 </SimpleGrid>
@@ -343,8 +386,10 @@ export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPag
                     <AgentRunCard
                       key={run.run_id}
                       run={run}
+                      outcome={outcomes.get(run.run_id)}
                       onDelete={loadRuns}
                       onAnnotationsReverted={handleAnnotationsReverted}
+                      onViewInCase={onViewRunInCase}
                     />
                   ))}
                 </SimpleGrid>
@@ -368,9 +413,11 @@ export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPag
                     <AgentRunCard
                       key={run.run_id}
                       run={run}
+                      outcome={outcomes.get(run.run_id)}
                       onStop={loadRuns}
                       onDelete={loadRuns}
                       onAnnotationsReverted={handleAnnotationsReverted}
+                      onViewInCase={onViewRunInCase}
                     />
                   ))}
                 </SimpleGrid>
@@ -394,6 +441,7 @@ export function AgentManagementPage({ onAnnotationsChanged }: AgentManagementPag
         opened={taskModalOpen}
         onClose={() => setTaskModalOpen(false)}
         onStart={loadRuns}
+        runs={runs}
       />
     </Box>
   );

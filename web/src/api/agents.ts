@@ -1,5 +1,6 @@
 import type {
   AgentRun,
+  AgentRunOutcome,
   AgentConfig,
   AgentConfigResponse,
   ScenarioDocument,
@@ -118,6 +119,12 @@ export async function getAgentThinking(
   signal?: AbortSignal,
 ): Promise<ThinkingLogResponse> {
   return fetchJSON<ThinkingLogResponse>(`${API_BASE}/agents/runs/${runId}/thinking?limit=${limit}`, { signal });
+}
+
+// What a run left in the case: its verdicts, the analyst's decisions on its
+// items and its top items.
+export async function getAgentRunOutcome(runId: string, signal?: AbortSignal): Promise<AgentRunOutcome> {
+  return fetchJSON<AgentRunOutcome>(`${API_BASE}/agents/runs/${runId}/outcome`, { signal });
 }
 
 // Get progress for a run

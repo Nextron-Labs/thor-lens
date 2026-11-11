@@ -600,6 +600,8 @@ export interface CaseEventsFilter {
   types?: CaseAnnotationType[];
   categories?: AnnotationCategory[];
   lane: CaseLane;
+  // Only the events this agent run assessed or annotated.
+  runId?: string;
   sortDirection?: 'asc' | 'desc';
   limit?: number;
   offset?: number;
@@ -661,6 +663,8 @@ export interface ExclusionFilter {
 // Agent types
 export interface AgentRun {
   run_id: string;
+  // The id of the scenario; absent from runs recorded without one.
+  scenario_id?: string;
   scenario_name: string;
   scenario_path: string;
   llm_provider?: string;
@@ -683,6 +687,29 @@ export interface AgentRunLimits {
   max_actions: number;
   max_steps: number;
   max_depth: number;
+}
+
+// GET /api/agents/runs/{id}/outcome: what a run left in the case.
+export interface AgentRunOutcome {
+  run_id: string;
+  // The run's assessments that were not undone, by verdict.
+  verdicts: Record<'malicious' | 'suspicious' | 'benign' | 'unknown', number>;
+  // Events that still carry a tag, comment or bookmark of the run.
+  annotated_events: number;
+  // The run's timeline points in the Case view.
+  case_events: number;
+  decisions: { open: number; confirmed: number; dismissed: number };
+  // Up to three items the analyst did not dismiss, the most severe first.
+  top: AgentRunOutcomeItem[];
+}
+
+export interface AgentRunOutcomeItem {
+  event_id: string;
+  title: string;
+  score: number;
+  // Absent when the run annotated the event without a verdict.
+  verdict?: 'malicious' | 'suspicious' | 'unknown';
+  confirmed?: boolean;
 }
 
 export interface AgentStep {
@@ -784,6 +811,8 @@ export interface ScenarioLimits {
 export type ScenarioAnnotationContext = 'all' | 'human_only' | 'none';
 
 export interface ScenarioInfo {
+  // The scenario's id, which its runs record as scenario_id.
+  id?: string;
   path: string;
   name: string;
   description: string;
@@ -794,6 +823,9 @@ export interface ScenarioInfo {
   annotation_context: ScenarioAnnotationContext;
   // Absent when the file has no limits section.
   limits?: ScenarioLimits;
+  // The budget a run starts with: the declared limits, and the runtime
+  // defaults for the others.
+  effective_limits?: AgentRunLimits;
 }
 
 export interface ScenariosResponse {

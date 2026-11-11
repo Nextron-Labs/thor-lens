@@ -1,4 +1,4 @@
-import { memo, useCallback, useState, useEffect } from 'react';
+import { memo, useCallback, useId, useState, useEffect } from 'react';
 import {
   Alert,
   Box,
@@ -27,8 +27,9 @@ import {
   IconTrash,
   IconAlertTriangle,
   IconRestore,
+  IconListDetails,
 } from '@tabler/icons-react';
-import type { AgentRun } from '../api/types';
+import type { AgentRun, AgentRunOutcome } from '../api/types';
 import { 
   stopAgentRun, 
   pauseAgentRun, 
@@ -41,13 +42,19 @@ import {
   type AgentProgress,
 } from '../api/agents';
 import { usePolling } from '../hooks/usePolling';
+import { formatCount, formatTokenCount } from '../utils/agentBudget';
+import { getThorScoreColor } from '../utils/thorScore';
 import { DeleteRunModal, UndoRunModal, type UndoRunResult } from './AgentRunModals';
 
 interface AgentRunCardProps {
   run: AgentRun;
+  // What the run left in the case; absent until it is loaded.
+  outcome?: AgentRunOutcome;
   onStop?: () => void;
   onDelete?: () => void;
   onAnnotationsReverted?: () => void | Promise<void>;
+  // Opens the Case view on the run's items.
+  onViewInCase?: (run: AgentRun) => void;
 }
 
 const PERSISTED_TRACE_ENTRY_LIMIT = 200;
@@ -121,10 +128,171 @@ function RuntimeBudgetCounter({
   return (
     <BudgetCounter
       label="Runtime"
-      value={`${formatBudgetDuration(elapsedSeconds)} / ${formatBudgetDuration(limit)}`}
+      value={limit > 0
+        ? `${formatBudgetDuration(elapsedSeconds)} / ${formatBudgetDuration(limit)}`
+        : formatBudgetDuration(elapsedSeconds)}
       used={elapsedSeconds}
       limit={limit}
     />
+  );
+}
+
+// "used / limit", or the count alone for a run recorded without limits.
+function budgetValue(used: number, limit: number | undefined): string {
+  return limit ? `${formatCount(used)} / ${formatCount(limit)}` : formatCount(used);
+}
+
+const OUTCOME_VERDICT_COLORS: Record<string, string> = {
+  malicious: 'forensicRed',
+  suspicious: 'forensicYellow',
+  unknown: 'gray',
+};
+
+// The outcome's heading says how complete the run's results are.
+function outcomeHeading(run: AgentRun): string {
+  switch (run.status) {
+    case 'running':
+      return 'Outcome so far';
+    case 'partial':
+      return 'Outcome (incomplete)';
+    case 'cancelled':
+    case 'failed':
+      return 'Outcome before the stop';
+    default:
+      return 'Outcome';
+  }
+}
+
+// What the run left in the case: the AI verdicts, how far an analyst has
+// reviewed its items, and its most severe items. Telemetry follows it.
+function RunOutcome({
+  run,
+  outcome,
+  onViewInCase,
+}: {
+  run: AgentRun;
+  outcome?: AgentRunOutcome;
+  onViewInCase?: (run: AgentRun) => void;
+}) {
+  const headingId = useId();
+  let summary: string | null = null;
+  if (run.status === 'pending') {
+    summary = 'Waiting to start.';
+  } else if (run.dry_run) {
+    summary = 'Dry run: nothing was added to the case.';
+  } else if (outcome) {
+    const { malicious, suspicious, benign, unknown } = outcome.verdicts;
+    if (malicious + suspicious + benign + unknown > 0) {
+      summary = [
+        `${formatCount(malicious)} malicious`,
+        `${formatCount(suspicious)} suspicious`,
+        `${formatCount(benign)} benign`,
+        ...(unknown > 0 ? [`${formatCount(unknown)} unknown`] : []),
+      ].join(' · ');
+    } else if (outcome.annotated_events > 0) {
+      const events = outcome.annotated_events;
+      summary = `No AI verdicts · ${formatCount(events)} event${events === 1 ? '' : 's'} annotated`;
+    } else if (run.annotation_revert_status) {
+      summary = 'Changes undone: nothing of this run remains in the case.';
+    } else {
+      summary = 'No findings: the run left no assessments or annotations in the case.';
+    }
+  }
+  if (summary === null) return null;
+  const caseItems = !run.dry_run && run.status !== 'pending' && outcome ? outcome.case_events : 0;
+  const top = caseItems > 0 && outcome ? outcome.top : [];
+
+  return (
+    <Box component="section" aria-labelledby={headingId}>
+      <Group justify="space-between" gap="xs" wrap="nowrap" mb={2}>
+        <Text id={headingId} size="xs" fw={600} c="dimmed" tt="uppercase">
+          {outcomeHeading(run)}
+        </Text>
+        {onViewInCase && caseItems > 0 ? (
+          <Button
+            size="compact-xs"
+            variant="light"
+            color="forensicBlue"
+            leftSection={<IconListDetails size={12} />}
+            onClick={() => onViewInCase(run)}
+          >
+            View in Case
+          </Button>
+        ) : null}
+      </Group>
+      <Text size="sm" fw={600}>{summary}</Text>
+      {caseItems > 0 && outcome ? (
+        <Text size="xs" c="dimmed">
+          {`Review: ${formatCount(outcome.decisions.open)} open · ${formatCount(outcome.decisions.confirmed)} confirmed · ${formatCount(outcome.decisions.dismissed)} dismissed`}
+        </Text>
+      ) : null}
+      {top.length > 0 ? (
+        <Stack component="ul" gap={2} mt={4} p={0} m={0} style={{ listStyle: 'none' }}>
+          {top.map((item) => (
+            <Group component="li" key={item.event_id} gap={6} wrap="nowrap">
+              <Badge
+                size="xs"
+                variant="light"
+                color={item.verdict ? OUTCOME_VERDICT_COLORS[item.verdict] : 'forensicBlue'}
+                style={{ flexShrink: 0 }}
+              >
+                {item.verdict || 'annotated'}
+              </Badge>
+              <Text size="xs" fw={600} ff="monospace" c={getThorScoreColor(item.score, 'token')} style={{ flexShrink: 0 }}>
+                {Math.round(item.score)}
+              </Text>
+              <Text size="xs" lineClamp={1} title={item.title} style={{ minWidth: 0 }}>
+                {item.title}
+              </Text>
+              {item.confirmed ? (
+                <Badge size="xs" variant="outline" color="forensicRed" style={{ flexShrink: 0 }}>
+                  Confirmed
+                </Badge>
+              ) : null}
+            </Group>
+          ))}
+        </Stack>
+      ) : null}
+    </Box>
+  );
+}
+
+// The run's full counters, behind Run details.
+function RunTelemetry({ run }: { run: AgentRun }) {
+  const stats = run.stats;
+  if (!stats) {
+    return <Text size="xs" c="dimmed">No statistics recorded yet.</Text>;
+  }
+  const items: Array<[string, string]> = [
+    ['Steps', budgetValue(stats.steps_taken || 0, run.limits?.max_steps)],
+    ['Depth', budgetValue(stats.max_depth_reached || 0, run.limits?.max_depth)],
+    ['Events analyzed', formatCount(stats.events_analyzed)],
+    ['Tags', formatCount(stats.tags_applied)],
+    ['Comments', formatCount(stats.comments_added)],
+    ['Bookmarks', formatCount(stats.bookmarks_set)],
+    ['HTTP requests', formatCount(stats.http_requests || 0)],
+    ['MCP calls', formatCount(stats.mcp_calls || 0)],
+    ['Input tokens', formatCount(stats.input_tokens || 0)],
+    ['Output tokens', formatCount(stats.output_tokens || 0)],
+  ];
+  const todos = [
+    `${formatCount(stats.todos_processed || 0)} processed`,
+    ...((stats.todos_skipped || 0) > 0 ? [`${formatCount(stats.todos_skipped || 0)} skipped`] : []),
+    ...((stats.todos_failed || 0) > 0 ? [`${formatCount(stats.todos_failed || 0)} failed`] : []),
+  ].join(', ');
+  return (
+    <Group role="group" aria-label="Run telemetry" gap="md" wrap="wrap">
+      {items.map(([label, value]) => (
+        <Box key={label}>
+          <Text size="xs" c="dimmed">{label}</Text>
+          <Text size="sm" fw={600}>{value}</Text>
+        </Box>
+      ))}
+      <Box>
+        <Text size="xs" c="dimmed">Todos</Text>
+        <Text size="sm" fw={600} c={(stats.todos_failed || 0) > 0 ? 'red.5' : undefined}>{todos}</Text>
+      </Box>
+    </Group>
   );
 }
 
@@ -189,7 +357,14 @@ function getPhaseColor(phase: string): string {
 
 // Memoized: the page polls the run list every few seconds and keeps the
 // object of a run that did not change, so only changed runs re-render.
-export const AgentRunCard = memo(function AgentRunCard({ run, onStop, onDelete, onAnnotationsReverted }: AgentRunCardProps) {
+export const AgentRunCard = memo(function AgentRunCard({
+  run,
+  outcome,
+  onStop,
+  onDelete,
+  onAnnotationsReverted,
+  onViewInCase,
+}: AgentRunCardProps) {
   const [expanded, setExpanded] = useState(false);
   const [thinkingExpanded, setThinkingExpanded] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -566,50 +741,47 @@ export const AgentRunCard = memo(function AgentRunCard({ run, onStop, onDelete, 
           onConfirm={() => void handleRevertAnnotations()}
         />
 
-        {/* Effective per-run budgets captured when the worker started. */}
-        {run.limits && (
-          <Box
-            px="xs"
-            py={6}
-            style={{
-              background: 'var(--mantine-color-dark-6)',
-              borderRadius: 'var(--mantine-radius-sm)',
-            }}
-          >
-            <Group gap="lg" wrap="wrap">
-              <RuntimeBudgetCounter
-                startedAt={run.started_at}
-                completedAt={run.completed_at}
-                active={isActive}
-                limit={run.limits.max_runtime_seconds}
-              />
-              <BudgetCounter
-                label="LLM calls"
-                value={`${run.stats?.llm_calls || 0} / ${run.limits.max_llm_calls}`}
-                used={run.stats?.llm_calls || 0}
-                limit={run.limits.max_llm_calls}
-              />
-              <BudgetCounter
-                label="Actions"
-                value={`${actionCount} / ${run.limits.max_actions}`}
-                used={actionCount}
-                limit={run.limits.max_actions}
-              />
-              <BudgetCounter
-                label="Steps"
-                value={`${run.stats?.steps_taken || 0} / ${run.limits.max_steps}`}
-                used={run.stats?.steps_taken || 0}
-                limit={run.limits.max_steps}
-              />
-              <BudgetCounter
-                label="Depth"
-                value={`${run.stats?.max_depth_reached || 0} / ${run.limits.max_depth}`}
-                used={run.stats?.max_depth_reached || 0}
-                limit={run.limits.max_depth}
-              />
-            </Group>
-          </Box>
-        )}
+        <RunOutcome run={run} outcome={outcome} onViewInCase={onViewInCase} />
+
+        {/* The budgets an analyst watches, against the limits captured when
+            the worker started. Run details holds the other counters. */}
+        <Box
+          px="xs"
+          py={6}
+          style={{
+            background: 'var(--mantine-color-dark-6)',
+            borderRadius: 'var(--mantine-radius-sm)',
+          }}
+        >
+          <Group role="group" aria-label="Run budget" gap="lg" wrap="wrap">
+            <RuntimeBudgetCounter
+              startedAt={run.started_at}
+              completedAt={run.completed_at}
+              active={isActive}
+              limit={run.limits?.max_runtime_seconds || 0}
+            />
+            <BudgetCounter
+              label="LLM calls"
+              value={budgetValue(run.stats?.llm_calls || 0, run.limits?.max_llm_calls)}
+              used={run.stats?.llm_calls || 0}
+              limit={run.limits?.max_llm_calls || 0}
+            />
+            <Tooltip
+              label={`${formatCount(run.stats?.input_tokens || 0)} input · ${formatCount(run.stats?.output_tokens || 0)} output`}
+            >
+              <Box>
+                <Text size="sm" c="dimmed">Tokens</Text>
+                <Text size="sm" fw={600}>{formatTokenCount(run.stats?.total_tokens || 0)}</Text>
+              </Box>
+            </Tooltip>
+            <BudgetCounter
+              label="Actions"
+              value={budgetValue(actionCount, run.limits?.max_actions)}
+              used={actionCount}
+              limit={run.limits?.max_actions || 0}
+            />
+          </Group>
+        </Box>
 
         {/* Todo Progress (for running agents with engine) */}
         {isRunning && todoProgress && todoProgress.total > 0 && (
@@ -681,76 +853,6 @@ export const AgentRunCard = memo(function AgentRunCard({ run, onStop, onDelete, 
           </Box>
         )}
 
-        {/* Statistics */}
-        {run.stats && (
-          <Group gap="md">
-            <Box>
-              <Text size="sm" c="dimmed">Events</Text>
-              <Text size="sm" fw={600}>{run.stats.events_analyzed}</Text>
-            </Box>
-            <Box>
-              <Text size="sm" c="dimmed">Tags</Text>
-              <Text size="sm" fw={600}>{run.stats.tags_applied}</Text>
-            </Box>
-            <Box>
-              <Text size="sm" c="dimmed">Comments</Text>
-              <Text size="sm" fw={600}>{run.stats.comments_added}</Text>
-            </Box>
-            <Box>
-              <Text size="sm" c="dimmed">Bookmarks</Text>
-              <Text size="sm" fw={600}>{run.stats.bookmarks_set}</Text>
-            </Box>
-            {run.stats.llm_calls > 0 && (
-              <Box>
-                <Text size="sm" c="dimmed">LLM Calls</Text>
-                <Text size="sm" fw={600}>{run.stats.llm_calls}</Text>
-              </Box>
-            )}
-            {run.stats.http_requests !== undefined && run.stats.http_requests > 0 && (
-              <Box>
-                <Text size="sm" c="dimmed">HTTP Requests</Text>
-                <Text size="sm" fw={600}>{run.stats.http_requests}</Text>
-              </Box>
-            )}
-            {run.stats.total_tokens !== undefined && run.stats.total_tokens > 0 && (
-              <Tooltip
-                label={`${(run.stats.input_tokens || 0).toLocaleString()} input · ${(run.stats.output_tokens || 0).toLocaleString()} output`}
-              >
-                <Box>
-                  <Text size="sm" c="dimmed">Tokens</Text>
-                  <Text size="sm" fw={600}>{run.stats.total_tokens.toLocaleString()}</Text>
-                </Box>
-              </Tooltip>
-            )}
-            {run.stats.mcp_calls !== undefined && run.stats.mcp_calls > 0 && (
-              <Box>
-                <Text size="sm" c="dimmed">MCP Calls</Text>
-                <Text size="sm" fw={600}>{run.stats.mcp_calls}</Text>
-              </Box>
-            )}
-            {((run.stats.todos_processed || 0) > 0 ||
-              (run.stats.todos_skipped || 0) > 0 ||
-              (run.stats.todos_failed || 0) > 0) && (
-              <Box>
-                <Text size="sm" c="dimmed">Todos</Text>
-                <Text size="sm" fw={600}>
-                  {run.stats.todos_processed || 0} processed
-                  {run.stats.todos_skipped !== undefined && run.stats.todos_skipped > 0 && (
-                    <Text component="span" size="sm" c="dimmed" ml={4}>
-                      ({run.stats.todos_skipped} skipped)
-                    </Text>
-                  )}
-                  {run.stats.todos_failed !== undefined && run.stats.todos_failed > 0 && (
-                    <Text component="span" size="sm" c="red.5" ml={4}>
-                      ({run.stats.todos_failed} failed)
-                    </Text>
-                  )}
-                </Text>
-              </Box>
-            )}
-          </Group>
-        )}
-
         {/* Error message */}
         {run.error_message && (
           <Box
@@ -769,9 +871,10 @@ export const AgentRunCard = memo(function AgentRunCard({ run, onStop, onDelete, 
           </Box>
         )}
 
-        {/* Expanded details */}
+        {/* Expanded details: the full telemetry and the run's times. */}
         <Collapse in={expanded}>
           <Stack gap="xs" mt="sm">
+            {expanded ? <RunTelemetry run={run} /> : null}
             <Text size="xs" c="dimmed">
               Started: {new Date(run.started_at).toLocaleString()}
             </Text>
