@@ -330,6 +330,25 @@ different "untimed" number.
 
 #### M6 · The context menu is thin and extracts the wrong element
 
+> **Fixed.** The event menu offers **Bookmark** (or **Remove bookmark**) and
+> **Tag…** first, then the related-event pivots and the copies, and **Exclude
+> entity** and **Exclude path** last, each beside its key. They act on the row
+> the menu opened on, not the selected one, through the handlers of `b`, `t`,
+> `f`, and `p`, so the notice and its **Undo** are that row's; only **Tag…**
+> selects the row, to open its tag field. The context-menu key and `Shift+F10`
+> open the menu on a focused row. The element, the location pivot, and `p` take
+> the program or file an entity names and skip command-line switches. Verified
+> on the Windows case: the `\ctfmon.exe · /QuitInfo:` detection offers
+> "Filename: ctfmon.exe" and no location, and **Exclude path** on
+> `"C:\WINDOWS\System32\Taskmgr.exe" /2` adds `C:\WINDOWS\System32\`; before the
+> fix, `p` added `"C:\WINDOWS\System32\Taskmgr.exe" /`. On the two-host Linux
+> case, `/usr/sbin/wpa_supplicant -c /etc/wpa_supplicant/wpa_supplicant.conf -u
+> -s` offers "Filename: wpa_supplicant" and the location `/usr/sbin/` (981
+> results instead of 24). At 375×812 the menu, about 410 px tall, fits on the
+> screen.
+
+**Before the fix:**
+
 **Thin menu:** Right-click offers **Show related events** (location, time,
 element) and **Copy event ID** / **Copy entity**. It has no annotation or
 exclusion actions, although `b`, `t`, `f`, and `p` offer them on the keyboard.
