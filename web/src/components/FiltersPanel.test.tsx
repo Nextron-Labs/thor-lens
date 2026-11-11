@@ -159,6 +159,12 @@ function checkbox(box: HTMLElement, text: string) {
   return input;
 }
 
+// The row of a value in its list: the mouse enters it over the box, the label
+// or the count.
+function row(box: HTMLElement, text: string) {
+  return checkbox(box, text).closest<HTMLElement>('.mantine-Stack-root > *')!;
+}
+
 // The checkbox colour Mantine sets from the color prop.
 const checkboxColor = (input: HTMLInputElement) => (
   input.closest<HTMLElement>('.mantine-Checkbox-root')!.style.getPropertyValue('--checkbox-color')
@@ -305,12 +311,12 @@ describe('FiltersPanel facet sections', { timeout: 15_000 }, () => {
     renderPanel({ timeKindCounts: { LASTRUN: 2, LAST_RUN: 3, IMAGE_ACCESSED: 4 } });
     const box = openSection('Time Kind');
 
-    fireEvent.mouseEnter(checkbox(box, 'Image accessed'));
+    fireEvent.mouseEnter(row(box, 'Image accessed'));
     expect((await screen.findByRole('tooltip')).textContent).toBe('Stored as IMAGE_ACCESSED');
-    fireEvent.mouseLeave(checkbox(box, 'Image accessed'));
+    fireEvent.mouseLeave(row(box, 'Image accessed'));
     await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull());
 
-    fireEvent.mouseEnter(checkbox(box, 'Last run'));
+    fireEvent.mouseEnter(row(box, 'Last run'));
     expect((await screen.findByRole('tooltip')).textContent).toBe('Stored as LAST_RUN or LASTRUN');
   });
 
@@ -382,12 +388,12 @@ describe('FiltersPanel facet sections', { timeout: 15_000 }, () => {
   it('describes a labelled value in a tooltip', async () => {
     renderPanel();
     const meaning = openSection('Timeline meaning');
-    fireEvent.mouseEnter(checkbox(meaning, 'Scan activity'));
+    fireEvent.mouseEnter(row(meaning, 'Scan activity'));
     expect((await screen.findByRole('tooltip')).textContent)
       .toBe('A message about the scan itself, not an incident-timeline event.');
-    fireEvent.mouseLeave(checkbox(meaning, 'Scan activity'));
+    fireEvent.mouseLeave(row(meaning, 'Scan activity'));
 
-    fireEvent.mouseEnter(checkbox(meaning, 'custom'));
+    fireEvent.mouseEnter(row(meaning, 'custom'));
     expect((await screen.findByRole('tooltip')).textContent).toBe('custom');
   });
 
