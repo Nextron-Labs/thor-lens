@@ -12,6 +12,7 @@ import {
   IconAdjustmentsHorizontal,
   IconFilterOff,
   IconInfoCircle,
+  IconX,
 } from '@tabler/icons-react';
 import type { CaseMeta, ExclusionFilter } from '../api/types';
 import type { Filters } from '../hooks/useAppState';
@@ -30,6 +31,10 @@ interface EvidenceScopeBarProps {
   hiddenEventsCount: number;
   compact: boolean;
   onClearAll: () => void;
+  // A chip's remove control clears its one filter. The range chip's clears
+  // the selected range instead, as Clear Selection does.
+  onRemoveFilter: (key: string) => void;
+  onClearRange: () => void;
   onShowAssessments: () => void;
   onShowDetections: () => void;
   onShowUntimed: () => void;
@@ -37,6 +42,9 @@ interface EvidenceScopeBarProps {
   recordRoleSemanticsAvailable: boolean;
   onOpenFilters: () => void;
 }
+
+// The active-filter chips are as tall as their remove control, a touch target.
+const CHIP_HEIGHT = 24;
 
 // A one-click view of the scope bar. It is hidden without rows and filled
 // in its colour while the filters show its view.
@@ -77,6 +85,8 @@ export function EvidenceScopeBar({
   hiddenEventsCount,
   compact,
   onClearAll,
+  onRemoveFilter,
+  onClearRange,
   onShowAssessments,
   onShowDetections,
   onShowUntimed,
@@ -153,7 +163,10 @@ export function EvidenceScopeBar({
         borderBottom: '1px solid var(--mantine-color-dark-5)',
       }}
     >
-      <Group justify="space-between" gap="xs" wrap="nowrap">
+      {/* On a narrow screen the chips move to a row of their own when the
+          counts leave them too little room, and a chip is as wide as that
+          row allows. */}
+      <Group justify="space-between" gap="xs" wrap={compact ? 'wrap' : 'nowrap'} style={{ rowGap: 4 }}>
         <Group gap="xs" wrap="wrap" style={{ minWidth: 0, rowGap: 2 }}>
           {compact ? (
             <ActionIcon
@@ -204,8 +217,17 @@ export function EvidenceScopeBar({
           ) : null}
         </Group>
 
-        <Group gap={4} wrap="nowrap" style={{ flexShrink: 0 }}>
+        <Group
+          gap={4}
+          wrap="nowrap"
+          justify="flex-end"
+          style={compact ? { flex: '1 1 auto', minWidth: 0 } : { flexShrink: 0 }}
+        >
           {visibleFilters.map((filter) => {
+            const text = `${filter.label}: ${filter.value}`;
+            // Saved exclusions are removed one at a time in the filters
+            // panel, and Reset table filters leaves them too.
+            const removable = filter.key !== 'exclusions';
             const badge = (
               <Badge
                 key={filter.key}
@@ -213,13 +235,30 @@ export function EvidenceScopeBar({
                 variant="light"
                 color={filter.color}
                 tt="none"
-                maw={compact ? 160 : filter.key === 'time-range' ? 260 : 190}
-                style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}
+                // The remove control comes on top of the text's room.
+                maw={compact ? undefined : (filter.key === 'time-range' ? 260 : 190) + (removable ? CHIP_HEIGHT : 0)}
+                pr={removable ? 0 : undefined}
+                rightSection={removable ? (
+                  <ActionIcon
+                    size={CHIP_HEIGHT}
+                    radius="xl"
+                    variant="subtle"
+                    color={filter.color}
+                    aria-label={`Remove filter: ${text}`}
+                    onClick={() => (filter.key === 'time-range' ? onClearRange() : onRemoveFilter(filter.key))}
+                  >
+                    <IconX size={12} />
+                  </ActionIcon>
+                ) : null}
+                style={{
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  '--badge-height': `${CHIP_HEIGHT}px`,
+                }}
               >
-                {filter.label}: {filter.value}
+                {text}
               </Badge>
             );
-            if (filter.key === 'time-range') return badge;
             return (
               <Tooltip
                 key={filter.key}
@@ -237,6 +276,7 @@ export function EvidenceScopeBar({
                 variant="light"
                 color="gray"
                 leftSection={<IconInfoCircle size={11} />}
+                style={{ flexShrink: 0, '--badge-height': `${CHIP_HEIGHT}px` }}
               >
                 +{hiddenFilterCount}
               </Badge>

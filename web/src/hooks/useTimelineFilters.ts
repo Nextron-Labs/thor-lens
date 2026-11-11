@@ -4,6 +4,7 @@ import type { AnnotationCategory, EventsFilter, ScanState } from '../api/types';
 import { NO_TIMELINE_TIME_KINDS } from '../utils/caseCoverage';
 import { buildEventsFilter } from '../utils/eventsFilter';
 import { parseAsUtc } from '../utils/eventTime';
+import { withoutFilter } from '../utils/filterSummary';
 import type { HistogramFitRange } from '../utils/histogramFit';
 import type { CaseBootstrap } from './useCaseBootstrap';
 
@@ -500,6 +501,13 @@ export function useTimelineFilters({ caseName, meta, initialMetaSettled, uiConfi
     setDebouncedSearch(search);
   }, []);
 
+  // An active-filter chip's remove control: clears that one filter as the
+  // filters panel does. A removed search applies at once.
+  const removeFilter = useCallback((key: string) => {
+    setFilters((current) => withoutFilter(current, key));
+    if (key === 'search') setDebouncedSearch('');
+  }, []);
+
   const chooseSortMode = useCallback((mode: EventSortMode) => {
     setPivotSortMode(null);
     setSortMode(mode);
@@ -528,6 +536,7 @@ export function useTimelineFilters({ caseName, meta, initialMetaSettled, uiConfi
     setFilters,
     resetFilters,
     applySearch,
+    removeFilter,
     sortMode,
     chosenSortMode,
     setSortMode: chooseSortMode,

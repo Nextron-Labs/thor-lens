@@ -164,6 +164,16 @@ active filters. Its information button opens the breakdown, and its other button
 open direct views for assessments, detection-bearing assessments, rows without
 timeline time, and scan messages; their tooltips name their counts.
 
+Each active filter is a chip with its own × control, which clears that filter
+alone, as the filters panel would. The range chip's × clears the selected range
+like **Clear Selection**, so **Back to previous selection** restores it.
+Removing the record role also removes the detection-bearing scope, which needs
+the assessment role. Saved exclusions have no ×: remove them in the panel's
+**Exclusions** section. **Reset table filters** still clears every filter
+except the exclusions. The range chip shows dates alone when the range covers
+whole UTC days, from 00:00 to 23:59:59. Any other range also shows its times in
+UTC, for example `2026-08-03 18:34 → 19:34 UTC` for a one-hour pivot.
+
 | In the breakdown | What it counts |
 |---|---|
 | **Table results** | The rows the current filters list: **On the timeline** plus **Without timeline time**. |
