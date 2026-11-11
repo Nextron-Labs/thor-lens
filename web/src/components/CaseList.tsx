@@ -6,10 +6,11 @@ import {
   Button,
   Group,
   Loader,
+  NativeSelect,
   Paper,
-  ScrollArea,
   Stack,
   Text,
+  TextInput,
   ThemeIcon,
   Title,
   Tooltip,
@@ -23,21 +24,42 @@ import {
   IconFolderOpen,
   IconNetwork,
   IconRefresh,
+  IconSearch,
   IconTrash,
+  IconX,
 } from '@tabler/icons-react';
-import type { Ref } from 'react';
+import { Fragment, useMemo, useState, type Ref } from 'react';
 import type { CaseSummary } from '../api/types';
-import { timedAssessmentPercent } from '../utils/caseCoverage';
+import {
+  CASE_SORT_OPTIONS,
+  caseFacts,
+  caseMatches,
+  sortCases,
+  type CaseSort,
+} from '../utils/caseListing';
 import { formatCount } from '../utils/format';
 import { deriveHostCoverage } from '../utils/hostCoverage';
 import { scanState } from '../utils/ingestScan';
-import { formatImportTime } from '../utils/setupImport';
 import { CaseSystemDetails } from './CaseSystemDetails';
 import { RoleAlert } from './RoleAlert';
 
 export interface CaseRemovalNotice {
   kind: 'success' | 'warning';
   message: string;
+}
+
+/** Facts about a case on one line, each kept whole when the line wraps. */
+export function CaseFactLine({ facts }: { facts: string[] }) {
+  return (
+    <Text size="xs" c="dimmed">
+      {facts.map((fact, index) => (
+        <Fragment key={fact}>
+          {index > 0 ? ' · ' : null}
+          <span style={{ whiteSpace: 'nowrap' }}>{fact}</span>
+        </Fragment>
+      ))}
+    </Text>
+  );
 }
 
 interface CaseActions {
@@ -65,7 +87,6 @@ function CaseListItem({
   onOpenCase,
   onRemoveCase,
 }: CaseListItemProps) {
-  const importTime = formatImportTime(existingCase.import_time);
   const networkIngestion = existingCase.ingestion?.network_received
     ? existingCase.ingestion
     : null;
@@ -82,9 +103,6 @@ function CaseListItem({
   const completeScanCount = (networkIngestion?.scans ?? []).filter(
     (scan) => scanState(scan, ingestionLifecycle) === 'complete',
   ).length;
-  const assessmentCoverage = existingCase.assessment_source_records
-    ? `${formatCount(existingCase.timed_assessment_records)} / ${formatCount(existingCase.assessment_source_records)} assessments timed (${timedAssessmentPercent(existingCase.timed_assessment_records || 0, existingCase.assessment_source_records)}%)`
-    : null;
   const receiverBound = receiverBoundCaseName !== ''
     && existingCase.name.trim().toLowerCase() === receiverBoundCaseName;
   const caseOrigin = networkIngestion
@@ -129,8 +147,9 @@ function CaseListItem({
         borderLeft: `3px solid var(--mantine-color-${caseOrigin.color}-6)`,
       }}
     >
-      <Group justify="space-between" wrap="nowrap" align="center" style={{ minWidth: 0 }}>
-        <Box style={{ minWidth: 0, flex: 1 }}>
+      {/* The actions move below the facts when the card is too narrow for both. */}
+      <Group justify="space-between" wrap="wrap" align="center" gap="sm" style={{ minWidth: 0 }}>
+        <Box style={{ minWidth: 0, flex: '1 1 16rem' }}>
           <Group gap={6} wrap="wrap">
             <Tooltip label={caseOrigin.description} withArrow>
               <Badge
@@ -172,31 +191,13 @@ function CaseListItem({
             {existingCase.name}
           </Text>
           <Group gap="xs" mt={4}>
-            {assessmentCoverage ? (
-              <Text size="xs" c="dimmed">{assessmentCoverage}</Text>
-            ) : existingCase.timeline_timed_rows !== undefined ? (
-              <Text size="xs" c="dimmed">
-                {formatCount(existingCase.source_records ?? existingCase.input_lines ?? 0)} records
-                {' → '}
-                {formatCount(existingCase.timeline_timed_rows)} timeline points
-              </Text>
-            ) : existingCase.timeline_rows !== undefined ? (
-              <Text size="xs" c="dimmed">
-                {formatCount(existingCase.timeline_rows)} evidence rows
-              </Text>
-            ) : null}
-            {existingCase.detection_bearing_source_records !== undefined ? (
-              <Text size="xs" c="dimmed">
-                · {formatCount(existingCase.detection_bearing_source_records)} detection-bearing
-              </Text>
-            ) : null}
+            <CaseFactLine facts={caseFacts(existingCase)} />
             {(ingestionLifecycle === 'open' || ingestionLifecycle === 'finalizing')
               && (receivingScanCount > 0 || completeScanCount > 0) ? (
                 <Text size="xs" c="cyan.3">
                   · {completeScanCount} complete · {receivingScanCount} receiving
                 </Text>
               ) : null}
-            {importTime ? <Text size="xs" c="dimmed">· {importTime}</Text> : null}
           </Group>
           {existingCase.source_files?.length ? (
             <Text size="xs" c="dimmed" mt={3} truncate>
@@ -265,6 +266,13 @@ export function CaseList({
   onRetry,
   ...actions
 }: CaseListProps) {
+  const [query, setQuery] = useState('');
+  const [sort, setSort] = useState<CaseSort>('opened');
+  const shownCases = useMemo(
+    () => sortCases(cases.filter((existingCase) => caseMatches(existingCase, query)), sort),
+    [cases, query, sort],
+  );
+  const searching = query.trim() !== '';
   return (
     <Paper component="section" p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
         <Stack gap="lg">
@@ -324,19 +332,54 @@ export function CaseList({
               </Text>
             </Box>
           ) : (
-            <ScrollArea.Autosize
-              className="setup-case-scroll"
-              mah={430}
-              type="auto"
-              offsetScrollbars
-              scrollbars="y"
-            >
-              <Stack gap="xs" role="list" aria-label="Available cases" style={{ minWidth: 0 }}>
-                {cases.map((existingCase) => (
-                  <CaseListItem key={existingCase.name} existingCase={existingCase} {...actions} />
-                ))}
-              </Stack>
-            </ScrollArea.Autosize>
+            <Stack gap="sm">
+              {cases.length > 1 ? (
+                <Group gap="sm" align="flex-end" wrap="wrap">
+                  <TextInput
+                    type="search"
+                    aria-label="Search cases"
+                    placeholder="Search by case, host or file"
+                    leftSection={<IconSearch size={14} />}
+                    value={query}
+                    onChange={(event) => setQuery(event.currentTarget.value)}
+                    style={{ flex: '1 1 14rem' }}
+                  />
+                  <NativeSelect
+                    label="Sort by"
+                    data={CASE_SORT_OPTIONS.map(({ value, label }) => ({ value, label }))}
+                    value={sort}
+                    onChange={(event) => setSort(event.currentTarget.value as CaseSort)}
+                    style={{ flex: '0 0 auto' }}
+                  />
+                </Group>
+              ) : null}
+              {searching && shownCases.length > 0 ? (
+                <Text size="xs" c="dimmed">
+                  Showing {formatCount(shownCases.length)} of {formatCount(cases.length)} cases
+                </Text>
+              ) : null}
+              {shownCases.length === 0 ? (
+                <Group gap="sm" py="md" justify="center" wrap="wrap">
+                  <Text size="sm" c="dimmed">No case matches “{query.trim()}”.</Text>
+                  <Button
+                    size="xs"
+                    variant="subtle"
+                    color="gray"
+                    leftSection={<IconX size={13} />}
+                    onClick={() => setQuery('')}
+                  >
+                    Clear search
+                  </Button>
+                </Group>
+              ) : (
+                // The page scrolls; the list has no scroll box of its own.
+                <Stack gap="xs" role="list" aria-label="Available cases" style={{ minWidth: 0 }}>
+                  {shownCases.map((existingCase) => (
+                    <CaseListItem key={existingCase.name} existingCase={existingCase} {...actions} />
+                  ))}
+                </Stack>
+              )}
+            </Stack>
           )}
         </Stack>
     </Paper>

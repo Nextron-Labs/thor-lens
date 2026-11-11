@@ -943,21 +943,10 @@ describe('SetupPage case list', () => {
     expect(rows).toHaveLength(2);
     expect(within(rows[0]).getByText('alpha')).toBeTruthy();
     expect(within(rows[0]).getByText('File import')).toBeTruthy();
-    expect(rows[0].textContent).toContain('120 records → 80 timeline points');
+    expect(rows[0].textContent).toContain('120 records');
+    expect(rows[0].textContent).not.toContain('timeline points');
     expect(within(rows[0]).getByText('alpha.jsonl')).toBeTruthy();
     expect(screen.getByRole('tab', { name: /Open case/ }).textContent).toContain('2');
-  });
-
-  it('floors the assessment time coverage of a listed case', async () => {
-    await renderCaseList([
-      { name: 'gamma', removal_token: 'token-gamma', assessment_source_records: 10_000, timed_assessment_records: 9_999 },
-      { name: 'delta', removal_token: 'token-delta', assessment_source_records: 8, timed_assessment_records: 2 },
-    ]);
-    const rows = within(screen.getByRole('list', { name: 'Available cases' })).getAllByRole('listitem');
-    expect(rows.map((row) => within(row).getByText(/assessments timed/).textContent)).toEqual([
-      `${formatCount(9_999)} / ${formatCount(10_000)} assessments timed (99.9%)`,
-      '2 / 8 assessments timed (25.0%)',
-    ]);
   });
 
   it('shows the receiver state of network-received cases', async () => {

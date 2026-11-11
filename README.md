@@ -612,9 +612,14 @@ observation timestamps, or the schema-defined artifact and occurrence times.
 
 ### Managing cases
 
-The start page lists the valid cases below `--cases-dir`. The list remains
-vertically scrollable as it grows, and long case names are shortened visually
-without changing the stored name.
+The start page lists the valid cases below `--cases-dir` in the page, the most
+recently opened first and cases never opened after them, newest first. With two
+or more cases, a search box filters them by case name, host, or source file,
+and **Sort by** orders them by last opened, name, creation time, or records.
+Every card states the same facts, whether the case was imported or received:
+its records, its hosts when the metadata lists them, when it was created, and
+when it was last opened if THOR Lens has recorded that, in UTC. Long case names
+are shortened visually without changing the stored name.
 
 | Action | Where | Result |
 |--------|-------|--------|
