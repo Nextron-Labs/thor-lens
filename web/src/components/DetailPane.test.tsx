@@ -160,6 +160,10 @@ function Inspector({
         onShowRelatedLocation={() => {}}
         onShowRelatedTime={() => {}}
         onShowRelatedElement={() => {}}
+        onToggleBookmark={() => {}}
+        onTag={() => {}}
+        onExcludeEntity={() => {}}
+        onExcludePath={() => {}}
       />
     </>
   );

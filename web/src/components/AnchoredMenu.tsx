@@ -1,4 +1,4 @@
-import type { ReactNode, Ref } from 'react';
+import type { KeyboardEventHandler, ReactNode, Ref } from 'react';
 import { Box, Menu } from '@mantine/core';
 
 interface AnchoredMenuProps {
@@ -11,6 +11,8 @@ interface AnchoredMenuProps {
   // (unless the item sets closeMenuOnClick={false}).
   onClose: () => void;
   dropdownRef?: Ref<HTMLDivElement>;
+  // Keys pressed in the open menu, before the timeline shortcuts see them.
+  onKeyDown?: KeyboardEventHandler<HTMLDivElement>;
   children: ReactNode;
 }
 
@@ -26,7 +28,7 @@ const MENU_STYLES = {
 
 // The open menu of the event context menu and the text selection menu. An
 // item runs its action first; the menu closes afterwards.
-export function AnchoredMenu({ x, y, centered = false, onClose, dropdownRef, children }: AnchoredMenuProps) {
+export function AnchoredMenu({ x, y, centered = false, onClose, dropdownRef, onKeyDown, children }: AnchoredMenuProps) {
   return (
     <Box
       style={{
@@ -49,7 +51,7 @@ export function AnchoredMenu({ x, y, centered = false, onClose, dropdownRef, chi
         <Menu.Target>
           <Box />
         </Menu.Target>
-        <Menu.Dropdown ref={dropdownRef}>
+        <Menu.Dropdown ref={dropdownRef} onKeyDown={onKeyDown}>
           {children}
         </Menu.Dropdown>
       </Menu>

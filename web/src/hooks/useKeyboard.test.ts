@@ -312,7 +312,6 @@ describe('useKeyboard', () => {
     ['a summary', '<details><summary data-target>Raw event</summary></details>'],
     ['a timeline bucket', '<div data-target role="button" tabindex="0" aria-label="2024-01-10 UTC, 3 timeline points"></div>'],
     ['a tab', '<div data-target role="tab" tabindex="0">Comments</div>'],
-    ['a menu item', '<div role="menu"><div data-target role="menuitem" tabindex="-1">Copy value</div></div>'],
     ['a slider', '<div data-target role="slider" tabindex="0" aria-valuenow="5"></div>'],
     ['a separator', '<div data-target role="separator" tabindex="0" aria-valuenow="120"></div>'],
   ])('leaves Enter, Escape and the arrow keys to %s', (_, html) => {
@@ -329,5 +328,25 @@ describe('useKeyboard', () => {
     press('j', widget);
     host.remove();
     expect(ran(calls)).toEqual({ onNext: 1 });
+  });
+
+  // An open menu keeps every key: the event menu's b, t, f and p act on the
+  // event it opened on, and j or k would move the selection behind it.
+  it.each([
+    ['a menu item', '<div role="menu"><div data-target role="menuitem" tabindex="-1">Copy value</div></div>'],
+    ['the menu itself', '<div data-target role="menu" tabindex="-1"><div tabindex="-1"></div></div>'],
+  ])('leaves every key to %s', (_, html) => {
+    const calls = handlers();
+    renderHook(() => useKeyboard(calls));
+    const host = document.createElement('div');
+    host.innerHTML = html;
+    document.body.append(host);
+    const widget = host.querySelector('[data-target]')!;
+
+    for (const [key] of SHORTCUTS) {
+      expect(press(key, widget).defaultPrevented, key).toBe(false);
+    }
+    host.remove();
+    expect(ran(calls)).toEqual({});
   });
 });

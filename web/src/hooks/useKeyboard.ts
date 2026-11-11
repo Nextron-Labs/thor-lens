@@ -51,9 +51,10 @@ export function extractParentPath(entity: string): string {
   return BARE_PATH_PREFIX.test(result) ? entity : result;
 }
 
-// Text entry and modal content keep every key.
+// Text entry, modal content and an open menu keep every key: the event
+// menu's b, t, f and p act on the event it opened on.
 const TEXT_ENTRY_OR_MODAL_SELECTOR =
-  'input, textarea, select, [contenteditable="true"], .mantine-Modal-root';
+  'input, textarea, select, [contenteditable="true"], .mantine-Modal-root, [role="menu"]';
 
 // A focused widget owns Enter, Escape and the arrow keys: they activate,
 // dismiss, move within or resize it (a timeline bucket is a role=button),

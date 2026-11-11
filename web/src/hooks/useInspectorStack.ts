@@ -77,6 +77,12 @@ export function useInspectorStack(
     setInspectorStack((current) => current.length > 1 ? current.slice(0, -1) : current);
   }, []);
 
+  // Goes back past every referenced event to the selected one.
+  const inspectSelectedEvent = useCallback(() => {
+    inspectorRequestIDRef.current += 1;
+    setInspectorStack((current) => current.slice(0, 1));
+  }, []);
+
   return {
     inspectorMatchesSelection,
     inspectedEntry,
@@ -86,5 +92,6 @@ export function useInspectorStack(
     refreshInspectedEvent,
     inspectRelatedEvent,
     inspectPreviousEvent,
+    inspectSelectedEvent,
   };
 }

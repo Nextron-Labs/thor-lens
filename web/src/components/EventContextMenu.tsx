@@ -1,7 +1,21 @@
-import { useState, type ReactNode } from 'react';
-import { Box, Menu, Text, TextInput } from '@mantine/core';
-import { IconClock, IconCopy, IconFile, IconFolder, IconKey, IconSearch, IconUser } from '@tabler/icons-react';
+import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { Box, Kbd, Menu, Text, TextInput } from '@mantine/core';
+import {
+  IconClock,
+  IconCopy,
+  IconFile,
+  IconFilter,
+  IconFolder,
+  IconFolderOff,
+  IconKey,
+  IconSearch,
+  IconStar,
+  IconStarFilled,
+  IconTag,
+  IconUser,
+} from '@tabler/icons-react';
 import type { EventSummary } from '../api/types';
+import { SHORTCUTS, type KeyboardHandlers } from '../hooks/shortcuts';
 import { extractParentPath } from '../hooks/useKeyboard';
 import { entityPath } from '../utils/entityPath';
 import { AnchoredMenu } from './AnchoredMenu';
@@ -22,6 +36,17 @@ interface EventContextMenuProps {
   onShowRelatedLocation: (path: string) => void;
   onShowRelatedTime: (timestamp: string) => void;
   onShowRelatedElement: (value: string) => void;
+  // What b, t, f and p do to the selected event, done to this menu's event.
+  onToggleBookmark: (event: EventSummary) => void;
+  onTag: (event: EventSummary) => void;
+  onExcludeEntity: (event: EventSummary) => void;
+  onExcludePath: (event: EventSummary) => void;
+}
+
+// The key of a timeline shortcut, shown beside its menu item; in the open
+// menu it acts on the menu's event.
+function shortcutKey(handler: keyof KeyboardHandlers): string {
+  return SHORTCUTS.find((shortcut) => shortcut.handler === handler)!.keys[0];
 }
 
 const REGISTRY_PREFIXES = ['HKEY_', 'HKLM\\', 'HKCU\\', 'HKCR\\', 'HKU\\', 'HKCC\\'];
@@ -132,8 +157,26 @@ function OpenEventContextMenu({
   onShowRelatedLocation,
   onShowRelatedTime,
   onShowRelatedElement,
+  onToggleBookmark,
+  onTag,
+  onExcludeEntity,
+  onExcludePath,
 }: EventContextMenuProps & { event: EventSummary; position: { x: number; y: number } }) {
   const [copyFailure, setCopyFailure] = useState<CopyTarget | null>(null);
+  const dropdownRef = useRef<HTMLDivElement>(null);
+  // What had the focus when the menu opened: the row it opened on, when the
+  // keyboard or a click opened it. The focus goes back there when the menu
+  // closes, unless an action (Tag…) moved it on.
+  const [openedFrom] = useState(() => document.activeElement);
+
+  const close = () => {
+    const focused = document.activeElement;
+    const focusInMenu = !focused || focused === document.body || Boolean(dropdownRef.current?.contains(focused));
+    if (focusInMenu && openedFrom instanceof HTMLElement && openedFrom.isConnected) {
+      openedFrom.focus({ preventScroll: true });
+    }
+    onClose();
+  };
 
   // The write can be refused, and navigator.clipboard is undefined outside a
   // secure context (plain HTTP on a non-loopback host). On failure the menu
@@ -145,21 +188,89 @@ function OpenEventContextMenu({
       setCopyFailure(target);
       return;
     }
-    onClose();
+    close();
   };
 
   const isPath = looksLikePath(event.entity);
   const parentPath = isPath ? extractParentPath(event.entity) : '';
   const canShowLocation = Boolean(parentPath && parentPath !== event.entity);
   const relatedElements = buildRelatedElements(event);
+  const bookmarked = event.bookmark_categories?.includes('human') || false;
+
+  // The analyst's actions, each with the key that does it to the selected
+  // event; the key does it to this menu's event while the menu is open.
+  const actions = [
+    {
+      key: shortcutKey('onToggleBookmark'),
+      label: bookmarked ? 'Remove bookmark' : 'Bookmark',
+      icon: bookmarked
+        ? <IconStarFilled size={14} color="var(--mantine-color-forensicGreen-5)" />
+        : <IconStar size={14} />,
+      enabled: true,
+      run: () => onToggleBookmark(event),
+    },
+    {
+      key: shortcutKey('onFocusTag'),
+      label: 'Tag…',
+      icon: <IconTag size={14} />,
+      enabled: true,
+      run: () => onTag(event),
+    },
+    {
+      key: shortcutKey('onAddEntityToExclusion'),
+      label: 'Exclude entity',
+      icon: <IconFilter size={14} />,
+      enabled: Boolean(event.entity),
+      run: () => onExcludeEntity(event),
+    },
+    {
+      key: shortcutKey('onAddPathToExclusion'),
+      label: 'Exclude path',
+      icon: <IconFolderOff size={14} />,
+      enabled: canShowLocation,
+      run: () => onExcludePath(event),
+    },
+  ];
+  const [bookmarkAction, tagAction, ...exclusionActions] = actions;
+
+  const handleKeyDown = (keyEvent: KeyboardEvent<HTMLDivElement>) => {
+    if (keyEvent.ctrlKey || keyEvent.metaKey || keyEvent.altKey) return;
+    if (keyEvent.target instanceof HTMLInputElement) return;
+    const action = actions.find((candidate) => candidate.key === keyEvent.key);
+    if (!action) return;
+    keyEvent.preventDefault();
+    if (!action.enabled) return;
+    action.run();
+    close();
+  };
+
+  const actionItem = (action: typeof actions[number]) => (
+    <Menu.Item
+      key={action.key}
+      leftSection={action.icon}
+      rightSection={<Kbd size="xs" aria-hidden>{action.key}</Kbd>}
+      aria-keyshortcuts={action.key}
+      disabled={!action.enabled}
+      onClick={() => {
+        if (!action.enabled) return;
+        action.run();
+        close();
+      }}
+    >
+      {action.label}
+    </Menu.Item>
+  );
 
   return (
-    <AnchoredMenu x={position.x} y={position.y} onClose={onClose}>
+    <AnchoredMenu x={position.x} y={position.y} onClose={close} dropdownRef={dropdownRef} onKeyDown={handleKeyDown}>
       <Menu.Label>
         <Text size="xs" lineClamp={1} maw={220} title={event.title || event.entity}>
           {event.title || event.entity}
         </Text>
       </Menu.Label>
+      <Menu.Divider />
+      {actionItem(bookmarkAction)}
+      {actionItem(tagAction)}
       <Menu.Divider />
       <Menu.Label>Show related events</Menu.Label>
       <Menu.Item
@@ -168,7 +279,7 @@ function OpenEventContextMenu({
         onClick={() => {
           if (canShowLocation) {
             onShowRelatedLocation(parentPath);
-            onClose();
+            close();
           }
         }}
       >
@@ -178,7 +289,7 @@ function OpenEventContextMenu({
         leftSection={<IconClock size={14} />}
         onClick={() => {
           onShowRelatedTime(event.ts);
-          onClose();
+          close();
         }}
       >
         Based on time
@@ -190,7 +301,7 @@ function OpenEventContextMenu({
             leftSection={element.icon}
             onClick={() => {
               onShowRelatedElement(element.value);
-              onClose();
+              close();
             }}
           >
             <Text size="xs" lineClamp={1} maw={220}>
@@ -235,6 +346,8 @@ function OpenEventContextMenu({
           />
         </Box>
       ) : null}
+      <Menu.Divider />
+      {exclusionActions.map(actionItem)}
     </AnchoredMenu>
   );
 }

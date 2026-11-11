@@ -42,6 +42,10 @@ function renderMenu(event: EventSummary = EVENT) {
     onShowRelatedLocation: vi.fn(),
     onShowRelatedTime: vi.fn(),
     onShowRelatedElement: vi.fn(),
+    onToggleBookmark: vi.fn(),
+    onTag: vi.fn(),
+    onExcludeEntity: vi.fn(),
+    onExcludePath: vi.fn(),
   };
   const menuAt = (position: { x: number; y: number } | null) => (
     <MantineProvider theme={theme} defaultColorScheme="dark">
@@ -57,11 +61,15 @@ function renderMenu(event: EventSummary = EVENT) {
   return { ...handlers, container, reopen };
 }
 
-const items = () => within(screen.getByRole('menu')).getAllByRole('menuitem')
-  .map((item) => `${item.textContent}${item.hasAttribute('data-disabled') ? ' (disabled)' : ''}`);
+// Each item's label, its key in brackets, and whether it is disabled.
+const items = () => within(screen.getByRole('menu')).getAllByRole('menuitem').map((item) => {
+  const key = item.getAttribute('aria-keyshortcuts');
+  const label = key ? item.textContent!.slice(0, -key.length) : item.textContent;
+  return `${label}${key ? ` [${key}]` : ''}${item.hasAttribute('data-disabled') ? ' (disabled)' : ''}`;
+});
 
 describe('EventContextMenu', () => {
-  it('opens at the pointer with the related-event pivots', () => {
+  it('opens at the pointer with the annotation actions, pivots, copies and exclusions', () => {
     const { container } = renderMenu();
 
     const anchor = container.querySelector<HTMLElement>('[style*="position: fixed"]');
@@ -69,21 +77,54 @@ describe('EventContextMenu', () => {
       .toEqual({ left: '40px', top: '60px', transform: '' });
     expect(within(screen.getByRole('menu')).getByText('Dropped payload')).toBeTruthy();
     expect(items()).toEqual([
-      'Based on location', 'Based on time', 'Filename: payload.exe', 'Copy event ID', 'Copy entity',
+      'Bookmark [b]', 'Tag… [t]',
+      'Based on location', 'Based on time', 'Filename: payload.exe',
+      'Copy event ID', 'Copy entity',
+      'Exclude entity [f]', 'Exclude path [p]',
     ]);
   });
 
-  it('disables the pivots an event has no value for', () => {
+  it('disables the pivots and the exclusion an event has no value for', () => {
     renderMenu({ ...EVENT, object_type: 'mutex', entity: 'PendingRenameMutex' });
     expect(items()).toEqual([
+      'Bookmark [b]', 'Tag… [t]',
       'Based on location (disabled)', 'Based on time', 'Based on element (no data) (disabled)',
       'Copy event ID', 'Copy entity',
+      'Exclude entity [f]', 'Exclude path [p] (disabled)',
     ]);
   });
 
-  it('disables the entity copy for an event without an entity', () => {
+  it('disables the entity copy and exclusions for an event without an entity', () => {
     renderMenu({ ...EVENT, object_type: 'mutex', entity: '' });
-    expect(items().slice(-2)).toEqual(['Copy event ID', 'Copy entity (disabled)']);
+    expect(items().slice(-4)).toEqual([
+      'Copy event ID', 'Copy entity (disabled)', 'Exclude entity [f] (disabled)', 'Exclude path [p] (disabled)',
+    ]);
+  });
+
+  it('says Remove bookmark for an event the analyst bookmarked', () => {
+    renderMenu({ ...EVENT, bookmarked: true, bookmark_categories: ['agent', 'human'] });
+    expect(items()[0]).toBe('Remove bookmark [b]');
+  });
+
+  // Each action and its key act on the menu's event, and the menu closes
+  // afterwards.
+  it.each<[string, 'onToggleBookmark' | 'onTag' | 'onExcludeEntity' | 'onExcludePath']>([
+    ['Bookmark', 'onToggleBookmark'],
+    ['Tag…', 'onTag'],
+    ['Exclude entity', 'onExcludeEntity'],
+    ['Exclude path', 'onExcludePath'],
+  ])('"%s" and its key act on the menu\'s event, then close the menu', (name, handler) => {
+    const handlers = renderMenu();
+    const calls: string[] = [];
+    handlers[handler].mockImplementation((event: EventSummary) => { calls.push(`${handler} ${event.event_id}`); });
+    handlers.onClose.mockImplementation(() => { calls.push('onClose'); });
+    const item = screen.getByRole('menuitem', { name });
+
+    fireEvent.click(item);
+    const notTaken = fireEvent.keyDown(screen.getByRole('menu'), { key: item.getAttribute('aria-keyshortcuts') });
+
+    expect({ calls: [...new Set(calls)], actions: handlers[handler].mock.calls.length, keyTaken: !notTaken })
+      .toEqual({ calls: [`${handler} ${EVENT.event_id}`, 'onClose'], actions: 2, keyTaken: true });
   });
 
   // Each pivot acts within its click, and the menu closes afterwards.
