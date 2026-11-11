@@ -21,6 +21,8 @@ import type {
   OperationsResponse,
   IngestFinalizeCleanupScan,
   IngestScanRemovalPreview,
+  TagOrigin,
+  TagOriginCounts,
 } from './types';
 
 const API_BASE = '/api';
@@ -577,8 +579,37 @@ export async function resolveReferenceTarget(
 }
 
 // Tags
-export async function getAllTags(signal?: AbortSignal): Promise<Record<string, number>> {
-  return fetchJSON<Record<string, number>>(`${API_BASE}/tags`, { cache: 'no-store', signal });
+
+// The case's tags: the number of events that carry each one, in the server's
+// order, and who added it.
+export interface TagSummary {
+  counts: Record<string, number>;
+  origins: Record<string, TagOrigin>;
+}
+
+function tagOrigin({ human, agent }: TagOriginCounts): TagOrigin | undefined {
+  if (human > 0 && agent > 0) return 'both';
+  if (human > 0) return 'human';
+  return agent > 0 ? 'agent' : undefined;
+}
+
+export async function getAllTags(signal?: AbortSignal): Promise<TagSummary> {
+  const tags = await fetchJSON<Record<string, number | TagOriginCounts>>(
+    `${API_BASE}/tags?include=origin`,
+    { cache: 'no-store', signal },
+  );
+  const summary: TagSummary = { counts: {}, origins: {} };
+  for (const [tag, value] of Object.entries(tags || {})) {
+    // A server without include=origin answers the count alone.
+    if (typeof value === 'number') {
+      summary.counts[tag] = value;
+      continue;
+    }
+    summary.counts[tag] = value.count;
+    const origin = tagOrigin(value);
+    if (origin) summary.origins[tag] = origin;
+  }
+  return summary;
 }
 
 export async function clearAllTags(): Promise<void> {

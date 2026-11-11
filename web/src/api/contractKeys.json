@@ -274,5 +274,10 @@
     "ingestion",
     "mcp",
     "mode"
+  ],
+  "TagOriginCounts": [
+    "agent",
+    "count",
+    "human"
   ]
 }

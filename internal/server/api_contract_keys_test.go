@@ -48,6 +48,8 @@ func TestAPIContractKeysMatchTheGoEncoding(t *testing.T) {
 		// EventSummary.
 		"EventDetail":  encodedKeys(t, storage.EventRow{}),
 		"AIAssessment": encodedKeys(t, storage.AIAssessment{}),
+		// The values of /api/tags?include=origin.
+		"TagOriginCounts": encodedKeys(t, storage.TagOriginCounts{}),
 	}
 	for name, keys := range encoded {
 		if added, removed := keyDifference(keys, listed[name]), keyDifference(listed[name], keys); len(added)+len(removed) > 0 {

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useLocalStorage } from '@mantine/hooks';
 import { Alert, Box, TextInput, Text, Checkbox, Stack, Group, Button, SegmentedControl, ScrollArea, Slider, Collapse, Badge, ActionIcon, Tooltip, CloseButton, Loader, UnstyledButton, VisuallyHidden } from '@mantine/core';
 import { IconAlertTriangle, IconSearch, IconFlame, IconFilter, IconChevronDown, IconChevronRight, IconTrash, IconBookmark, IconTag, IconRefresh, IconMessageCircle, IconRobot, IconUser } from '@tabler/icons-react';
 import type { Filters } from '../hooks/useAppState';
-import type { AnnotationCategory, ExclusionFilter, ScanState } from '../api/types';
+import type { AnnotationCategory, ExclusionFilter, ScanState, TagOrigin } from '../api/types';
 import { getComparisonHostnameColor } from '../theme';
 import { NO_TIMELINE_TIME_KINDS } from '../utils/caseCoverage';
 import { hasMeaningfulFacetValue } from '../utils/facets';
@@ -26,6 +27,8 @@ interface FiltersPanelProps {
   recordKindCounts: Record<string, number>;
   assessmentRoleAvailable: boolean;
   tagCounts: Record<string, number>;
+  // Who added each tag. A tag without an entry shows no origin.
+  tagOrigins?: Record<string, TagOrigin>;
   hostnames: string[];
   hostnameCounts: Record<string, number>;
   scanStateCounts: Record<string, number>;
@@ -245,6 +248,7 @@ function FacetCheckboxList<Value extends string>({
   disabled,
   color,
   formatCount = (count) => count.toLocaleString(),
+  marker,
   onToggle,
 }: {
   entries: ReadonlyArray<readonly [Value, number]>;
@@ -253,6 +257,8 @@ function FacetCheckboxList<Value extends string>({
   disabled?: boolean;
   color?: (value: Value) => string;
   formatCount?: (count: number) => string;
+  // Shown before a value's text.
+  marker?: (value: Value) => ReactNode;
   onToggle: (value: Value, checked: boolean) => void;
 }) {
   return (
@@ -264,6 +270,7 @@ function FacetCheckboxList<Value extends string>({
             key={value}
             label={
               <Group gap="xs" justify="space-between" w="100%" wrap={copy ? 'nowrap' : undefined}>
+                {marker?.(value)}
                 <Text size="xs" style={{ flex: 1 }}>{copy ? copy.label : value}</Text>
                 <Text size="xs" c="dimmed">{formatCount(count)}</Text>
               </Group>
@@ -283,6 +290,146 @@ function FacetCheckboxList<Value extends string>({
         ) : checkbox;
       })}
     </Stack>
+  );
+}
+
+const TAG_ORIGIN_LABELS: Record<TagOrigin, string> = {
+  human: 'Tagged by a human',
+  agent: 'Tagged by AI',
+  both: 'Tagged by a human and by AI',
+};
+
+// The origins the tag list can be narrowed to, named as in Show Only.
+const TAG_ORIGIN_CHOICES = [
+  { label: 'All', value: 'all' },
+  { label: 'Human', value: 'human' },
+  { label: 'AI', value: 'agent' },
+];
+
+// How tall the tag list grows before it scrolls, about a dozen tags, so that
+// the sections below it stay in reach.
+const TAG_LIST_MAX_HEIGHT = 264;
+
+// The tag search ignores case, blanks, hyphens and underscores, so that it
+// finds every spelling of a tag: "cobalt strike" finds cobalt-strike and
+// cobaltstrike.
+function squashTag(text: string) {
+  return text.toLowerCase().replace(/[\s_-]+/g, '');
+}
+
+// The person icon for a human, the robot for AI, as in Show Only.
+function TagOriginMarker({ origin }: { origin: TagOrigin }) {
+  const label = TAG_ORIGIN_LABELS[origin];
+  return (
+    <Box component="span" role="img" aria-label={label} title={label} style={{ display: 'inline-flex', gap: 2, flexShrink: 0 }}>
+      {origin !== 'agent' && <IconUser size={12} color="var(--mantine-color-forensicGreen-4)" />}
+      {origin !== 'human' && <IconRobot size={12} color="var(--mantine-color-forensicBlue-4)" />}
+    </Box>
+  );
+}
+
+// The Tags section: the case's tags with their counts and origins, in the
+// server's order. A search and, when the tags come from more than one origin,
+// an origin choice narrow the list; neither filters the evidence, and the
+// selected tags stay listed. The section remembers per viewer whether it is
+// open, and the list scrolls once it is taller than TAG_LIST_MAX_HEIGHT.
+function TagsSection({
+  tagCounts,
+  tagOrigins = {},
+  selected,
+  logic,
+  onSelectedChange,
+  onLogicChange,
+}: {
+  tagCounts: Record<string, number>;
+  tagOrigins?: Record<string, TagOrigin>;
+  selected: string[];
+  logic: 'or' | 'and';
+  onSelectedChange: (selected: string[]) => void;
+  onLogicChange: (logic: 'or' | 'and') => void;
+}) {
+  const [expanded, setExpanded] = useLocalStorage({
+    key: 'thor-lens:filters-tags-expanded:v1',
+    defaultValue: true,
+    getInitialValueInEffect: false,
+  });
+  const [search, setSearch] = useState('');
+  const [origin, setOrigin] = useState<'all' | AnnotationCategory>('all');
+
+  const counted = new Set(Object.keys(tagCounts));
+  const tags = [...counted, ...selected.filter((tag) => !counted.has(tag))];
+  // A tag named like an Object property, such as constructor, has no origin
+  // unless the server sent one.
+  const originOf = (tag: string) => (Object.prototype.hasOwnProperty.call(tagOrigins, tag) ? tagOrigins[tag] : undefined);
+  const offersOrigin = new Set(tags.flatMap((tag) => originOf(tag) ?? [])).size > 1;
+  const shownOrigin = offersOrigin ? origin : 'all';
+  const query = squashTag(search);
+  const listed = tags.filter((tag) => selected.includes(tag) || (
+    (shownOrigin === 'all' || originOf(tag) === shownOrigin || originOf(tag) === 'both')
+    && squashTag(tag).includes(query)
+  ));
+  const narrowed = query !== '' || shownOrigin !== 'all';
+
+  return (
+    <FacetSection
+      title="Tags"
+      expanded={expanded}
+      onToggle={() => setExpanded(!expanded)}
+      count={selected.length}
+      onClear={() => onSelectedChange([])}
+    >
+      <TextInput
+        placeholder="Search tags"
+        aria-label="Search tags"
+        size="xs"
+        mb="xs"
+        leftSection={<IconSearch size={12} />}
+        rightSection={search ? (
+          <CloseButton size="xs" onClick={() => setSearch('')} aria-label="Clear tag search" />
+        ) : null}
+        value={search}
+        onChange={(event) => setSearch(event.currentTarget.value)}
+      />
+      <Group gap="xs" justify="space-between" mb="xs">
+        <SegmentedControl
+          value={logic}
+          onChange={(value) => onLogicChange(value as 'or' | 'and')}
+          data={[
+            { label: 'OR', value: 'or' },
+            { label: 'AND', value: 'and' },
+          ]}
+          size="xs"
+        />
+        {offersOrigin ? (
+          <SegmentedControl
+            aria-label="Tag origin"
+            value={shownOrigin}
+            onChange={(value) => setOrigin(value as 'all' | AnnotationCategory)}
+            data={TAG_ORIGIN_CHOICES}
+            size="xs"
+          />
+        ) : null}
+      </Group>
+      {/* Not ScrollArea.Autosize: its flex wrapper grows to the longest tag. */}
+      <ScrollArea type="auto" scrollbars="y" offsetScrollbars="present" scrollbarSize={6} styles={{ viewport: { maxHeight: TAG_LIST_MAX_HEIGHT } }}>
+        {/* Tags show their counts without digit grouping. */}
+        <FacetCheckboxList
+          entries={listed.map((tag) => [tag, counted.has(tag) ? tagCounts[tag] : 0] as const)}
+          selected={selected}
+          formatCount={String}
+          marker={(tag) => {
+            const tagOrigin = originOf(tag);
+            return tagOrigin ? <TagOriginMarker origin={tagOrigin} /> : null;
+          }}
+          onToggle={(tag, checked) => onSelectedChange(toggleValue(selected, tag, checked))}
+        />
+      </ScrollArea>
+      {listed.length === 0 && search ? (
+        <Text size="xs" c="dimmed">No tag matches “{search}”.</Text>
+      ) : narrowed ? (
+        <Text size="xs" c="dimmed" mt={4}>{listed.length} of {tags.length} tags</Text>
+      ) : null}
+    </FacetSection>
   );
 }
 
@@ -374,6 +521,7 @@ export function FiltersPanel({
   recordKindCounts,
   assessmentRoleAvailable,
   tagCounts,
+  tagOrigins,
   hostnames,
   hostnameCounts,
   scanStateCounts,
@@ -814,33 +962,15 @@ export function FiltersPanel({
             </Stack>
           </Box>
 
-          {/* Tags */}
           {Object.keys(tagCounts).length > 0 && (
-            <Box>
-              <Text size="xs" fw={600} c="dimmed" tt="uppercase" mb="xs">
-                Tags
-              </Text>
-              <SegmentedControl
-                value={filters.tagLogic}
-                onChange={(value) => onFiltersChange({ ...filters, tagLogic: value as 'or' | 'and' })}
-                data={[
-                  { label: 'OR', value: 'or' },
-                  { label: 'AND', value: 'and' },
-                ]}
-                size="xs"
-                mb="xs"
-              />
-              {/* Tags show their counts without digit grouping. */}
-              <FacetCheckboxList
-                entries={Object.entries(tagCounts)}
-                selected={filters.selectedTags}
-                formatCount={String}
-                onToggle={(tag, checked) => onFiltersChange({
-                  ...filters,
-                  selectedTags: toggleValue(filters.selectedTags, tag, checked),
-                })}
-              />
-            </Box>
+            <TagsSection
+              tagCounts={tagCounts}
+              tagOrigins={tagOrigins}
+              selected={filters.selectedTags}
+              logic={filters.tagLogic}
+              onSelectedChange={(selectedTags) => onFiltersChange({ ...filters, selectedTags })}
+              onLogicChange={(tagLogic) => onFiltersChange({ ...filters, tagLogic })}
+            />
           )}
 
           {/* Exclusion Filters - Collapsed by default */}

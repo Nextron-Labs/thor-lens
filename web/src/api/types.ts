@@ -400,6 +400,17 @@ export interface UIConfig {
 // Event in list view
 export type AnnotationCategory = 'human' | 'agent';
 
+// Who added a tag to the events that carry it: an analyst, an agent, or both.
+export type TagOrigin = AnnotationCategory | 'both';
+
+// One tag of GET /api/tags?include=origin: the events that carry it, and how
+// many of them an analyst and an agent tagged.
+export interface TagOriginCounts {
+  count: number;
+  human: number;
+  agent: number;
+}
+
 export interface EventSummary {
   event_id: string;
   ts: string;

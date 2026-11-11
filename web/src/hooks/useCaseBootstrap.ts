@@ -35,7 +35,7 @@ export function liveMetaSignature(meta: CaseMeta): string {
 // The case load fills these in the facet counts.
 type CaseBootstrapOptions = Pick<
   FacetCounts,
-  'metaRef' | 'facetCountsAppliedRef' | 'knownTagCountsRef' | 'setAllTags' | 'setHostnameCounts'
+  'metaRef' | 'facetCountsAppliedRef' | 'knownTagCountsRef' | 'setAllTags' | 'setTagOrigins' | 'setHostnameCounts'
 >;
 
 // Loads the case: its metadata, the Timeline settings, the saved exclusion
@@ -46,6 +46,7 @@ export function useCaseBootstrap({
   facetCountsAppliedRef,
   knownTagCountsRef,
   setAllTags,
+  setTagOrigins,
   setHostnameCounts,
 }: CaseBootstrapOptions) {
   const [meta, setMeta] = useState<CaseMeta | null>(null);
@@ -87,8 +88,9 @@ export function useCaseBootstrap({
       }
       if (configResult.status === 'fulfilled') setUiConfig(configResult.value);
       if (tagsResult.status === 'fulfilled') {
-        knownTagCountsRef.current = tagsResult.value || {};
+        knownTagCountsRef.current = tagsResult.value.counts;
         setAllTags(knownTagCountsRef.current);
+        setTagOrigins(tagsResult.value.origins);
       }
       if (exclusionsResult.status === 'fulfilled') setExclusionFilters(exclusionsResult.value || []);
       if (hostnameResult.status === 'fulfilled' && !facetCountsAppliedRef.current) {
@@ -113,7 +115,7 @@ export function useCaseBootstrap({
     }
     void init();
     return () => controller.abort();
-  }, [bootstrapAttempt, facetCountsAppliedRef, knownTagCountsRef, metaRef, setAllTags, setHostnameCounts]);
+  }, [bootstrapAttempt, facetCountsAppliedRef, knownTagCountsRef, metaRef, setAllTags, setTagOrigins, setHostnameCounts]);
 
   // Loads the case again after a failure. The error clears while it loads.
   const retryBootstrap = useCallback(() => {
