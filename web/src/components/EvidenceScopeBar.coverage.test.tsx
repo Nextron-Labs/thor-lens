@@ -73,6 +73,8 @@ function renderScopeBar(
         hiddenEventsCount={0}
         compact={compact}
         onClearAll={noop}
+        onRemoveFilter={noop}
+        onClearRange={noop}
         onShowAssessments={noop}
         onShowDetections={noop}
         onShowUntimed={noop}

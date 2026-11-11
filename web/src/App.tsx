@@ -255,6 +255,7 @@ function App({
     setFilters,
     resetFilters,
     applySearch,
+    removeFilter,
     submitSearch,
     sortMode,
     chosenSortMode,
@@ -1283,6 +1284,8 @@ function App({
         hiddenEventsCount={hiddenEventsCount}
         compact={compactLayout}
         onClearAll={clearAllEvidenceFilters}
+        onRemoveFilter={removeFilter}
+        onClearRange={() => handleBrushSelectionChange(null)}
         onShowAssessments={showAssessmentEvidence}
         onShowDetections={showDetectionBearingEvidence}
         onShowUntimed={showUntimedEvidence}

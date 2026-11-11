@@ -1,6 +1,6 @@
 import type { ExclusionFilter } from '../api/types';
 import type { Filters } from '../hooks/useAppState';
-import { formatUtcDate, formatUtcDateTime } from './eventTime';
+import { formatUtcDate, formatUtcDateTime, parseAsUtc } from './eventTime';
 import { formatMinScore, getThorScoreBand, scoreBandColor } from './thorScore';
 
 export interface ActiveFilterItem {
@@ -62,6 +62,38 @@ function scanStateLabel(value: string): string {
   }[value] || value;
 }
 
+// Whether a range bound is on a UTC day boundary: a start at 00:00, or an
+// inclusive end in the last second of a day, as the presets and the day bars
+// set it.
+function startsDay(value: string): boolean {
+  const date = parseAsUtc(value);
+  return date.getUTCHours() === 0 && date.getUTCMinutes() === 0
+    && date.getUTCSeconds() === 0 && date.getUTCMilliseconds() === 0;
+}
+
+function endsDay(value: string): boolean {
+  const date = parseAsUtc(value);
+  return date.getUTCHours() === 23 && date.getUTCMinutes() === 59 && date.getUTCSeconds() === 59;
+}
+
+// A range as the chip shows it: dates alone while it covers whole UTC days,
+// otherwise times too, to the minute, or to the second when both ends are in
+// the same minute. A day both ends share is written once.
+function rangeValue(from: string | null, to: string | null): string {
+  const wholeDays = (!from || startsDay(from)) && (!to || endsDay(to));
+  const bound = (value: string) => (wholeDays ? `${formatUtcDate(value)} UTC` : formatUtcDateTime(value, false));
+  if (!to) return `from ${bound(from ?? '')}`;
+  if (!from) return `through ${bound(to)}`;
+  const fromDay = formatUtcDate(from);
+  const toDay = formatUtcDate(to);
+  if (wholeDays) return fromDay === toDay ? `${fromDay} UTC` : `${fromDay} → ${toDay} UTC`;
+  const sameMinute = formatUtcDateTime(from, false) === formatUtcDateTime(to, false);
+  const fromTime = formatUtcDateTime(from, sameMinute).replace(/ UTC$/, '');
+  const toTime = formatUtcDateTime(to, sameMinute).replace(/ UTC$/, '');
+  // The time of the day both ends share: "2026-08-03 18:34 → 19:34 UTC".
+  return `${fromTime} → ${fromDay === toDay ? toTime.slice(11) : toTime} UTC`;
+}
+
 export function getActiveFilters(
   filters: Filters,
   exclusionFilters: ExclusionFilter[],
@@ -70,17 +102,14 @@ export function getActiveFilters(
 
   if (filters.from || filters.to) {
     let fullValue = '';
-    let value = '';
     if (filters.from && filters.to) {
       fullValue = `${formatUtcDateTime(filters.from, false)} – ${formatUtcDateTime(filters.to, false)}`;
-      value = `${formatUtcDate(filters.from)} → ${formatUtcDate(filters.to)} UTC`;
     } else if (filters.from) {
       fullValue = `from ${formatUtcDateTime(filters.from, false)}`;
-      value = `from ${formatUtcDate(filters.from)} UTC`;
     } else if (filters.to) {
       fullValue = `until ${formatUtcDateTime(filters.to, false)}`;
-      value = `through ${formatUtcDate(filters.to)} UTC`;
     }
+    const value = rangeValue(filters.from, filters.to);
     items.push({
       key: 'time-range',
       label: 'Range',
@@ -186,6 +215,45 @@ export function getActiveFilters(
   );
 
   return items;
+}
+
+// The filters without the active filter `key` (an ActiveFilterItem key),
+// cleared as the filters panel clears it. The date range goes with the brush
+// selection and the selection history, which App keeps, and the saved
+// exclusions are removed one at a time in the panel: neither changes here.
+export function withoutFilter(filters: Filters, key: string): Filters {
+  switch (key) {
+    case 'search':
+      return { ...filters, search: '' };
+    case 'object-types':
+      return { ...filters, selectedTypes: [] };
+    case 'time-kinds':
+      return { ...filters, selectedTimeKinds: [] };
+    case 'time-bases':
+      return { ...filters, selectedTimeBases: [] };
+    // Detection-bearing evidence is assessment evidence: the panel keeps the
+    // assessment role while the scope is on.
+    case 'record-kinds':
+      return { ...filters, selectedRecordKinds: [], detectionBearing: false };
+    case 'detection-bearing':
+      return { ...filters, detectionBearing: false };
+    case 'hostnames':
+      return { ...filters, selectedHostnames: [] };
+    case 'scan-states':
+      return { ...filters, selectedScanStates: [] };
+    case 'min-score':
+      return { ...filters, minScore: 0 };
+    case 'tags':
+      return { ...filters, selectedTags: [] };
+    case 'bookmarked-by':
+      return { ...filters, bookmarkedBy: [] };
+    case 'tagged-by':
+      return { ...filters, taggedBy: [] };
+    case 'commented-by':
+      return { ...filters, commentedBy: [] };
+    default:
+      return filters;
+  }
 }
 
 const MAX_NAMED_CLEARED_FILTERS = 3;

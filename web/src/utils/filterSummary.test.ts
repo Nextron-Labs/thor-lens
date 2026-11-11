@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_FILTERS } from '../hooks/useAppState';
-import { getActiveFilters } from './filterSummary';
+import type { ExclusionFilter } from '../api/types';
+import { DEFAULT_FILTERS, type Filters } from '../hooks/useAppState';
+import { getActiveFilters, withoutFilter } from './filterSummary';
 import { scoreBandColor } from './thorScore';
 
 describe('getActiveFilters minimum score', () => {
@@ -51,5 +52,58 @@ describe('getActiveFilters date range', () => {
     ['an earlier end', null, '2026-08-03T10:59:59.999999999', 'through 2026-08-03 10:59 UTC'],
   ])('shows %s', (_, from, to, expected) => {
     expect(rangeValue(from, to)).toBe(expected);
+  });
+});
+
+describe('withoutFilter', () => {
+  const EVERY_FILTER: Filters = {
+    from: '2026-08-03T10:00:00',
+    to: '2026-08-03T10:59:59.999999999',
+    search: 'payload',
+    selectedTypes: ['file'],
+    objectTypeMode: 'exclude',
+    selectedTimeKinds: ['MODIFIED'],
+    timeKindMode: 'exclude',
+    selectedTimeBases: ['occurrence'],
+    timeBasisMode: 'exclude',
+    selectedRecordKinds: ['assessment'],
+    detectionBearing: true,
+    selectedTags: ['cobalt-strike'],
+    tagLogic: 'and',
+    bookmarkedBy: ['human'],
+    taggedBy: ['agent'],
+    commentedBy: ['human'],
+    minScore: 60,
+    selectedHostnames: ['host1'],
+    selectedScanStates: ['partial'],
+  };
+  const EXCLUSIONS: ExclusionFilter[] = [
+    { id: 1, pattern: 'C:\\Temp', filter_type: 'path', created_at: '2026-01-01T00:00:00Z' },
+  ];
+  const chips = (filters: Filters) => getActiveFilters(filters, EXCLUSIONS).map((filter) => filter.key);
+  const EVERY_CHIP = chips(EVERY_FILTER);
+
+  it('starts from a chip for every filter', () => {
+    expect(EVERY_CHIP).toEqual([
+      'time-range', 'search', 'object-types', 'time-kinds', 'time-bases', 'record-kinds', 'detection-bearing',
+      'hostnames', 'scan-states', 'min-score', 'tags', 'bookmarked-by', 'tagged-by', 'commented-by', 'exclusions',
+    ]);
+  });
+
+  // Detection-bearing evidence is assessment evidence: the role takes the
+  // scope with it.
+  it.each(EVERY_CHIP.filter((key) => !['time-range', 'exclusions'].includes(key)))('removes only %s', (key) => {
+    expect(chips(withoutFilter(EVERY_FILTER, key))).toEqual(EVERY_CHIP.filter((other) => (
+      other !== key && !(key === 'record-kinds' && other === 'detection-bearing')
+    )));
+  });
+
+  it('keeps the include or exclude modes and the tag logic, as the panel\'s Clear does', () => {
+    expect(withoutFilter(EVERY_FILTER, 'object-types')).toEqual({ ...EVERY_FILTER, selectedTypes: [] });
+    expect(withoutFilter(EVERY_FILTER, 'tags')).toEqual({ ...EVERY_FILTER, selectedTags: [] });
+  });
+
+  it.each(['time-range', 'exclusions'])('leaves %s to the brush selection and the panel', (key) => {
+    expect(withoutFilter(EVERY_FILTER, key)).toBe(EVERY_FILTER);
   });
 });

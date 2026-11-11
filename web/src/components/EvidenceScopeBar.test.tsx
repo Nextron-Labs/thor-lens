@@ -6,6 +6,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { CaseMeta } from '../api/types';
 import { DEFAULT_FILTERS, type Filters } from '../hooks/useAppState';
 import { theme } from '../theme';
+import { getActiveFilters } from '../utils/filterSummary';
 import { EvidenceScopeBar } from './EvidenceScopeBar';
 
 // Ten assessment records (six of them timed, three with detections) and five
@@ -58,6 +59,8 @@ function renderBar(props: Partial<ComponentProps<typeof EvidenceScopeBar>> = {})
     onShowDetections: vi.fn(),
     onShowUntimed: vi.fn(),
     onShowScanActivity: vi.fn(),
+    onRemoveFilter: vi.fn(),
+    onClearRange: vi.fn(),
   };
   render(
     <MantineProvider theme={theme} defaultColorScheme="dark">
@@ -258,5 +261,63 @@ describe('EvidenceScopeBar shortcuts', () => {
     expect(shortcuts()).toEqual(['No timeline time (active, forensicBlue)']);
     expect(await tooltipOf('No timeline time'))
       .toBe('Show evidence without a usable timeline timestamp: 4 rows. THOR observation times may still be available.');
+  });
+});
+
+describe('EvidenceScopeBar filter chips', () => {
+  const removeControls = () => screen.queryAllByRole('button', { name: /^Remove filter: / })
+    .map((button) => button.getAttribute('aria-label'));
+
+  // One filter of each chip. The chip names it as getActiveFilters does.
+  it.each<[string, Partial<Filters>]>([
+    ['time-range', { from: '2026-08-03T10:00:00', to: '2026-08-03T10:59:59.999999999' }],
+    ['search', { search: 'payload' }],
+    ['object-types', { selectedTypes: ['file'] }],
+    ['time-kinds', { selectedTimeKinds: ['MODIFIED'] }],
+    ['time-bases', { selectedTimeBases: ['occurrence'] }],
+    ['record-kinds', { selectedRecordKinds: ['message'] }],
+    ['detection-bearing', { detectionBearing: true }],
+    ['hostnames', { selectedHostnames: ['host1'] }],
+    ['scan-states', { selectedScanStates: ['partial'] }],
+    ['min-score', { minScore: 60 }],
+    ['tags', { selectedTags: ['cobalt-strike'] }],
+    ['bookmarked-by', { bookmarkedBy: ['human'] }],
+    ['tagged-by', { taggedBy: ['agent'] }],
+    ['commented-by', { commentedBy: ['human'] }],
+  ])('%s has a remove control named after its chip', (key, overrides) => {
+    const filters = { ...DEFAULT_FILTERS, ...overrides };
+    const [chip] = getActiveFilters(filters, []);
+    const handlers = renderBar({ filters });
+    expect(chip.key).toBe(key);
+
+    fireEvent.click(screen.getByRole('button', { name: `Remove filter: ${chip.label}: ${chip.value}` }));
+
+    // The range is the brush selection's, which App clears with its history.
+    expect({
+      removed: handlers.onRemoveFilter.mock.calls,
+      rangeCleared: handlers.onClearRange.mock.calls.length,
+    }).toEqual(key === 'time-range'
+      ? { removed: [], rangeCleared: 1 }
+      : { removed: [[key]], rangeCleared: 0 });
+  });
+
+  it('has no remove control on the saved exclusions', () => {
+    renderBar({
+      filters: { ...DEFAULT_FILTERS, minScore: 60 },
+      exclusionFilters: [{ id: 1, pattern: 'C:\\Temp', filter_type: 'path', created_at: '2026-01-01T00:00:00Z' }],
+    });
+
+    expect(screen.getByText('Excluded patterns: C:\\Temp')).toBeTruthy();
+    expect(removeControls()).toEqual(['Remove filter: Minimum score: 60+ (Warning)']);
+  });
+
+  it('offers the remove controls of the chips it shows', () => {
+    renderBar({
+      compact: true,
+      filters: { ...DEFAULT_FILTERS, search: 'payload', minScore: 60, taggedBy: ['agent'] },
+    });
+
+    expect(removeControls()).toEqual(['Remove filter: Search: “payload”']);
+    expect(screen.getByText('+2')).toBeTruthy();
   });
 });

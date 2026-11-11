@@ -1828,6 +1828,7 @@ describe('useAppState requests', () => {
         'refreshData',
         'refreshTags',
         'removeExclusionFilter',
+        'removeFilter',
         'removeTagFromEvent',
         'resetFilters',
         'retryBootstrap',
