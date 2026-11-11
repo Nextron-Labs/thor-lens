@@ -620,6 +620,32 @@ export async function clearAllTags(): Promise<void> {
   });
 }
 
+// The tag a dismissal adds as a human tag; clearAllTags keeps it on a
+// dismissed event (storage.ReservedCaseDispositionTag).
+const DISMISSAL_TAG = 'case:not-relevant';
+
+// What clearAllTags deletes: the human tags of all events, and the number of
+// tag names they use. A dismissal's tag is left out, as it is kept; one an
+// analyst added before that tag was reserved is deleted without being
+// counted. Resolves to null when the server does not tell who added a tag.
+export async function getHumanTagCount(
+  signal?: AbortSignal,
+): Promise<{ tags: number; names: number } | null> {
+  const tags = await fetchJSON<Record<string, number | TagOriginCounts>>(
+    `${API_BASE}/tags?include=origin`,
+    { cache: 'no-store', signal },
+  );
+  let count = 0;
+  let names = 0;
+  for (const [tag, value] of Object.entries(tags || {})) {
+    if (typeof value === 'number') return null;
+    if (value.human <= 0 || tag.trim().toLowerCase() === DISMISSAL_TAG) continue;
+    count += value.human;
+    names += 1;
+  }
+  return { tags: count, names };
+}
+
 // Resolves to whether the tag was added: false when the event already had it.
 export async function addTag(eventId: string, tag: string): Promise<boolean> {
   const res = await fetchOK(`${API_BASE}/event/${eventId}/tags`, {
