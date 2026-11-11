@@ -34,7 +34,8 @@ its first batch arrives.
 
 MCP routes return a no-active-case error (`no case is active`) while no case
 is open. Navigating between Timeline and Operations does not change that binding.
-Explicitly closing the case (**Close case…** in the web UI, `POST /api/case/close`)
+Explicitly closing the case (**Close case…** or **Switch case…** in the web UI,
+`POST /api/case/close`)
 releases its MCP handler, interrupts in-flight requests, and cancels active
 built-in AI runs. For a receiver-managed
 service, this pauses automatic binding for the rest of the process: open a case

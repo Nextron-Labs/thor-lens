@@ -164,6 +164,7 @@ interface AppProps {
   caseActivationID: string;
   initialView?: Extract<ViewMode, 'timeline' | 'operations'>;
   onCloseCase: (caseActivationID: string) => Promise<void>;
+  onSwitchCase: (caseActivationID: string, caseName: string) => Promise<void>;
   onServiceCaseChanged: (appState: ServerAppState) => void;
 }
 
@@ -172,6 +173,7 @@ function App({
   caseActivationID,
   initialView = 'timeline',
   onCloseCase,
+  onSwitchCase,
   onServiceCaseChanged,
 }: AppProps) {
   const [viewMode, setViewMode] = useState<ViewMode>(initialView);
@@ -1396,6 +1398,7 @@ function App({
     onNavigate: navigate,
     onRefreshServiceState: refreshMCPInfo,
     onCloseCase,
+    onSwitchCase,
     onSettingsOpenChange: setShowSettings,
     onSaveSettings: saveSettings,
     onRemoveExclusionFilter: (id) => void handleRemoveExclusion(id),

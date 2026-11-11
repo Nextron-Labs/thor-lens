@@ -89,6 +89,7 @@
     "import_time",
     "ingestion",
     "input_lines",
+    "last_opened",
     "name",
     "observation_only_rows",
     "removal_token",

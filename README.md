@@ -86,7 +86,8 @@ start the import. All selected files form one atomic case, so multi-host reports
 can be reviewed together. THOR Lens shows aggregate upload progress and the file
 currently being processed, preserves the case below `./cases/`, and opens the
 timeline only after every input has imported successfully. Use **Close case…** in the
-case-name menu of the timeline header to close the case and return to the selector;
+case-name menu of the timeline header to close the case and return to the selector,
+or **Switch case…** to close it and open another saved case in one step;
 closing a case does not delete it. From the selector, saved cases can be reopened
 or permanently deleted after reviewing a detailed warning. See
 [Managing cases](#managing-cases) for the difference between closing and deleting
@@ -612,13 +613,19 @@ observation timestamps, or the schema-defined artifact and occurrence times.
 
 ### Managing cases
 
-The start page lists the valid cases below `--cases-dir`. The list remains
-vertically scrollable as it grows, and long case names are shortened visually
-without changing the stored name.
+The start page lists the valid cases below `--cases-dir` in the page, the most
+recently opened first and cases never opened after them, newest first. With two
+or more cases, a search box filters them by case name, host, or source file,
+and **Sort by** orders them by last opened, name, creation time, or records.
+Every card states the same facts, whether the case was imported or received:
+its records, its hosts when the metadata lists them, when it was created, and
+when it was last opened if THOR Lens has recorded that, in UTC. Long case names
+are shortened visually without changing the stored name.
 
 | Action | Where | Result |
 |--------|-------|--------|
 | Open | **Open** beside a saved case | Opens the case and its timeline. A case that another THOR Lens process has open is refused. |
+| Switch | **Switch case…** in the case-name menu of the case header | Lists the other saved cases, the most recently opened first (with a search when there are more than eight), marks the network receiver's case, and says what switching stops, as **Close case…** does. **Switch** beside a case closes the current case, as **Close** does, and opens that one. If the current case cannot be closed, it stays open and the dialog says why. If the other case does not open, the current case stays closed and **Open case** says why, as a failed **Open** does. |
 | Operations | **Operations** in the case header | Opens the in-case operator dashboard with case and volume capacity, receiver/scans, MCP binding, requests, and workers. The open case and current analysis state remain available. |
 | Close | **Close case…** in the case-name menu of the case header | Closes the current case for the whole service, interrupts MCP requests, cancels active built-in AI runs, and returns to the case launcher. No case files are deleted and the receiver continues independently. Open a case manually to restore MCP; automatic receiver binding resumes only after a service restart. |
 | Delete | Trash button beside a saved case | Opens a confirmation dialog that names the case and, after confirmation, permanently deletes that case folder. |
@@ -712,7 +719,7 @@ cases/<name>/
 ├── annotations.sqlite       # Analyst work, dispositions, and structured AI assessments
 ├── agent_status.sqlite      # Agent runs, traces, steps, and statistics
 ├── ui_config.json           # Timeline settings, once saved in the Settings dialog
-├── .thorlens.lock           # Advisory lock held while a THOR Lens service has the case open
+├── .thorlens.lock           # Advisory lock held while a THOR Lens service has the case open; its modification time is when a service last opened the case
 └── import_diagnostics.jsonl # Import diagnostics when needed
 ```
 
@@ -733,7 +740,7 @@ lock are covered under
 The web UI is organized around analyst review workflows:
 
 - Start page for browser imports and opening or permanently deleting saved cases.
-- Header with case metadata, a case-name menu with **Close case…**, and navigation between Timeline, Case, Agents, and Operations.
+- Header with case metadata, a case-name menu with **Switch case…** and **Close case…**, and navigation between Timeline, Case, Agents, and Operations.
 - Histogram with count and score modes, a selected-versus-total baseline, stable host accents, active-filter parity, brush selection, bucket zooming, and date presets.
 - Filter panel for object types, time kinds and bases, assessment versus scan activity, detection-bearing evidence, counted hostnames, search, scores, annotations, and exclusions.
 - Evidence table with resizable columns, multi-host visibility, observation-time sorting, source provenance, and infinite scrolling.
@@ -1139,6 +1146,13 @@ app state without the lists. `GET /api/ingest` always sends the receiver's
 lists, `[]` while they are empty. Earlier versions of `GET /api/app-state`
 always sent `ingestion.session.scans`, `ingestion.session.sources`,
 `active_case.hostnames`, and `active_case.source_files`.
+
+`GET /api/cases` lists the stored cases, the newest created first. Each case's
+`last_opened` is when a THOR Lens service last opened it, in UTC: the modification
+time of its `.thorlens.lock`, which every service writes when it opens the case.
+It is absent for a case that no service which locks cases has opened. An open
+that fails after taking the lock, and `import --replace` of the case, which locks
+it too, also set it. `GET /api/app-state` does not send it.
 
 Closing a case is guarded against stale clients. Read the current
 `mcp.case_activation_id` from `GET /api/app-state`, then send it quoted in the

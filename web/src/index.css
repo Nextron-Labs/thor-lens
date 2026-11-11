@@ -75,10 +75,6 @@ body {
 }
 
 /* ScrollArea.Autosize adds a flex wrapper whose default min-width is content-sized. */
-.setup-case-scroll > div {
-  min-width: 0;
-}
-
 .setup-task-tabs {
   min-width: 0;
 }

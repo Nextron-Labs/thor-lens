@@ -943,21 +943,10 @@ describe('SetupPage case list', () => {
     expect(rows).toHaveLength(2);
     expect(within(rows[0]).getByText('alpha')).toBeTruthy();
     expect(within(rows[0]).getByText('File import')).toBeTruthy();
-    expect(rows[0].textContent).toContain('120 records → 80 timeline points');
+    expect(rows[0].textContent).toContain('120 records');
+    expect(rows[0].textContent).not.toContain('timeline points');
     expect(within(rows[0]).getByText('alpha.jsonl')).toBeTruthy();
     expect(screen.getByRole('tab', { name: /Open case/ }).textContent).toContain('2');
-  });
-
-  it('floors the assessment time coverage of a listed case', async () => {
-    await renderCaseList([
-      { name: 'gamma', removal_token: 'token-gamma', assessment_source_records: 10_000, timed_assessment_records: 9_999 },
-      { name: 'delta', removal_token: 'token-delta', assessment_source_records: 8, timed_assessment_records: 2 },
-    ]);
-    const rows = within(screen.getByRole('list', { name: 'Available cases' })).getAllByRole('listitem');
-    expect(rows.map((row) => within(row).getByText(/assessments timed/).textContent)).toEqual([
-      `${formatCount(9_999)} / ${formatCount(10_000)} assessments timed (99.9%)`,
-      '2 / 8 assessments timed (25.0%)',
-    ]);
   });
 
   it('shows the receiver state of network-received cases', async () => {
@@ -1257,6 +1246,153 @@ describe('SetupPage case list', () => {
     const rows = within(screen.getByRole('list', { name: 'Available cases' })).getAllByRole('listitem');
     expect(rows.map((row) => within(row).getByRole('button', { name: /^Open case/ }).getAttribute('aria-label')))
       .toEqual(['Open case alpha', 'Open case bravo', 'Open case charlie']);
+  });
+});
+
+describe('SetupPage case list search, sort and cards', () => {
+  // A file import opened yesterday, a smaller one opened last week, and a
+  // receiver case that was never opened. The server sends them newest
+  // created first.
+  const cases = [
+    {
+      name: 'live-network',
+      removal_token: 'token-live',
+      import_time: '2026-11-01T07:00:00Z',
+      source_records: 67_530,
+      timeline_timed_rows: 21_795,
+      assessment_source_records: 67_314,
+      timed_assessment_records: 7_168,
+      detection_bearing_source_records: 66_089,
+      hostnames: ['colossus', 'rune'],
+      source_files: ['colossus_S-1.jsonl', 'rune_S-2.jsonl'],
+      ingestion: { network_received: true, lifecycle: 'published', completeness: 'reported_complete', coverage: 'count_consistent' },
+    },
+    {
+      name: 'windows-001',
+      removal_token: 'token-windows',
+      import_time: '2026-08-28T09:11:57Z',
+      last_opened: '2026-11-10T08:30:00Z',
+      source_records: 764_338,
+      timeline_timed_rows: 1_775_352,
+      source_files: ['Win-2025_audit.jsonl.gz'],
+    },
+    {
+      name: 'audit-small',
+      removal_token: 'token-audit',
+      import_time: '2026-08-01T10:00:00Z',
+      last_opened: '2026-11-03T12:45:10Z',
+      input_lines: 3_527,
+      assessment_source_records: 3_452,
+      timed_assessment_records: 3_310,
+      hostnames: ['ion.local'],
+      source_files: ['ion.local_audit.jsonl.zst'],
+    },
+  ] as CaseSummary[];
+
+  async function renderCaseList() {
+    route('GET /api/cases', () => json(cases));
+    renderSetupPage({ initialTab: 'cases' });
+    await screen.findByRole('list', { name: 'Available cases' });
+  }
+
+  function listedNames(): string[] {
+    const list = screen.queryByRole('list', { name: 'Available cases' });
+    if (!list) return [];
+    return within(list).getAllByRole('listitem').map((row) => row.querySelector('p[title]')?.getAttribute('title') ?? '');
+  }
+
+  function rowOf(name: string): HTMLElement {
+    const row = screen.getByRole('button', { name: `Open case ${name}` }).closest<HTMLElement>('[role="listitem"]');
+    if (!row) throw new Error(`no row for ${name}`);
+    return row;
+  }
+
+  it('lists the most recently opened cases first, then the others by creation', async () => {
+    await renderCaseList();
+    expect(listedNames()).toEqual(['windows-001', 'audit-small', 'live-network']);
+    expect(screen.getByRole<HTMLSelectElement>('combobox', { name: 'Sort by' }).value).toBe('opened');
+  });
+
+  it('sorts the cases by name, creation and records', async () => {
+    await renderCaseList();
+    const sort = screen.getByRole('combobox', { name: 'Sort by' });
+    expect(within(sort).getAllByRole('option').map((option) => option.textContent))
+      .toEqual(['Last opened', 'Name', 'Created', 'Records']);
+
+    fireEvent.change(sort, { target: { value: 'name' } });
+    expect(listedNames()).toEqual(['audit-small', 'live-network', 'windows-001']);
+    fireEvent.change(sort, { target: { value: 'created' } });
+    expect(listedNames()).toEqual(['live-network', 'windows-001', 'audit-small']);
+    fireEvent.change(sort, { target: { value: 'records' } });
+    expect(listedNames()).toEqual(['windows-001', 'live-network', 'audit-small']);
+    fireEvent.change(sort, { target: { value: 'opened' } });
+    expect(listedNames()).toEqual(['windows-001', 'audit-small', 'live-network']);
+  });
+
+  it('searches the cases by name, host and source file', async () => {
+    await renderCaseList();
+    const search = screen.getByRole('searchbox', { name: 'Search cases' });
+
+    fireEvent.change(search, { target: { value: 'RUNE' } });
+    expect(listedNames()).toEqual(['live-network']);
+    expect(screen.getByText('Showing 1 of 3 cases')).toBeTruthy();
+    fireEvent.change(search, { target: { value: 'win-2025' } });
+    expect(listedNames()).toEqual(['windows-001']);
+    fireEvent.change(search, { target: { value: 'audit' } });
+    expect(listedNames()).toEqual(['windows-001', 'audit-small']);
+    expect(screen.getByText('Showing 2 of 3 cases')).toBeTruthy();
+
+    fireEvent.change(search, { target: { value: 'nothing-like-this' } });
+    expect(listedNames()).toEqual([]);
+    expect(screen.getByText('No case matches “nothing-like-this”.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+    expect(listedNames()).toHaveLength(3);
+    expect(screen.queryByText(/Showing \d+ of/)).toBeNull();
+    // The Open case tab counts every stored case, not the matches.
+    expect(screen.getByRole('tab', { name: /Open case/ }).textContent).toContain('3');
+  });
+
+  it('shows the same facts on every card: records, hosts, created and last opened in UTC', async () => {
+    await renderCaseList();
+    expect(rowOf('windows-001').textContent).toContain(
+      '764,338 records · Created 2026-08-28 09:11 UTC · Last opened 2026-11-10 08:30 UTC',
+    );
+    expect(rowOf('audit-small').textContent).toContain(
+      '3,527 records · 1 host · Created 2026-08-01 10:00 UTC · Last opened 2026-11-03 12:45 UTC',
+    );
+    expect(rowOf('live-network').textContent).toContain('67,530 records · 2 hosts · Created 2026-11-01 07:00 UTC');
+    expect(rowOf('live-network').textContent).not.toContain('Last opened');
+    // One headline metric for every case type.
+    for (const name of ['windows-001', 'audit-small', 'live-network']) {
+      expect(rowOf(name).textContent).not.toMatch(/timeline points|assessments timed|detection-bearing/);
+    }
+  });
+
+  it('lists the cases in the page instead of a scroll box of their own', async () => {
+    await renderCaseList();
+    const list = screen.getByRole('list', { name: 'Available cases' });
+    expect(list.closest('.mantine-ScrollArea-root')).toBeNull();
+  });
+});
+
+describe('SetupPage header', () => {
+  it('names no state in a badge that looks like a button', async () => {
+    renderSetupPage();
+    await settle();
+    const header = screen.getByRole('banner');
+    expect(within(header).queryByText(/workspace|service operations/i)).toBeNull();
+    expect(screen.getByText('Investigation workspace')).toBeTruthy();
+  });
+
+  it('says a case is open in the glossary of the rest of the app', async () => {
+    const activeCase: CaseSummary = { name: 'alpha' };
+    const activeMCP = mcpInfo({ available: true, active_case: 'alpha', case_activation_id: 'activation-1' });
+    route('GET /api/app-state', () => json({ mode: 'ready', active_case: activeCase, mcp: activeMCP }));
+    renderSetupPage({ initialActiveCase: activeCase, initialMCP: activeMCP });
+    await settle();
+    expect(within(screen.getByRole('banner')).queryByText(/workspace|service operations/i)).toBeNull();
+    expect(screen.queryByText(/service operations/i)).toBeNull();
+    expect(screen.getByText('Investigation workspace')).toBeTruthy();
   });
 });
 

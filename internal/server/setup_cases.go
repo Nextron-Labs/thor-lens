@@ -31,6 +31,9 @@ type caseSummary struct {
 	Hostnames                     []string                `json:"hostnames,omitempty"`
 	RemovalToken                  string                  `json:"removal_token,omitempty"`
 	Ingestion                     *timeline.IngestionMeta `json:"ingestion,omitempty"`
+	// LastOpened is when a service last opened the case, from the case lock
+	// (see caseLastOpened). Only the case list sends it.
+	LastOpened *time.Time `json:"last_opened,omitempty"`
 }
 
 type caseRemovalToken struct {
@@ -323,6 +326,7 @@ func (h *caseHost) listCasesWithLists(lists ingestionLists) ([]caseSummary, erro
 			return nil, fmt.Errorf("create case removal token: %w", tokenErr)
 		}
 		summary.RemovalToken = removalToken
+		summary.LastOpened = caseLastOpened(caseDir)
 		cases = append(cases, summary)
 	}
 	sort.Slice(cases, func(i, j int) bool {
@@ -332,6 +336,21 @@ func (h *caseHost) listCasesWithLists(lists ingestionLists) ([]caseSummary, erro
 		return cases[i].ImportTime.After(cases[j].ImportTime)
 	})
 	return cases, nil
+}
+
+// caseLastOpened returns when a service last opened the case in caseDir, or
+// nil when no service that locks cases has opened it. Every service writes its
+// owner into the case lock when it opens the case (see lockCase), so the lock
+// file's modification time is that moment. It costs one Lstat and writes
+// nothing. A replacing import, which locks the case it replaces, and an open
+// that fails after taking the lock also count.
+func caseLastOpened(caseDir string) *time.Time {
+	info, err := os.Lstat(filepath.Join(caseDir, caseLockFileName))
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	opened := info.ModTime().UTC()
+	return &opened
 }
 
 func summaryFromMeta(directoryName string, meta *timeline.CaseMeta, lists ingestionLists) caseSummary {

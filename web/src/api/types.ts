@@ -226,6 +226,8 @@ export interface CaseSummary {
   source_files?: string[];
   removal_token?: string;
   ingestion?: CaseIngestionMeta;
+  // When a service last opened the case; only GET /api/cases sends it.
+  last_opened?: string;
 }
 
 export interface CaseSystemInfo {
