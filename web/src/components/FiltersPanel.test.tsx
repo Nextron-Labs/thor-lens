@@ -76,6 +76,7 @@ const PROPS: PanelProps = {
 let changes: Array<Partial<Filters>>;
 
 beforeEach(() => {
+  window.localStorage.clear();
   changes = [];
   renders.page = 0;
   renders.sections = 0;
@@ -112,7 +113,7 @@ function renderPanel(overrides: Partial<PanelProps> = {}, initial: Partial<Filte
   );
 }
 
-const SECTION_TITLES = ['Object Types', 'Timeline meaning', 'Time Kind', 'Source scan status', 'Hosts', 'Exclusions'];
+const SECTION_TITLES = ['Object Types', 'Timeline meaning', 'Time Kind', 'Source scan status', 'Hosts', 'Tags', 'Exclusions'];
 
 // The collapsible section headers: title, selection badge and whether open.
 function sectionHeaders() {
@@ -178,6 +179,7 @@ describe('FiltersPanel facet sections', { timeout: 15_000 }, () => {
       selectedTimeKinds: ['CREATED'],
       selectedScanStates: ['receiving'],
       selectedHostnames: ['host-a'],
+      selectedTags: ['dropper'],
     });
     expect(sectionHeaders()).toEqual([
       ['Object Types', '2', 'false'],
@@ -185,6 +187,7 @@ describe('FiltersPanel facet sections', { timeout: 15_000 }, () => {
       ['Time Kind', '1', 'false'],
       ['Source scan status', '1', 'true'],
       ['Hosts', '1', 'true'],
+      ['Tags', '1', 'true'],
       ['Exclusions', '2', 'false'],
     ]);
   });
@@ -194,7 +197,7 @@ describe('FiltersPanel facet sections', { timeout: 15_000 }, () => {
     expect(sectionHeaders()).toEqual(SECTION_TITLES.map((title) => [
       title,
       title === 'Exclusions' ? '2' : null,
-      String(title === 'Source scan status' || title === 'Hosts'),
+      String(title === 'Source scan status' || title === 'Hosts' || title === 'Tags'),
     ]));
     cleanup();
 
@@ -377,17 +380,21 @@ describe('FiltersPanel facet sections', { timeout: 15_000 }, () => {
     expect(changes).toEqual([{ selectedHostnames: ['host-c'] }, { selectedHostnames: [] }]);
   });
 
-  it('lists the tags in their order with raw counts and sends their selection and logic', () => {
+  it('lists the tags in their order with raw counts and sends their selection, logic and clearing', () => {
     renderPanel();
-    const tags = screen.getByText('Tags').parentElement!;
+    const tags = openSection('Tags');
     expect(entries(tags)).toEqual(['triage 2', 'dropper 1234']);
 
     fireEvent.click(checkbox(tags, 'dropper'));
     fireEvent.click(segment(tags, 'AND'));
     fireEvent.click(checkbox(tags, 'dropper'));
+    fireEvent.click(checkbox(tags, 'triage'));
+    fireEvent.click(within(tags).getByRole('button', { name: 'Clear' }));
     expect(changes).toEqual([
       { selectedTags: ['dropper'] },
       { tagLogic: 'and' },
+      { selectedTags: [] },
+      { selectedTags: ['triage'] },
       { selectedTags: [] },
     ]);
   });
@@ -423,6 +430,137 @@ describe('FiltersPanel facet sections', { timeout: 15_000 }, () => {
 
     fireEvent.click(within(box).getByRole('button', { name: 'Remove exclusion svchost.exe' }));
     expect(onRemoveExclusionFilter).toHaveBeenCalledWith(9);
+  });
+});
+
+// The tags of the Windows test case that agents spelled several ways, and
+// tags of each origin.
+const MANY_TAGS = {
+  benign: 3,
+  'cobalt-strike': 140,
+  cobaltstrike: 10,
+  'cobaltstrike-indicator': 1,
+  'compromised-host': 9,
+  'host-compromised': 8,
+  reviewed: 2,
+};
+const ORIGINS = {
+  benign: 'human',
+  'cobalt-strike': 'both',
+  cobaltstrike: 'agent',
+  'cobaltstrike-indicator': 'agent',
+  'compromised-host': 'agent',
+  'host-compromised': 'agent',
+  reviewed: 'human',
+} as const;
+
+describe('FiltersPanel tags', { timeout: 15_000 }, () => {
+  const tagSearch = () => screen.getByLabelText<HTMLInputElement>('Search tags');
+  const searchTags = (text: string) => fireEvent.change(tagSearch(), { target: { value: text } });
+  // The tag names listed, without their counts.
+  const listedTags = () => entries(openSection('Tags')).map((entry) => entry.split(' ')[0]);
+
+  it('collapses the Tags section and keeps the choice for this viewer', () => {
+    renderPanel();
+    expect(sectionHeader('Tags').getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(sectionHeader('Tags'));
+    expect(sectionHeader('Tags').getAttribute('aria-expanded')).toBe('false');
+    expect(window.localStorage.getItem('thor-lens:filters-tags-expanded:v1')).toBe('false');
+    cleanup();
+
+    renderPanel();
+    expect(sectionHeader('Tags').getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(sectionHeader('Tags'));
+    expect(window.localStorage.getItem('thor-lens:filters-tags-expanded:v1')).toBe('true');
+  });
+
+  it('narrows the list as the tag search is typed, ignoring case and separators', () => {
+    renderPanel({ tagCounts: MANY_TAGS });
+    expect(listedTags()).toEqual(Object.keys(MANY_TAGS));
+
+    searchTags('COBALT');
+    expect(listedTags()).toEqual(['cobalt-strike', 'cobaltstrike', 'cobaltstrike-indicator']);
+    expect(screen.getByText('3 of 7 tags')).toBeTruthy();
+    searchTags('cobalt strike');
+    expect(listedTags()).toEqual(['cobalt-strike', 'cobaltstrike', 'cobaltstrike-indicator']);
+    searchTags('host_compromised');
+    expect(listedTags()).toEqual(['host-compromised']);
+    searchTags('nothing like it');
+    expect(listedTags()).toEqual([]);
+    expect(screen.getByText('No tag matches “nothing like it”.')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear tag search' }));
+    expect(tagSearch().value).toBe('');
+    expect(listedTags()).toEqual(Object.keys(MANY_TAGS));
+    // Searching the list is not a filter of the evidence.
+    expect(changes).toEqual([]);
+  });
+
+  it('keeps the selected tags listed while the search hides others', () => {
+    renderPanel({ tagCounts: MANY_TAGS }, { selectedTags: ['reviewed', 'gone'] });
+    searchTags('cobalt');
+    const box = openSection('Tags');
+    expect(entries(box)).toEqual([
+      'cobalt-strike 140',
+      'cobaltstrike 10',
+      'cobaltstrike-indicator 1',
+      'reviewed 2 [x]',
+      'gone 0 [x]',
+    ]);
+    fireEvent.click(checkbox(box, 'gone'));
+    expect(changes).toEqual([{ selectedTags: ['reviewed'] }]);
+  });
+
+  it('marks whether a human, AI or both added each tag', () => {
+    renderPanel({ tagCounts: MANY_TAGS, tagOrigins: ORIGINS });
+    const box = openSection('Tags');
+    const origins = [...box.querySelectorAll('input[type="checkbox"]')].map((input) => {
+      const label = input.closest('.mantine-Checkbox-root')!.querySelector('label')!;
+      return [label.querySelector('p')!.textContent, within(label).getByRole('img').getAttribute('aria-label')];
+    });
+    expect(origins).toEqual([
+      ['benign', 'Tagged by a human'],
+      ['cobalt-strike', 'Tagged by a human and by AI'],
+      ['cobaltstrike', 'Tagged by AI'],
+      ['cobaltstrike-indicator', 'Tagged by AI'],
+      ['compromised-host', 'Tagged by AI'],
+      ['host-compromised', 'Tagged by AI'],
+      ['reviewed', 'Tagged by a human'],
+    ]);
+  });
+
+  it('lists the tags of one origin only, without changing the filters', () => {
+    renderPanel({ tagCounts: MANY_TAGS, tagOrigins: ORIGINS }, { selectedTags: ['compromised-host'] });
+    const box = openSection('Tags');
+    fireEvent.click(within(box).getByRole('radio', { name: 'Human' }));
+    expect(listedTags()).toEqual(['benign', 'cobalt-strike', 'compromised-host', 'reviewed']);
+    fireEvent.click(within(box).getByRole('radio', { name: 'AI' }));
+    expect(listedTags()).toEqual(['cobalt-strike', 'cobaltstrike', 'cobaltstrike-indicator', 'compromised-host', 'host-compromised']);
+    searchTags('host');
+    expect(listedTags()).toEqual(['compromised-host', 'host-compromised']);
+    fireEvent.click(within(box).getByRole('radio', { name: 'All' }));
+    searchTags('');
+    expect(listedTags()).toEqual(Object.keys(MANY_TAGS));
+    expect(changes).toEqual([]);
+  });
+
+  it('offers the origin choice only when the tags have more than one origin', () => {
+    const agentOnly = Object.fromEntries(Object.keys(MANY_TAGS).map((tag) => [tag, 'agent'] as const));
+    renderPanel({ tagCounts: MANY_TAGS, tagOrigins: agentOnly });
+    expect(within(openSection('Tags')).queryByRole('radio', { name: 'Human' })).toBeNull();
+    cleanup();
+
+    // One tag that both added is enough: Human lists it alone.
+    renderPanel({ tagCounts: MANY_TAGS, tagOrigins: { ...agentOnly, 'cobalt-strike': 'both' } });
+    fireEvent.click(within(openSection('Tags')).getByRole('radio', { name: 'Human' }));
+    expect(listedTags()).toEqual(['cobalt-strike']);
+    cleanup();
+
+    // Without origins, from a server that does not send them, nothing is marked.
+    renderPanel({ tagCounts: MANY_TAGS });
+    const box = openSection('Tags');
+    expect(within(box).queryByRole('radio', { name: 'AI' })).toBeNull();
+    expect(within(box).queryAllByRole('img')).toEqual([]);
   });
 });
 

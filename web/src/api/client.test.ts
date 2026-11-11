@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
-import { bindCaseAPIToAppState, downloadCaseExport, fetchJSON, onCaseAPIBindingChange } from './client';
+import { bindCaseAPIToAppState, downloadCaseExport, fetchJSON, getAllTags, onCaseAPIBindingChange } from './client';
 import type { MCPInfo, ServerAppState } from './types';
 
 describe('downloadCaseExport', () => {
@@ -71,6 +71,32 @@ describe('onCaseAPIBindingChange', () => {
     bindCaseAPIToAppState(ready('case-c', 'act-3'));
     expect(changed).toHaveBeenCalledTimes(4);
     bindCaseAPIToAppState({ mode: 'setup' });
+  });
+});
+
+describe('getAllTags', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('asks for the origin of each tag and answers the counts and the origins', async () => {
+    const send = vi.fn<(input: RequestInfo | URL) => Promise<Response>>(async () => new Response(JSON.stringify({
+      benign: { count: 3, human: 3, agent: 0 },
+      'cobalt-strike': { count: 140, human: 2, agent: 140 },
+      cobaltstrike: { count: 10, human: 0, agent: 10 },
+      // A server without origins answers the count alone.
+      legacy: 4,
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', send);
+
+    const tags = await getAllTags();
+    expect(String(send.mock.calls[0][0])).toBe('/api/tags?include=origin');
+    expect(tags).toEqual({
+      counts: { benign: 3, 'cobalt-strike': 140, cobaltstrike: 10, legacy: 4 },
+      origins: { benign: 'human', 'cobalt-strike': 'both', cobaltstrike: 'agent' },
+    });
+    // The counts keep the server's order, which the Tags filter lists.
+    expect(Object.keys(tags.counts)).toEqual(['benign', 'cobalt-strike', 'cobaltstrike', 'legacy']);
   });
 });
 

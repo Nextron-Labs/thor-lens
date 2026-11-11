@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -138,4 +139,40 @@ func TestEventTagRouteListsNoTagsAsAnEmptyList(t *testing.T) {
 	addTestTags(t, handler, ids[0], storage.AnnotationCategoryHuman, "alpha")
 	requireRouteOK(t, routes, http.MethodDelete, "/api/event/"+ids[0]+"/tags/alpha", "", nil)
 	requireEmptyList("after the last tag was removed")
+}
+
+// GET /api/tags?include=origin answers, per tag, the events that carry it and
+// how many of them an analyst and an agent tagged, so that the Tags filter can
+// show where a tag came from. Without include the answer keeps its shape.
+func TestAllTagsRouteCountsEachTagByOrigin(t *testing.T) {
+	handler, routes, ids := newRouteTestServer(t)
+	addTestTags(t, handler, ids[0], storage.AnnotationCategoryHuman, "alpha", "beta")
+	addTestTags(t, handler, ids[0], storage.AnnotationCategoryAgent, "alpha", "gamma")
+	addTestTags(t, handler, ids[1], storage.AnnotationCategoryAgent, "alpha", "gamma")
+	addTestTags(t, handler, ids[2], storage.AnnotationCategoryHuman, "gamma")
+
+	type origins struct {
+		Count int64 `json:"count"`
+		Human int64 `json:"human"`
+		Agent int64 `json:"agent"`
+	}
+	for _, target := range []string{"/api/tags?include=origin", "/api/tags?include=%20origin%20"} {
+		var got map[string]origins
+		requireRouteOK(t, routes, http.MethodGet, target, "", &got)
+		want := map[string]origins{
+			"alpha": {Count: 2, Human: 1, Agent: 2},
+			"beta":  {Count: 1, Human: 1},
+			"gamma": {Count: 3, Human: 1, Agent: 2},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("GET %s = %+v, want %+v", target, got, want)
+		}
+	}
+
+	var counts map[string]int64
+	requireRouteOK(t, routes, http.MethodGet, "/api/tags", "", &counts)
+	if want := map[string]int64{"alpha": 2, "beta": 1, "gamma": 3}; !reflect.DeepEqual(counts, want) {
+		t.Errorf("GET /api/tags = %v, want %v", counts, want)
+	}
+	requireRouteError(t, routes, http.MethodGet, "/api/tags?include=hosts", "", http.StatusBadRequest, "include must contain only origin")
 }
