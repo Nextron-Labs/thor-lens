@@ -1,21 +1,27 @@
 import { useEffect } from 'react';
+import { entityPath } from '../utils/entityPath';
 import { SHORTCUTS, type KeyboardHandlers, type Shortcut } from './shortcuts';
 
-// A parent that is only a URL scheme, a run of separators or a \\?\ or \\.\
-// prefix names no directory: as an exclusion it would match every path of
-// its kind.
-const BARE_PATH_PREFIX = /^(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/\/?|[\\/]+(?:[?.][\\/])?)$/;
+// A parent that is only a URL scheme, a run of separators, a \\?\ or \\.\
+// prefix or ./ names no directory: as an exclusion it would match every path
+// of its kind.
+const BARE_PATH_PREFIX = /^(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/\/?|[\\/]+(?:[?.][\\/])?|\.{1,2}[\\/])$/;
 
 // Extract parent path from a file path
 // C:\Users\Admin\test.exe → C:\Users\Admin\
 // /var/log/app.log → /var/log/
 // \\server\share\a.docx → \\server\share\
 // https://example.com/a/b.js → https://example.com/a/
-// The parent is a prefix of the input, every separator kept, because the
-// server matches a path exclusion as a substring.
-export function extractParentPath(path: string): string {
-  if (!path) return '';
-  
+// "C:\Windows\System32\Taskmgr.exe" /2 → C:\Windows\System32\
+// Of a command line or a detection summary, it is the parent of the path it
+// names (see entityPath). The parent is a part of the input, every separator
+// kept, because the server matches a path exclusion as a substring. Without
+// a parent the input comes back unchanged.
+export function extractParentPath(entity: string): string {
+  if (!entity) return '';
+  const path = entityPath(entity);
+  if (!path) return entity;
+
   // Determine separator
   const hasBackslash = path.includes('\\');
   const hasForwardSlash = path.includes('/');
@@ -33,7 +39,7 @@ export function extractParentPath(path: string): string {
   // Count the elements
   const parts = path.split(separator).filter(p => p.length > 0);
   if (parts.length <= 1) {
-    return path; // Can't extract parent, return original
+    return entity; // Can't extract parent, return original
   }
   
   // Cut after the separator in front of the last element (filename);
@@ -42,7 +48,7 @@ export function extractParentPath(path: string): string {
   while (path[end - 1] === separator) end -= 1;
   const result = path.slice(0, path.lastIndexOf(separator, end - 1) + 1);
 
-  return BARE_PATH_PREFIX.test(result) ? path : result;
+  return BARE_PATH_PREFIX.test(result) ? entity : result;
 }
 
 // Text entry and modal content keep every key.

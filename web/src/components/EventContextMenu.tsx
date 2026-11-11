@@ -3,6 +3,7 @@ import { Box, Menu, Text, TextInput } from '@mantine/core';
 import { IconClock, IconCopy, IconFile, IconFolder, IconKey, IconSearch, IconUser } from '@tabler/icons-react';
 import type { EventSummary } from '../api/types';
 import { extractParentPath } from '../hooks/useKeyboard';
+import { entityPath } from '../utils/entityPath';
 import { AnchoredMenu } from './AnchoredMenu';
 
 type RelatedElementType = 'username' | 'filename' | 'registryKey';
@@ -45,30 +46,6 @@ function stripQuotes(value: string): string {
   return value;
 }
 
-function extractFilename(value: string): string {
-  const trimmed = value.trim();
-  if (!trimmed) return '';
-
-  const quotedMatch = trimmed.match(/["']([^"']*[\\/][^"']+)["']/g);
-  if (quotedMatch && quotedMatch.length > 0) {
-    const last = quotedMatch[quotedMatch.length - 1];
-    const unquoted = stripQuotes(last);
-    return getBasename(unquoted);
-  }
-
-  const pathMatches = trimmed.match(/[A-Za-z]:\\[^ \t\r\n"']+|\/[^ \t\r\n"']+/g);
-  if (pathMatches && pathMatches.length > 0) {
-    return getBasename(pathMatches[pathMatches.length - 1]);
-  }
-
-  const spaceIndex = trimmed.indexOf(' ');
-  if (spaceIndex > 0) {
-    return getBasename(trimmed.slice(0, spaceIndex));
-  }
-
-  return getBasename(trimmed);
-}
-
 function looksLikeRegistryKey(value: string): boolean {
   const upper = value.toUpperCase();
   return REGISTRY_PREFIXES.some((prefix) => upper.startsWith(prefix));
@@ -103,7 +80,8 @@ function buildRelatedElements(event: EventSummary): RelatedElementOption[] {
       });
     }
   } else if (looksLikePath(entity)) {
-    const filename = extractFilename(entity);
+    // The program or file a command line or detection summary names.
+    const filename = getBasename(entityPath(entity));
     if (filename) {
       elements.push({
         type: 'filename',
