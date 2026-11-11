@@ -206,7 +206,7 @@ export function ReceivedCaseCard({
             <Group gap="xs" justify="flex-end" wrap="wrap">
               <Tooltip
                 label={anotherServiceCaseActive
-                  ? `Deactivate ${activeServiceCaseName} before activating this receiver case.`
+                  ? `Close ${activeServiceCaseName} before opening this receiver case.`
                   : 'Findings become available as soon as received records have been processed.'}
                 disabled={canOpenReceivedCase}
               >
@@ -225,7 +225,7 @@ export function ReceivedCaseCard({
                     {receiverCaseActive
                       ? 'Return to analysis'
                       : anotherServiceCaseActive
-                        ? 'Active case differs'
+                        ? 'Another case is open'
                         : state === 'published'
                           ? 'Open case'
                           : 'Inspect findings'}

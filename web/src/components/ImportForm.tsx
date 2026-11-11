@@ -37,7 +37,7 @@ import { RoleAlert } from './RoleAlert';
 
 interface ImportFormProps {
   selection: ImportSelection;
-  // The active service case: nothing can be imported while there is one.
+  // The open case: nothing can be imported while there is one.
   activeServiceCase: CaseSummary | null;
   formErrors: ImportFormErrors;
   // The service is asked whether an import can start.
@@ -143,8 +143,8 @@ export function ImportForm({
             <RoleAlert color="orange" icon={<IconFolderOff size={16} />} role="status">
               Import is paused while case{' '}
               <Text component="span" inherit fw={700}>{activeServiceCase.name}</Text>{' '}
-              is the active service case. Use the controls above to return to its analysis or
-              deactivate it for the entire service.
+              is open. Use the controls above to return to its analysis or close it for the
+              entire service.
             </RoleAlert>
           ) : null}
 

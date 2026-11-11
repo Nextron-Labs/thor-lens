@@ -4,11 +4,11 @@ import type { CaseSummary } from '../api/types';
 import { RoleAlert } from './RoleAlert';
 
 interface RemoveCaseModalProps {
-  // The case to remove; the dialog is open while there is one.
+  // The case to delete; the dialog is open while there is one.
   caseToRemove: CaseSummary | null;
   removingCase: boolean;
   removeCaseError: string | null;
-  // A service case is active, so nothing can be removed.
+  // A case is open, so nothing can be deleted.
   importBlocked: boolean;
   activeServiceCase: CaseSummary | null;
   // False when a notice takes the focus after the dialog closes.
@@ -17,7 +17,7 @@ interface RemoveCaseModalProps {
   onConfirm: () => void;
 }
 
-/** Confirms the permanent removal of a stored case. */
+/** Confirms permanently deleting a stored case. */
 export function RemoveCaseModal({
   caseToRemove,
   removingCase,
@@ -32,7 +32,7 @@ export function RemoveCaseModal({
     <Modal
       opened={caseToRemove !== null}
       onClose={onClose}
-      title="Permanently remove case?"
+      title="Permanently delete case?"
       centered
       closeOnClickOutside={!removingCase}
       closeOnEscape={!removingCase}
@@ -45,7 +45,7 @@ export function RemoveCaseModal({
         </Alert>
 
         <Box>
-          <Text size="sm">You are about to permanently remove:</Text>
+          <Text size="sm">You are about to permanently delete:</Text>
           <Text
             fw={700}
             mt={4}
@@ -67,18 +67,18 @@ export function RemoveCaseModal({
         </Box>
 
         <Text size="sm" c="dimmed">
-          The original source log is not removed when it is stored outside the case folder.
+          The original source log is not deleted when it is stored outside the case folder.
         </Text>
 
         {removeCaseError ? (
           <Alert color="red" icon={<IconAlertCircle size={16} />} role="alert">
-            The case could not be removed: {removeCaseError}
+            The case could not be deleted: {removeCaseError}
           </Alert>
         ) : null}
 
         {importBlocked ? (
           <RoleAlert color="orange" icon={<IconFolderOpen size={16} />} role="status">
-            Case removal is paused because {activeServiceCase?.name || 'another case'} is active.
+            Deleting cases is paused while {activeServiceCase?.name || 'another case'} is open.
           </RoleAlert>
         ) : null}
 
@@ -97,7 +97,7 @@ export function RemoveCaseModal({
             disabled={!caseToRemove || removingCase || importBlocked}
             onClick={onConfirm}
           >
-            Permanently remove case
+            Permanently delete case
           </Button>
         </Group>
       </Stack>

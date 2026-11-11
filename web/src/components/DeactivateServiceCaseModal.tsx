@@ -24,7 +24,7 @@ interface DeactivateServiceCaseModalProps {
   onConfirm: () => void;
 }
 
-/** Confirms deactivating the active service case for the whole service. */
+/** Confirms closing the current case for the whole service. */
 export function DeactivateServiceCaseModal({
   opened,
   closeActiveCaseTarget,
@@ -45,7 +45,7 @@ export function DeactivateServiceCaseModal({
           onCancel();
         }
       }}
-      title="Deactivate the active service case?"
+      title="Close this case?"
       centered
       closeOnClickOutside={!closingActiveCase}
       closeOnEscape={!closingActiveCase}
@@ -57,7 +57,7 @@ export function DeactivateServiceCaseModal({
         </Alert>
 
         <Box>
-          <Text size="sm" c="dimmed">Active service case</Text>
+          <Text size="sm" c="dimmed">Current case</Text>
           <Text fw={700} mt={4} style={{ overflowWrap: 'anywhere' }}>
             {closeActiveCaseTarget?.name}
           </Text>
@@ -76,7 +76,7 @@ export function DeactivateServiceCaseModal({
 
         {!closeTargetStillCurrent ? (
           <Alert color="orange" variant="light" icon={<IconAlertTriangle size={16} />} role="alert">
-            The active service case changed after this confirmation opened. Close this dialog,
+            The current case changed after this confirmation opened. Close this dialog,
             review the current service state, and confirm again.
           </Alert>
         ) : null}
@@ -110,7 +110,7 @@ export function DeactivateServiceCaseModal({
 
         {closeActiveCaseError ? (
           <Alert color="red" icon={<IconAlertCircle size={16} />} role="alert">
-            The active case could not be closed: {closeActiveCaseError}
+            The case could not be closed: {closeActiveCaseError}
           </Alert>
         ) : null}
 
@@ -120,7 +120,7 @@ export function DeactivateServiceCaseModal({
             onClick={onCancel}
             disabled={closingActiveCase}
           >
-            Keep service case active
+            Keep case open
           </Button>
           <Button
             color="red"
@@ -129,7 +129,7 @@ export function DeactivateServiceCaseModal({
             disabled={!closeTargetStillCurrent || !closeActiveCaseTarget?.activationID || closingActiveCase}
             onClick={onConfirm}
           >
-            Deactivate service case
+            Close case
           </Button>
         </Group>
       </Stack>

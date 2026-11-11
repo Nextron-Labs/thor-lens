@@ -72,9 +72,9 @@ export function ReceiverDataPathStatus({
       message: 'Incoming records are stored normally, but MCP access is disabled for this service.',
     },
     deactivated: {
-      label: 'Service case deactivated',
+      label: 'Case closed',
       color: 'gray',
-      message: 'Automatic receiver activation was deliberately deactivated for this service session. MCP remains unavailable until an operator activates a case.',
+      message: 'The case was closed, so the receiver case does not open automatically until THOR Lens restarts. MCP stays unavailable until someone opens a case.',
     },
     waiting: {
       label: 'Waiting',
@@ -82,39 +82,39 @@ export function ReceiverDataPathStatus({
       message: statusReason === 'waiting_for_first_batch'
         ? 'Waiting for the first committed receiver batch. MCP will become ready automatically; no browser action is required.'
         : statusReason === 'blocked_by_active_import'
-          ? 'Automatic receiver activation is waiting for the current import to finish.'
+          ? 'Opening the receiver case automatically waits for the current import to finish.'
           : statusReason === 'blocked_by_service_operation'
-            ? 'Automatic receiver activation is waiting for the current service operation to finish.'
+            ? 'Opening the receiver case automatically waits for the current service operation to finish.'
           : receiverCase && serviceCase && sameCaseName(receiverCase, serviceCase)
-            ? 'The receiver case is active, but MCP is not ready yet. Check the Connect AI tab for configuration details.'
-            : 'MCP has no active data source yet. Activate the receiver case when findings become available.',
+            ? 'The receiver case is open, but MCP is not ready yet. Check the Connect AI tab for configuration details.'
+            : 'MCP has no data source yet. Open the receiver case when findings become available.',
     },
     mismatch: {
       label: 'Case mismatch',
       color: 'orange',
       message: receiverCase && mcpCase
-        ? `Incoming records are stored in ${receiverCase}, while MCP currently queries ${mcpCase}. Deactivate the current service case before activating the receiver case.`
-        : 'The receiver case cannot become the MCP data source while another service case is active.',
+        ? `Incoming records are stored in ${receiverCase}, while MCP currently queries ${mcpCase}. Close the current case before opening the receiver case.`
+        : 'The receiver case cannot become the MCP data source while another case is open.',
     },
     ready: {
       label: 'MCP ready',
       color: 'green',
-      message: 'Incoming records and MCP queries use the same active service case.',
+      message: 'Incoming records and MCP queries use the same case.',
     },
     error: {
-      label: 'Activation failed',
+      label: 'Opening failed',
       color: 'red',
-      message: 'THOR Lens could not activate the receiver case for MCP. Review the service log before relying on AI queries.',
+      message: 'THOR Lens could not open the receiver case for MCP. Review the service log before relying on AI queries.',
     },
   }[state];
 
   const bindingLabel = statusReason === 'deactivated' && mcpInfo?.binding_mode === 'receiver'
-    ? 'Automatic receiver binding is paused for this service session'
+    ? 'Automatic receiver binding is paused until THOR Lens restarts'
     : mcpInfo?.binding_mode === 'receiver'
       ? 'Follows receiver automatically'
       : mcpInfo?.binding_mode === 'manual'
-        ? 'Uses manually activated service case'
-        : 'Uses active service case';
+        ? 'Uses a manually opened case'
+        : 'Uses the current case';
   const activityDetails = mcpActivity(mcpInfo);
 
   return (
@@ -155,10 +155,10 @@ export function ReceiverDataPathStatus({
           <Box>
             <Group gap={6} wrap="nowrap">
               <IconDatabase size={14} color="var(--mantine-color-forensicPurple-4)" />
-              <Text size="xs" c="dimmed">Active service case</Text>
+              <Text size="xs" c="dimmed">Current case</Text>
             </Group>
             <Text size="sm" fw={700} mt={4} ff="monospace" style={{ overflowWrap: 'anywhere' }}>
-              {serviceCase || 'No active case'}
+              {serviceCase || 'No case open'}
             </Text>
             <Text size="xs" c="dimmed" mt={3}>Browser analysis and case APIs use this case.</Text>
           </Box>

@@ -208,7 +208,7 @@ export function ImportFailedView({ job, onBack }: ImportEndViewProps) {
           <Box>
             <Title order={2} size="h3">Import failed</Title>
             <Text c="dimmed" mt={3}>
-              No incomplete case was activated. You can correct the problem and try again.
+              No incomplete case was opened. You can correct the problem and try again.
             </Text>
           </Box>
         </Group>

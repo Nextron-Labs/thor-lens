@@ -226,7 +226,7 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
         <Box>
           <Title order={2} size="h3">Connect an AI assistant</Title>
           <Text size="sm" c="dimmed" mt={4} maw={720}>
-            Connect Codex, Claude Code, or another MCP client to investigate the active service case
+            Connect Codex, Claude Code, or another MCP client to investigate the current case
             with THOR Lens tools. The client discovers the available tools automatically.
           </Text>
         </Box>
@@ -271,16 +271,16 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
             role={activationFailed ? 'alert' : 'status'}
           >
             {activationFailed
-              ? 'THOR Lens could not activate the receiver case automatically. Review the service log before relying on AI queries.'
+              ? 'THOR Lens could not open the receiver case automatically. Review the service log before relying on AI queries.'
               : deliberatelyDeactivated
-                ? 'The active service case was deliberately deactivated for this service session. MCP has no data source; activate a case to restore access. Automatic receiver following remains paused for this session.'
+                ? 'The case was closed, so MCP has no data source. Open a case to restore access. Automatic receiver following stays paused until THOR Lens restarts.'
                 : waitingForReceiverData
-                  ? 'The receiver is waiting for its first committed batch. THOR Lens will activate that case for MCP automatically; no browser action is required.'
+                  ? 'The receiver is waiting for its first committed batch. THOR Lens will open that case for MCP automatically; no browser action is required.'
                   : info?.status_reason === 'blocked_by_active_import'
-                    ? 'Automatic receiver activation is waiting for the current import to finish.'
+                    ? 'Opening the receiver case automatically waits for the current import to finish.'
                     : info?.status_reason === 'blocked_by_service_operation'
-                      ? 'Automatic receiver activation is waiting for the current service operation to finish.'
-                    : 'Activate or import a service case first. Connection details are available now, but evidence tools need an active MCP data source.'}
+                      ? 'Opening the receiver case automatically waits for the current service operation to finish.'
+                    : 'Open or import a case first. Connection details are available now, but evidence tools need an open case.'}
           </RoleAlert>
         ) : null}
 
@@ -298,8 +298,8 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
         >
           <Paper p="sm" bg="dark.8" withBorder>
             <Text size="xs" c="dimmed">MCP data source</Text>
-            <Text size="sm" fw={700} mt={4} truncate title={activeCase || 'No active case'}>
-              {activeCase || 'No active case'}
+            <Text size="sm" fw={700} mt={4} truncate title={activeCase || 'No case open'}>
+              {activeCase || 'No case open'}
             </Text>
             {activity ? <Text size="xs" c="dimmed" mt={3}>{activity}</Text> : null}
           </Paper>
@@ -476,7 +476,7 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
             <CapabilityGroup
               icon={<IconDatabaseSearch size={16} />}
               title="Case and evidence context"
-              description="Understand the active case, scans, hosts, important findings, and surrounding timeline evidence."
+              description="Understand the current case, scans, hosts, important findings, and surrounding timeline evidence."
             />
             <CapabilityGroup
               icon={<IconChartBar size={16} />}
@@ -525,7 +525,7 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
                   </Text>
                   <Text size="xs" c="dimmed" mt={5}>
                     {reportedCapabilities
-                      ? `This server currently reports ${reportedCapabilities}. The exact set can change with the THOR Lens version and active case.`
+                      ? `This server currently reports ${reportedCapabilities}. The exact set can change with the THOR Lens version and the current case.`
                       : 'The server reports the exact tool set during connection. Counts are unavailable until this THOR Lens version exposes MCP status metadata.'}
                   </Text>
                 </Box>

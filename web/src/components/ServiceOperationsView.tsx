@@ -367,13 +367,13 @@ export function ServiceOperationsView({
               <Group gap="xs" wrap="wrap">
                 <Title id="service-operations-title" order={2} size="lg" fw={600}>Operations</Title>
                 <Badge color={meta ? 'green' : 'gray'} variant="light" leftSection={meta ? <IconCheck size={11} /> : undefined}>
-                  {meta ? 'Active' : 'No active case'}
+                  {meta ? 'Open' : 'No case open'}
                 </Badge>
               </Group>
               <Text size="sm" c="dimmed" mt={3}>
                 {meta
                   ? <>Operational health and capacity for <Text component="span" inherit fw={700}>{meta.case_name}</Text>.</>
-                  : 'Operational status is available after a service case is activated.'}
+                  : 'Operational status is available after a case is opened.'}
               </Text>
             </Box>
           </Group>
@@ -414,11 +414,11 @@ export function ServiceOperationsView({
 
         {!meta ? (
           <Alert color="gray" variant="light" icon={initialLoading ? <Loader size={16} /> : <IconDatabase size={17} />}>
-            {initialLoading ? 'Loading active case status…' : 'No active case metadata is available.'}
+            {initialLoading ? 'Loading case status…' : 'No case metadata is available.'}
           </Alert>
         ) : (
           <>
-            <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="sm" aria-label="Active case summary">
+            <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="sm" aria-label="Case summary">
               <Metric
                 size="lg"
                 label="Case storage"
@@ -447,7 +447,7 @@ export function ServiceOperationsView({
                   <ServiceSectionHeader
                     icon={<IconRobot size={18} />}
                     title="MCP & AI workers"
-                    description="Access to the active service case from connected AI clients."
+                    description="Access to this case from connected AI clients."
                     status={mcpPresentation}
                     headingId="mcp-operations-heading"
                   />
@@ -484,7 +484,7 @@ export function ServiceOperationsView({
                   description={receiverCase
                     ? receiverMatchesActiveCase
                       ? `This case is the receiver destination · ${receiverCase}`
-                      : `Service receiver destination · ${receiverCase} (not this active case)`
+                      : `Service receiver destination · ${receiverCase} (not this case)`
                     : historicalIngestion
                       ? 'Historical receiver data for this case; no receiver destination is currently configured.'
                       : 'No receiver destination is currently reported.'}
@@ -521,7 +521,7 @@ export function ServiceOperationsView({
                 layout="section"
                 title="Scans in this case"
                 description="Receiver progress by source host and THOR scan."
-                scrollLabel="Received scans in the active case"
+                scrollLabel="Received scans in this case"
                 minWidth={760}
               />
             ) : null}

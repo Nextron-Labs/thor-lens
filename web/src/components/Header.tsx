@@ -65,7 +65,7 @@ export function Header({
     if (closingCase) return;
     const caseActivationID = mcpInfo?.case_activation_id?.trim();
     if (!caseActivationID) {
-      setCloseError('The current service-case identity is unavailable. Refresh the service state and confirm again.');
+      setCloseError('THOR Lens could not confirm which case is open. Refresh the service state and confirm again.');
       return;
     }
     setClosingCase(true);
@@ -73,7 +73,7 @@ export function Header({
     try {
       await onCloseCase(caseActivationID);
     } catch (error) {
-      setCloseError(error instanceof Error ? error.message : 'The service case could not be deactivated.');
+      setCloseError(error instanceof Error ? error.message : 'The case could not be closed.');
       setClosingCase(false);
     }
   };
@@ -124,7 +124,7 @@ export function Header({
 
         <Group gap={0} wrap="nowrap" style={{ gap: 'clamp(0.25rem, 1.2vw, 1rem)' }}>
           <Group gap="xs" wrap="nowrap">
-            <Text size="xs" c="dimmed" visibleFrom="lg">Service case:</Text>
+            <Text size="xs" c="dimmed" visibleFrom="lg">Current case:</Text>
             <Menu
               shadow="md"
               width={280}
@@ -141,7 +141,7 @@ export function Header({
                   px="xs"
                   color="gray"
                   rightSection={<IconChevronDown size={12} aria-hidden="true" />}
-                  aria-label={`Active service case ${caseName}. Open case actions`}
+                  aria-label={`Current case ${caseName}. Show case actions`}
                   disabled={!meta}
                   maw={{ base: 104, xs: 160, sm: 200, md: 260, lg: 360 }}
                   styles={{
@@ -159,14 +159,14 @@ export function Header({
                 </Button>
               </Menu.Target>
               <Menu.Dropdown aria-busy={closingCase || undefined} aria-live="polite">
-                <Menu.Label>Active service case</Menu.Label>
+                <Menu.Label>Current case</Menu.Label>
                 <Menu.Item
                   color="red"
                   leftSection={closingCase ? <Loader size={14} color="red" /> : <IconFolderOff size={14} />}
                   disabled={closingCase}
                   onClick={requestCaseDeactivation}
                 >
-                  Deactivate service case…
+                  Close case…
                 </Menu.Item>
               </Menu.Dropdown>
             </Menu>
@@ -241,7 +241,7 @@ export function Header({
         onClose={() => {
           if (!closingCase) setDeactivateConfirmationOpen(false);
         }}
-        title="Deactivate the active service case?"
+        title="Close this case?"
         centered
         closeOnClickOutside={!closingCase}
         closeOnEscape={!closingCase}
@@ -253,7 +253,7 @@ export function Header({
           </Alert>
 
           <Box>
-            <Text size="sm" c="dimmed">Active service case</Text>
+            <Text size="sm" c="dimmed">Current case</Text>
             <Text fw={700} mt={4} style={{ overflowWrap: 'anywhere' }}>{caseName}</Text>
           </Box>
 
@@ -296,7 +296,7 @@ export function Header({
 
           {closeError ? (
             <Alert color="red" role="alert">
-              The service case could not be deactivated: {closeError}
+              The case could not be closed: {closeError}
             </Alert>
           ) : null}
 
@@ -306,7 +306,7 @@ export function Header({
               onClick={() => setDeactivateConfirmationOpen(false)}
               disabled={closingCase}
             >
-              Keep service case active
+              Keep case open
             </Button>
             <Button
               color="red"
@@ -315,7 +315,7 @@ export function Header({
               disabled={!meta || !mcpInfo?.case_activation_id || closingCase}
               onClick={() => void handleCloseCase()}
             >
-              Deactivate service case
+              Close case
             </Button>
           </Group>
         </Stack>

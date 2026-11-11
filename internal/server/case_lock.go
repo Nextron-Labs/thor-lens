@@ -23,7 +23,7 @@ type caseOpenElsewhereError struct {
 }
 
 func (e *caseOpenElsewhereError) Error() string {
-	return fmt.Sprintf("case %s is already open by another THOR Lens process; stop that process or deactivate the case there", e.name)
+	return fmt.Sprintf("case %s is already open by another THOR Lens process; stop that process or close the case there", e.name)
 }
 
 // lockCase takes the process lock on a case directory without waiting. Opening
