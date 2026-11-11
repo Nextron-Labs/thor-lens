@@ -369,11 +369,11 @@ events. Lens verifies the checksums of every committed batch when it opens or
 recovers a case; while the case stays open, publishing a batch reads only that
 batch's files, not those of every earlier batch. After its first non-empty
 batch, the case becomes queryable and—unless
-another service case is already active—is activated automatically for the
+another case is already open—opens automatically for the
 Timeline, MCP, and built-in AI workers. This never displaces a case selected
 with `--case` or opened in the UI first. Opening Operations never stops receipt
-or deactivates that service case. Explicit deactivation keeps receipt running
-but pauses receiver auto-activation for the rest of the process. A case can
+or closes that case. **Close case…** keeps receipt running
+but pauses the receiver case's automatic opening for the rest of the process. A case can
 still be opened manually to restore MCP access; restarting restores automatic
 receiver binding.
 
@@ -425,7 +425,7 @@ arrives once the service has begun to stop is refused with `409 Conflict` and
 changes nothing; the session can be sealed after the next start. So is a seal
 while a browser upload or import is running: receipt goes on, no scan is
 removed, and the seal can be tried again once the import has ended. While a
-seal runs, browser uploads and opening, closing or removing a case wait for it.
+seal runs, browser uploads and opening, closing or deleting a case wait for it.
 
 ### Received scan management
 

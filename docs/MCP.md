@@ -12,30 +12,31 @@ Open a case directly:
 ./thorlens serve --case ./cases/mycase --port 8080
 ```
 
-Or start the case selector and activate a saved or newly imported case in the
+Or start the case selector and open a saved or newly imported case in the
 browser:
 
 ```bash
 ./thorlens serve
 ```
 
-For a receiver-only service, no browser activation is required:
+For a receiver-only service, no browser action is required:
 
 ```bash
 ./thorlens serve --ingest-listen 192.168.178.36:9443
 ```
 
-When no explicit `--case` is supplied, the receiver destination becomes the
-active service case as soon as its first non-empty batch is queryable. Before
+When no explicit `--case` is supplied, THOR Lens opens the receiver destination
+case as soon as its first non-empty batch is queryable. Before
 then, the setup page's **Connect AI** tab reports **Waiting for receiver data**
-and the MCP route has no active case. Supplying an explicit `--case` keeps that
-case active instead. The receiver also never replaces a case opened in the UI before
+and the MCP route has no open case. Supplying an explicit `--case` keeps that
+case open instead. The receiver also never replaces a case opened in the UI before
 its first batch arrives.
 
-MCP routes return a no-active-case error while no service case is active.
-Navigating between Timeline and Operations does not change that binding.
-Explicitly deactivating the service case releases its MCP handler, interrupts
-in-flight requests, and cancels active built-in AI runs. For a receiver-managed
+MCP routes return a no-active-case error (`no case is active`) while no case
+is open. Navigating between Timeline and Operations does not change that binding.
+Explicitly closing the case (**Close case…** in the web UI, `POST /api/case/close`)
+releases its MCP handler, interrupts in-flight requests, and cancels active
+built-in AI runs. For a receiver-managed
 service, this pauses automatic binding for the rest of the process: open a case
 manually to restore MCP access, or restart the service to restore automatic
 receiver binding. Opening another case makes the same configured route serve
@@ -43,8 +44,8 @@ the new case, so clients should verify the case identity returned by THOR Lens
 rather than assuming a stable dataset from the URL alone.
 
 Every tool result includes an opaque activation identity in
-`_meta.thor_lens_case_activation_id`. It changes whenever a service case is
-deactivated and activated again, even if the same case is reopened. THOR Lens'
+`_meta.thor_lens_case_activation_id`. It changes whenever a case is
+closed and opened again, even if the same case is reopened. THOR Lens'
 built-in HTTP client pins the first identity it receives and sends it on later
 calls in the `Thor-Lens-Case-Activation-ID` header; the server rejects a stale
 identity before executing the tool. Other clients remain compatible when they
@@ -55,7 +56,7 @@ Each tool call is limited to 120 seconds. A call that fails because the limit
 interrupted its query returns the tool error `tool call exceeded 120s; narrow
 the query (time range, min_score, object_type, smaller limit)`; a call that
 completes is returned as is, because write tools may already have committed.
-Deactivating the service case, and on Streamable HTTP a client that
+Closing the case, and on Streamable HTTP a client that
 disconnects, stops the DuckDB query a running call waits for, and the call
 returns an error instead of its data. A panic inside a tool or resource handler
 is returned to the client as a JSON-RPC error and does not stop the service.
@@ -322,7 +323,7 @@ asking:
 | Annotate | `add_tag`, `bulk_add_tag`, `add_comment`, `set_bookmark`, `create_selection`, `add_to_selection`, `bulk_add_to_selection`, `add_exclusion_filter`, `apply_agent_annotation_bundle` | `false` | `false` | `false` | `false` |
 | Remove | `remove_tag`, `remove_bookmark`, `remove_from_selection`, `remove_exclusion_filter` | `false` | `true` | `true` | `false` |
 
-No tool reaches beyond the active case, so none is open-world. Annotate tools
+No tool reaches beyond the open case, so none is open-world. Annotate tools
 add annotations and never delete one; `set_bookmark` and
 `apply_agent_annotation_bundle` replace the label of the agent's own bookmark
 on the event. They are not marked idempotent because a second `add_comment`
@@ -984,7 +985,7 @@ Comments without provenance are always added.
 
 ## Resource
 
-`case://info` returns the active case metadata as `application/json`. It is the
+`case://info` returns the open case's metadata as `application/json`. It is the
 resource equivalent of `get_case_info`.
 
 ## Errors
@@ -1001,13 +1002,13 @@ context such as `details`, `hint`, `event_id`, `invalid_ids`, or
 }
 ```
 
-This includes a call refused while the case is being deactivated (`active
-case is being deactivated`) and a result that could not be encoded as JSON
+This includes a call refused while the case is being closed (the error text
+stays `active case is being deactivated`) and a result that could not be encoded as JSON
 (`Failed to encode tool response`, with the cause in `details`). Like every
 tool result, a failed one carries `_meta.thor_lens_case_activation_id`.
 Problems with the request itself, such as an unknown tool, a malformed
 JSON-RPC message, or a panic in a handler, are JSON-RPC errors instead of tool
-results. Earlier versions returned the deactivation refusal and the encoding
+results. Earlier versions returned the closing refusal and the encoding
 failures as plain text, and the refusal without `_meta`.
 
 Only an event that does not exist is reported as not found. Tools that read

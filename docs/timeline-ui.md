@@ -1,13 +1,14 @@
 # Web interface
 
-THOR Lens separates the case launcher from the four views of an active case.
-Without an active case, the launcher offers **Import logs**, **Open case**,
-**Network receiver**, and **Connect AI**. Once a case is active, the persistent
-case header switches between **Timeline**, **Case**, **Agents**, and
-**Operations** without leaving or deactivating that case. Its case-name menu can
-explicitly deactivate the service case without deleting it.
+THOR Lens separates the case launcher from the four views of an open case.
+Without an open case, the launcher offers **Import logs**, **Open case**,
+**Network receiver**, and **Connect AI**. Once a case is open, the persistent
+case header names the **Current case** and switches between **Timeline**,
+**Case**, **Agents**, and **Operations** without leaving or closing that case.
+Its case-name menu has **Close case…**, which closes the case for the whole
+service without deleting it.
 
-The **Operations** view is the operator dashboard for the active case. It shows
+The **Operations** view is the operator dashboard for the open case. It shows
 case and source size, source records, timed timeline points, observed hosts and
 scans, free capacity on the volume containing the case, receiver activity,
 received scans, MCP binding, active MCP requests, and running AI workers.
@@ -33,27 +34,28 @@ Starting `./thorlens serve` without `--case` opens the setup page. It can:
 - display receiver configuration, live received-scan state, and scan controls;
 - show MCP availability, client-specific setup snippets, and remote connection
   guidance; and
-- permanently remove an inactive saved case after confirmation.
+- permanently delete a saved case while no case is open, after a confirmation
+  that names the case.
 
 In **Open an existing case**, expand **System & scan details** on a case with
 one known host to inspect its latest recorded `Init` information. The panel
 shows the operating system, processor and memory, uptime at scan, network
 addresses, THOR and signature versions, scan identity, limits, and active
 modules when available. Expanding the row reads the imported evidence without
-activating the case. System and scan information are paired from the same
+opening the case. System and scan information are paired from the same
 startup; they are not combined across different scans. Multi-host and
 unknown-host cases have no system disclosure, and older cases without these
 records show a brief explanation when expanded.
 
 The command-line importer remains useful for scripted and whole-directory
-imports. Switching to Operations preserves the active service case, MCP
-availability, AI runs, and the current analysis state. Explicitly deactivating
-the service case preserves its files but interrupts MCP requests and cancels
+imports. Switching to Operations keeps the case open and preserves MCP
+availability, AI runs, and the current analysis state. **Close case…** keeps
+the case's files but interrupts MCP requests and cancels
 active built-in AI runs. Receiver ingestion
 continues, but automatic receiver binding stays paused for the rest of the
 process. Open a case manually to restore MCP access, or restart the service to
 restore automatic receiver binding.
-Removing a saved case deletes its case directory and cannot be undone; see
+Deleting a saved case deletes its case directory and cannot be undone; see
 [`../README.md`](../README.md#managing-cases) for the complete distinction.
 
 To identify an incomplete network scan, open **Operations** and review the
@@ -67,7 +69,7 @@ See
 
 ### Connect AI
 
-The **Connect AI** tab reports the active case, transport, authentication,
+The **Connect AI** tab reports the open case, transport, authentication,
 reachability, MCP endpoint, and current tool/resource counts. Codex, Claude
 Code, and generic client selectors produce copy-ready setup commands or
 configuration. Clients discover the current tool definitions after connecting;

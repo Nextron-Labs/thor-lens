@@ -369,10 +369,21 @@ exclusion actions, although `b`, `t`, `f`, and `p` offer them on the keyboard.
 
 #### M8 · Terminology
 
-> **Partly fixed.** The Case view and the inspector say **Dismiss** and
-> **Dismissed** for the disposition ("Dismiss as…", "Dismissed · False
-> positive"); removing a case on the setup page keeps **Remove**. The "service
-> case" wording is not changed yet.
+> **Fixed.** The Case view and the inspector say **Dismiss** and **Dismissed**
+> for the disposition ("Dismiss as…", "Dismissed · False positive"; #294). The
+> rest of the app says **case**: the header names the **Current case**, its
+> menu offers **Close case…**, and the dialog asks "Close this case?" and still
+> says what stops (MCP requests, AI workers, other tabs) and what is kept. The
+> setup page, Connect AI, the receiver's data path, and Operations say "open",
+> "close", and "current case" instead of "service case", "activate", and
+> "deactivate". Deleting a stored case says **Delete** ("Permanently delete
+> case?"), and the dialog names the case and says "This action cannot be
+> undone"; **Remove** no longer names a permanent action on a case. Verified on copies of the
+> Windows case and a receiver case at 1440×900 and 375×812: opening, closing,
+> and deleting a copy, and the receiver's paused binding after a close, show no
+> "service case", "Deactivate", or "Remove".
+
+**Before the fix:**
 
 - "Service case", "active service case", and "Deactivate service case" are
   internal concepts shown to analysts.
