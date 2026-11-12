@@ -133,7 +133,9 @@ button.
 The evidence table supports:
 
 - case-insensitive text search across object IDs, normalized titles and
-  entities, raw object data, and source/reference paths;
+  entities, raw object data, and source/reference paths (type a path as it
+  reads, `C:\Windows\cmd.exe`: the raw data also matches it with the
+  backslashes JSON doubles);
 - object-type, time-kind, and timestamp-basis include/exclude filters;
 - separate filters for assessment evidence and scan activity;
 - counted hostname filtering in multi-host cases;
