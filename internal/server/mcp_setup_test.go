@@ -1,9 +1,12 @@
 package server
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -134,6 +137,60 @@ func TestSeparateMCPServerIsLoopbackOnlyAndOwnsMCPRoutes(t *testing.T) {
 	webMux.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/mcp", nil))
 	if response.Code != http.StatusNotFound {
 		t.Fatalf("web-port MCP status = %d, want 404 when MCP is moved", response.Code)
+	}
+}
+
+// The legacy SSE transport is off unless serve runs with --mcp-legacy-sse.
+// Its routes answer a JSON 404 that names the flag, on the web port and on a
+// separate MCP port, with and without an open case; /mcp is still served.
+func TestLegacySSERoutesAreOffWithoutTheFlag(t *testing.T) {
+	marker := http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+		response.WriteHeader(http.StatusNoContent)
+	})
+	for _, topology := range []struct {
+		name   string
+		cfg    Config
+		routes func(*caseHost) http.Handler
+	}{
+		{"web port", Config{Port: 8080, MCPPort: -1}, func(host *caseHost) http.Handler {
+			mux := http.NewServeMux()
+			host.registerRoutes(mux)
+			return mux
+		}},
+		{"separate port", Config{Port: 8080, MCPPort: 9091}, func(host *caseHost) http.Handler {
+			return newSeparateMCPHTTPServer(host.cfg, host).Handler
+		}},
+	} {
+		for _, open := range []bool{true, false} {
+			host := &caseHost{cfg: topology.cfg}
+			if open {
+				host.runtime = &caseRuntime{meta: &timeline.CaseMeta{CaseName: "incident-42"}, mcpHTTP: marker, mcpSSE: marker}
+			}
+			routes := topology.routes(host)
+			for _, request := range []struct{ method, target string }{
+				{http.MethodGet, "/mcp/sse"},
+				{http.MethodPost, "/mcp/sse"},
+				{http.MethodPost, "/mcp/message?sessionId=x"},
+			} {
+				call := fmt.Sprintf("%s, case open %v: %s %s", topology.name, open, request.method, request.target)
+				response := httptest.NewRecorder()
+				routes.ServeHTTP(response, httptest.NewRequest(request.method, request.target, strings.NewReader("{}")))
+				var body struct {
+					Error string `json:"error"`
+				}
+				if err := json.Unmarshal(response.Body.Bytes(), &body); response.Code != http.StatusNotFound || err != nil ||
+					!strings.Contains(body.Error, "--mcp-legacy-sse") || !strings.Contains(body.Error, "/mcp") {
+					t.Errorf("%s = %d %q, want a JSON 404 that names --mcp-legacy-sse and /mcp", call, response.Code, response.Body.String())
+				}
+			}
+			if open {
+				response := httptest.NewRecorder()
+				routes.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/mcp", nil))
+				if response.Code != http.StatusNoContent {
+					t.Errorf("%s: POST /mcp = %d, want the MCP handler (204)", topology.name, response.Code)
+				}
+			}
+		}
 	}
 }
 

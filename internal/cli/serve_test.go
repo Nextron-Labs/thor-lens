@@ -360,6 +360,21 @@ func TestServeFlagDefaults(t *testing.T) {
 	}
 }
 
+// The legacy SSE transport is an explicit opt-in: --mcp-legacy-sse is off by
+// default and its help names the routes it adds.
+func TestServeLegacySSEFlagIsOffByDefault(t *testing.T) {
+	flag := serveCmd.Flags().Lookup("mcp-legacy-sse")
+	if flag == nil {
+		t.Fatal("serve flag --mcp-legacy-sse is missing")
+	}
+	if flag.Value.Type() != "bool" || flag.DefValue != "false" {
+		t.Fatalf("serve --mcp-legacy-sse = %s, default %q; want a bool that defaults to false", flag.Value.Type(), flag.DefValue)
+	}
+	if !strings.Contains(flag.Usage, "/mcp/sse") || !strings.Contains(flag.Usage, "/mcp/message") {
+		t.Fatalf("serve --mcp-legacy-sse help does not name the routes it adds: %q", flag.Usage)
+	}
+}
+
 func TestImportCasesDirDefaultsToSharedLocation(t *testing.T) {
 	flag := importCmd.Flags().Lookup("cases-dir")
 	if flag == nil {

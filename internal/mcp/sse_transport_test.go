@@ -267,6 +267,101 @@ func TestSSETransportRoundTrip(t *testing.T) {
 	}
 }
 
+// postMessageAs POSTs body to endpoint with contentType (none when empty) and
+// returns the response with its body read.
+func postMessageAs(t *testing.T, endpoint, contentType, body string) (*http.Response, []byte) {
+	t.Helper()
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, endpoint, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if contentType != "" {
+		request.Header.Set("Content-Type", contentType)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("POST %s: %v", endpoint, err)
+	}
+	defer response.Body.Close()
+	payload, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return response, payload
+}
+
+// No SSE response carries a cross-origin allow header. mcp-go sets
+// Access-Control-Allow-Origin: * on the event stream, which let a page on any
+// origin read the stream and every tool result sent on it.
+func TestSSETransportSendsNoCrossOriginAllowHeader(t *testing.T) {
+	handler := newContractHandler(t)
+	server := newSSETestServer(t, handler)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.url+"/mcp/sse", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Origin", "http://other.example")
+	stream, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stream.Body.Close() })
+	if stream.StatusCode != http.StatusOK {
+		t.Fatalf("GET /mcp/sse = %d, want 200", stream.StatusCode)
+	}
+	if got := stream.Header.Values("Access-Control-Allow-Origin"); len(got) != 0 {
+		t.Errorf("GET /mcp/sse sends Access-Control-Allow-Origin %q, want none", got)
+	}
+	line, err := bufio.NewReader(stream.Body).ReadString('\n')
+	if err != nil || line != "event: endpoint\n" {
+		t.Fatalf("first stream line = %q, %v; want the endpoint event", line, err)
+	}
+
+	for _, post := range []struct {
+		name, target string
+	}{
+		{"without a session", server.url + "/mcp/message"},
+		{"with an unknown session", server.url + "/mcp/message?sessionId=not-a-session"},
+	} {
+		response, body := postMessageAs(t, post.target, "application/json", `{"jsonrpc":"2.0","id":1,"method":"ping"}`)
+		if got := response.Header.Values("Access-Control-Allow-Origin"); len(got) != 0 {
+			t.Errorf("POST /mcp/message %s = %d %q with Access-Control-Allow-Origin %q, want none", post.name, response.StatusCode, body, got)
+		}
+	}
+}
+
+// POST /mcp/message takes only a JSON body. mcp-go decodes any content type,
+// so a text/plain or form POST, which a browser sends to another origin
+// without asking first, reached the tools.
+func TestSSEMessageEndpointRequiresJSON(t *testing.T) {
+	handler := newContractHandler(t)
+	server := newSSETestServer(t, handler)
+	stream := openSSEStream(t, t.Context(), server.url+"/mcp/sse")
+	endpoint := stream.messageEndpoint(t)
+	ping := `{"jsonrpc":"2.0","id":1,"method":"ping"}`
+	for _, contentType := range []string{"", "text/plain", "text/plain;charset=UTF-8", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x", "application/json-seq"} {
+		response, body := postMessageAs(t, endpoint.String(), contentType, ping)
+		var refusal struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if response.StatusCode != http.StatusUnsupportedMediaType || json.Unmarshal(body, &refusal) != nil ||
+			!strings.Contains(refusal.Error.Message, "application/json") {
+			t.Errorf("POST /mcp/message with Content-Type %q = %d %q, want 415 with a JSON-RPC error naming application/json", contentType, response.StatusCode, body)
+		}
+	}
+	// None of the refused messages reached the server: the next event on the
+	// stream answers the next accepted request.
+	response, body := postMessageAs(t, endpoint.String(), "application/json; charset=utf-8", `{"jsonrpc":"2.0","id":2,"method":"ping"}`)
+	if response.StatusCode != http.StatusAccepted {
+		t.Fatalf("POST /mcp/message with application/json; charset=utf-8 = %d %q, want 202", response.StatusCode, body)
+	}
+	if event := stream.next(t); event.name != "message" || !strings.Contains(event.data, `"id":2`) {
+		t.Fatalf("event after the refused POSTs = %+v, want the answer to request 2", event)
+	}
+}
+
 // The message endpoint answers in the POST response, with HTTP 400 and a
 // JSON-RPC error, only when it cannot route the message to an open stream.
 func TestSSEMessageEndpointRejectsMessagesWithoutAnOpenSession(t *testing.T) {
