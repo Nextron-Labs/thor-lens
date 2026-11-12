@@ -63,7 +63,7 @@ work separate from the immutable evidence.
 
 | Requirement | Version | Notes |
 |-------------|---------|-------|
-| Go | 1.25+ | Required by `go.mod` |
+| Go | 1.26+ | Required by `go.mod` |
 | Node.js | `^20.19.0` or `>=22.12.0` | Required by Vite 8 and the React plugin |
 | npm | Version bundled with a compatible Node.js release | Used by the frontend build |
 | Make | any recent version | Optional, but all common workflows use `make` |
