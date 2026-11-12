@@ -92,6 +92,110 @@ const redactionOptions: {
   },
 ];
 
+// The endpoint a provider's client uses when its base URL is empty. The
+// OpenRouter and Ollama base URLs always have a value here.
+const defaultBaseUrls: Partial<Record<LLMProviderName, string>> = {
+  openai: 'https://api.openai.com/v1',
+  anthropic: 'https://api.anthropic.com',
+};
+
+// The scheme, host and port a base URL reaches. The server clears a stored key
+// when a save changes them without a new key, so the key never goes to
+// another host.
+function endpointOrigin(provider: LLMProviderName, baseUrl: string | undefined): string {
+  const raw = (baseUrl ?? '').trim() || defaultBaseUrls[provider] || '';
+  try {
+    const url = new URL(raw);
+    const port = url.port || (url.protocol === 'https:' ? '443' : url.protocol === 'http:' ? '80' : '');
+    return `${url.protocol}//${url.hostname}:${port}`;
+  } catch {
+    return raw;
+  }
+}
+
+// An API key is stored without the blanks around it and must have none inside.
+// eslint-disable-next-line no-control-regex
+const invalidKeyCharacters = /[\s\u0000-\u001f\u007f-\u009f]/;
+
+function apiKeyError(key: string | undefined): string | null {
+  return invalidKeyCharacters.test((key ?? '').trim())
+    ? 'An API key cannot contain spaces or control characters.'
+    : null;
+}
+
+interface ApiKeyFieldProps {
+  provider: LLMProviderName;
+  settings: ProviderConfig;
+  // The provider as loaded: whether a key is stored, and its base URL.
+  loaded: ProviderConfig | undefined;
+  onChange: (change: Partial<ProviderConfig>) => void;
+}
+
+// The API key of one provider. The server never returns a stored key, only
+// has_key; Remove key sends has_key false, which removes it on save.
+function ApiKeyField({ provider, settings, loaded, onChange }: ApiKeyFieldProps) {
+  const label = providerLabels[provider];
+  const stored = loaded?.has_key === true;
+  const removing = stored && settings.has_key === false;
+  const typed = (settings.api_key ?? '').trim() !== '';
+  const endpointMoved =
+    stored &&
+    !removing &&
+    !typed &&
+    endpointOrigin(provider, settings.base_url) !== endpointOrigin(provider, loaded?.base_url);
+  return (
+    <Stack gap={4}>
+      <TextInput
+        label="API Key"
+        type="password"
+        autoComplete="off"
+        placeholder={stored && !removing ? 'Leave blank to keep the stored key' : 'No key stored'}
+        value={settings.api_key || ''}
+        error={apiKeyError(settings.api_key)}
+        onChange={(event) => onChange({ api_key: event.currentTarget.value })}
+      />
+      {stored && (
+        <Group gap="xs" wrap="wrap">
+          {removing ? (
+            <>
+              <Badge color="orange" variant="light" tt="none">
+                {typed ? 'Replaced when you save' : 'Removed when you save'}
+              </Badge>
+              <Button
+                variant="subtle"
+                size="compact-xs"
+                aria-label={`Keep the stored ${label} key`}
+                onClick={() => onChange({ has_key: true })}
+              >
+                Keep key
+              </Button>
+            </>
+          ) : (
+            <>
+              <Badge color={endpointMoved ? 'orange' : 'teal'} variant="light" tt="none">Key stored</Badge>
+              <Button
+                variant="subtle"
+                size="compact-xs"
+                color="red"
+                aria-label={`Remove the stored ${label} key`}
+                onClick={() => onChange({ has_key: false, api_key: '' })}
+              >
+                Remove key
+              </Button>
+            </>
+          )}
+        </Group>
+      )}
+      {endpointMoved && (
+        <Text size="xs" c="orange">
+          The base URL now points to another host. Saving removes the stored key, which is not
+          sent to a new host; enter the key for the new endpoint to keep one.
+        </Text>
+      )}
+    </Stack>
+  );
+}
+
 function mergeProviderDefaults(provider: ProviderConfig | undefined, defaults: ProviderConfig): ProviderConfig {
   return {
     ...defaults,
@@ -197,11 +301,14 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
   const [storedFileError, setStoredFileError] = useState<string | null>(null);
   const [replaceConfirmed, setReplaceConfirmed] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Set after a save that cleared stored keys: the dialog stays open to say so.
+  const [clearedNotice, setClearedNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (opened) {
       setActiveTab('providers');
       setDiscardOpen(false);
+      setClearedNotice(null);
       loadConfig();
     }
   }, [opened]);
@@ -240,11 +347,33 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
       setError('Select an enabled default LLM provider before saving.');
       return;
     }
+    const providerNames = Object.keys(config.providers) as (keyof AgentConfig['providers'])[];
+    if (providerNames.some((provider) => apiKeyError(config.providers[provider].api_key))) {
+      setError('An API key cannot contain spaces or control characters.');
+      return;
+    }
+    const providers = { ...config.providers };
+    for (const provider of providerNames) {
+      providers[provider] = { ...providers[provider], api_key: (providers[provider].api_key ?? '').trim() };
+    }
     setSaving(true);
     setError(null);
+    setClearedNotice(null);
     try {
-      await saveAgentConfig(config);
+      const result = await saveAgentConfig({ ...config, providers });
       onSave?.();
+      const cleared = result.cleared_api_keys ?? [];
+      if (cleared.length > 0) {
+        // Stay open: the analyst has to know the key is gone, and may enter
+        // the key for the new endpoint here.
+        const names = cleared.map((name) => providerLabels[name as LLMProviderName] ?? name).join(', ');
+        await loadConfig();
+        setClearedNotice(
+          `Saved. The stored API key of ${names} was removed because its base URL now points to ` +
+          'another host. Enter the key for the new endpoint.',
+        );
+        return;
+      }
       onClose();
     } catch (err) {
       console.error('Failed to save config:', err);
@@ -305,6 +434,21 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
     onClose();
   };
 
+  const updateProvider = (provider: LLMProviderName, change: Partial<ProviderConfig>) => {
+    setConfig((current) => current ? {
+      ...current,
+      providers: { ...current.providers, [provider]: { ...current.providers[provider], ...change } },
+    } : current);
+  };
+  const apiKeyField = (provider: LLMProviderName) => (
+    <ApiKeyField
+      provider={provider}
+      settings={config.providers[provider]}
+      loaded={loadedConfig?.providers[provider]}
+      onChange={(change) => updateProvider(provider, change)}
+    />
+  );
+
   const setProviderEnabled = (provider: LLMProviderName, enabled: boolean) => {
     setConfig((current) => {
       if (!current) return current;
@@ -333,6 +477,20 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
       {error && (
         <Alert icon={<IconAlertCircle size={16} />} title="Error" color="red" variant="light" mb="md">
           {error}
+        </Alert>
+      )}
+      {clearedNotice && (
+        <Alert
+          icon={<IconAlertCircle size={16} />}
+          title="API key removed"
+          color="orange"
+          variant="light"
+          mb="md"
+          withCloseButton
+          closeButtonLabel="Dismiss"
+          onClose={() => setClearedNotice(null)}
+        >
+          {clearedNotice}
         </Alert>
       )}
       {storedFileError && (
@@ -425,21 +583,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
                   checked={config.providers.openai.enabled}
                   onChange={(e) => setProviderEnabled('openai', e.currentTarget.checked)}
                 />
-                <TextInput
-                  label="API Key"
-                  type="password"
-                  placeholder="Leave blank to keep any saved key"
-                  value={config.providers.openai.api_key || ''}
-                  onChange={(e) =>
-                    setConfig({
-                      ...config,
-                      providers: {
-                        ...config.providers,
-                        openai: { ...config.providers.openai, api_key: e.target.value },
-                      },
-                    })
-                  }
-                />
+                {apiKeyField('openai')}
                 <TextInput
                   label="Model"
                   value={config.providers.openai.model}
@@ -465,21 +609,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
                   checked={config.providers.anthropic.enabled}
                   onChange={(e) => setProviderEnabled('anthropic', e.currentTarget.checked)}
                 />
-                <TextInput
-                  label="API Key"
-                  type="password"
-                  placeholder="Leave blank to keep any saved key"
-                  value={config.providers.anthropic.api_key || ''}
-                  onChange={(e) =>
-                    setConfig({
-                      ...config,
-                      providers: {
-                        ...config.providers,
-                        anthropic: { ...config.providers.anthropic, api_key: e.target.value },
-                      },
-                    })
-                  }
-                />
+                {apiKeyField('anthropic')}
                 <TextInput
                   label="Base URL"
                   placeholder="https://api.anthropic.com"
@@ -519,21 +649,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
                   checked={config.providers.openrouter.enabled}
                   onChange={(e) => setProviderEnabled('openrouter', e.currentTarget.checked)}
                 />
-                <TextInput
-                  label="API Key"
-                  type="password"
-                  placeholder="Leave blank to keep any saved key"
-                  value={config.providers.openrouter.api_key || ''}
-                  onChange={(e) =>
-                    setConfig({
-                      ...config,
-                      providers: {
-                        ...config.providers,
-                        openrouter: { ...config.providers.openrouter, api_key: e.target.value },
-                      },
-                    })
-                  }
-                />
+                {apiKeyField('openrouter')}
                 <TextInput
                   label="Base URL"
                   value={config.providers.openrouter.base_url}
@@ -585,23 +701,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
                     })
                   }
                 />
-                {config.providers.ollama.cloud && (
-                  <TextInput
-                    label="API Key"
-                    type="password"
-                    placeholder="Leave blank to keep any saved key"
-                    value={config.providers.ollama.api_key || ''}
-                    onChange={(e) =>
-                      setConfig({
-                        ...config,
-                        providers: {
-                          ...config.providers,
-                          ollama: { ...config.providers.ollama, api_key: e.target.value },
-                        },
-                      })
-                    }
-                  />
-                )}
+                {config.providers.ollama.cloud && apiKeyField('ollama')}
                 <TextInput
                   label="Base URL"
                   value={config.providers.ollama.base_url}

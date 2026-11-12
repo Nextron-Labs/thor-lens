@@ -789,6 +789,9 @@ export interface ProviderConfig {
   model: string;
   base_url?: string;
   cloud?: boolean;
+  // Whether a key is stored: GET /api/agents/config never returns the key. A
+  // save with has_key false and no api_key removes the stored key.
+  has_key?: boolean;
 }
 
 export interface DefaultLimitsConfig {

@@ -167,9 +167,16 @@ export async function getAgentConfig(): Promise<AgentConfigResponse> {
   return fetchJSON<AgentConfigResponse>(`${API_BASE}/agents/config`);
 }
 
+export interface AgentConfigSaveResult {
+  status: string;
+  // Providers whose stored key the save removed because their base URL now
+  // points to another scheme, host or port. Absent when there are none.
+  cleared_api_keys?: string[];
+}
+
 // Save agent configuration
-export async function saveAgentConfig(config: AgentConfig): Promise<void> {
-  await fetchJSON<{ status: string }>(`${API_BASE}/agents/config`, {
+export async function saveAgentConfig(config: AgentConfig): Promise<AgentConfigSaveResult> {
+  return fetchJSON<AgentConfigSaveResult>(`${API_BASE}/agents/config`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(config),

@@ -515,17 +515,16 @@ func TestAgentRunsFollowTheActiveServiceCase(t *testing.T) {
 	}
 }
 
-// A start request runs with the stored configuration, its ${NAME} references
-// resolved. A batch that brings its own configuration starts nothing.
+// A start request runs with the stored configuration. A batch that brings its
+// own configuration starts nothing.
 func TestAgentRunStartWithoutConfigUsesTheStoredOne(t *testing.T) {
 	isolateAgentConfig(t)
-	t.Setenv("THORLENS_TEST_AGENT_MODEL", "stored-model")
 	lens := newAgentTestLens(t, lifecycleCompletePage)
 	handler, service := newAgentStartTestHandler(t, map[string]string{"lifecycle.yaml": lifecycleScenario})
 	service.SetMCPServerURL(lens.URL + "/mcp")
 	const reliability = "llm:\n  timeout_seconds: 5\n  retry_attempts: 1\n  structured_output_retries: 1\n  max_output_tokens: 64\n"
 	writeAgentConfigFile(t, "default_provider: ollama\nproviders:\n  ollama:\n    enabled: true\n"+
-		"    model: ${THORLENS_TEST_AGENT_MODEL}\n    base_url: http://127.0.0.1:1\n"+reliability)
+		"    model: stored-model\n    base_url: http://127.0.0.1:1\n"+reliability)
 	single := func() *httptest.ResponseRecorder {
 		return serveAgentRequest(handler.HandleStartAgentRun, http.MethodPost, "/api/agents/runs", "",
 			`{"scenario_path":"lifecycle.yaml","dry_run":true}`)

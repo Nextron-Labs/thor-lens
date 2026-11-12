@@ -241,50 +241,37 @@ func TestSaveBlankKeyKeepsEnvReference(t *testing.T) {
 	defer restoreCWD()
 
 	t.Setenv("KEEP_REF_KEY", "sk-live-secret")
-	t.Setenv("KEEP_REF_URL", "https://gateway.example/v1")
-	t.Setenv("KEEP_REF_MODEL", "gateway-model")
 	writeAgentConfigFile(t, `default_provider: openai
 providers:
   openai:
     enabled: true
     api_key: "${KEEP_REF_KEY}"
-    model: "${KEEP_REF_MODEL}"
-    base_url: "${KEEP_REF_URL}"
+    model: "gateway-model"
+    base_url: "https://gateway.example/v1"
 `)
 	handler := &APIHandler{agentService: &AgentService{}}
 
-	// The UI is shown what is stored: no key, and the references as written.
+	// The UI is shown what is stored, without the key.
 	shown := getAgentConfig(t, handler)
 	if shown.Providers.OpenAI.APIKey != "" {
 		t.Fatalf("GET /agents/config leaked the API key: %q", shown.Providers.OpenAI.APIKey)
 	}
-	if shown.Providers.OpenAI.Model != "${KEEP_REF_MODEL}" || shown.Providers.OpenAI.BaseURL != "${KEEP_REF_URL}" {
-		t.Errorf("GET /agents/config resolved the references: model=%q base_url=%q",
-			shown.Providers.OpenAI.Model, shown.Providers.OpenAI.BaseURL)
-	}
 
-	// Saving it unchanged must not replace the references with their values.
+	// Saving it unchanged must not replace the reference with its value.
 	postAgentConfig(t, handler, shown)
 	saved := readAgentConfigFile(t)
-	for _, reference := range []string{"${KEEP_REF_KEY}", "${KEEP_REF_MODEL}", "${KEEP_REF_URL}"} {
-		if !strings.Contains(saved, reference) {
-			t.Errorf("saved config lost %s:\n%s", reference, saved)
-		}
-	}
-	for _, value := range []string{"sk-live-secret", "gateway-model", "gateway.example"} {
-		if strings.Contains(saved, value) {
-			t.Errorf("saved config contains the resolved value %q:\n%s", value, saved)
-		}
+	if !strings.Contains(saved, "${KEEP_REF_KEY}") || strings.Contains(saved, "sk-live-secret") {
+		t.Errorf("saved config did not keep the reference as written:\n%s", saved)
 	}
 
-	// Workers keep receiving the resolved values.
+	// Workers keep receiving the resolved key.
 	resolved, err := handler.agentService.GetConfig()
 	if err != nil {
 		t.Fatalf("GetConfig() error = %v", err)
 	}
 	openai := resolved.Providers.OpenAI
 	if openai.APIKey != "sk-live-secret" || openai.Model != "gateway-model" || openai.BaseURL != "https://gateway.example/v1" {
-		t.Fatalf("GetConfig() did not resolve the references: %+v", openai)
+		t.Fatalf("GetConfig() did not resolve the reference: %+v", openai)
 	}
 }
 

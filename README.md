@@ -1090,6 +1090,17 @@ and for a run whose annotations were undone already. The scenario editor's `GET`
 /api/agents/scenarios/content` answer `404` for a missing file and `500` when
 the file cannot be read or written.
 
+`GET /api/agents/config` never returns an API key; each provider carries
+`has_key`, which says whether one is stored. `POST /api/agents/config` stores a
+key without the blanks around it and answers `400` for a key with a blank or
+control character inside, for a base URL that it sets or changes unless that
+URL is `https`, or `http` to `localhost`, `127.0.0.0/8` or `::1`, without a
+user name or password, and for a `${NAME}` reference outside `api_key`. A blank
+key keeps the stored one, except that `"has_key": false` removes it and a new
+scheme, host or port in the base URL clears it; the answer then lists the
+provider in `cleared_api_keys`. See
+[Agent configuration](docs/agents/config.md#configure-in-the-web-ui).
+
 `GET /api/agents/scenarios` gives each scenario its `id`, which the runs of it
 record as `scenario_id`, and `effective_limits`: the budget a run starts with
 when the request does not override `max_actions` (`max_runtime_seconds`,
