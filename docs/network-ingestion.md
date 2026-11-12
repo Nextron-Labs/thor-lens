@@ -503,7 +503,7 @@ scans** before sealing, or keep them.
 After a receive case is sealed, a later receiver without an explicit case name
 uses the next free daily suffix. Use `--ingest-case` when separate populations
 need stable, meaningful names. A new name follows the rules of `import --case`:
-no path separators, no `< > : " | ? *`, no trailing period, and no Windows
+no path separators, no `< > : " | ? * [ ]`, no trailing period, and no Windows
 device name such as `CON`. A receive session or case that already uses a name,
 for example one started by an older version, keeps it. The configured case
 name is reserved while its receiver session exists, so a browser import cannot

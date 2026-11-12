@@ -58,6 +58,12 @@ func ValidateNewCaseName(name string) error {
 	if strings.ContainsAny(name, `<>:"|?*`) {
 		return fmt.Errorf(`case name must not contain any of < > : " | ? * (Windows does not allow them in folder names)`)
 	}
+	// The query engine reads a case's evidence through a file pattern, in
+	// which [ and ] enclose a set of characters. The engine escapes them, but
+	// an older version would read another case instead.
+	if strings.ContainsAny(name, "[]") {
+		return fmt.Errorf("case name must not contain [ or ] (they would make it a file pattern)")
+	}
 	if strings.HasSuffix(name, ".") {
 		return fmt.Errorf("case name must not end with a period (Windows removes it from folder names)")
 	}

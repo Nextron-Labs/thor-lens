@@ -247,7 +247,7 @@ Import options:
 |--------|-------------|
 | `--log, -l` | Path to a THOR log file. Repeat `--log` for each file. A comma is part of the path, so `--log a.jsonl,b.jsonl` names one file. |
 | `--log-dir` | Import all supported log files from a directory. |
-| `--case, -c` | Case name. Required. This is not a filesystem path and cannot contain path separators. A new case name must also be a valid Windows folder name, as for browser imports: no `< > : " \| ? *`, no trailing period, and no device name such as `CON` or `LPT1`. An existing case with such a name can still be replaced. |
+| `--case, -c` | Case name. Required. This is not a filesystem path and cannot contain path separators. A new case name must also be a valid Windows folder name, as for browser imports: no `< > : " \| ? *`, no trailing period, and no device name such as `CON` or `LPT1`. It must not contain `[` or `]` either, which the query engine reads as a file pattern. An existing case with such a name can still be replaced. |
 | `--cases-dir` | Directory in which to create the case. Default: `./cases`. |
 | `--workers, -w` | Number of parallel workers, from `1` to `64`. Default: `4`. |
 | `--replace` | Replace an existing case after the staged import succeeds. The previous case directory, with its tags and comments, is kept; see [Replacing a case](#replacing-a-case). |
@@ -457,7 +457,10 @@ that is already taken, an unknown timezone, or a name that is not a valid
 Windows folder name is refused at once: case names must not contain
 `< > : " | ? *`, end with a period, or be a Windows device name such as `CON`,
 `NUL`, `COM1`, or `LPT1`, also with an extension, so that a case folder can be
-moved to any system. Existing cases with such names are still listed and open.
+moved to any system. They must not contain `[` or `]` either: the query engine
+reads a case's evidence through a file pattern, and an earlier version reads
+another case, such as `demo1` for `demo[1]`, or none. Existing cases with such
+names are still listed and open, and read only their own evidence.
 While an upload is being received, opening or deleting a case and starting
 another import are refused instead of waiting for it. When the disk of
 `--cases-dir` is full, the upload ends with `not enough disk space in the cases
