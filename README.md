@@ -1048,6 +1048,12 @@ Earlier versions ignored it, so a misspelled filter, such as `sort` for
 parameters belong to `/api/events` alone; the histograms accept
 `include_untimed`, which the web UI sends with every filter, and ignore it.
 
+`POST /api/event/{id}/tags` answers `400` for a tag made of dots only, such as
+`.` or `..`: `DELETE /api/event/{id}/tags/{tag}` cannot address it, because
+the browser and the router resolve the path segment first. Such a tag that an
+earlier version stored can be removed with **Delete human tags…** in the
+Settings dialog's Danger zone (`DELETE /api/tags`).
+
 Closing the case, opening another one, or stopping the service cancels the
 case requests that are still running. Such a request answers `503` with
 `{"error": "the case was closed while the request ran"}`; earlier versions

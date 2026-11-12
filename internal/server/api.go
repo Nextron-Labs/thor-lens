@@ -645,6 +645,10 @@ func (h *APIHandler) HandleAddTag(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tag, err := storage.NormalizeTag(req.Tag)
+	if errors.Is(err, storage.ErrDotOnlyTag) {
+		writeError(w, http.StatusBadRequest, "Tag must not consist only of dots")
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("Tag must be between 1 and %d characters", storage.MaxTagBytes))
 		return

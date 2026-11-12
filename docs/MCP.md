@@ -415,6 +415,11 @@ the reply, without the blanks. Earlier versions stored any length and,
 except in the bundle, kept the blanks; values they stored are left as they
 are.
 
+A tag made of dots only, such as `.` or `..`, is refused too, with the error
+`tag must not consist only of dots`: the web route that removes a tag from one
+event takes the tag as a path segment, which the browser resolves. Such a tag
+that an earlier version stored is still found and removed by `remove_tag`.
+
 `remove_tag` and `get_events_by_tags` trim the tags they are given the same
 way, without the limit, and compare each stored tag without its blanks too.
 So `remove_tag` with `" x "` removes the tag `x` that `add_tag` stored for

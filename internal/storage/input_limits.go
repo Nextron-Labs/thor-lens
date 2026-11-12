@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -33,9 +34,19 @@ func (e *InputLimitError) Error() string {
 	return fmt.Sprintf("%s is %d bytes after trimming blanks; the limit is %d", e.Input, e.Bytes, e.MaxBytes)
 }
 
-// NormalizeTag trims a tag and requires 1 to MaxTagBytes bytes.
+// ErrDotOnlyTag refuses a tag made of dots only. The web route that removes a
+// tag from one event takes it as a path segment, and the browser and the
+// router resolve the segment . or .. before the route sees it.
+var ErrDotOnlyTag = errors.New("tag must not consist only of dots")
+
+// NormalizeTag trims a tag and requires 1 to MaxTagBytes bytes that are not
+// all dots.
 func NormalizeTag(tag string) (string, error) {
-	return normalizeInput("tag", tag, MaxTagBytes, true)
+	tag, err := normalizeInput("tag", tag, MaxTagBytes, true)
+	if err == nil && strings.Trim(tag, ".") == "" {
+		return "", ErrDotOnlyTag
+	}
+	return tag, err
 }
 
 // TrimTag trims a tag as NormalizeTag does, without its limits. Removing a
