@@ -302,6 +302,8 @@ func registerCaseAPIRoutes(mux *http.ServeMux, api *APIHandler, agentsAvailable 
 	mux.HandleFunc("GET /api/exclusion-filters", api.HandleGetExclusionFilters)
 	mux.HandleFunc("POST /api/exclusion-filters", api.HandleAddExclusionFilter)
 	mux.HandleFunc("DELETE /api/exclusion-filters/{id}", api.HandleRemoveExclusionFilter)
+	mux.HandleFunc("GET /api/exclusion-filters/preview", api.HandlePreviewExclusionFilter)
+	mux.HandleFunc("GET /api/exclusion-filters/hidden", api.HandleExclusionFiltersHidden)
 
 	if !agentsAvailable {
 		return
