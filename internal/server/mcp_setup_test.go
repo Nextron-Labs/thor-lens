@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -150,17 +151,25 @@ func TestLegacySSERoutesAreOffWithoutTheFlag(t *testing.T) {
 	for _, topology := range []struct {
 		name   string
 		cfg    Config
+		host   string // the listener's address, which a client sends as Host
 		routes func(*caseHost) http.Handler
 	}{
-		{"web port", Config{Port: 8080, MCPPort: -1}, func(host *caseHost) http.Handler {
+		{"web port", Config{Port: 8080, MCPPort: -1}, "127.0.0.1:8080", func(host *caseHost) http.Handler {
 			mux := http.NewServeMux()
 			host.registerRoutes(mux)
 			return mux
 		}},
-		{"separate port", Config{Port: 8080, MCPPort: 9091}, func(host *caseHost) http.Handler {
+		{"separate port", Config{Port: 8080, MCPPort: 9091}, "127.0.0.1:9091", func(host *caseHost) http.Handler {
 			return newSeparateMCPHTTPServer(host.cfg, host).Handler
 		}},
 	} {
+		// httptest.NewRequest sends Host example.com; a local client sends the
+		// loopback address it connected to.
+		newRequest := func(method, target string, body io.Reader) *http.Request {
+			request := httptest.NewRequest(method, target, body)
+			request.Host = topology.host
+			return request
+		}
 		for _, open := range []bool{true, false} {
 			host := &caseHost{cfg: topology.cfg}
 			if open {
@@ -174,7 +183,7 @@ func TestLegacySSERoutesAreOffWithoutTheFlag(t *testing.T) {
 			} {
 				call := fmt.Sprintf("%s, case open %v: %s %s", topology.name, open, request.method, request.target)
 				response := httptest.NewRecorder()
-				routes.ServeHTTP(response, httptest.NewRequest(request.method, request.target, strings.NewReader("{}")))
+				routes.ServeHTTP(response, newRequest(request.method, request.target, strings.NewReader("{}")))
 				var body struct {
 					Error string `json:"error"`
 				}
@@ -185,7 +194,7 @@ func TestLegacySSERoutesAreOffWithoutTheFlag(t *testing.T) {
 			}
 			if open {
 				response := httptest.NewRecorder()
-				routes.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/mcp", nil))
+				routes.ServeHTTP(response, newRequest(http.MethodPost, "/mcp", nil))
 				if response.Code != http.StatusNoContent {
 					t.Errorf("%s: POST /mcp = %d, want the MCP handler (204)", topology.name, response.Code)
 				}
