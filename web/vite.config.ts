@@ -21,7 +21,9 @@ export default defineConfig({
     proxy: {
       '/api': {
         target: 'http://127.0.0.1:8080',
-        changeOrigin: true,
+        // Keep the browser's Host: the server refuses a request whose Origin
+        // is not its own scheme and Host.
+        changeOrigin: false,
       },
     },
   },

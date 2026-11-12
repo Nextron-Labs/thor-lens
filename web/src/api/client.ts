@@ -30,6 +30,8 @@ const GET_NETWORK_RETRY_DELAY_MS = 150;
 // Firefox and Safari can read a download's blob URL after click() returns;
 // FileSaver.js keeps it for 40 s.
 const DOWNLOAD_URL_LIFETIME_MS = 40_000;
+// The service refuses an API request that changes something unless it carries
+// this header, which a page on another site cannot send.
 const SETUP_REQUEST_HEADER = 'X-THOR-Lens-Request';
 const CASE_ACTIVATION_HEADER = 'Thor-Lens-Case-Activation-ID';
 
@@ -62,6 +64,10 @@ export function fetchWithCaseBinding(input: RequestInfo | URL, options?: Request
   const headers = new Headers(options?.headers);
   if (caseAPIBinding) {
     headers.set(CASE_ACTIVATION_HEADER, caseAPIBinding.activationID);
+  }
+  const method = (options?.method || 'GET').toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD') {
+    headers.set(SETUP_REQUEST_HEADER, '1');
   }
   return fetch(input, { ...options, headers });
 }
@@ -192,10 +198,7 @@ export async function finalizeNetworkIngest(
 ): Promise<void> {
   const response = await fetchWithCaseBinding(`${API_BASE}/ingest/finalize`, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      [SETUP_REQUEST_HEADER]: '1',
-    },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       allow_partial: allowPartial,
       ...(cleanupScans.length > 0 ? { cleanup_scans: cleanupScans } : {}),
@@ -211,10 +214,7 @@ export async function previewNetworkIngestScanRemoval(
 ): Promise<IngestScanRemovalPreview> {
   return fetchJSON<IngestScanRemovalPreview>(
     `${API_BASE}/ingest/scans/${encodeURIComponent(scanRef)}/removal-preview`,
-    {
-      method: 'POST',
-      headers: { [SETUP_REQUEST_HEADER]: '1' },
-    },
+    { method: 'POST' },
   );
 }
 
@@ -224,10 +224,7 @@ export async function removeNetworkIngestScan(
 ): Promise<void> {
   const response = await fetchWithCaseBinding(`${API_BASE}/ingest/scans/${encodeURIComponent(scanRef)}`, {
     method: 'DELETE',
-    headers: {
-      [SETUP_REQUEST_HEADER]: '1',
-      'If-Match': `"${removalToken}"`,
-    },
+    headers: { 'If-Match': `"${removalToken}"` },
   });
   if (!response.ok) {
     throw await apiResponseError(response);
@@ -310,7 +307,6 @@ export async function getImportJob(jobId: string, signal?: AbortSignal): Promise
 export async function cancelImport(jobId: string): Promise<ImportJob> {
   return fetchJSON<ImportJob>(`${API_BASE}/imports/${encodeURIComponent(jobId)}/cancel`, {
     method: 'POST',
-    headers: { [SETUP_REQUEST_HEADER]: '1' },
   });
 }
 
@@ -329,10 +325,7 @@ export async function getImportDiagnostics(
 export async function activateCase(caseName: string): Promise<ServerAppState> {
   const appState = await fetchJSON<ServerAppState>(
     `${API_BASE}/cases/${encodeURIComponent(caseName)}/activate`,
-    {
-      method: 'POST',
-      headers: { [SETUP_REQUEST_HEADER]: '1' },
-    },
+    { method: 'POST' },
   );
   bindCaseAPIToAppState(appState);
   return appState;
@@ -344,10 +337,7 @@ export async function closeCase(caseActivationID: string): Promise<ServerAppStat
   }
   const appState = await fetchJSON<ServerAppState>(`${API_BASE}/case/close`, {
     method: 'POST',
-    headers: {
-      [SETUP_REQUEST_HEADER]: '1',
-      'If-Match': `"${caseActivationID}"`,
-    },
+    headers: { 'If-Match': `"${caseActivationID}"` },
   });
   bindCaseAPIToAppState(appState);
   return appState;
@@ -361,10 +351,7 @@ export async function removeCase(
     `${API_BASE}/cases/${encodeURIComponent(caseName)}`,
     {
       method: 'DELETE',
-      headers: {
-        [SETUP_REQUEST_HEADER]: '1',
-        'If-Match': `"${removalToken}"`,
-      },
+      headers: { 'If-Match': `"${removalToken}"` },
     },
   );
 }
