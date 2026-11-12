@@ -91,7 +91,7 @@ describe('agents API client', () => {
     } as ServerAppState);
     answers.push(json({ status: 'saved' }));
 
-    await expect(saveAgentConfig({ default_provider: 'ollama' } as AgentConfig)).resolves.toBeUndefined();
+    await expect(saveAgentConfig({ default_provider: 'ollama' } as AgentConfig)).resolves.toEqual({ status: 'saved' });
     expect(sent[0].method).toBe('POST');
     expect(sent[0].headers.get('Content-Type')).toBe('application/json');
     expect(sent[0].headers.get('Thor-Lens-Case-Activation-ID')).toBe('act-1');
