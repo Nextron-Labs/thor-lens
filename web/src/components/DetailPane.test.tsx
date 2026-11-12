@@ -528,6 +528,9 @@ describe('DetailPane comments', () => {
     expect(within(panel).getByText('[image: status chart]').parentElement?.textContent)
       .toBe('Beacon [image: status chart] seen');
     expect(within(panel).getByText('[image]')).toBeTruthy();
+    // The address shows on hover only.
+    expect(within(panel).getByText('[image: status chart]').getAttribute('title'))
+      .toBe('http://127.0.0.1:9/pixel.png?host=host1');
   });
 });
 

@@ -355,7 +355,8 @@ Detail tabs wrap onto further rows, so all of them stay on screen, and are:
 - **Assessments**: the event's structured AI assessments as consensus cards
   (see [Case review](#case-review)); hidden when the event has none;
 - **Comments**: attributed analyst/AI comments, Markdown rendering, provenance,
-  and new analyst comments;
+  and new analyst comments. A Markdown image is not loaded: it shows as
+  `[image: <alt text>]`, with its address on hover;
 - **Subject**: structured `raw_object` data;
 - **Reasons**: detection reasons from `raw_reasons`;
 - **Refs**: structured references and navigable targets from `raw_references`;
