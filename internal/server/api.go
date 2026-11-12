@@ -947,8 +947,7 @@ func (h *APIHandler) HandleClearAllTags(w http.ResponseWriter, r *http.Request) 
 
 // HandleGetConfig returns the current UI configuration
 func (h *APIHandler) HandleGetConfig(w http.ResponseWriter, r *http.Request) {
-	cfg := config.LoadUIConfig(h.caseDir)
-	writeJSON(w, cfg)
+	writeJSON(w, loadUIConfig(h.caseDir, time.Now()))
 }
 
 // HandleSetConfig updates the UI configuration
@@ -958,7 +957,11 @@ func (h *APIHandler) HandleSetConfig(w http.ResponseWriter, r *http.Request) {
 		writeBodyError(w, err, "Invalid request body")
 		return
 	}
-	if err := config.SaveUIConfig(h.caseDir, cfg); err != nil {
+	if err := validateUIConfig(cfg, time.Now()); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := saveUIConfig(h.caseDir, cfg); err != nil {
 		writeInternalError(w, r, "Failed to save UI configuration", err)
 		return
 	}

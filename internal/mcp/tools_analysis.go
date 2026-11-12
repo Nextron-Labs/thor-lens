@@ -297,13 +297,17 @@ func (h *Handler) handleObjectActivity(ctx context.Context, request mcp.CallTool
 	if minScore < 0 || minScore > 100 {
 		return toolError("min_score must be between 0 and 100"), nil
 	}
+	from, to, errResult := timeBoundArguments(request)
+	if errResult != nil {
+		return errResult, nil
+	}
 	patterns, errResult := h.readExclusionPatterns(request)
 	if errResult != nil {
 		return errResult, nil
 	}
 	filter := storage.EventsFilter{
-		From:              mcp.ParseString(request, "from", ""),
-		To:                mcp.ParseString(request, "to", ""),
+		From:              from,
+		To:                to,
 		ObjectTypes:       objectTypes,
 		ObjectTypeMode:    "include",
 		Search:            mcp.ParseString(request, "query", ""),
@@ -1104,12 +1108,13 @@ func selectBalancedRelatedEvents(entity, temporal []storage.EventRow, seen map[s
 
 // handleSummarizeTimeRange handles the summarize_time_range tool
 func (h *Handler) handleSummarizeTimeRange(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	from := mcp.ParseString(request, "from", "")
+	from, to, errResult := timeBoundArguments(request)
+	if errResult != nil {
+		return errResult, nil
+	}
 	if from == "" {
 		return toolError("from is required"), nil
 	}
-
-	to := mcp.ParseString(request, "to", "")
 	if to == "" {
 		return toolError("to is required"), nil
 	}

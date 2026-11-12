@@ -20,10 +20,14 @@ func DefaultUIConfig() UIConfig {
 	}
 }
 
+// UIConfigPath returns the path of the UI config file of a case directory.
+func UIConfigPath(caseDir string) string {
+	return filepath.Join(caseDir, "ui_config.json")
+}
+
 // LoadUIConfig loads UI config from case directory, or returns defaults
 func LoadUIConfig(caseDir string) UIConfig {
-	configPath := filepath.Join(caseDir, "ui_config.json")
-	data, err := os.ReadFile(configPath)
+	data, err := os.ReadFile(UIConfigPath(caseDir))
 	if err != nil {
 		return DefaultUIConfig()
 	}
@@ -33,14 +37,4 @@ func LoadUIConfig(caseDir string) UIConfig {
 		return DefaultUIConfig()
 	}
 	return cfg
-}
-
-// SaveUIConfig saves UI config to case directory
-func SaveUIConfig(caseDir string, cfg UIConfig) error {
-	configPath := filepath.Join(caseDir, "ui_config.json")
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(configPath, data, 0644)
 }

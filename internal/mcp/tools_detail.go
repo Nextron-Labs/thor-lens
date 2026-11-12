@@ -296,8 +296,10 @@ func timeBucketArgument() mcp.ToolOption {
 // handleGetTimeBuckets handles the get_time_buckets tool
 func (h *Handler) handleGetTimeBuckets(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	bucket := mcp.ParseString(request, "bucket", "hour")
-	from := mcp.ParseString(request, "from", "")
-	to := mcp.ParseString(request, "to", "")
+	from, to, errResult := timeBoundArguments(request)
+	if errResult != nil {
+		return errResult, nil
+	}
 	objectType := mcp.ParseString(request, "object_type", "")
 	patterns, errResult := h.readExclusionPatterns(request)
 	if errResult != nil {
@@ -328,8 +330,10 @@ func (h *Handler) handleGetTimeBuckets(ctx context.Context, request mcp.CallTool
 // handleGetBucketsByType handles the get_buckets_by_type tool
 func (h *Handler) handleGetBucketsByType(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	bucket := mcp.ParseString(request, "bucket", "hour")
-	from := mcp.ParseString(request, "from", "")
-	to := mcp.ParseString(request, "to", "")
+	from, to, errResult := timeBoundArguments(request)
+	if errResult != nil {
+		return errResult, nil
+	}
 	patterns, errResult := h.readExclusionPatterns(request)
 	if errResult != nil {
 		return errResult, nil
@@ -359,8 +363,10 @@ func (h *Handler) handleGetBucketsByType(ctx context.Context, request mcp.CallTo
 // handleGetBucketsByScore handles the get_buckets_by_score tool
 func (h *Handler) handleGetBucketsByScore(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	bucket := mcp.ParseString(request, "bucket", "hour")
-	from := mcp.ParseString(request, "from", "")
-	to := mcp.ParseString(request, "to", "")
+	from, to, errResult := timeBoundArguments(request)
+	if errResult != nil {
+		return errResult, nil
+	}
 	patterns, errResult := h.readExclusionPatterns(request)
 	if errResult != nil {
 		return errResult, nil
@@ -400,8 +406,10 @@ func (h *Handler) bucketExclusions(ctx context.Context, filter storage.EventsFil
 
 // handleGetFilteredCounts handles the get_filtered_counts tool
 func (h *Handler) handleGetFilteredCounts(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	from := mcp.ParseString(request, "from", "")
-	to := mcp.ParseString(request, "to", "")
+	from, to, errResult := timeBoundArguments(request)
+	if errResult != nil {
+		return errResult, nil
+	}
 	patterns, errResult := h.readExclusionPatterns(request)
 	if errResult != nil {
 		return errResult, nil

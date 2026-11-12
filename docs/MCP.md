@@ -262,6 +262,14 @@ Example client configuration:
 ## Tool conventions
 
 - Timestamps use ISO 8601/RFC 3339. Returned timestamps are normalized to UTC.
+  A `from` or `to` argument takes an RFC 3339 time, the same without an
+  offset (read as UTC), or a date, as the web API does. Every time argument
+  (`from`, `to`, and the `timestamp` of `get_events_around_time`) must lie
+  between `1677-09-22T00:00:00Z` and `2262-04-11T23:47:16Z`, the range the
+  timeline stores; a value outside it, or a `from` or `to` in another form, is
+  a tool error that names the argument. Earlier versions passed such a value
+  to the query, which failed with the database's conversion error or, when
+  no stored month matched, returned nothing.
 - Event IDs are 16-character lowercase hexadecimal strings. Always use an
   exact ID returned by a query tool.
 - Score filters are inclusive and use the range `0..100`.

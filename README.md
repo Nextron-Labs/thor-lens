@@ -1019,6 +1019,24 @@ as for a malformed body. `POST /api/selections` answers a name that is already
 taken with `409` and a message that gives the selection's ID; earlier versions
 answered `500` with the database's constraint message.
 
+The time bounds of the event list, the filtered counts and the histograms
+(`from`, `to`, `min_date`, `max_date`) take an RFC 3339 time, the same without
+an offset (read as UTC), or a date, between `1677-09-22T00:00:00Z` and
+`2262-04-11T23:47:16Z`, the range the timeline stores. A bound outside it
+answers `400` with that range; earlier versions answered `500`.
+`POST /api/config` answers `400` for a `timeline_min_date` that is not empty
+and not such a time, for a `timeline_future_days` other than `-1` (no maximum)
+or a number of days that keeps today plus those days in the range, and for a
+minimum after that maximum. Earlier versions saved such settings, and every
+timeline query of the case then failed. `GET /api/config` answers what a
+setting like that can be applied as, and the server logs a warning: a date
+outside the range moves to its nearer end, an unreadable one becomes the
+default `2000-01-01`, a negative number of days means no maximum, too many
+days become the most the range allows, and a minimum after the maximum becomes
+the default. The file keeps the stored settings until the next save, which
+replaces it as a whole (it is written to a temporary file that replaces
+`ui_config.json`).
+
 `PUT /api/event/{id}/case-disposition` records an analyst's verdict on an
 event. `{"disposition": "confirmed", "reason": "malicious"}` (or
 `"suspicious"`) confirms it: the event is **Actionable** whatever the AI
