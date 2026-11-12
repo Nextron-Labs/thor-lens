@@ -1048,6 +1048,12 @@ Earlier versions ignored it, so a misspelled filter, such as `sort` for
 parameters belong to `/api/events` alone; the histograms accept
 `include_untimed`, which the web UI sends with every filter, and ignore it.
 
+Closing the case, opening another one, or stopping the service cancels the
+case requests that are still running. Such a request answers `503` with
+`{"error": "the case was closed while the request ran"}`; earlier versions
+answered the event list, the counts, the histograms, Case View, event details,
+Operations, run outcomes and the case export with `200` and an empty body.
+
 `PUT /api/event/{id}/case-disposition` records an analyst's verdict on an
 event. `{"disposition": "confirmed", "reason": "malicious"}` (or
 `"suspicious"`) confirms it: the event is **Actionable** whatever the AI

@@ -124,6 +124,20 @@ func writeError(w http.ResponseWriter, status int, message string) {
 	json.NewEncoder(w).Encode(map[string]string{"error": message})
 }
 
+// requestCancelled reports whether the request's context has ended, so that
+// the handler stops. When the case was closed during the request it answers
+// 503: the client is still waiting and learns why. When the client went away
+// it writes nothing, since no one reads the answer.
+func requestCancelled(w http.ResponseWriter, r *http.Request) bool {
+	if r.Context().Err() == nil {
+		return false
+	}
+	if errors.Is(context.Cause(r.Context()), errCaseClosed) {
+		writeError(w, http.StatusServiceUnavailable, errCaseClosed.Error())
+	}
+	return true
+}
+
 // apiError is a failed request as the client sees it: a status and the message
 // written into the error body. Request parsing returns it instead of writing
 // the response itself, so the caller decides when to stop.
@@ -251,7 +265,7 @@ func (h *APIHandler) HandleFilteredCounts(w http.ResponseWriter, r *http.Request
 	filter.IncludeUntimed = includeUntimed
 	result, err := h.query.GetFilteredCountsWithFilterContext(r.Context(), filter)
 	if err != nil {
-		if r.Context().Err() != nil {
+		if requestCancelled(w, r) {
 			return
 		}
 		writeInternalError(w, r, "Failed to count the filtered events", err)
@@ -305,7 +319,7 @@ func serveHistogram[T any](
 
 	buckets, err := query(r.Context(), bucket, filter)
 	if err != nil {
-		if r.Context().Err() != nil {
+		if requestCancelled(w, r) {
 			return
 		}
 		writeInternalError(w, r, "Failed to load the timeline histogram", err)
@@ -348,7 +362,7 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 
 	selectedEventMatches, err := h.anchorSelectedEvent(r.Context(), &filter, page)
 	if err != nil {
-		if r.Context().Err() != nil {
+		if requestCancelled(w, r) {
 			return
 		}
 		log.Error().Err(err).Msg("Selected event filter check failed")
@@ -358,7 +372,7 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.query.GetEventsContext(r.Context(), filter)
 	if err != nil {
-		if r.Context().Err() != nil {
+		if requestCancelled(w, r) {
 			return
 		}
 		log.Error().Err(err).Msg("Event search failed")
@@ -465,7 +479,7 @@ func (h *APIHandler) HandleCaseEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	laneTotals, err := h.countExistingCaseLaneTotals(r.Context(), membership)
 	if err != nil {
-		if r.Context().Err() != nil {
+		if requestCancelled(w, r) {
 			return
 		}
 		log.Error().Err(err).Msg("Failed to count dismissed case events")
@@ -481,7 +495,7 @@ func (h *APIHandler) HandleCaseEvents(w http.ResponseWriter, r *http.Request) {
 		offset,
 	)
 	if err != nil {
-		if r.Context().Err() != nil {
+		if requestCancelled(w, r) {
 			return
 		}
 		log.Error().Err(err).Msg("Case event search failed")
@@ -552,7 +566,7 @@ func (h *APIHandler) HandleEventDetail(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "Event not found")
 			return
 		}
-		if r.Context().Err() != nil {
+		if requestCancelled(w, r) {
 			return
 		}
 		writeInternalError(w, r, "Failed to load event", err)

@@ -552,7 +552,7 @@ func (h *APIHandler) HandleCaseEventsExport(w http.ResponseWriter, r *http.Reque
 		0,
 	)
 	if err != nil {
-		if r.Context().Err() != nil {
+		if requestCancelled(w, r) {
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "Failed to create case export")
