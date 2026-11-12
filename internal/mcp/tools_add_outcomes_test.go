@@ -43,8 +43,7 @@ func TestAddTagReportsWhetherItAdded(t *testing.T) {
 		{"first", map[string]any{"event_id": fileID, "tag": "reviewed"}, added},
 		{"repeat", map[string]any{"event_id": fileID, "tag": "reviewed"}, unchanged},
 		{"repeat with blanks", map[string]any{"event_id": fileID, "tag": " reviewed "}, unchanged},
-		{"human category", map[string]any{"event_id": fileID, "tag": "reviewed", "category": "human"}, added},
-		{"human category repeat", map[string]any{"event_id": fileID, "tag": "reviewed", "category": "human"}, unchanged},
+		{"agent category", map[string]any{"event_id": fileID, "tag": "reviewed", "category": "agent"}, unchanged},
 		// An analyst's tag of the same name is not the agent's.
 		{"beside an analyst's tag", map[string]any{"event_id": otherID, "tag": "reviewed"}, added},
 		{"with provenance", map[string]any{"event_id": fileID, "tag": "linked", "run_id": "run-1", "scenario_id": "case-review"}, added},
@@ -61,8 +60,52 @@ func TestAddTagReportsWhetherItAdded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tags) != 3 {
-		t.Fatalf("tags of %s = %#v, want reviewed (agent and human) and linked once each", fileID, tags)
+	if len(tags) != 2 {
+		t.Fatalf("tags of %s = %#v, want the agent tags reviewed and linked once each", fileID, tags)
+	}
+}
+
+// MCP tags are always agent tags. add_tag and bulk_add_tag offered
+// category "human", which put a caller's tag among the analyst's work: in the
+// Actionable lane, past the dismissed-event guard, outside a run's rollback,
+// and beyond remove_tag. The schema offers only "agent" now, and a call that
+// still sends "human" is a tool error that writes nothing.
+func TestMCPTagToolsRefuseTheHumanCategory(t *testing.T) {
+	handler := newContractHandler(t)
+	fileID := eventIDForObject(t, handler, `file:C:\Temp\evil.exe`)
+
+	for _, tool := range listToolsOverRPC(t, handler) {
+		if tool.Name != "add_tag" && tool.Name != "bulk_add_tag" {
+			continue
+		}
+		properties, _ := tool.InputSchema["properties"].(map[string]any)
+		category, _ := properties["category"].(map[string]any)
+		enum, _ := category["enum"].([]any)
+		description, _ := category["description"].(string)
+		if len(enum) != 1 || enum[0] != storage.AnnotationCategoryAgent || strings.Contains(description, "'human'") {
+			t.Errorf("%s category schema = %v, want only %q", tool.Name, category, storage.AnnotationCategoryAgent)
+		}
+	}
+
+	for _, call := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"add_tag", map[string]any{"event_id": fileID, "tag": "analyst-claim", "category": "human"}},
+		{"add_tag", map[string]any{"event_id": fileID, "tag": "analyst-claim", "category": " Human "}},
+		{"bulk_add_tag", map[string]any{"event_ids": []any{fileID}, "tag": "analyst-claim", "category": "human"}},
+	} {
+		result := dispatchTool(t, handler, call.tool, call.args)
+		if !result.IsError || !strings.Contains(result.Text, "category") {
+			t.Errorf("%s with category %q = %#v, want a tool error about the category", call.tool, call.args["category"], result)
+		}
+	}
+	tags, err := handler.annotations.GetTags(fileID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tags) != 0 {
+		t.Fatalf("tags of %s after the refused calls = %#v, want none", fileID, tags)
 	}
 }
 
