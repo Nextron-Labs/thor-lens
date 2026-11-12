@@ -1,9 +1,12 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"os"
@@ -209,7 +212,8 @@ func (h *Handler) ServeStdio() error {
 // mcp-go answers the stream with Access-Control-Allow-Origin: * and decodes a
 // message of any content type, so a page on another origin could read the
 // stream and post to it. The returned handler removes that header from every
-// response and answers a POST that is not application/json with 415.
+// response, answers a POST that is not application/json with 415, and caps
+// the message body as ServeHTTP does.
 func (h *Handler) ServeSSE() http.Handler {
 	transport := server.NewSSEServer(h.server,
 		server.WithStaticBasePath("/mcp"),
@@ -217,6 +221,7 @@ func (h *Handler) ServeSSE() http.Handler {
 		server.WithMessageEndpoint("/message"),
 		server.WithUseFullURLForMessageEndpoint(false),
 	)
+	limited := limitRequestBody(transport)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w = sameOriginResponseWriter{w}
 		if r.Method == http.MethodPost {
@@ -225,7 +230,41 @@ func (h *Handler) ServeSSE() http.Handler {
 				return
 			}
 		}
-		transport.ServeHTTP(w, r)
+		limited.ServeHTTP(w, r)
+	})
+}
+
+// maxRequestBodyBytes bounds the body of one MCP HTTP request. A call of any
+// tool takes far less: its largest arguments, 100 event IDs or a
+// 10,000-byte comment with full provenance, take a few tens of kilobytes.
+const maxRequestBodyBytes = 1 << 20
+
+// limitRequestBody answers a POST whose body exceeds maxRequestBodyBytes with
+// 413 and a JSON-RPC error. mcp-go reads a body to its end, so the limit is
+// checked before next sees the request, and next reads the body from memory.
+func limitRequestBody(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			next.ServeHTTP(w, r)
+			return
+		}
+		tooLarge := fmt.Sprintf("request body exceeds %d bytes", maxRequestBodyBytes)
+		if r.ContentLength > maxRequestBodyBytes {
+			writeTransportError(w, http.StatusRequestEntityTooLarge, tooLarge)
+			return
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBodyBytes))
+		var maxBytesError *http.MaxBytesError
+		switch {
+		case errors.As(err, &maxBytesError):
+			writeTransportError(w, http.StatusRequestEntityTooLarge, tooLarge)
+			return
+		case err != nil:
+			writeTransportError(w, http.StatusBadRequest, "could not read the request body")
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		next.ServeHTTP(w, r)
 	})
 }
 
@@ -269,11 +308,12 @@ func writeTransportError(w http.ResponseWriter, status int, message string) {
 
 // ServeHTTP returns a StreamableHTTPServer for HTTP transport (stateless, no SSE required)
 // This is compatible with Claude Code's HTTP transport which POSTs directly to the endpoint
-func (h *Handler) ServeHTTP() *server.StreamableHTTPServer {
-	return server.NewStreamableHTTPServer(h.server,
+// A request body may take at most maxRequestBodyBytes.
+func (h *Handler) ServeHTTP() http.Handler {
+	return limitRequestBody(server.NewStreamableHTTPServer(h.server,
 		server.WithStateLess(true), // Stateless mode - no session management required
 		server.WithEndpointPath("/mcp"),
-	)
+	))
 }
 
 // RunStdio runs the MCP server in stdio mode (blocking)

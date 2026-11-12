@@ -109,6 +109,11 @@ its answer. `GET /mcp` opens an event stream on which THOR Lens sends nothing,
 and `DELETE /mcp` answers 200 without ending anything, because there is no
 session.
 
+A request body may take at most 1 MiB (1,048,576 bytes), on `POST /mcp` and
+on the legacy `POST /mcp/message` alike. A larger body answers `413` with a
+JSON-RPC error, also when the request declares no length, and the message is
+not processed. Earlier versions read bodies of any size.
+
 ### Remote access through SSH
 
 The HTTP and MCP listeners are loopback-only by default. This prevents another
@@ -1026,6 +1031,22 @@ If any provenance is supplied, both `run_id` and `scenario_id` are required.
 Individual mutations must not use `gate_version: score-shadow-v1`; that gate
 requires `apply_agent_annotation_bundle` so tag/comment/bookmark state cannot be
 partially written.
+
+The fields are trimmed and bounded, in bytes of UTF-8, for these tools and the
+bundle alike:
+
+| Fields | Limit |
+|---|---|
+| `run_id`, `scenario_id`, `seed_event_id`, `parent_event_id`, `relation_type`, `candidate_family`, `severity`, `disposition`, `gate_version`, each item of `evidence_event_ids` | At most 128 bytes of printable characters: letters, marks, digits, punctuation, symbols and spaces, but no control, format (such as bidirectional overrides or zero-width characters) or line-break characters. An `evidence_event_ids` item must not be empty. |
+| `relationship`, `reason` | At most 8,192 bytes. |
+| `evidence_event_ids` | At most 100 IDs. |
+
+A value outside these limits is a tool error that names the argument, and
+nothing is written. The built-in workers stay far below them: across 18,322
+records they wrote in five cases, no ID or machine-readable value exceeded 24
+bytes, no relationship 212, no reason 1,768, and no record named more than
+three evidence events. Earlier versions stored provenance of any size; a
+reason of several megabytes made every bounded read of that event fail.
 
 ### One comment per run and event
 

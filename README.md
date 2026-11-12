@@ -939,11 +939,11 @@ HTTP transport routes:
 
 | Route | Description |
 |-------|-------------|
-| `POST /mcp` | Send MCP JSON-RPC messages. |
+| `POST /mcp` | Send MCP JSON-RPC messages. The body may take at most 1 MiB; a larger one answers `413`. |
 | `GET /mcp` | Open an event stream; THOR Lens sends no notifications on it. |
 | `DELETE /mcp` | Accepted; the transport is stateless, so there is no session to end. |
 | `GET /mcp/sse` | Establish a legacy SSE connection. Only with `--mcp-legacy-sse`; otherwise `404`. |
-| `POST /mcp/message?sessionId=...` | Send messages for SSE clients; the body must be `application/json` (otherwise `415`). Only with `--mcp-legacy-sse`; otherwise `404`. |
+| `POST /mcp/message?sessionId=...` | Send messages for SSE clients; the body must be `application/json` (otherwise `415`) and at most 1 MiB (otherwise `413`). Only with `--mcp-legacy-sse`; otherwise `404`. |
 
 ### Stdio Transport
 
