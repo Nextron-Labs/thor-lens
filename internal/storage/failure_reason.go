@@ -22,6 +22,10 @@ func FailureReason(err error) string {
 	if errors.As(err, &tooNew) {
 		return tooNew.Error()
 	}
+	var partitionFolder *partitionFolderError
+	if errors.As(err, &partitionFolder) {
+		return partitionFolder.Error()
+	}
 	var sqliteErr sqlite3.Error
 	if errors.As(err, &sqliteErr) {
 		switch sqliteErr.Code {

@@ -247,7 +247,7 @@ Import options:
 |--------|-------------|
 | `--log, -l` | Path to a THOR log file. Repeat `--log` for each file. A comma is part of the path, so `--log a.jsonl,b.jsonl` names one file. |
 | `--log-dir` | Import all supported log files from a directory. |
-| `--case, -c` | Case name. Required. This is not a filesystem path and cannot contain path separators. A new case name must also be a valid Windows folder name, as for browser imports: no `< > : " \| ? *`, no trailing period, and no device name such as `CON` or `LPT1`. It must not contain `[` or `]` either, which the query engine reads as a file pattern. An existing case with such a name can still be replaced. |
+| `--case, -c` | Case name. Required. This is not a filesystem path and cannot contain path separators. A new case name must also be a valid Windows folder name, as for browser imports: no `< > : " \| ? *`, no trailing period, and no device name such as `CON` or `LPT1`. It must not contain `[`, `]` or `=` either, which the query engine reads as a file pattern or as a column. An existing case with such a name can still be replaced. |
 | `--cases-dir` | Directory in which to create the case. Default: `./cases`. |
 | `--workers, -w` | Number of parallel workers, from `1` to `64`. Default: `4`. |
 | `--replace` | Replace an existing case after the staged import succeeds. The previous case directory, with its tags and comments, is kept; see [Replacing a case](#replacing-a-case). |
@@ -460,7 +460,14 @@ Windows folder name is refused at once: case names must not contain
 moved to any system. They must not contain `[` or `]` either: the query engine
 reads a case's evidence through a file pattern, and an earlier version reads
 another case, such as `demo1` for `demo[1]`, or none. Existing cases with such
-names are still listed and open, and read only their own evidence.
+names are still listed and open, and read only their own evidence. Nor may
+they contain `=`: the query engine reads every folder of the case path named
+`key=value` as a column, so a case named `score=5` showed every score as 5.
+A case whose path holds such a folder whose key names a column of the evidence
+or `month`, also a folder above the cases directory, is refused with an error
+that names the folder; earlier versions served the folder's value, or failed
+every query. Another `key=value` folder, such as `client=acme` above the cases
+directory, is read correctly.
 While an upload is being received, opening or deleting a case and starting
 another import are refused instead of waiting for it. When the disk of
 `--cases-dir` is full, the upload ends with `not enough disk space in the cases
