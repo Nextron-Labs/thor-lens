@@ -7,6 +7,18 @@ import (
 	"strings"
 )
 
+const (
+	// contentSecurityPolicy keeps the UI to its own scripts, styles and
+	// connections and out of other pages' frames. Mantine writes its theme
+	// variables and responsive styles into <style> elements, so inline styles
+	// are allowed; inline scripts are not.
+	contentSecurityPolicy = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; " +
+		"object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+	// immutableAssetCacheControl lets a browser keep a file under /assets/:
+	// Vite names each one after a hash of its content.
+	immutableAssetCacheControl = "public, max-age=31536000, immutable"
+)
+
 // guardRequests is the one middleware in front of both listeners, the web
 // port and a separate --mcp-port. The service has no authentication and
 // listens on loopback, so it answers only requests that a page on another
@@ -24,12 +36,26 @@ import (
 //     one, must be application/json. The browser upload is multipart and
 //     checks its own type.
 //
-// /mcp needs no request header, which stock MCP clients cannot send. No
-// answer allows another origin.
+// /mcp needs no request header, which stock MCP clients cannot send. Every
+// answer carries the security headers and a cache rule; none allows another
+// origin.
 func guardRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		api := isUnderPath(r.URL.Path, "/api")
 		programmatic := api || isUnderPath(r.URL.Path, "/mcp")
+
+		header := w.Header()
+		header.Set("Content-Security-Policy", contentSecurityPolicy)
+		header.Set("X-Content-Type-Options", "nosniff")
+		header.Set("X-Frame-Options", "DENY")
+		header.Set("Referrer-Policy", "no-referrer")
+		if programmatic {
+			header.Set("Cache-Control", "no-store")
+		} else {
+			// The document and the other unhashed files are revalidated;
+			// staticFileRules lets the hashed assets be kept.
+			header.Set("Cache-Control", "no-cache")
+		}
 
 		if !isLoopbackHost(r.Host) {
 			writeError(w, http.StatusForbidden, "THOR Lens answers only requests for 127.0.0.1, localhost or [::1]")
@@ -106,4 +132,21 @@ func isJSONContent(r *http.Request) bool {
 // multipart form data; handleCreateImport refuses any other body.
 func isBrowserUpload(r *http.Request) bool {
 	return r.Method == http.MethodPost && r.URL.Path == "/api/imports"
+}
+
+// staticFileRules answers a directory, such as /assets/, with 404 instead of
+// a listing of its files, and lets a browser keep the content-hashed files
+// under /assets/.
+func staticFileRules(files http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" && strings.HasSuffix(r.URL.Path, "/") {
+			http.NotFound(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/assets/") {
+			// http.FileServer drops it again when it answers with an error.
+			w.Header().Set("Cache-Control", immutableAssetCacheControl)
+		}
+		files.ServeHTTP(w, r)
+	})
 }

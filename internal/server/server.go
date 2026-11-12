@@ -535,7 +535,7 @@ func getStaticHandler() (http.Handler, error) {
 		return nil, err
 	}
 	log.Info().Msg("Serving frontend from embedded static files")
-	return http.FileServer(http.FS(staticContent)), nil
+	return staticFileRules(http.FileServer(http.FS(staticContent))), nil
 }
 
 // rejectUnknownAPIPaths answers an /api path that reached the static handler
