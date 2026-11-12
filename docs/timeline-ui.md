@@ -499,6 +499,9 @@ source, and object ID, so the cards show only the path and the points' times.
 
 The selected Case lane can be exported as CSV or a printable HTML report.
 Exports honor the lane, selected annotation types, origins, and sort direction.
+A CSV text cell that starts like a spreadsheet formula (`=`, `+`, `-`, `@`, a
+tab, or a carriage return) is written with a leading apostrophe, so it opens as
+text; the Score, Source Line, and AI Confidence columns stay numbers.
 
 **View in Case** on an agent run card opens the Case view on that run's items:
 the events it assessed or still annotates. A bar under the toolbar names the
