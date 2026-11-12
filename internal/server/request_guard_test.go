@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -337,4 +338,43 @@ func TestServiceSendsSecurityAndCacheHeaders(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Under an open case an unknown API path and a method a route does not take
+// were answered in plain text, unlike every other API error.
+func TestCaseAPIAnswersUnroutedRequestsWithJSON(t *testing.T) {
+	service := startGuardTestService(t, 0, nil)
+
+	unknown := sendGuardRequest(t, http.MethodGet, service.webURL+"/api/no-such-route", "", nil)
+	requireJSONError(t, "GET /api/no-such-route", unknown, http.StatusNotFound)
+
+	wrongMethod := sendGuardRequest(t, http.MethodDelete, service.webURL+"/api/meta", "", func(request *http.Request) {
+		request.Header.Set(setupRequestHeader, "1")
+	})
+	requireJSONError(t, "DELETE /api/meta", wrongMethod, http.StatusMethodNotAllowed)
+	if allow := wrongMethod.header.Get("Allow"); allow != "GET, HEAD" {
+		t.Errorf("DELETE /api/meta Allow = %q, want GET, HEAD", allow)
+	}
+}
+
+// When the agent store does not open, the case is served without agents.
+// Their routes were then unknown paths; they now say that agents are not
+// available.
+func TestAgentRoutesAnswer503WhenTheAgentStoreDidNotOpen(t *testing.T) {
+	service := startGuardTestService(t, 0, func(caseDir string) {
+		// A directory where the status database belongs keeps it from opening.
+		if err := os.Mkdir(filepath.Join(caseDir, "agent_status.sqlite"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	for _, path := range []string{"/api/agents/runs", "/api/agents/config", "/api/agents/scenarios"} {
+		response := sendGuardRequest(t, http.MethodGet, service.webURL+path, "", nil)
+		requireJSONError(t, "GET "+path, response, http.StatusServiceUnavailable)
+	}
+	start := sendGuardRequest(t, http.MethodPost, service.webURL+"/api/agents/runs", `{"scenario_path":"triage.yaml"}`, func(request *http.Request) {
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set(setupRequestHeader, "1")
+	})
+	requireJSONError(t, "POST /api/agents/runs", start, http.StatusServiceUnavailable)
 }
