@@ -116,7 +116,12 @@ flags, or an argument that is not a flag. The command's usage follows the error
 for an unknown command or flag, a flag value of the wrong type, a missing
 required flag, and an unexpected argument.
 
-`make build` builds the web UI and the main `thorlens` binary. Build the standalone agent CLI separately with:
+`make build` builds the web UI and the main `thorlens` binary. The web UI build
+is not committed: `make build` writes it to `internal/server/static/dist/`,
+which Git ignores, and embeds it in the binary. A plain `go build ./cmd/thorlens`
+or `go install` needs no Node.js, but that binary serves a page at `/` that says
+it was built without its web interface, and logs a warning when it starts; the
+HTTP API and MCP work as usual. Build the standalone agent CLI separately with:
 
 ```bash
 make build-agents
@@ -657,8 +662,8 @@ instructions for an AI client running on another system.
 | Target | Description |
 |--------|-------------|
 | `make` / `make build` | Build frontend and main backend binary. |
-| `make build-frontend` | Install frontend dependencies and build the React UI into the Go binary's embedded assets. |
-| `make build-backend` | Build `./thorlens`. |
+| `make build-frontend` | Install frontend dependencies and build the React UI into `internal/server/static/dist/`, which the Go binary embeds. |
+| `make build-backend` | Build `./thorlens` with the last web UI build, without rebuilding it. It says whether it embeds that build, a build older than the files in `web/`, or, with no build, the placeholder page. |
 | `make build-agents` | Build `./thorlens-agents`. |
 | `make build-release` | Build the web UI and `./thorlens` with one version: the release line from `internal/version/VERSION` and the commit, such as `0.7-4f3d2e6`, or `THORLENS_VERSION=...` for a release. The other targets stamp the binaries the same way, but their web UI shows only the release line; a plain `go build` reports the release line. |
 | `make rebuild` | Rebuild frontend and backend. |
@@ -669,7 +674,7 @@ instructions for an AI client running on another system.
 | `make import LOG_FILE=./audit.json CASE_NAME=demo` | Import a single log file. |
 | `make test` | Run Go tests under `./internal/...`. |
 | `make lint` | Run frontend ESLint. |
-| `make clean` | Remove build artifacts. |
+| `make clean` | Remove build artifacts, including the web UI build. |
 | `make clean-all` | Remove build artifacts and `web/node_modules`. |
 
 ## Development
@@ -688,6 +693,8 @@ npm run dev
 ```
 
 Open [http://127.0.0.1:5173](http://127.0.0.1:5173). The Vite server proxies API requests to the Go server on port `8080`.
+The Go server needs no web UI build for this; without one, its own port `8080`
+serves the placeholder page.
 
 Useful checks:
 
@@ -1233,6 +1240,14 @@ the executable with `make build` does not update a server process that is alread
 running. Stop the existing process, start the newly built `./thorlens serve`
 again, and reload the browser tab. Use a hard refresh if the tab still displays
 the previous interface.
+
+### The browser says the binary was built without its web interface
+
+The binary was built without a web UI build, for example with `go build` or
+`go install`, and serves a placeholder page instead; it logs the same warning
+when it starts. Run `make build` in a checkout of the repository and start the
+new `./thorlens serve`. `make build-backend` alone embeds only a web UI that an
+earlier `make build` or `make build-frontend` produced.
 
 ### Import rejects a JSON file
 
