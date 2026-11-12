@@ -223,6 +223,10 @@ func (h *APIHandler) HandleHostnameCounts(w http.ResponseWriter, r *http.Request
 
 // HandleFilteredCounts returns object type and time kind counts for the active filter context.
 func (h *APIHandler) HandleFilteredCounts(w http.ResponseWriter, r *http.Request) {
+	if apiErr := rejectUnknownParameters(r, filteredCountsParameters); apiErr != nil {
+		apiErr.write(w)
+		return
+	}
 	includeUntimed, err := parseBoolQuery(r, "include_untimed")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -280,6 +284,10 @@ func serveHistogram[T any](
 	r *http.Request,
 	query func(ctx context.Context, bucket string, filter storage.EventsFilter) ([]T, error),
 ) {
+	if apiErr := rejectUnknownParameters(r, histogramParameters); apiErr != nil {
+		apiErr.write(w)
+		return
+	}
 	bucket, err := parseBucketQuery(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -309,6 +317,10 @@ func serveHistogram[T any](
 
 // HandleEvents returns paged events
 func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
+	if apiErr := rejectUnknownParameters(r, eventListParameters); apiErr != nil {
+		apiErr.write(w)
+		return
+	}
 	includeUntimed, err := parseBoolQuery(r, "include_untimed")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())

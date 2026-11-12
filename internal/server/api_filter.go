@@ -2,7 +2,12 @@ package server
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/rs/zerolog/log"
@@ -11,6 +16,50 @@ import (
 // The event list, the facet counts and the histograms are views of one filter.
 // This file is the only place that reads that filter from a request, so a new
 // filter parameter is added once and every endpoint applies it.
+
+// eventFilterParameters are the query parameters that parseEventFilter reads,
+// and data_version, which WithQuerySnapshot reads on every case route.
+var eventFilterParameters = []string{
+	"bookmarked", "bookmarked_by", "commented", "commented_by", "data_version", "detection_bearing",
+	"from", "has_reasons", "hostname", "hostnames", "max_date", "max_score", "min_date", "min_score",
+	"object_type", "object_type_mode", "object_types", "q", "record_kind", "record_kind_mode", "record_kinds",
+	"scan_state", "scan_state_mode", "scan_states", "tag", "tag_logic", "tagged", "tagged_by", "tags",
+	"time_basis", "time_basis_mode", "time_bases", "time_kind_mode", "time_kinds", "to",
+}
+
+// The parameters that each endpoint reads besides the event filter. The
+// histograms never read include_untimed, but the web UI sends it with every
+// filter.
+var (
+	eventListParameters      = []string{"include_untimed", "limit", "offset", "selected_event_id", "selected_event_ts", "sort_by", "sort_direction"}
+	filteredCountsParameters = []string{"include_untimed"}
+	histogramParameters      = []string{"bucket", "include_untimed"}
+)
+
+// rejectUnknownParameters refuses a request that has a query parameter which
+// neither the event filter nor the endpoint reads, and names the accepted
+// ones: the endpoint would ignore it, and a misspelled filter would answer
+// with the unfiltered evidence.
+func rejectUnknownParameters(r *http.Request, endpointParameters []string) *apiError {
+	var unknown []string
+	for name := range r.URL.Query() {
+		if !slices.Contains(eventFilterParameters, name) && !slices.Contains(endpointParameters, name) {
+			unknown = append(unknown, strconv.Quote(name))
+		}
+	}
+	if len(unknown) == 0 {
+		return nil
+	}
+	sort.Strings(unknown)
+	accepted := append(slices.Clone(eventFilterParameters), endpointParameters...)
+	sort.Strings(accepted)
+	noun := "parameter"
+	if len(unknown) > 1 {
+		noun = "parameters"
+	}
+	return badRequest(fmt.Sprintf("unknown query %s %s; %s accepts %s",
+		noun, strings.Join(unknown, ", "), r.URL.Path, strings.Join(accepted, ", ")))
+}
 
 // annotationFilter is one annotation kind of an event query: present keeps only
 // events with at least one such annotation, origins narrows that to annotations

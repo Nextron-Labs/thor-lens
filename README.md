@@ -1040,6 +1040,14 @@ the default. The file keeps the stored settings until the next save, which
 replaces it as a whole (it is written to a temporary file that replaces
 `ui_config.json`).
 
+`GET /api/events`, `/api/filtered-counts`, `/api/buckets`,
+`/api/buckets-by-type` and `/api/buckets-by-score` answer `400` for a query
+parameter they do not read, with a message that lists the ones they accept.
+Earlier versions ignored it, so a misspelled filter, such as `sort` for
+`sort_by`, answered with the unfiltered evidence. The paging and selection
+parameters belong to `/api/events` alone; the histograms accept
+`include_untimed`, which the web UI sends with every filter, and ignore it.
+
 `PUT /api/event/{id}/case-disposition` records an analyst's verdict on an
 event. `{"disposition": "confirmed", "reason": "malicious"}` (or
 `"suspicious"`) confirms it: the event is **Actionable** whatever the AI
