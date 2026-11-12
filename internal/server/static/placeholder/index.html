@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<!--
+  Served at / by a THOR Lens binary that was built without its web UI, for
+  example with `go build` or `go install` on a fresh clone. `make build`
+  writes the real UI to ../dist (ignored by Git), and the binary serves that
+  instead. Keep this page self-contained: no scripts, no external resources.
+-->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>THOR Lens: web interface not built</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 3rem 1.5rem;
+        background: #1a1b1e;
+        color: #c1c2c5;
+        font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+      main {
+        max-width: 42rem;
+        margin: 0 auto;
+      }
+      h1 {
+        color: #e9ecef;
+        font-size: 1.5rem;
+        line-height: 1.3;
+      }
+      code,
+      pre {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+      pre {
+        padding: 0.75rem 1rem;
+        background: #25262b;
+        border-radius: 4px;
+        overflow-x: auto;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>This THOR Lens binary was built without its web interface</h1>
+      <p>
+        It was compiled from a checkout whose web UI had not been built, for
+        example with <code>go build</code> or <code>go install</code>. The
+        HTTP API under <code>/api/</code> and the MCP endpoint work as usual.
+      </p>
+      <p>
+        To build THOR Lens with its web interface, run this in a checkout of
+        the repository (it needs Go, Node.js and npm):
+      </p>
+      <pre>make build</pre>
+      <p>
+        Then stop this server and start the new <code>./thorlens serve</code>.
+        The README's Prerequisites and Quick Start sections list the versions.
+      </p>
+    </main>
+  </body>
+</html>

@@ -1,3 +1,2 @@
-/internal/server/static/** -diff linguist-generated=true
 # A persisted live case: its spool offsets and file digests need exact bytes.
 /internal/importer/testdata/live-inline-ingestion/** -text
