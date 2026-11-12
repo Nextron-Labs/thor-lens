@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -278,5 +279,62 @@ func TestServiceRefusesRequestsFromAnotherOrigin(t *testing.T) {
 			continue
 		}
 		requireJSONError(t, test.name, response, test.want)
+	}
+}
+
+// The UI could be framed by any page, and nothing told a browser how to
+// cache the API, the document or its assets; /assets/ listed its files.
+func TestServiceSendsSecurityAndCacheHeaders(t *testing.T) {
+	service := startGuardTestService(t, -1, nil)
+
+	index := sendGuardRequest(t, http.MethodGet, service.webURL+"/", "", nil)
+	if index.status != http.StatusOK {
+		t.Fatalf("GET / = %d, want 200", index.status)
+	}
+	policy := index.header.Get("Content-Security-Policy")
+	for _, directive := range []string{"default-src 'self'", "img-src 'self' data:", "frame-ancestors 'none'"} {
+		if !strings.Contains(policy, directive) {
+			t.Errorf("GET / Content-Security-Policy = %q, want %s", policy, directive)
+		}
+	}
+	if got := index.header.Get("Cache-Control"); got != "no-cache" {
+		t.Errorf("GET / Cache-Control = %q, want no-cache", got)
+	}
+
+	asset := regexp.MustCompile(`/assets/[^"]+\.js`).FindString(index.body)
+	if asset == "" {
+		t.Fatalf("GET / names no script under /assets/: %s", index.body)
+	}
+	script := sendGuardRequest(t, http.MethodGet, service.webURL+asset, "", nil)
+	if script.status != http.StatusOK {
+		t.Fatalf("GET %s = %d, want 200", asset, script.status)
+	}
+	if got := script.header.Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
+		t.Errorf("GET %s Cache-Control = %q, want the content-hashed file kept for a year", asset, got)
+	}
+	if listing := sendGuardRequest(t, http.MethodGet, service.webURL+"/assets/", "", nil); listing.status != http.StatusNotFound {
+		t.Errorf("GET /assets/ = %d, want 404 instead of a listing; body=%s", listing.status, listing.body)
+	}
+
+	responses := map[string]guardResponse{
+		"GET /":           index,
+		"GET " + asset:    script,
+		"GET /api/meta":   sendGuardRequest(t, http.MethodGet, service.webURL+"/api/meta", "", nil),
+		"POST /mcp":       sendMCPInitialize(t, service.mcpURL, nil),
+		"GET /api/nope":   sendGuardRequest(t, http.MethodGet, service.webURL+"/api/nope", "", nil),
+		"GET /api/events": sendGuardRequest(t, http.MethodGet, service.webURL+"/api/events?limit=1", "", nil),
+	}
+	for what, response := range responses {
+		if got := response.header.Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Errorf("%s X-Content-Type-Options = %q, want nosniff", what, got)
+		}
+		if got := response.header.Get("Referrer-Policy"); got != "no-referrer" {
+			t.Errorf("%s Referrer-Policy = %q, want no-referrer", what, got)
+		}
+		if strings.HasPrefix(what, "GET /api/") || what == "POST /mcp" {
+			if got := response.header.Get("Cache-Control"); got != "no-store" {
+				t.Errorf("%s Cache-Control = %q, want no-store", what, got)
+			}
+		}
 	}
 }
