@@ -10,6 +10,7 @@ import type {
   FilteredCounts,
   EventsFilter,
   ExclusionFilter,
+  ExclusionMatches,
   CaseEventsFilter,
   CaseEventsResponse,
   ServerAppState,
@@ -709,4 +710,15 @@ export async function removeExclusionFilter(id: number): Promise<void> {
   await fetchOK(`${API_BASE}/exclusion-filters/${id}`, {
     method: 'DELETE',
   });
+}
+
+// The rows the pattern would hide as an exclusion filter; nothing is saved.
+export async function previewExclusionFilter(pattern: string, signal?: AbortSignal): Promise<ExclusionMatches> {
+  const params = new URLSearchParams({ pattern });
+  return fetchJSON<ExclusionMatches>(`${API_BASE}/exclusion-filters/preview?${params}`, { signal });
+}
+
+// The rows the saved exclusion filters hide together.
+export async function getExclusionHiddenRows(signal?: AbortSignal): Promise<ExclusionMatches> {
+  return fetchJSON<ExclusionMatches>(`${API_BASE}/exclusion-filters/hidden`, { signal });
 }

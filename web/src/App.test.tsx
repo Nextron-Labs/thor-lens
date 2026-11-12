@@ -1803,8 +1803,8 @@ describe('App event menu actions', { timeout: 15_000 }, () => {
       'Filename: file2.exe',
       'Copy event ID',
       'Copy entity',
-      'Exclude entity [f]',
-      'Exclude path [p]',
+      'Exclude entity [Shift+F]',
+      'Exclude path [Shift+P]',
     ]);
   });
 
@@ -1818,7 +1818,8 @@ describe('App event menu actions', { timeout: 15_000 }, () => {
     },
     {
       item: 'Exclude entity',
-      key: 'f',
+      key: 'Shift+F',
+      confirm: 'Hide 1 row',
       notice: 'Entity exclusion added',
       writes: () => [[
         'POST', '/api/exclusion-filters', JSON.stringify({ pattern: 'C:\\Users\\Admin\\file2.exe', filter_type: 'entity' }),
@@ -1827,7 +1828,8 @@ describe('App event menu actions', { timeout: 15_000 }, () => {
     },
     {
       item: 'Exclude path',
-      key: 'p',
+      key: 'Shift+P',
+      confirm: 'Hide 1 row',
       notice: 'Path exclusion added',
       writes: () => [[
         'POST', '/api/exclusion-filters', JSON.stringify({ pattern: 'C:\\Users\\Admin\\', filter_type: 'path' }),
@@ -1836,9 +1838,22 @@ describe('App event menu actions', { timeout: 15_000 }, () => {
     },
   ];
 
-  async function writesAndUndo(perform: () => void, notice: string) {
+  // A key as the menu names it: Shift+F is F with Shift held.
+  const keyDown = (target: Element, name: string) => fireEvent.keyDown(target, name.startsWith('Shift+')
+    ? { key: name.slice('Shift+'.length), shiftKey: true }
+    : { key: name });
+
+  // An exclusion asks first: its confirmation's button saves it.
+  async function confirmIfAsked(confirm: string | undefined) {
+    if (!confirm) return;
+    const dialog = await screen.findByRole('dialog', { name: 'Save exclusion filter?' });
+    fireEvent.click(await within(dialog).findByRole('button', { name: confirm }));
+  }
+
+  async function writesAndUndo(perform: () => void, notice: string, confirm?: string) {
     const before = callCount();
     perform();
+    await confirmIfAsked(confirm);
     await screen.findByText(notice);
     const writes = writesSince(before);
     const beforeUndo = callCount();
@@ -1847,11 +1862,11 @@ describe('App event menu actions', { timeout: 15_000 }, () => {
     return { writes, undo: writesSince(beforeUndo) };
   }
 
-  describe.each(ACTIONS)('$item', ({ item, key, notice, writes, undo }) => {
+  describe.each(ACTIONS)('$item', ({ item, key, confirm, notice, writes, undo }) => {
     it(`does what ${key} does on the selected row`, async () => {
       await showEvent(2);
 
-      const result = await writesAndUndo(() => fireEvent.keyDown(document.body, { key }), notice);
+      const result = await writesAndUndo(() => keyDown(document.body, key), notice, confirm);
 
       expect(result).toEqual({ writes: writes(), undo: undo() });
     });
@@ -1863,6 +1878,7 @@ describe('App event menu actions', { timeout: 15_000 }, () => {
       const result = await writesAndUndo(
         () => fireEvent.click(within(menu).getByRole('menuitem', { name: item })),
         notice,
+        confirm,
       );
 
       expect({ ...result, selected: selectedTitles(), details: shownInDetails() }).toEqual({
@@ -1878,7 +1894,8 @@ describe('App event menu actions', { timeout: 15_000 }, () => {
       const menu = await openMenu(2);
       const before = callCount();
 
-      fireEvent.keyDown(document.activeElement || menu, { key });
+      keyDown(document.activeElement || menu, key);
+      await confirmIfAsked(confirm);
 
       await screen.findByText(notice);
       expect({ writes: writesSince(before), menu: screen.queryByRole('menu') })
@@ -2043,13 +2060,15 @@ describe('App keyboard shortcuts', () => {
     await renderTimeline();
     fireEvent.click(screen.getByText('Event 0 title'));
     await screen.findByRole('button', { name: 'Close evidence details' });
-    return (key: string) => {
+    // Shift+F is F with Shift held.
+    return (name: string) => {
       const target = place === 'page' ? document.body : selectedRows()[0];
       act(() => {
         if (place === 'page') (document.activeElement as HTMLElement | null)?.blur();
         else target.focus();
       });
-      fireEvent.keyDown(target, { key });
+      const shifted = name.startsWith('Shift+');
+      fireEvent.keyDown(target, { key: shifted ? name.slice('Shift+'.length) : name, shiftKey: shifted });
     };
   }
 
@@ -2239,8 +2258,13 @@ describe('App keyboard shortcuts', () => {
     press('/');
     expect(document.activeElement).toBe(searchBox());
 
-    press('f');
-    press('p');
+    // The exclusions ask first.
+    for (const key of ['Shift+F', 'Shift+P']) {
+      press(key);
+      const dialog = await screen.findByRole('dialog', { name: 'Save exclusion filter?' });
+      fireEvent.click(await within(dialog).findByRole('button', { name: 'Hide 1 row' }));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Save exclusion filter?' })).toBeNull());
+    }
     await waitFor(() => expect(requestBodies('POST', '/api/exclusion-filters')).toEqual([
       { pattern: 'C:\\Users\\Admin\\file0.exe', filter_type: 'entity' },
       { pattern: 'C:\\Users\\Admin\\', filter_type: 'path' },
@@ -2471,7 +2495,9 @@ describe('App annotation writes', { timeout: 15_000 }, () => {
     route('POST', /^\/api\/exclusion-filters$/, rejected);
     await openDetails();
 
-    fireEvent.keyDown(document.body, { key: 'f' });
+    fireEvent.keyDown(document.body, { key: 'F', shiftKey: true });
+    const dialog = await screen.findByRole('dialog', { name: 'Save exclusion filter?' });
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'Hide 1 row' }));
 
     await failureNotice(`Entity exclusion could not be added: ${REJECTION}`);
   });
@@ -3536,13 +3562,11 @@ describe('App exclusion confirmation', { timeout: 15_000 }, () => {
     );
     fireEvent.click(within(dialog).getByRole('button', { name: 'Hide 4 rows' }));
     await screen.findByText('Entity exclusion added');
+    await waitFor(() => expect(confirmation()).toBeNull());
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
 
     await waitFor(() => expect(requestsTo('DELETE', '/api/exclusion-filters/1')).toHaveLength(1));
-    expect({ dialog: confirmation(), saved: savedExclusions() }).toEqual({
-      dialog: null,
-      saved: [{ pattern: 'C:\\Users\\Admin\\file2.exe', filter_type: 'entity' }],
-    });
+    expect(savedExclusions()).toEqual([{ pattern: 'C:\\Users\\Admin\\file2.exe', filter_type: 'entity' }]);
   });
 
   it('asks on Shift+P for the parent path, also when it hides no rows', async () => {

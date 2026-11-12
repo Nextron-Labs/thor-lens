@@ -80,7 +80,7 @@ describe('EventContextMenu', () => {
       'Bookmark [b]', 'Tag… [t]',
       'Based on location', 'Based on time', 'Filename: payload.exe',
       'Copy event ID', 'Copy entity',
-      'Exclude entity [f]', 'Exclude path [p]',
+      'Exclude entity [Shift+F]', 'Exclude path [Shift+P]',
     ]);
   });
 
@@ -90,14 +90,14 @@ describe('EventContextMenu', () => {
       'Bookmark [b]', 'Tag… [t]',
       'Based on location (disabled)', 'Based on time', 'Based on element (no data) (disabled)',
       'Copy event ID', 'Copy entity',
-      'Exclude entity [f]', 'Exclude path [p] (disabled)',
+      'Exclude entity [Shift+F]', 'Exclude path [Shift+P] (disabled)',
     ]);
   });
 
   it('disables the entity copy and exclusions for an event without an entity', () => {
     renderMenu({ ...EVENT, object_type: 'mutex', entity: '' });
     expect(items().slice(-4)).toEqual([
-      'Copy event ID', 'Copy entity (disabled)', 'Exclude entity [f] (disabled)', 'Exclude path [p] (disabled)',
+      'Copy event ID', 'Copy entity (disabled)', 'Exclude entity [Shift+F] (disabled)', 'Exclude path [Shift+P] (disabled)',
     ]);
   });
 
@@ -121,7 +121,8 @@ describe('EventContextMenu', () => {
     const item = screen.getByRole('menuitem', { name });
 
     fireEvent.click(item);
-    const notTaken = fireEvent.keyDown(screen.getByRole('menu'), { key: item.getAttribute('aria-keyshortcuts') });
+    const [, shift, key] = item.getAttribute('aria-keyshortcuts')!.match(/^(Shift\+)?(.+)$/)!;
+    const notTaken = fireEvent.keyDown(screen.getByRole('menu'), { key, shiftKey: Boolean(shift) });
 
     expect({ calls: [...new Set(calls)], actions: handlers[handler].mock.calls.length, keyTaken: !notTaken })
       .toEqual({ calls: [`${handler} ${EVENT.event_id}`, 'onClose'], actions: 2, keyTaken: true });

@@ -15,7 +15,7 @@ import {
   IconUser,
 } from '@tabler/icons-react';
 import type { EventSummary } from '../api/types';
-import { SHORTCUTS, type KeyboardHandlers } from '../hooks/shortcuts';
+import { SHORTCUTS, shortcutKeyName, type KeyboardHandlers } from '../hooks/shortcuts';
 import { extractParentPath } from '../hooks/useKeyboard';
 import { entityPath } from '../utils/entityPath';
 import { AnchoredMenu } from './AnchoredMenu';
@@ -36,7 +36,8 @@ interface EventContextMenuProps {
   onShowRelatedLocation: (path: string) => void;
   onShowRelatedTime: (timestamp: string) => void;
   onShowRelatedElement: (value: string) => void;
-  // What b, t, f and p do to the selected event, done to this menu's event.
+  // What b, t, Shift+F and Shift+P do to the selected event, done to this
+  // menu's event.
   onToggleBookmark: (event: EventSummary) => void;
   onTag: (event: EventSummary) => void;
   onExcludeEntity: (event: EventSummary) => void;
@@ -236,7 +237,8 @@ function OpenEventContextMenu({
   const handleKeyDown = (keyEvent: KeyboardEvent<HTMLDivElement>) => {
     if (keyEvent.ctrlKey || keyEvent.metaKey || keyEvent.altKey) return;
     if (keyEvent.target instanceof HTMLInputElement) return;
-    const action = actions.find((candidate) => candidate.key === keyEvent.key);
+    const key = shortcutKeyName(keyEvent);
+    const action = actions.find((candidate) => candidate.key === key);
     if (!action) return;
     keyEvent.preventDefault();
     if (!action.enabled) return;

@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { entityPath } from '../utils/entityPath';
-import { SHORTCUTS, type KeyboardHandlers, type Shortcut } from './shortcuts';
+import { SHORTCUTS, shortcutKeyName, type KeyboardHandlers, type Shortcut } from './shortcuts';
 
 // A parent that is only a URL scheme, a run of separators, a \\?\ or \\.\
 // prefix or ./ names no directory: as an exclusion it would match every path
@@ -52,7 +52,7 @@ export function extractParentPath(entity: string): string {
 }
 
 // Text entry, modal content and an open menu keep every key: the event
-// menu's b, t, f and p act on the event it opened on.
+// menu's b, t, Shift+F and Shift+P act on the event it opened on.
 const TEXT_ENTRY_OR_MODAL_SELECTOR =
   'input, textarea, select, [contenteditable="true"], .mantine-Modal-root, [role="menu"]';
 
@@ -91,7 +91,8 @@ export function useKeyboard(
 
     const handleKeyDown = (e: KeyboardEvent) => {
       // Leave browser and operating-system shortcuts such as Command/Ctrl+C
-      // untouched. The shortcuts below are intentionally single-key actions.
+      // untouched. The shortcuts below are single keys, Shift+F and Shift+P
+      // aside.
       if (e.metaKey || e.ctrlKey || e.altKey) {
         return;
       }
@@ -110,11 +111,12 @@ export function useKeyboard(
       if (widgetKey && target?.closest(WIDGET_SELECTOR)) {
         return;
       }
-      if (OVERLAYS.some(({ selector, keys }) => !keys.has(e.key) && document.querySelector(selector))) {
+      const key = shortcutKeyName(e);
+      if (OVERLAYS.some(({ selector, keys }) => !keys.has(key) && document.querySelector(selector))) {
         return;
       }
 
-      const shortcut = SHORTCUTS_BY_KEY.get(e.key);
+      const shortcut = SHORTCUTS_BY_KEY.get(key);
       if (!shortcut) return;
       if (!KEYS_KEEPING_DEFAULT.has(e.key)) e.preventDefault();
       handlers[shortcut.handler]();

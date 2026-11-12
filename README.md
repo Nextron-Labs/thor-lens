@@ -765,8 +765,8 @@ Keyboard shortcuts:
 | `b` | Toggle bookmark |
 | `t` | Focus tag input |
 | `/` | Focus search |
-| `f` | Add entity to exclusion filters |
-| `p` | Add parent path to exclusion filters |
+| `Shift+F` | Add entity to exclusion filters, after a confirmation that counts the rows it hides |
+| `Shift+P` | Add parent path to exclusion filters, after the same confirmation |
 | `d` | Clear histogram brush selection |
 | `c` | Clear search |
 

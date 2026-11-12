@@ -183,21 +183,6 @@ export function TextSelectionMenu({ onAddToExclusion, onSearchFor }: TextSelecti
         </Text>
       </Menu.Label>
       <Menu.Item
-        leftSection={<IconFilter size={14} />}
-        onClick={handleAddToExclusion}
-      >
-        Add to exclusion filters
-      </Menu.Item>
-      {canExtractPath && (
-        <Menu.Item
-          leftSection={<IconFolderOff size={14} />}
-          onClick={handleAddPathToExclusion}
-        >
-          Add parent path to exclusions
-        </Menu.Item>
-      )}
-      <Menu.Divider />
-      <Menu.Item
         leftSection={<IconSearch size={14} />}
         onClick={handleSearchFor}
       >
@@ -214,6 +199,23 @@ export function TextSelectionMenu({ onAddToExclusion, onSearchFor }: TextSelecti
         <Text size="xs" c="red" role="alert" px="sm" py={4} maw={240}>
           Could not copy automatically. The text is still selected: press Ctrl+C (Cmd+C on macOS).
         </Text>
+      )}
+      {/* A saved exclusion hides rows in every view: it comes last, below
+          what only reads the selection. */}
+      <Menu.Divider />
+      <Menu.Item
+        leftSection={<IconFilter size={14} />}
+        onClick={handleAddToExclusion}
+      >
+        Add to exclusion filters
+      </Menu.Item>
+      {canExtractPath && (
+        <Menu.Item
+          leftSection={<IconFolderOff size={14} />}
+          onClick={handleAddPathToExclusion}
+        >
+          Add parent path to exclusions
+        </Menu.Item>
       )}
     </AnchoredMenu>
   );

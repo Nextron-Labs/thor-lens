@@ -673,6 +673,16 @@ export interface ExclusionFilter {
   created_at: string;
 }
 
+// The timeline rows that an exclusion pattern, or the saved filters together,
+// hide over the whole case, regardless of the other filters.
+export interface ExclusionMatches {
+  hidden_events: number;
+  total_events: number;
+  // The highest score among the hidden rows; null when none is hidden.
+  hidden_max_score: number | null;
+  count_basis: 'timeline_rows';
+}
+
 // Agent types
 export interface AgentRun {
   run_id: string;

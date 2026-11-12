@@ -35,6 +35,9 @@ interface FiltersPanelProps {
   scanStateCounts: Record<string, number>;
   comparedHostnames: string[];
   exclusionFilters: ExclusionFilter[];
+  // Each new number, from the scope bar's hidden-rows count, opens the
+  // Exclusions section and moves the focus to it.
+  exclusionsRevealRequest?: number;
   searchInputRef: React.RefObject<HTMLInputElement>;
   // The enclosing drawer focuses the search box when it opens.
   autoFocusSearch?: boolean;
@@ -150,6 +153,8 @@ function FacetSection({
   count,
   countColor = 'forensicBlue',
   onClear,
+  sectionRef,
+  onOpened,
   children,
 }: {
   title: string;
@@ -160,10 +165,13 @@ function FacetSection({
   countColor?: string;
   // Offers a Clear button below the section while it counts a selection.
   onClear?: () => void;
+  sectionRef?: React.Ref<HTMLDivElement>;
+  // Called once the section has finished opening.
+  onOpened?: () => void;
   children: ReactNode;
 }) {
   return (
-    <Box>
+    <Box ref={sectionRef}>
       <UnstyledButton
         w="100%"
         mb="xs"
@@ -187,7 +195,7 @@ function FacetSection({
           )}
         </Group>
       </UnstyledButton>
-      <Collapse in={expanded}>
+      <Collapse in={expanded} onTransitionEnd={() => { if (expanded) onOpened?.(); }}>
         {children}
         {onClear && count > 0 && (
           <Button
@@ -530,6 +538,7 @@ export function FiltersPanel({
   scanStateCounts,
   comparedHostnames,
   exclusionFilters,
+  exclusionsRevealRequest = 0,
   searchInputRef,
   autoFocusSearch = false,
   onFiltersChange,
@@ -553,6 +562,18 @@ export function FiltersPanel({
   useEffect(() => {
     setMinScoreDraft(filters.minScore);
   }, [filters.minScore]);
+
+  const exclusionsSectionRef = useRef<HTMLDivElement>(null);
+  // A revealed section comes into view again once it has opened: before, its
+  // saved patterns take no room.
+  const exclusionsRevealPending = useRef(false);
+  useEffect(() => {
+    if (!exclusionsRevealRequest) return;
+    exclusionsRevealPending.current = true;
+    setExclusionsExpanded(true);
+    exclusionsSectionRef.current?.querySelector('button')?.focus({ preventScroll: true });
+    exclusionsSectionRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [exclusionsRevealRequest]);
 
   const handleRecordKindChange = (kind: string, checked: boolean) => {
     const newKinds = toggleValue(filters.selectedRecordKinds, kind, checked);
@@ -986,6 +1007,12 @@ export function FiltersPanel({
           {/* Exclusion Filters - Collapsed by default */}
           {exclusionFilters.length > 0 && (
             <FacetSection
+              sectionRef={exclusionsSectionRef}
+              onOpened={() => {
+                if (!exclusionsRevealPending.current) return;
+                exclusionsRevealPending.current = false;
+                exclusionsSectionRef.current?.scrollIntoView({ block: 'nearest' });
+              }}
               title="Exclusions"
               icon={<IconFilter size={14} style={{ color: 'var(--mantine-color-forensicYellow-4)' }} />}
               expanded={exclusionsExpanded}
