@@ -109,6 +109,16 @@ its answer. `GET /mcp` opens an event stream on which THOR Lens sends nothing,
 and `DELETE /mcp` answers 200 without ending anything, because there is no
 session.
 
+The endpoint, on the web port or a separate `--mcp-port` alike, answers only
+requests whose `Host` is `127.0.0.1`, `localhost` or `[::1]`, on any port, so
+an SSH tunnel to another local port keeps working; another host name answers
+`403`. A request that carries an `Origin` other than the endpoint's own, or
+that a browser marks `Sec-Fetch-Site: cross-site` or `same-site`, answers
+`403` too, so a web page the analyst opens cannot call the tools. MCP clients
+send none of these headers and need no extra one. These checks are not
+authentication: any local user or process can still call the endpoint. See
+[Request checks](../README.md#request-checks).
+
 ### Remote access through SSH
 
 The HTTP and MCP listeners are loopback-only by default. This prevents another
