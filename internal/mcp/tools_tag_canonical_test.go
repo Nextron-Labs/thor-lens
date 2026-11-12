@@ -84,13 +84,12 @@ func TestAddTagStoresTheCanonicalForm(t *testing.T) {
 		t.Errorf("agent tags = %q, want %q", got, want)
 	}
 
-	// The canonical form does not depend on the category: an MCP client
-	// writes every tag, also one it files as the analyst's.
-	callAddTool(t, handler, "human category", "add_tag",
-		map[string]any{"event_id": fileID, "tag": "Host Compromised", "category": "human"},
-		map[string]any{"tag": "compromised-host", "requested_tag": "Host Compromised", "category": "human", "added": true})
-	if got := agentTagNames(t, handler, fileID, storage.AnnotationCategoryHuman); !slices.Equal(got, []string{"compromised-host"}) {
-		t.Errorf("human tags = %q, want compromised-host", got)
+	// An explicit agent category stores the same canonical form.
+	callAddTool(t, handler, "agent category", "add_tag",
+		map[string]any{"event_id": fileID, "tag": "Host Compromised", "category": "agent"},
+		map[string]any{"tag": "compromised-host", "requested_tag": "Host Compromised", "category": "agent", "added": false})
+	if got := agentTagNames(t, handler, fileID, storage.AnnotationCategoryHuman); len(got) != 0 {
+		t.Errorf("human tags = %q, want none", got)
 	}
 }
 

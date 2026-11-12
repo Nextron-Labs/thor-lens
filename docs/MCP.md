@@ -771,16 +771,22 @@ The scope is applied before counting neighbors or applying the result limit.
 |---|---|---|
 | `list_tags` | none | All tag names, each with the number of events that carry it, the highest count first and equal counts by name. A tag that an older version stored with blanks around it counts under its name without them, as `get_events_by_tags` finds it. Its description asks agents to reuse a listed tag for the same finding. |
 | `get_event_tags` | `event_id` | Tags and their human/agent category and provenance. |
-| `add_tag` | `event_id, tag`, `{category}` | Adds a tag in its [canonical form](#canonical-tags). MCP defaults the category to `agent`. The reply's `added` and `status` (`applied` or `unchanged`) say whether the event already carried the tag in that category. |
+| `add_tag` | `event_id, tag`, `{category}` | Adds an agent tag in its [canonical form](#canonical-tags). `category` accepts only `agent`, the default. The reply's `added` and `status` (`applied` or `unchanged`) say whether the event already carried the agent tag. |
 | `remove_tag` | `event_id, tag` | Removes the agent-category copy of the tag and ends the run attribution recorded for it; see [Remove results](#remove-results). |
-| `bulk_add_tag` | `event_ids[], tag`, `{category}` | Adds one tag to up to 100 events and reports the outcome of each ID; see [Bulk write results](#bulk-write-results). |
+| `bulk_add_tag` | `event_ids[], tag`, `{category}` | Adds one agent tag to up to 100 events and reports the outcome of each ID; see [Bulk write results](#bulk-write-results). `category` accepts only `agent`. |
 | `get_event_comments` | `event_id` | Comments with category and provenance. |
 | `add_comment` | `event_id, comment` | Adds an agent comment; the reply's `comment_added` and `status` say whether it did. With run provenance, see [One comment per run and event](#one-comment-per-run-and-event). |
 
-`add_tag` accepts `category: human` for an explicitly human-authored caller;
-ordinary MCP and worker mutations should remain `agent` so the UI can preserve
-attribution. `bulk_add_tag` does not accept structured provenance and is not the
-right mutation path for score-shadow findings.
+MCP tags are always agent tags. `add_tag` and `bulk_add_tag` keep the
+`category` argument so that callers that send `agent` keep working; any other
+value, including `human`, is a tool error and nothing is written. An analyst
+adds human tags in the web interface. Earlier versions accepted
+`category: human`, which filed a caller's tag as the analyst's: it moved the
+event into the Actionable lane, skipped the dismissed-event guard, stayed when
+the run was rolled back, and could not be removed through MCP. Human tags that
+an MCP client wrote that way stay in existing cases unchanged; an analyst can
+remove them in the web interface. `bulk_add_tag` does not accept structured
+provenance and is not the right mutation path for score-shadow findings.
 
 A repeated `add_tag` is not an error: it answers `success: true`,
 `added: false`, `status: "unchanged"`, and a message saying that the tag was

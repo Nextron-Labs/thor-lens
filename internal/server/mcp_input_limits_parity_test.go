@@ -41,9 +41,13 @@ func TestMCPTagLimitsMatchHTTPAPI(t *testing.T) {
 	agentService, agent := newExclusionParityService(t)
 	webEvent := visibleEventIDs(t, webService)[0]
 	agentEvents := visibleEventIDs(t, agentService)
-	// add_tag, bulk_add_tag, add_comment and set_bookmark write the first
-	// event; the annotation bundle writes the second, a child of the first.
+	// add_tag, add_comment and set_bookmark write the first event; the
+	// annotation bundle writes the second, a child of the first.
 	direct, child := agentEvents[0], agentEvents[1]
+	// bulk_add_tag stores agent tags as add_tag does, so it writes a third
+	// copy of the case.
+	bulkService, bulkAgent := newExclusionParityService(t)
+	bulkEvent := visibleEventIDs(t, bulkService)[0]
 
 	web := func(method, path, argument, refusal string, read func(*testing.T) []string) inputLimitWriter {
 		return inputLimitWriter{method + " " + path, func(t *testing.T, input string) bool {
@@ -111,9 +115,9 @@ func TestMCPTagLimitsMatchHTTPAPI(t *testing.T) {
 			tool("add_tag", "add_tag", func(input string) map[string]any {
 				return map[string]any{"event_id": direct, "tag": input}
 			}, tags(agentService, direct, "agent")),
-			tool("bulk_add_tag", "bulk_add_tag", func(input string) map[string]any {
-				return map[string]any{"event_ids": []any{direct}, "tag": input, "category": "human"}
-			}, tags(agentService, direct, "human")),
+			{"bulk_add_tag", func(t *testing.T, input string) bool {
+				return mcpToolSucceeds(t, bulkAgent, "bulk_add_tag", map[string]any{"event_ids": []any{bulkEvent}, "tag": input})
+			}, tags(bulkService, bulkEvent, "agent")},
 			tool("apply_agent_annotation_bundle tags", "apply_agent_annotation_bundle", func(input string) map[string]any {
 				return bundle(map[string]any{"tags": []any{input}})
 			}, tags(agentService, child, "agent")),
