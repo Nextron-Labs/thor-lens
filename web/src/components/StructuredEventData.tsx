@@ -1,5 +1,6 @@
-import { memo, useMemo } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActionIcon,
   Alert,
   Badge,
   Box,
@@ -14,7 +15,9 @@ import {
 import {
   IconAlertTriangle,
   IconArrowRight,
+  IconCheck,
   IconChevronRight,
+  IconCopy,
   IconExternalLink,
   IconFingerprint,
   IconInfoCircle,
@@ -132,9 +135,62 @@ function UnstructuredData({ value }: { value: StructuredValue }) {
   );
 }
 
-function ScalarValue({ value }: { value: StructuredScalar }) {
+// A web address in the evidence comes from the scanned host, so it is text
+// with a copy control rather than a link one click opens. The pane replaces
+// the native context menu, so without the control it could only be copied by
+// selecting it.
+function EvidenceUrl({ value }: { value: string }) {
+  const [status, setStatus] = useState<'copied' | 'failed' | null>(null);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+  }, []);
+
+  // navigator.clipboard is undefined outside a secure context (plain HTTP on a
+  // non-loopback host); reading writeText from it then throws inside the try block.
+  const copy = async () => {
+    let copied = true;
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch {
+      copied = false;
+    }
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    setStatus(copied ? 'copied' : 'failed');
+    timerRef.current = window.setTimeout(() => setStatus(null), copied ? 1_800 : 5_000);
+  };
+
+  return (
+    <span className={`${scalarClass(value)} structured-value--url`}>
+      <span>{value}</span>
+      <Tooltip label={status === 'copied' ? 'Copied' : status === 'failed' ? 'Copy failed' : 'Copy URL'} withArrow>
+        <ActionIcon
+          type="button"
+          size="xs"
+          variant="subtle"
+          color={status === 'copied' ? 'forensicGreen' : status === 'failed' ? 'red' : 'gray'}
+          aria-label={status === 'copied' ? 'URL copied' : 'Copy URL'}
+          onClick={() => void copy()}
+        >
+          {status === 'copied' ? <IconCheck size={12} /> : <IconCopy size={12} />}
+        </ActionIcon>
+      </Tooltip>
+      <span
+        role="status"
+        className={`structured-url-status${status === 'failed' ? ' structured-url-status--failed' : ''}`}
+      >
+        {status === 'copied' ? 'Copied' : status === 'failed' ? 'Copy failed: select the URL to copy it' : ''}
+      </span>
+    </span>
+  );
+}
+
+// Only a signature's references are links: the rule's author wrote them.
+function ScalarValue({ value, link = false }: { value: StructuredScalar; link?: boolean }) {
   const content = scalarText(value);
   if (typeof value === 'string' && URL_PATTERN.test(value)) {
+    if (!link) return <EvidenceUrl value={value} />;
     return (
       <Text
         component="a"
@@ -745,7 +801,7 @@ function ReasonReferences({ values }: { values: StructuredValue[] }) {
         {values.map((value, index) => (
           <Group key={index} gap={6} wrap="nowrap" className="reason-reference">
             <IconLink size={13} aria-hidden="true" />
-            {isScalar(value) ? <ScalarValue value={value} /> : <StructuredValueView value={value} />}
+            {isScalar(value) ? <ScalarValue value={value} link /> : <StructuredValueView value={value} />}
           </Group>
         ))}
       </Stack>
@@ -1153,7 +1209,7 @@ function ReferenceCard({
   const relationType = scalars.relationType;
   const target = scalars.target;
   const targetId = target === undefined || target === null ? '' : String(target).trim();
-  const targetIsExternalLink = typeof target === 'string' && URL_PATTERN.test(target);
+  const targetIsUrl = typeof target === 'string' && URL_PATTERN.test(target);
   const { resolution, openMatch, resolveTarget } = useReferenceResolution(
     targetId,
     onSelectEvent,
@@ -1185,7 +1241,7 @@ function ReferenceCard({
     >
       {target !== undefined ? (
         <Box className="reference-target">
-          {onSelectEvent && targetId && !targetIsExternalLink ? (
+          {onSelectEvent && targetId && !targetIsUrl ? (
             <UnstyledButton
               onClick={() => void resolveTarget()}
               aria-label={`Open referenced object ${targetId}`}

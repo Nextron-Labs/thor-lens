@@ -364,6 +364,10 @@ Detail tabs wrap onto further rows, so all of them stay on screen, and are:
 - **Raw JSON**: the complete imported source record from `raw_record`, always
   last.
 
+A web address in the evidence is shown as text with a copy button, which says
+**Copied** when it has copied it; only the references of a detection's
+signature on **Reasons** are links, which open in a new tab.
+
 Only the shown tab is drawn: a large subject or record is laid out only when
 its tab is opened. Sections expanded inside a tab collapse again once another
 tab was shown; unsent comment and tag text stays.

@@ -711,14 +711,15 @@ describe('ReferencesDetails with THOR references', () => {
       ['Confidence', '0.9'],
       ['Note', 'from the process tree'],
     ]);
-    // A web address opens in a new tab instead.
+    // A web address is not looked up, and only copied.
     expect(screen.getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual([
       'Open referenced object File:<REDACTED_PATH>\\<REDACTED_HOST>',
       'Open referenced object File:<REDACTED_PATH>\\<REDACTED_HOST>',
       'Open referenced object File:<REDACTED_PATH>\\64bitmailagent.exe',
       'Open referenced object Process:4242',
+      'Copy URL',
     ]);
-    expect(screen.getByRole('link', { name: 'https://example.org/advisory' }).getAttribute('target')).toBe('_blank');
+    expect(screen.queryAllByRole('link')).toEqual([]);
   });
 
   it('offers no lookup without a handler', () => {
