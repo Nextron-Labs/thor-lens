@@ -61,6 +61,14 @@ func TestEventFilterEndpointsRejectInvalidParametersWithTheSameMessage(t *testin
 		{"min_date=nonsense", "min_date must be an ISO 8601 timestamp"},
 		{"max_date=nonsense", "max_date must be an ISO 8601 timestamp"},
 		{"min_date=2026-01-09T00:00:00Z&max_date=2026-01-08T00:00:00Z", "min_date must be before or equal to max_date"},
+		// The stored event times are nanoseconds since 1970 in 64 bits; DuckDB
+		// failed the whole query for a bound outside them.
+		{"from=1601-01-01", "from must be between 1677-09-22T00:00:00Z and 2262-04-11T23:47:16Z"},
+		{"from=1677-09-21T23:59:59Z", "from must be between 1677-09-22T00:00:00Z and 2262-04-11T23:47:16Z"},
+		{"to=2262-04-12", "to must be between 1677-09-22T00:00:00Z and 2262-04-11T23:47:16Z"},
+		{"to=2262-04-11T23:00:00-05:00", "to must be between 1677-09-22T00:00:00Z and 2262-04-11T23:47:16Z"},
+		{"min_date=1601-01-01T00:00:00Z", "min_date must be between 1677-09-22T00:00:00Z and 2262-04-11T23:47:16Z"},
+		{"max_date=9999-12-31", "max_date must be between 1677-09-22T00:00:00Z and 2262-04-11T23:47:16Z"},
 		{"object_type_mode=bad", "object_type_mode must be one of: include, exclude"},
 		{"time_kind_mode=bad", "time_kind_mode must be one of: include, exclude"},
 		{"time_basis_mode=bad", "time_basis_mode must be one of: include, exclude"},
@@ -89,6 +97,22 @@ func TestEventFilterEndpointsRejectInvalidParametersWithTheSameMessage(t *testin
 		for _, endpoint := range eventFilterEndpoints(handler) {
 			t.Run(endpoint.name+"/"+test.query, func(t *testing.T) {
 				requireAPIError(t, endpoint.serve, endpoint.path+"?"+test.query, http.StatusBadRequest, test.message)
+			})
+		}
+	}
+}
+
+// The ends of the storable range are valid bounds.
+func TestEventFilterEndpointsAcceptTheEndsOfTheStorableRange(t *testing.T) {
+	handler := newAPIContractHandler(t)
+	for _, query := range []string{
+		"from=1677-09-22T00:00:00Z&to=2262-04-11T23:47:16Z",
+		"min_date=1677-09-22&max_date=2262-04-11",
+		"from=1677-09-22T05:00:00%2B05:00",
+	} {
+		for _, endpoint := range eventFilterEndpoints(handler) {
+			t.Run(endpoint.name+"/"+query, func(t *testing.T) {
+				requireStatus(t, endpoint.serve, endpoint.path+"?"+query, http.StatusOK)
 			})
 		}
 	}
