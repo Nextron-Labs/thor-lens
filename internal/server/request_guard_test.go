@@ -6,12 +6,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 )
 
@@ -284,7 +285,9 @@ func TestServiceRefusesRequestsFromAnotherOrigin(t *testing.T) {
 }
 
 // The UI could be framed by any page, and nothing told a browser how to
-// cache the API, the document or its assets; /assets/ listed its files.
+// cache the API or the document. The embedded UI may be a placeholder page
+// without assets, so TestStaticFileHeadersKeepHashedAssetsAndListNoDirectory
+// checks those.
 func TestServiceSendsSecurityAndCacheHeaders(t *testing.T) {
 	service := startGuardTestService(t, -1, nil)
 
@@ -302,24 +305,8 @@ func TestServiceSendsSecurityAndCacheHeaders(t *testing.T) {
 		t.Errorf("GET / Cache-Control = %q, want no-cache", got)
 	}
 
-	asset := regexp.MustCompile(`/assets/[^"]+\.js`).FindString(index.body)
-	if asset == "" {
-		t.Fatalf("GET / names no script under /assets/: %s", index.body)
-	}
-	script := sendGuardRequest(t, http.MethodGet, service.webURL+asset, "", nil)
-	if script.status != http.StatusOK {
-		t.Fatalf("GET %s = %d, want 200", asset, script.status)
-	}
-	if got := script.header.Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
-		t.Errorf("GET %s Cache-Control = %q, want the content-hashed file kept for a year", asset, got)
-	}
-	if listing := sendGuardRequest(t, http.MethodGet, service.webURL+"/assets/", "", nil); listing.status != http.StatusNotFound {
-		t.Errorf("GET /assets/ = %d, want 404 instead of a listing; body=%s", listing.status, listing.body)
-	}
-
 	responses := map[string]guardResponse{
 		"GET /":           index,
-		"GET " + asset:    script,
 		"GET /api/meta":   sendGuardRequest(t, http.MethodGet, service.webURL+"/api/meta", "", nil),
 		"POST /mcp":       sendMCPInitialize(t, service.mcpURL, nil),
 		"GET /api/nope":   sendGuardRequest(t, http.MethodGet, service.webURL+"/api/nope", "", nil),
@@ -336,6 +323,43 @@ func TestServiceSendsSecurityAndCacheHeaders(t *testing.T) {
 			if got := response.header.Get("Cache-Control"); got != "no-store" {
 				t.Errorf("%s Cache-Control = %q, want no-store", what, got)
 			}
+		}
+	}
+}
+
+// /assets/ listed its files, and nothing let a browser keep them. The files
+// there are named by a hash of their content, so a browser may now keep them
+// for a year, and a directory answers 404. A file system of its own stands in
+// for the embedded UI, which may be a placeholder page without assets.
+func TestStaticFileHeadersKeepHashedAssetsAndListNoDirectory(t *testing.T) {
+	files := fstest.MapFS{
+		"index.html":           {Data: []byte(`<!doctype html><script type="module" src="/assets/app-abc123.js"></script>`)},
+		"assets/app-abc123.js": {Data: []byte(`console.log("ui")`)},
+	}
+	handler := guardRequests(staticFileRules(http.FileServer(http.FS(files))))
+
+	tests := []struct {
+		path         string
+		want         int
+		cacheControl string
+	}{
+		{path: "/", want: http.StatusOK, cacheControl: "no-cache"},
+		{path: "/assets/app-abc123.js", want: http.StatusOK, cacheControl: "public, max-age=31536000, immutable"},
+		{path: "/assets/", want: http.StatusNotFound, cacheControl: "no-cache"},
+		// A missing file must not be kept: the file server drops the header.
+		{path: "/assets/missing.js", want: http.StatusNotFound, cacheControl: ""},
+	}
+	for _, test := range tests {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080"+test.path, nil))
+		if response.Code != test.want {
+			t.Errorf("GET %s = %d, want %d; body=%s", test.path, response.Code, test.want, response.Body.String())
+		}
+		if got := response.Header().Get("Cache-Control"); got != test.cacheControl {
+			t.Errorf("GET %s Cache-Control = %q, want %q", test.path, got, test.cacheControl)
+		}
+		if strings.Contains(response.Body.String(), "app-abc123.js") && test.path == "/assets/" {
+			t.Errorf("GET /assets/ lists the files: %s", response.Body.String())
 		}
 	}
 }
