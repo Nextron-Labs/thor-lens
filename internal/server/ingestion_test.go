@@ -472,7 +472,7 @@ func TestSuperviseServersCancelsCaseRuntimeBeforeHTTPShutdown(t *testing.T) {
 		mcpHTTP: persistentHandler,
 		mcpSSE:  persistentHandler,
 	}
-	host := &caseHost{serviceCase: serviceCase{runtime: runtime}}
+	host := &caseHost{cfg: Config{MCPLegacySSE: true}, serviceCase: serviceCase{runtime: runtime}}
 	t.Cleanup(host.Close)
 	mux := http.NewServeMux()
 	host.registerMCPRoutes(mux)

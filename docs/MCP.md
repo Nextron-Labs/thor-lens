@@ -212,11 +212,20 @@ it does not implement `resources/subscribe`.
 
 ### SSE compatibility
 
-Older clients can use the compatibility transport:
+The legacy SSE transport is off by default. Older clients that cannot use
+`/mcp` need `serve --mcp-legacy-sse`, which adds:
 
-- `GET /mcp/sse` opens the event stream.
-- `POST /mcp/message?sessionId=...` sends messages for that stream.
-- `POST /mcp/sse` is accepted as a Streamable HTTP compatibility alias.
+- `GET /mcp/sse`, which opens the event stream.
+- `POST /mcp/message?sessionId=...`, which sends messages for that stream.
+  The body must be `application/json`; any other content type answers `415`.
+- `POST /mcp/sse`, a Streamable HTTP alias of `/mcp`.
+
+Without the flag all three answer `404` with a JSON error that names
+`--mcp-legacy-sse` and `/mcp`, on the web port and on a separate
+`--mcp-port` listener alike. No SSE response carries an
+`Access-Control-Allow-Origin` header. Earlier versions served these routes by
+default, and the stream answered `Access-Control-Allow-Origin: *`, so a page
+on any origin could read it.
 
 The stream's first event, `endpoint`, names the message endpoint by its path,
 `/mcp/message?sessionId=<id>`. A client resolves it against the URL it

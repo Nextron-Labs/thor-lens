@@ -433,6 +433,7 @@ Serve options:
 | `--scenario-dir` | Path to scenarios for the agent UI. Default: `./scenarios`. |
 | `--mcp-stdio` | Run MCP over stdio only; no web server is started. Requires `--case`. |
 | `--mcp-port` | MCP HTTP port. Default: same as the web UI; `0` disables MCP, and with it the start of built-in agent runs; a positive different port starts a separate loopback-only MCP listener. Preferred endpoint: `/mcp`. |
+| `--mcp-legacy-sse` | Also serve the legacy SSE transport at `/mcp/sse` and `/mcp/message` for clients that cannot use `/mcp`. Off by default; without it those routes answer `404`. Cannot be combined with `--mcp-stdio` or `--mcp-port 0`. |
 | `--ingest-listen` | Enable the separate TCP/TLS receiver at this address. Without an explicit `--case`, THOR Lens opens its destination case after the first queryable batch. If no source CIDR is supplied, any source that can reach this listener may connect. The web UI remains bound to loopback. |
 | `--ingest-sender-address` | Reachable `host:port` shown in THOR sender instructions when it differs from the bind address, especially for wildcard binds, containers, or NAT. |
 | `--ingest-case` | Case name used for the incrementally queryable received scan population. If omitted, Lens resumes one unfinished automatically managed receive case or starts `live-thor-network-YYYY-MM-DD`, adding `-2`, `-3`, and so on when needed. A name that no receive session or case uses yet must also be a valid Windows folder name, as for `import --case`; a session or case that already uses a name keeps it. |
@@ -647,8 +648,9 @@ the current case before deleting a case from the start page.
 
 MCP routes are exposed by default when serving over HTTP and become available
 after a case is open. The standard MCP HTTP endpoint is
-`http://127.0.0.1:<port>/mcp`; SSE compatibility endpoints are also available
-under `/mcp/sse` and `/mcp/message`. The **Connect AI** tab on the setup page
+`http://127.0.0.1:<port>/mcp`. The legacy SSE endpoints `/mcp/sse` and
+`/mcp/message` are served only when `serve` runs with `--mcp-legacy-sse`.
+The **Connect AI** tab on the setup page
 shows the effective endpoint, client-specific configuration, and SSH-tunnel
 instructions for an AI client running on another system.
 
@@ -940,8 +942,8 @@ HTTP transport routes:
 | `POST /mcp` | Send MCP JSON-RPC messages. |
 | `GET /mcp` | Open an event stream; THOR Lens sends no notifications on it. |
 | `DELETE /mcp` | Accepted; the transport is stateless, so there is no session to end. |
-| `GET /mcp/sse` | Establish an SSE compatibility connection. |
-| `POST /mcp/message?sessionId=...` | Send messages for SSE clients. |
+| `GET /mcp/sse` | Establish a legacy SSE connection. Only with `--mcp-legacy-sse`; otherwise `404`. |
+| `POST /mcp/message?sessionId=...` | Send messages for SSE clients; the body must be `application/json` (otherwise `415`). Only with `--mcp-legacy-sse`; otherwise `404`. |
 
 ### Stdio Transport
 
@@ -1350,7 +1352,9 @@ Check the configured endpoint:
   local endpoint on the client system.
 - Keep the SSH session running and check that its local forwarding port is not
   already occupied. `ExitOnForwardFailure=yes` makes a failed forward explicit.
-- SSE clients should connect to `GET /mcp/sse` and send to `POST /mcp/message?sessionId=...`.
+- A client that only speaks the legacy SSE transport needs `serve --mcp-legacy-sse`;
+  it then connects to `GET /mcp/sse` and sends to `POST /mcp/message?sessionId=...`.
+  Without the flag those routes answer `404` with a message that names it.
 - Stdio mode requires a valid binary path and case path.
 
 ## License

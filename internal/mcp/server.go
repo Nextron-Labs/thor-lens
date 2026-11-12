@@ -2,7 +2,10 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"mime"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -202,13 +205,66 @@ func (h *Handler) ServeStdio() error {
 // tunnel on another local port. An absolute URL with the server's own port
 // sent such a client to the wrong port, and the MCP SDKs refuse an endpoint on
 // an origin other than the stream's.
-func (h *Handler) ServeSSE() *server.SSEServer {
-	return server.NewSSEServer(h.server,
+//
+// mcp-go answers the stream with Access-Control-Allow-Origin: * and decodes a
+// message of any content type, so a page on another origin could read the
+// stream and post to it. The returned handler removes that header from every
+// response and answers a POST that is not application/json with 415.
+func (h *Handler) ServeSSE() http.Handler {
+	transport := server.NewSSEServer(h.server,
 		server.WithStaticBasePath("/mcp"),
 		server.WithSSEEndpoint("/sse"),
 		server.WithMessageEndpoint("/message"),
 		server.WithUseFullURLForMessageEndpoint(false),
 	)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w = sameOriginResponseWriter{w}
+		if r.Method == http.MethodPost {
+			if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mediaType != "application/json" {
+				writeTransportError(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
+				return
+			}
+		}
+		transport.ServeHTTP(w, r)
+	})
+}
+
+// sameOriginResponseWriter removes the Access-Control-Allow-Origin header that
+// mcp-go sets on the SSE stream before the header is sent. The SSE transport
+// flushes after every event, so it must stay an http.Flusher.
+type sameOriginResponseWriter struct {
+	http.ResponseWriter
+}
+
+func (w sameOriginResponseWriter) WriteHeader(status int) {
+	w.Header().Del("Access-Control-Allow-Origin")
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w sameOriginResponseWriter) Write(data []byte) (int, error) {
+	w.Header().Del("Access-Control-Allow-Origin")
+	return w.ResponseWriter.Write(data)
+}
+
+func (w sameOriginResponseWriter) Flush() {
+	w.Header().Del("Access-Control-Allow-Origin")
+	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+// Unwrap lets http.ResponseController reach the connection's own writer.
+func (w sameOriginResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+// writeTransportError answers an HTTP request that never reaches mcp-go with
+// status and a JSON-RPC error without an ID, as mcp-go answers a message it
+// cannot parse.
+func writeTransportError(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(mcp.NewJSONRPCError(mcp.NewRequestId(nil), mcp.INVALID_REQUEST, message, nil))
 }
 
 // ServeHTTP returns a StreamableHTTPServer for HTTP transport (stateless, no SSE required)

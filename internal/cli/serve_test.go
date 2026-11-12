@@ -64,10 +64,11 @@ func TestBuildServerConfigIncludesCasesDir(t *testing.T) {
 	serveIngestAllowCIDRs = []string{"127.0.0.0/8"}
 	serveIngestLogTimezone = "Europe/Berlin"
 	serveIngestMaxConnections = 2048
+	serveMCPLegacySSE = true
 
 	cfg := buildServerConfig()
-	if cfg.CaseDir != serveCase || cfg.CasesDir != serveCasesDir || cfg.Port != servePort {
-		t.Fatalf("buildServerConfig() = %#v, want case, cases directory, and port forwarded", cfg)
+	if cfg.CaseDir != serveCase || cfg.CasesDir != serveCasesDir || cfg.Port != servePort || !cfg.MCPLegacySSE {
+		t.Fatalf("buildServerConfig() = %#v, want case, cases directory, port, and --mcp-legacy-sse forwarded", cfg)
 	}
 	if cfg.IngestListen != serveIngestListen || cfg.IngestSenderAddress != serveIngestSenderAddress ||
 		cfg.IngestCase != serveIngestCase ||
@@ -285,6 +286,15 @@ func TestPrintServeBannerAdvertisesPreferredMCPHTTPRoute(t *testing.T) {
 	}
 }
 
+func TestPrintServeBannerNamesTheLegacySSERouteOnlyWhenOptedIn(t *testing.T) {
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	printServeBanner(&stdout, &stderr, server.Config{Port: 8080, MCPPort: 9091, MCPLegacySSE: true})
+	if want := "MCP legacy SSE: http://127.0.0.1:9091/mcp/sse"; !strings.Contains(stdout.String(), want) {
+		t.Fatalf("banner does not contain %q:\n%s", want, stdout.String())
+	}
+}
+
 func TestPrintServeBannerOmitsDisabledMCP(t *testing.T) {
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
@@ -404,7 +414,7 @@ func TestHelpTextsDescribeTheCommands(t *testing.T) {
 		{
 			name: "serve",
 			text: serveCmd.Long,
-			want: []string{"/mcp (preferred)", "/mcp/sse and /mcp/message", "separate loopback-only port", "--ingest-listen"},
+			want: []string{"/mcp (preferred)", "--mcp-legacy-sse", "/mcp/sse and /mcp/message", "off by default", "separate loopback-only port", "--ingest-listen"},
 		},
 		{
 			name: "import --log-timezone",
@@ -433,6 +443,7 @@ func captureServeFlags() func() {
 	oldPort := servePort
 	oldMCPStdio := serveMCPStdio
 	oldMCPPort := serveMCPPort
+	oldMCPLegacySSE := serveMCPLegacySSE
 	oldScenarioDir := serveScenarioDir
 	oldIngestListen := serveIngestListen
 	oldIngestSenderAddress := serveIngestSenderAddress
@@ -448,6 +459,7 @@ func captureServeFlags() func() {
 		servePort = oldPort
 		serveMCPStdio = oldMCPStdio
 		serveMCPPort = oldMCPPort
+		serveMCPLegacySSE = oldMCPLegacySSE
 		serveScenarioDir = oldScenarioDir
 		serveIngestListen = oldIngestListen
 		serveIngestSenderAddress = oldIngestSenderAddress

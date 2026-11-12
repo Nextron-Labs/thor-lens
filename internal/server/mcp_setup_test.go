@@ -103,7 +103,7 @@ func TestSeparateMCPServerIsLoopbackOnlyAndOwnsMCPRoutes(t *testing.T) {
 		response.WriteHeader(http.StatusNoContent)
 	})
 	host := &caseHost{
-		cfg: Config{Port: 8080, MCPPort: 9091},
+		cfg: Config{Port: 8080, MCPPort: 9091, MCPLegacySSE: true},
 		serviceCase: serviceCase{runtime: &caseRuntime{
 			meta:    &timeline.CaseMeta{CaseName: "incident-42"},
 			mcpHTTP: marker,
@@ -268,6 +268,24 @@ func TestOpenCaseUsesTheConfiguredMCPEndpoint(t *testing.T) {
 				t.Fatalf("open case MCP endpoint = %q, want %q", state.MCP.Endpoint, test.want)
 			}
 		})
+	}
+}
+
+// --mcp-legacy-sse adds routes to the MCP HTTP listener, so it is refused
+// where there is none.
+func TestValidateConfigRefusesLegacySSEWithoutMCPOverHTTP(t *testing.T) {
+	for _, cfg := range []Config{
+		{Port: 8080, MCPPort: 0, MCPLegacySSE: true},
+		{CaseDir: "/case", Port: 8080, MCPPort: -1, MCPStdio: true, MCPLegacySSE: true},
+	} {
+		if err := ValidateConfig(cfg); err == nil || !strings.Contains(err.Error(), "--mcp-legacy-sse") {
+			t.Errorf("ValidateConfig(%+v) = %v, want an error naming --mcp-legacy-sse", cfg, err)
+		}
+	}
+	for _, port := range []int{-1, 8080, 9091} {
+		if err := ValidateConfig(Config{Port: 8080, MCPPort: port, MCPLegacySSE: true}); err != nil {
+			t.Errorf("ValidateConfig with --mcp-port %d --mcp-legacy-sse = %v, want no error", port, err)
+		}
 	}
 }
 

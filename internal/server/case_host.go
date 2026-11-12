@@ -218,10 +218,22 @@ func (h *caseHost) registerRoutes(mux *http.ServeMux) {
 	mux.Handle("/", rejectUnknownAPIPaths(staticHandler))
 }
 
+// registerMCPRoutes serves Streamable HTTP at /mcp. The legacy SSE routes,
+// /mcp/sse (including its POST alias of /mcp) and /mcp/message, are served
+// only when serve runs with --mcp-legacy-sse; otherwise they answer a 404 that
+// names the flag and /mcp, with or without an open case.
 func (h *caseHost) registerMCPRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/mcp", h.handleMCP)
-	mux.HandleFunc("/mcp/sse", h.handleMCP)
-	mux.HandleFunc("/mcp/message", h.handleMCP)
+	if h.cfg.MCPLegacySSE {
+		mux.HandleFunc("/mcp/sse", h.handleMCP)
+		mux.HandleFunc("/mcp/message", h.handleMCP)
+		return
+	}
+	legacySSEOff := func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusNotFound, "the legacy MCP SSE transport is off: use the Streamable HTTP endpoint /mcp, or start serve with --mcp-legacy-sse")
+	}
+	mux.HandleFunc("/mcp/sse", legacySSEOff)
+	mux.HandleFunc("/mcp/message", legacySSEOff)
 }
 
 func (h *caseHost) registerUnavailableMCPRoutes(mux *http.ServeMux) {

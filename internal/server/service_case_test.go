@@ -265,7 +265,7 @@ func TestExplicitCloseInterruptsMCPRequestsAndAgentRuns(t *testing.T) {
 	if err := os.Mkdir(scenarioDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	host, err := newCaseHost(Config{CasesDir: casesDir, Port: 8080, MCPPort: -1, ScenarioDir: scenarioDir})
+	host, err := newCaseHost(Config{CasesDir: casesDir, Port: 8080, MCPPort: -1, MCPLegacySSE: true, ScenarioDir: scenarioDir})
 	if err != nil {
 		t.Fatalf("newCaseHost() error = %v", err)
 	}

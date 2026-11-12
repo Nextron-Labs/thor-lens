@@ -20,6 +20,7 @@ var (
 	servePort                 int
 	serveMCPStdio             bool
 	serveMCPPort              int
+	serveMCPLegacySSE         bool
 	serveScenarioDir          string
 	serveIngestListen         string
 	serveIngestSenderAddress  string
@@ -48,8 +49,9 @@ The server provides:
   - With --ingest-listen, a receiver for THOR Syslog JSON sent over the network
 
 MCP:
-  - Streamable HTTP at /mcp (preferred), and SSE at /mcp/sse and /mcp/message,
-    on the web UI port
+  - Streamable HTTP at /mcp (preferred) on the web UI port
+  - --mcp-legacy-sse also serves the legacy SSE transport at /mcp/sse and
+    /mcp/message for older clients; it is off by default
   - --mcp-port N serves them on a separate loopback-only port, 0 disables MCP
   - --mcp-stdio serves MCP over stdio for the --case only, without the web
     server`,
@@ -76,6 +78,7 @@ func init() {
 	serveCmd.Flags().IntVarP(&servePort, "port", "p", 8080, "HTTP server port")
 	serveCmd.Flags().BoolVar(&serveMCPStdio, "mcp-stdio", false, "Enable MCP server over stdio for compatible MCP clients. When enabled, only MCP is available, no HTTP server.")
 	serveCmd.Flags().IntVar(&serveMCPPort, "mcp-port", -1, "MCP HTTP port (default=same as the web UI, 0=disabled, N=separate loopback-only port). Preferred endpoint: http://127.0.0.1:<port>/mcp")
+	serveCmd.Flags().BoolVar(&serveMCPLegacySSE, "mcp-legacy-sse", false, "Also serve the legacy MCP SSE transport at /mcp/sse and /mcp/message for older clients (off by default; prefer /mcp)")
 	serveCmd.Flags().StringVar(&serveScenarioDir, "scenario-dir", "", "Path to scenarios directory (default: ./scenarios)")
 	serveCmd.Flags().StringVar(&serveIngestListen, "ingest-listen", "", "Listen address for receiving THOR Syslog JSON/SYSLOGJSON (accepts every reachable source over TCP without TLS encryption by default)")
 	serveCmd.Flags().StringVar(&serveIngestSenderAddress, "ingest-sender-address", "", "Address THOR senders should connect to when it differs from the listen address, for example with Docker, NAT, or port forwarding")
@@ -157,6 +160,7 @@ func buildServerConfig() server.Config {
 		Port:                 servePort,
 		MCPStdio:             serveMCPStdio,
 		MCPPort:              serveMCPPort,
+		MCPLegacySSE:         serveMCPLegacySSE,
 		ScenarioDir:          serveScenarioDir,
 		IngestListen:         serveIngestListen,
 		IngestSenderAddress:  serveIngestSenderAddress,
@@ -222,6 +226,9 @@ func printServeBanner(stdout, stderr io.Writer, cfg server.Config) {
 			}
 		}
 		fmt.Fprintf(stdout, "   MCP:  %s%s\n", endpoint, suffix)
+		if cfg.MCPLegacySSE {
+			fmt.Fprintf(stdout, "   MCP legacy SSE: %s/sse\n", endpoint)
+		}
 	}
 	fmt.Fprintln(stdout)
 }

@@ -106,7 +106,7 @@ func newCaseRuntime(cfg Config, caseDir string) (*caseRuntime, error) {
 		runtime.mcpHTTP = mcpHandler.ServeHTTP()
 		runtime.mcpSSE = mcpHandler.ServeSSE()
 		runtime.mcpHandler = mcpHandler
-		log.Info().Str("base_url", baseURL).Msg("MCP server enabled (HTTP + SSE transport)")
+		log.Info().Str("base_url", baseURL).Bool("legacy_sse", cfg.MCPLegacySSE).Msg("MCP server enabled")
 	}
 
 	cleanupOnError = false
