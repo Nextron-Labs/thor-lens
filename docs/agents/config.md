@@ -23,7 +23,9 @@ When the application runs from the repository root:
 - A run started from Agent Management reads the same files, but a file that
   exists and fails to load is not skipped: the start is refused (HTTP `500`)
   with the file's path and the reason, so a run never starts with other
-  settings than the stored ones. Fix the file, or save the settings again.
+  settings than the stored ones. Fix the file, or save the settings again. A
+  start request cannot bring its own settings either: one that carries
+  `config` is refused (HTTP `400`).
 - Saving from Agent Management writes `./config/agent_config.yaml` atomically
   (a temporary file in the same directory is flushed and renamed over it), with
   mode `0600` when the file is created. An existing file keeps its permissions.

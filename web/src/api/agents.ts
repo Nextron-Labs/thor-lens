@@ -23,12 +23,12 @@ export async function getAgentRun(runId: string, signal?: AbortSignal): Promise<
   return fetchJSON<AgentRun>(`${API_BASE}/agents/runs/${runId}`, { signal });
 }
 
-// Start a single agent run
+// Start a single agent run. A run uses the stored agent configuration; the
+// server refuses a request that brings its own.
 export async function startAgentRun(request: {
   scenario_path: string;
   dry_run?: boolean;
   max_actions?: number;
-  config?: AgentConfig;
 }): Promise<{ run_id: string }> {
   return fetchJSON<{ run_id: string }>(`${API_BASE}/agents/runs`, {
     method: 'POST',
@@ -55,7 +55,6 @@ export async function startMultipleAgentRuns(request: {
   scenario_paths: string[];
   dry_run?: boolean;
   max_actions?: number;
-  config?: AgentConfig;
 }): Promise<BatchRunsResult> {
   return fetchJSON<BatchRunsResult>(`${API_BASE}/agents/runs/batch`, {
     method: 'POST',

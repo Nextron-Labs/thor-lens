@@ -1063,11 +1063,14 @@ a job ends with status `failed` and an `error` that says THOR Lens is stopping,
 which a client sees only if its request arrives before the server closes.
 
 `POST /api/agents/runs` and `POST /api/agents/runs/batch` reject a body with an
-unknown field, such as `dryrun` for `dry_run`, with `400`. A start answers `400`
+unknown field, such as `dryrun` for `dry_run`, with `400`. A run always uses
+the stored agent configuration: a body that carries `config` answers `400`
+(earlier versions let it replace the stored provider settings for that run).
+A start answers `400`
 for an invalid request, configuration, or scenario (including a step-based
 one), `404` for a scenario file that does not exist, `503` when the server
 runs without MCP (`--mcp-port 0`) or is closing the case, and `500` when the
-request has no `config` and the stored configuration file exists but cannot be
+stored configuration file exists but cannot be
 loaded (see [Agent configuration](docs/agents/config.md)). A batch where some
 scenarios start answers `200` and lists the others in `failed`; a batch where
 none starts answers the status that all its failures share, `400` when they

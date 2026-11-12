@@ -332,8 +332,8 @@ func TestInternalErrorsOfTheAgentAPI(t *testing.T) {
 			{method: http.MethodPost, target: "/api/agents/runs/run-1/revert-annotations", want: "Failed to undo agent run annotations"},
 			{method: http.MethodPost, target: "/api/agents/runs/run-1/stop", want: "Failed to stop agent run"},
 			{method: http.MethodDelete, target: "/api/agents/runs/run-1", want: "Failed to delete agent run"},
-			{method: http.MethodPost, target: "/api/agents/runs", body: `{"scenario_path":"mission.yaml","dry_run":true,"config":{}}`, want: "Failed to start agent run"},
-			{method: http.MethodPost, target: "/api/agents/runs/batch", body: `{"scenario_paths":["mission.yaml"],"dry_run":true,"config":{}}`, want: "Failed to start agent runs"},
+			{method: http.MethodPost, target: "/api/agents/runs", body: `{"scenario_path":"mission.yaml","dry_run":true}`, want: "Failed to start agent run"},
+			{method: http.MethodPost, target: "/api/agents/runs/batch", body: `{"scenario_paths":["mission.yaml"],"dry_run":true}`, want: "Failed to start agent runs"},
 		})
 	})
 }
