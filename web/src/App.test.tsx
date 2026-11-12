@@ -99,6 +99,10 @@ interface FakeServer {
   eventsFail: boolean;
   filteredCounts: FilteredCounts;
   exclusionFilters: ExclusionFilter[];
+  // What GET /api/exclusion-filters/preview answers for any pattern, and
+  // what GET /api/exclusion-filters/hidden answers for the saved filters.
+  exclusionPreview: ExclusionCounts;
+  exclusionHidden: ExclusionCounts;
   // The case's tags, as GET /api/tags?include=origin answers them.
   tags: Record<string, TagOriginCounts>;
   // The Case view's actionable lane, newest first; dismissing moves an event
@@ -113,6 +117,13 @@ interface FakeServer {
   // Holds an event's details back until the promise resolves, by event ID.
   detailGates: Map<string, Promise<void>>;
   requests: Array<{ method: string; url: URL }>;
+}
+
+// The rows an exclusion pattern, or the saved filters together, hide.
+interface ExclusionCounts {
+  hidden_events: number;
+  total_events: number;
+  hidden_max_score: number | null;
 }
 
 let server: FakeServer;
@@ -148,6 +159,10 @@ async function respond(method: string, url: URL, body?: string): Promise<Respons
         return json(server.tags);
       case '/api/exclusion-filters':
         return json(server.exclusionFilters);
+      case '/api/exclusion-filters/preview':
+        return json({ pattern: url.searchParams.get('pattern'), ...server.exclusionPreview, count_basis: 'timeline_rows' });
+      case '/api/exclusion-filters/hidden':
+        return json({ ...server.exclusionHidden, count_basis: 'timeline_rows' });
       case '/api/hostname-counts':
         return json({ host1: server.events.length });
       case '/api/filtered-counts':
@@ -296,6 +311,8 @@ beforeEach(() => {
     eventsFail: false,
     filteredCounts: { object_types: { file: 3 }, time_kinds: { MODIFIED: 3 } },
     exclusionFilters: [],
+    exclusionPreview: { hidden_events: 1, total_events: 3, hidden_max_score: 52 },
+    exclusionHidden: { hidden_events: 0, total_events: 3, hidden_max_score: null },
     tags: {},
     caseEvents: [],
     dismissedCaseEvents: new Set(),
@@ -3418,5 +3435,197 @@ describe('App pivots', { timeout: 15_000 }, () => {
       await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Evidence details' })).toBeNull());
       await expectSeedInView(SEED);
     });
+  });
+});
+
+// A saved exclusion hides rows in every view, every tab, later sessions and
+// the AI runs. Each way of saving one from the Timeline asks first, with the
+// rows the pattern hides; while exclusions are saved, the scope bar counts
+// the rows they hide.
+describe('App exclusion confirmation', { timeout: 15_000 }, () => {
+  const DIALOG = 'Save exclusion filter?';
+  const confirmation = () => screen.queryByRole('dialog', { name: DIALOG });
+  const savedExclusions = () => vi.mocked(fetch).mock.calls
+    .filter(([input, init]) => (init?.method || 'GET') === 'POST'
+      && new URL(String(input), window.location.origin).pathname === '/api/exclusion-filters')
+    .map(([, init]) => JSON.parse(String(init?.body)));
+  const previewedPatterns = () => requestsTo('GET', '/api/exclusion-filters/preview')
+    .map(({ url }) => url.searchParams.get('pattern'));
+  const row = (index: number) => screen.getAllByRole('row')
+    .find((candidate) => within(candidate).queryByText(`Event ${index} title`))!;
+
+  // The fake API saves an exclusion, so that its Undo removes it.
+  beforeEach(() => {
+    const answerBefore = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), window.location.origin);
+      if ((init?.method || 'GET') !== 'POST' || url.pathname !== '/api/exclusion-filters') {
+        return answerBefore(input, init);
+      }
+      server.requests.push({ method: 'POST', url });
+      const { pattern, filter_type: filterType } = JSON.parse(String(init?.body)) as {
+        pattern: string;
+        filter_type: 'entity' | 'path';
+      };
+      const filterId = server.exclusionFilters.length + 1;
+      server.exclusionFilters = [
+        ...server.exclusionFilters,
+        { id: filterId, pattern, filter_type: filterType, created_at: '2026-01-01T00:00:00Z' },
+      ];
+      return json({ id: filterId, created: true });
+    });
+  });
+
+  async function selectEvent(index: number) {
+    await renderTimeline();
+    fireEvent.click(screen.getByText(`Event ${index} title`));
+    await screen.findByRole('button', { name: 'Close evidence details' });
+    act(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+  }
+
+  // The open confirmation, once it shows the counted rows.
+  async function confirmationWith(question: string) {
+    const dialog = await screen.findByRole('dialog', { name: DIALOG });
+    await within(dialog).findByText(question);
+    return dialog;
+  }
+
+  it('saves nothing and asks nothing on f or p alone', async () => {
+    await selectEvent(2);
+
+    fireEvent.keyDown(document.body, { key: 'f' });
+    fireEvent.keyDown(document.body, { key: 'p' });
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+    expect({ dialog: confirmation(), previews: previewedPatterns(), saved: savedExclusions() })
+      .toEqual({ dialog: null, previews: [], saved: [] });
+  });
+
+  it('asks on Shift+F with the rows the entity hides, starts on Cancel, and Cancel saves nothing', async () => {
+    server.exclusionPreview = { hidden_events: 4, total_events: 1_864_102, hidden_max_score: 92 };
+    await selectEvent(2);
+
+    fireEvent.keyDown(document.body, { key: 'F', shiftKey: true });
+    const dialog = await confirmationWith(
+      'Hide 4 of 1,864,102 rows (highest score 92, Alert) in every view, every tab, later sessions and AI runs?',
+    );
+    const shown = {
+      pattern: Boolean(within(dialog).queryByText('C:\\Users\\Admin\\file2.exe')),
+      focused: document.activeElement?.textContent,
+      previews: previewedPatterns(),
+    };
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(confirmation()).toBeNull());
+
+    expect({ ...shown, saved: savedExclusions(), notice: screen.queryByText('Entity exclusion added') }).toEqual({
+      pattern: true,
+      focused: 'Cancel',
+      previews: ['C:\\Users\\Admin\\file2.exe'],
+      saved: [],
+      notice: null,
+    });
+  });
+
+  it('saves the entity once confirmed, and Undo removes it', async () => {
+    server.exclusionPreview = { hidden_events: 4, total_events: 1_864_102, hidden_max_score: 92 };
+    await selectEvent(2);
+
+    fireEvent.keyDown(document.body, { key: 'F', shiftKey: true });
+    const dialog = await confirmationWith(
+      'Hide 4 of 1,864,102 rows (highest score 92, Alert) in every view, every tab, later sessions and AI runs?',
+    );
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Hide 4 rows' }));
+    await screen.findByText('Entity exclusion added');
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+
+    await waitFor(() => expect(requestsTo('DELETE', '/api/exclusion-filters/1')).toHaveLength(1));
+    expect({ dialog: confirmation(), saved: savedExclusions() }).toEqual({
+      dialog: null,
+      saved: [{ pattern: 'C:\\Users\\Admin\\file2.exe', filter_type: 'entity' }],
+    });
+  });
+
+  it('asks on Shift+P for the parent path, also when it hides no rows', async () => {
+    server.exclusionPreview = { hidden_events: 0, total_events: 3, hidden_max_score: null };
+    await selectEvent(0);
+
+    fireEvent.keyDown(document.body, { key: 'P', shiftKey: true });
+    const dialog = await confirmationWith('Hide 0 of 3 rows in every view, every tab, later sessions and AI runs?');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save exclusion' }));
+    await screen.findByText('Path exclusion added');
+
+    expect({ previews: previewedPatterns(), saved: savedExclusions() }).toEqual({
+      previews: ['C:\\Users\\Admin\\'],
+      saved: [{ pattern: 'C:\\Users\\Admin\\', filter_type: 'path' }],
+    });
+  });
+
+  it('asks from the event menu, by its item and by its key', async () => {
+    await renderTimeline();
+    const asked: Array<string | null> = [];
+    for (const how of ['item', 'key']) {
+      fireEvent.contextMenu(within(row(1)).getByText('Event 1 title'), { clientX: 40, clientY: 60 });
+      const menu = await screen.findByRole('menu');
+      await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+      if (how === 'item') fireEvent.click(within(menu).getByRole('menuitem', { name: 'Exclude entity' }));
+      else fireEvent.keyDown(document.activeElement || menu, { key: 'F', shiftKey: true });
+      const dialog = await confirmationWith(
+        'Hide 1 of 3 rows (highest score 52, Notice) in every view, every tab, later sessions and AI runs?',
+      );
+      asked.push(within(dialog).queryByText('C:\\Users\\Admin\\file1.exe')?.textContent ?? null);
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(confirmation()).toBeNull());
+    }
+
+    expect({ asked, saved: savedExclusions() }).toEqual({
+      asked: ['C:\\Users\\Admin\\file1.exe', 'C:\\Users\\Admin\\file1.exe'],
+      saved: [],
+    });
+  });
+
+  it('asks from the selection menu', async () => {
+    await renderTimeline();
+    const resultCount = screen.getByText('3 table results');
+    const range = document.createRange();
+    range.selectNodeContents(resultCount);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    fireEvent.contextMenu(resultCount);
+
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Add to exclusion filters' }));
+    const dialog = await confirmationWith(
+      'Hide 1 of 3 rows (highest score 52, Notice) in every view, every tab, later sessions and AI runs?',
+    );
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Hide 1 row' }));
+    await screen.findByText('Entity exclusion added');
+
+    expect({ previews: previewedPatterns(), saved: savedExclusions() }).toEqual({
+      previews: ['3 table results'],
+      saved: [{ pattern: '3 table results', filter_type: 'entity' }],
+    });
+  });
+
+  it('counts the rows the saved exclusions hide in the scope bar, and opens them from there', async () => {
+    server.exclusionFilters = [{ id: 7, pattern: 'C:\\Temp\\', filter_type: 'path', created_at: '2026-01-01T00:00:00Z' }];
+    server.exclusionHidden = { hidden_events: 18, total_events: 1_864_102, hidden_max_score: 92 };
+    await renderTimeline();
+    const exclusionsSection = () => screen.getByRole('button', { name: /^Exclusions/ });
+    const collapsedBefore = exclusionsSection().getAttribute('aria-expanded');
+
+    fireEvent.click(await screen.findByRole('button', { name: '18 rows hidden by exclusions' }));
+
+    await waitFor(() => expect(exclusionsSection().getAttribute('aria-expanded')).toBe('true'));
+    expect({ collapsedBefore, removable: Boolean(screen.queryByRole('button', { name: 'Remove exclusion C:\\Temp\\' })) })
+      .toEqual({ collapsedBefore: 'false', removable: true });
+  });
+
+  it('shows no hidden-rows count without saved exclusions', async () => {
+    await renderTimeline();
+    await waitFor(() => expect(requestsTo('GET', '/api/exclusion-filters')).not.toHaveLength(0));
+
+    expect({
+      indicator: screen.queryByRole('button', { name: /hidden by exclusions/ }),
+      counted: requestsTo('GET', '/api/exclusion-filters/hidden'),
+    }).toEqual({ indicator: null, counted: [] });
   });
 });

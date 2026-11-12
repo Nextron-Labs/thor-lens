@@ -140,6 +140,27 @@ describe('useKeyboard', () => {
     expect(calls.onNext).toHaveBeenCalledTimes(1);
   });
 
+  // A saved exclusion hides rows in every view, so one stray letter must not
+  // ask for it: the exclusion shortcuts take Shift. Caps Lock alone makes an
+  // upper-case letter without Shift and asks for nothing.
+  it('asks for an exclusion on Shift+F and Shift+P only', () => {
+    const calls = handlers();
+    renderHook(() => useKeyboard(calls));
+
+    const plain = ['f', 'p'].map((key) => press(key).defaultPrevented);
+    const capsLock = ['F', 'P'].map((key) => press(key).defaultPrevented);
+    const ranBeforeShift = ran(calls);
+    const shifted = ['F', 'P'].map((key) => press(key, document.body, { shiftKey: true }).defaultPrevented);
+
+    expect({ plain, capsLock, ranBeforeShift, shifted, ran: ran(calls) }).toEqual({
+      plain: [false, false],
+      capsLock: [false, false],
+      ranBeforeShift: {},
+      shifted: [true, true],
+      ran: { onAddEntityToExclusion: 1, onAddPathToExclusion: 1 },
+    });
+  });
+
   it('uses the handlers of the latest render', () => {
     const first = handlers();
     const second = handlers();

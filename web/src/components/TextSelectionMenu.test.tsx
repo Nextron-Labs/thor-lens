@@ -79,7 +79,9 @@ describe('TextSelectionMenu', () => {
       top: '58px',
       transform: 'translateX(-50%)',
       label: `"${PATH}"`,
-      items: ['Add to exclusion filters', 'Add parent path to exclusions', 'Search for this', 'Copy string'],
+      // A saved exclusion hides rows in every view: its items come last,
+      // below what only reads the selection.
+      items: ['Search for this', 'Copy string', 'Add to exclusion filters', 'Add parent path to exclusions'],
     });
   });
 
