@@ -38,3 +38,27 @@ func TestTextLimitErrorsNameTheArgument(t *testing.T) {
 		t.Errorf("bundle with a blank tag = %#v, want the error tags[1] is required", result)
 	}
 }
+
+// A tag made of dots only is refused, as by the web API: the web route that
+// removes a tag from one event cannot address it.
+func TestDotOnlyTagsAreRefused(t *testing.T) {
+	handler := newContractHandler(t)
+	fileID := eventIDForObject(t, handler, `file:C:\Temp\evil.exe`)
+	for _, test := range []struct {
+		tool      string
+		arguments map[string]any
+		argument  string
+	}{
+		{"add_tag", map[string]any{"event_id": fileID, "tag": ".."}, "tag"},
+		{"bulk_add_tag", map[string]any{"event_ids": []any{fileID}, "tag": " . "}, "tag"},
+		{"apply_agent_annotation_bundle", map[string]any{"event_id": fileID, "tags": []any{"short", "..."}, "comment": "c"}, "tags[1]"},
+	} {
+		result := dispatchTool(t, handler, test.tool, test.arguments)
+		if !result.IsError {
+			t.Fatalf("%s with a dot-only tag succeeded: %s", test.tool, result.Text)
+		}
+		assertJSONSubset(t, test.tool, decodeJSONObject(t, result.Text), map[string]any{
+			"error": "tag must not consist only of dots", "argument": test.argument,
+		})
+	}
+}
