@@ -142,6 +142,8 @@ func TestInternalErrorsOfTheCaseAPI(t *testing.T) {
 				{method: http.MethodGet, target: "/api/buckets-by-type?bucket=hour", want: "Failed to load the timeline histogram"},
 				{method: http.MethodGet, target: "/api/buckets-by-score?bucket=hour", want: "Failed to load the timeline histogram"},
 				{method: http.MethodGet, target: "/api/event/{event}", want: "Failed to load event"},
+				{method: http.MethodGet, target: "/api/exclusion-filters/preview?pattern=svchost.exe", want: "Failed to count the rows the pattern hides"},
+				{method: http.MethodGet, target: "/api/exclusion-filters/hidden", want: "Failed to count the rows the exclusion filters hide"},
 			},
 		},
 		{
@@ -218,6 +220,7 @@ func TestInternalErrorsOfTheCaseAPI(t *testing.T) {
 				{method: http.MethodGet, target: "/api/exclusion-filters", want: "Failed to load exclusion filters"},
 				{method: http.MethodPost, target: "/api/exclusion-filters", body: `{"pattern":"svchost.exe"}`, want: "Failed to add exclusion filter"},
 				{method: http.MethodDelete, target: "/api/exclusion-filters/1", want: "Failed to remove exclusion filter"},
+				{method: http.MethodGet, target: "/api/exclusion-filters/hidden", want: "Failed to load exclusion filters"},
 			},
 		},
 		{

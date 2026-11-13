@@ -772,8 +772,8 @@ Keyboard shortcuts:
 | `b` | Toggle bookmark |
 | `t` | Focus tag input |
 | `/` | Focus search |
-| `f` | Add entity to exclusion filters |
-| `p` | Add parent path to exclusion filters |
+| `Shift+F` | Add entity to exclusion filters, after a confirmation that counts the rows it hides |
+| `Shift+P` | Add parent path to exclusion filters, after the same confirmation |
 | `d` | Clear histogram brush selection |
 | `c` | Clear search |
 
@@ -1006,7 +1006,7 @@ The local HTTP API has these route groups; the web UI uses most of them:
 | Bookmarks | `PUT/DELETE /api/event/{id}/bookmark` |
 | Case disposition | `PUT/DELETE /api/event/{id}/case-disposition` (an analyst's verdict; see below) |
 | Selections | `GET/POST /api/selections`, `GET/POST /api/selections/{id}/events`, `DELETE /api/selections/{id}/events/{eventId}` |
-| Exclusions | `GET/POST /api/exclusion-filters`, `DELETE /api/exclusion-filters/{id}` |
+| Exclusions | `GET/POST /api/exclusion-filters`, `DELETE /api/exclusion-filters/{id}`; read-only counts: `GET /api/exclusion-filters/preview?pattern=...` (the rows one pattern would hide) and `GET /api/exclusion-filters/hidden` (the rows the saved filters hide together) |
 | Exports | `GET /api/case-events/export` with `format=csv` or `format=html` (the default); `POST /api/export/selection/{id}` and `POST /api/export/query` are not implemented and answer `501` |
 | Config | `GET/POST /api/config` |
 | Agents | `/api/agents/...` for scenario editing, config, runs, progress, traces, annotations, rollback, pause/resume/stop, and deletion |
