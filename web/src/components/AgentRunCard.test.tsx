@@ -226,6 +226,35 @@ describe('AgentRunCard undo', () => {
     expect(alertMessages).toEqual([]);
   });
 
+  it('says what the undo withdraws, per kind, and that it is final', async () => {
+    answers.set('GET /api/agents/runs/run-1/revert-preview', () => jsonAnswer({
+      run_id: 'run-1',
+      result: {
+        run_id: 'run-1',
+        assessments_reverted: 7,
+        tags_removed: 2,
+        tags_preserved: 1,
+        comments_removed: 1,
+        bookmarks_removed: 1,
+        bookmarks_restored: 1,
+        bookmarks_preserved: 0,
+        skipped: 0,
+      },
+      lane_exits: { ai_cleared: 3, actionable: 1 },
+    }));
+    const dialog = openUndoDialog();
+
+    await waitFor(() => expect(within(dialog).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'Tags: 2 removed, 1 kept (shared or older)',
+      'Comments: 1 removed',
+      'Bookmarks: 1 removed, 1 restored to an earlier label',
+      'AI assessments: 7 withdrawn',
+    ]));
+    expect(within(dialog).getByText('Case view: 3 events leave AI-cleared, 1 event leaves Actionable.')).toBeTruthy();
+    expect(within(dialog).getByText('Undoing is final: what it withdraws cannot be restored.')).toBeTruthy();
+    expect(requests).toEqual(['GET /api/agents/runs/run-1/revert-preview']);
+  });
+
   it('names a complete undo in the result', async () => {
     answers.set('POST /api/agents/runs/run-1/revert-annotations', () => jsonAnswer({
       status: 'completed',
