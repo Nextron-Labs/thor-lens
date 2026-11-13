@@ -484,3 +484,6 @@ The committed embedded bundle (`internal/server/static/`) was last updated in
 `c9f90482`, and none of the 209 commits up to `778faf4f` rebuilt it. A plain
 `go build` therefore ships that older frontend. `make build` regenerates the
 bundle.
+
+**Resolved:** the bundle is no longer committed; `make build` builds it into an
+ignored directory, and a plain `go build` serves a placeholder page instead.

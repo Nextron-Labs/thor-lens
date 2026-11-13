@@ -237,6 +237,9 @@ logs/
 # Node.js / Frontend
 web/node_modules/
 web/dist/
+# The web UI build that the binary embeds (`make build`). Only the placeholder
+# page beside it, internal/server/static/placeholder/, is committed.
+/internal/server/static/dist/
 web/.vite/
 *.tsbuildinfo
 .vscode/settings.json

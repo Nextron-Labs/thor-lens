@@ -52,7 +52,10 @@ in Node; a test that needs the DOM starts with `// @vitest-environment jsdom`.
 
 `make build` rebuilds the frontend before compiling it into `./thorlens`.
 Restart a running server after rebuilding because its embedded frontend does
-not change in place.
+not change in place. The frontend build in `internal/server/static/dist/` is
+ignored by Git and never committed; a binary built without it (`go build`,
+`make build-backend` on a fresh clone) serves the committed placeholder page
+in `internal/server/static/placeholder/` and logs a warning.
 
 ## Running the application
 
