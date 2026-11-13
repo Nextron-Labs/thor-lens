@@ -235,3 +235,75 @@ func TestCaseExportCommentTextHidesLegacyScoreShadowPrefix(t *testing.T) {
 		t.Fatalf("caseExportCommentText() = %q, want %q", got, want)
 	}
 }
+
+// A spreadsheet reads a cell that starts with =, +, -, @, a tab or a carriage
+// return as a formula. Every text cell, whether it holds evidence, an
+// annotation or AI text, is written with a leading apostrophe then, so it
+// opens as the text it is. The numbers the export formats itself are written
+// as they are: a negative score stays a number.
+func TestCaseCSVNeutralizesFormulaCells(t *testing.T) {
+	human, agent := storage.AnnotationCategoryHuman, storage.AnnotationCategoryAgent
+	selection := caseEventsSelection{
+		AnnotationTypes: []string{"comment", "tag", "bookmark", "assessment"},
+		Categories:      []string{human, agent},
+	}
+	// Formatted by the export from times, numbers and fixed labels.
+	notText := map[string]bool{
+		"Timestamp (UTC)": true, "Observed At (UTC)": true, "Human Disposition": true,
+		"Score": true, "Source Line": true, "AI Confidence": true,
+	}
+	numbers := map[string]string{"Score": "-5", "Source Line": "7", "AI Confidence": "0.50"}
+	for _, tc := range []struct {
+		name  string
+		value string
+		want  string
+		// Comments are trimmed before they are written.
+		wantComment string
+	}{
+		{"equals", "=1+1", "'=1+1", "'=1+1"},
+		{"plus", "+1+1", "'+1+1", "'+1+1"},
+		{"minus", "-1+1", "'-1+1", "'-1+1"},
+		{"at", "@SUM(1,1)", "'@SUM(1,1)", "'@SUM(1,1)"},
+		{"tab", "\t=1+1", "'\t=1+1", "'=1+1"},
+		{"carriage return", "\r=1+1", "'\r=1+1", "'=1+1"},
+		{"equals after the first character", "1=1+1", "1=1+1", "1=1+1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			event := storage.EventRow{
+				EventID: tc.value, TimeKind: tc.value, Score: -5, ObjectType: tc.value,
+				Title: tc.value, Entity: tc.value, Hostname: tc.value, TimeBasis: tc.value,
+				RecordKind: tc.value, Module: tc.value, ScanID: tc.value, SourceFile: tc.value,
+				SourceLine: 7, CaseLane: tc.value,
+				Comments:   []storage.Comment{{Comment: tc.value, Category: human}, {Comment: tc.value, Category: agent}},
+				TagDetails: []storage.Tag{{Name: tc.value, Category: human}, {Name: tc.value, Category: agent}},
+				Bookmarks:  []storage.Bookmark{{Label: tc.value, Category: human}, {Label: tc.value, Category: agent}},
+				AIAssessments: []storage.AIAssessment{{
+					Verdict: tc.value, Confidence: 0.5, Summary: tc.value, EvidenceEventIDs: []string{tc.value},
+				}},
+			}
+			csvBytes, err := buildCaseCSV([]storage.EventRow{event}, selection)
+			if err != nil {
+				t.Fatalf("buildCaseCSV() error = %v", err)
+			}
+			records, err := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(csvBytes, []byte{0xEF, 0xBB, 0xBF}))).ReadAll()
+			if err != nil {
+				t.Fatalf("parse CSV: %v", err)
+			}
+			for i, heading := range records[0] {
+				got := records[1][i]
+				want := tc.want
+				switch {
+				case numbers[heading] != "":
+					want = numbers[heading]
+				case notText[heading]:
+					continue
+				case heading == "Human Comments" || heading == "AI Comments":
+					want = tc.wantComment
+				}
+				if got != want {
+					t.Errorf("CSV %s = %q, want %q", heading, got, want)
+				}
+			}
+		})
+	}
+}

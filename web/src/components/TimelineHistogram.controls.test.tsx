@@ -217,6 +217,22 @@ describe('TimelineHistogram header', () => {
     expect(screen.getByText('2 / 5 hosts highlighted')).toBeTruthy();
   });
 
+  it('explains the host count in its tooltip', async () => {
+    const many = ['h1', 'h2', 'h3', 'h4', 'h5'];
+    const { rerenderWith } = renderHistogram({ buckets: COUNT_FILTERED, availableHostnames: many });
+
+    // The badge's label sits in a span inside the element the tooltip wraps.
+    fireEvent.mouseEnter(screen.getByText('5 hosts · no breakdown').parentElement!);
+    expect(await screen.findByText(
+      '5 hosts are in this case. Select up to four hosts to show their proportional share inside the event-volume bars.',
+    )).toBeTruthy();
+
+    rerenderWith({ comparedHostnames: ['h2', 'h5'] });
+    expect(await screen.findByText(
+      'The footer strip in each event-volume bar highlights 2 selected hosts; all remaining hosts are grouped as Other.',
+    )).toBeTruthy();
+  });
+
   it('has no host count for four hosts or fewer', () => {
     renderHistogram({ buckets: COUNT_FILTERED, availableHostnames: ['h1', 'h2', 'h3', 'h4'] });
 
@@ -839,6 +855,15 @@ describe('TimelineHistogram host picker', () => {
     expect(button.getAttribute('aria-expanded')).toBe('true');
     expect(button.textContent).toBe('2 selected');
     expect(screen.getByText('2 / 4 selected')).toBeTruthy();
+  });
+
+  it('explains that each bar shows the chosen hosts\' share and groups the others', () => {
+    openPicker(['gamma']);
+
+    expect(screen.getByText(
+      'Select up to four named hosts. Each event-volume bar shows their proportional share; '
+      + 'unselected hosts are grouped as Other.',
+    )).toBeTruthy();
   });
 
   it('asks for up to four hosts when none is chosen', () => {

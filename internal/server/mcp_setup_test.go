@@ -126,7 +126,8 @@ func TestSeparateMCPServerIsLoopbackOnlyAndOwnsMCPRoutes(t *testing.T) {
 		{method: http.MethodPost, path: "/mcp/message"},
 	} {
 		response := httptest.NewRecorder()
-		separate.Handler.ServeHTTP(response, httptest.NewRequest(request.method, request.path, nil))
+		// The listener answers only requests for a loopback host name.
+		separate.Handler.ServeHTTP(response, httptest.NewRequest(request.method, "http://127.0.0.1:9091"+request.path, nil))
 		if response.Code != http.StatusNoContent {
 			t.Fatalf("%s %s status = %d, want 204", request.method, request.path, response.Code)
 		}

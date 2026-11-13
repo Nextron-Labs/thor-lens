@@ -23,8 +23,18 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
+// staticFS holds the web UI. Vite (`make build`) writes it to static/dist,
+// which Git ignores; static/placeholder is committed, so that a build without
+// the UI, such as `go build` on a fresh clone, still compiles and says how to
+// build it. See webUI.
+//
 //go:embed static
 var staticFS embed.FS
+
+const (
+	webUIBuildDir       = "static/dist"
+	webUIPlaceholderDir = "static/placeholder"
+)
 
 // Config holds server configuration
 type Config struct {
@@ -324,7 +334,7 @@ func run(ctx context.Context, cfg Config) error {
 
 	httpServer := &http.Server{
 		Addr:              addr,
-		Handler:           mux,
+		Handler:           guardRequests(mux),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    1 << 20,
@@ -401,7 +411,7 @@ func newSeparateMCPHTTPServer(cfg Config, host *caseHost) *http.Server {
 	host.registerMCPRoutes(mux)
 	return &http.Server{
 		Addr:              fmt.Sprintf("127.0.0.1:%d", mcpPort),
-		Handler:           mux,
+		Handler:           guardRequests(mux),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    1 << 20,
@@ -532,14 +542,37 @@ func shutdownHTTPServer(ctx context.Context, name string, server *http.Server) e
 	return nil
 }
 
-// getStaticHandler returns the React build embedded in the release binary.
+// getStaticHandler returns the web UI embedded in the binary, or the
+// placeholder page in a binary built without it.
 func getStaticHandler() (http.Handler, error) {
-	staticContent, err := fs.Sub(staticFS, "static")
+	staticContent, err := embeddedWebUI()
 	if err != nil {
 		return nil, err
 	}
 	log.Info().Msg("Serving frontend from embedded static files")
-	return http.FileServer(http.FS(staticContent)), nil
+	return staticFileRules(http.FileServer(http.FS(staticContent))), nil
+}
+
+// embeddedWebUI returns the web UI embedded in this binary and logs a warning
+// when that is the placeholder page.
+func embeddedWebUI() (fs.FS, error) {
+	ui, built, err := webUI(staticFS)
+	if err == nil && !built {
+		log.Warn().Msg("This binary was built without its web interface, so / serves a placeholder page; run `make build` to build THOR Lens with it")
+	}
+	return ui, err
+}
+
+// webUI returns the UI to serve from fsys, which is laid out like staticFS:
+// the Vite build when it has an index document, otherwise the placeholder
+// page. built reports which one it returns.
+func webUI(fsys fs.FS) (ui fs.FS, built bool, err error) {
+	if _, statErr := fs.Stat(fsys, webUIBuildDir+"/index.html"); statErr == nil {
+		ui, err = fs.Sub(fsys, webUIBuildDir)
+		return ui, true, err
+	}
+	ui, err = fs.Sub(fsys, webUIPlaceholderDir)
+	return ui, false, err
 }
 
 // rejectUnknownAPIPaths answers an /api path that reached the static handler

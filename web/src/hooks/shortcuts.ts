@@ -18,7 +18,7 @@ export interface KeyboardHandlers {
 }
 
 export interface Shortcut {
-  // The KeyboardEvent.key values that run it.
+  // The keys that run it, as shortcutKeyName names them.
   keys: string[];
   handler: keyof KeyboardHandlers;
   // What it does, as the settings list it.
@@ -66,17 +66,19 @@ export const SHORTCUTS: Shortcut[] = [
     hint: { key: 't', label: 'tag' },
     inEvidenceDialog: true,
   },
+  // A saved exclusion hides rows in every view, so one stray letter must not
+  // ask for it: these take Shift, and they ask before they save.
   {
-    keys: ['f'],
+    keys: ['Shift+F'],
     handler: 'onAddEntityToExclusion',
-    label: 'Add entity to exclusion filters',
-    hint: { key: 'f', label: 'exclude' },
+    label: 'Add entity to exclusion filters (asks first)',
+    hint: { key: 'Shift+F', label: 'exclude' },
   },
   {
-    keys: ['p'],
+    keys: ['Shift+P'],
     handler: 'onAddPathToExclusion',
-    label: 'Add parent path to exclusion filters',
-    hint: { key: 'p', label: 'excl. path' },
+    label: 'Add parent path to exclusion filters (asks first)',
+    hint: { key: 'Shift+P', label: 'excl. path' },
   },
   {
     keys: ['d'],
@@ -111,6 +113,13 @@ const KEY_LABELS: Record<string, string> = {
   ArrowRight: '→',
   Escape: 'Esc',
 };
+
+// The name of a pressed key in Shortcut.keys: its KeyboardEvent.key value,
+// and for a letter with Shift held, Shift+ and the capital letter. A letter
+// that Caps Lock alone capitalizes keeps its capital: F is not Shift+F.
+export function shortcutKeyName(event: Pick<KeyboardEvent, 'key' | 'shiftKey'>): string {
+  return event.shiftKey && /^[a-z]$/i.test(event.key) ? `Shift+${event.key.toUpperCase()}` : event.key;
+}
 
 // How a key is printed on its key cap.
 export function shortcutKeyLabel(key: string): string {

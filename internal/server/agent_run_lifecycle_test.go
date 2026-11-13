@@ -60,10 +60,17 @@ func lifecycleConfig(llmURL string) string {
 		`"llm":{"timeout_seconds":5,"retry_attempts":1,"structured_output_retries":1,"max_output_tokens":64}}`
 }
 
-// lifecycleStartBody is a start request for scenarioPath with lifecycleConfig.
-// The model address refuses connections; lifecycleScenario never calls it.
-func lifecycleStartBody(scenarioPath, llmURL string) string {
-	return `{"scenario_path":"` + scenarioPath + `","dry_run":true,"config":` + lifecycleConfig(llmURL) + `}`
+// storeLifecycleConfig isolates the test's configuration and stores
+// lifecycleConfig (JSON is YAML) as the one a run start uses.
+func storeLifecycleConfig(t *testing.T, llmURL string) {
+	t.Helper()
+	isolateAgentConfig(t)
+	writeAgentConfigFile(t, lifecycleConfig(llmURL))
+}
+
+// lifecycleStartBody is a dry-run start request for scenarioPath.
+func lifecycleStartBody(scenarioPath string) string {
+	return `{"scenario_path":"` + scenarioPath + `","dry_run":true}`
 }
 
 // newAgentTestLens answers every MCP tool call with a tool result whose text
@@ -217,12 +224,14 @@ func TestAgentRunEndsWithTheEngineOutcome(t *testing.T) {
 			"Investigation completed with incomplete work: 1 todo(s) failed", 0, 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			// The model address refuses connections; lifecycleScenario never calls it.
+			storeLifecycleConfig(t, "http://127.0.0.1:1")
 			lens := newAgentTestLens(t, test.page)
 			handler, service := newAgentStartTestHandler(t, map[string]string{"lifecycle.yaml": lifecycleScenario})
 			service.SetMCPServerURL(lens.URL + "/mcp")
 
 			runID := startedRunID(t, serveAgentRequest(handler.HandleStartAgentRun, http.MethodPost, "/api/agents/runs", "",
-				lifecycleStartBody("lifecycle.yaml", "http://127.0.0.1:1")))
+				lifecycleStartBody("lifecycle.yaml")))
 			waitForAgentWorkers(t, service)
 
 			if got := service.ActiveRunCount(); got != 0 {
@@ -283,12 +292,13 @@ func TestAgentRunEndsWithTheEngineOutcome(t *testing.T) {
 // model's answer.
 func TestAgentRunFailsWhenTheModelRefuses(t *testing.T) {
 	llmEndpoint, received := newRefusingLLM(t)
+	storeLifecycleConfig(t, llmEndpoint.URL)
 	lens := newAgentTestLens(t, lifecycleCompletePage)
 	handler, service := newAgentStartTestHandler(t, map[string]string{"mission.yaml": testMissionScenario})
 	service.SetMCPServerURL(lens.URL + "/mcp")
 
 	runID := startedRunID(t, serveAgentRequest(handler.HandleStartAgentRun, http.MethodPost, "/api/agents/runs", "",
-		lifecycleStartBody("mission.yaml", llmEndpoint.URL)))
+		lifecycleStartBody("mission.yaml")))
 	waitForAgentWorkers(t, service)
 
 	requireRunEnded(t, getLifecycleRun(t, handler, runID), "failed", "refused by the test endpoint")
@@ -353,12 +363,13 @@ func requireControlState(t *testing.T, handler *APIHandler, runID string, want e
 // the run at once and for good, while the worker stays registered until it
 // has returned.
 func TestAgentRunPauseResumeAndStop(t *testing.T) {
+	storeLifecycleConfig(t, "http://127.0.0.1:1")
 	lens, called := newStalledAgentLens(t)
 	handler, service := newAgentStartTestHandler(t, map[string]string{"lifecycle.yaml": lifecycleScenario})
 	service.SetMCPServerURL(lens.URL + "/mcp")
 
 	runID := startedRunID(t, serveAgentRequest(handler.HandleStartAgentRun, http.MethodPost, "/api/agents/runs", "",
-		lifecycleStartBody("lifecycle.yaml", "http://127.0.0.1:1")))
+		lifecycleStartBody("lifecycle.yaml")))
 	waitForSignal(t, called, "the run's first MCP call")
 	control := func(action string) *httptest.ResponseRecorder {
 		handle := map[string]http.HandlerFunc{
@@ -447,6 +458,7 @@ func TestAgentServiceCloseInterruptsActiveRun(t *testing.T) {
 // next activation reports as interrupted by the closed case rather than by a
 // restart.
 func TestAgentRunsFollowTheActiveServiceCase(t *testing.T) {
+	storeLifecycleConfig(t, "http://127.0.0.1:1")
 	lens, called := newStalledAgentLens(t)
 	caseDir := newCaseWithRunningRun(t)
 	scenarioDir := filepath.Join(filepath.Dir(caseDir), "scenarios")
@@ -463,7 +475,7 @@ func TestAgentRunsFollowTheActiveServiceCase(t *testing.T) {
 	t.Cleanup(host.Close)
 	routes := http.NewServeMux()
 	host.registerRoutes(routes)
-	start := lifecycleStartBody("lifecycle.yaml", "http://127.0.0.1:1")
+	start := lifecycleStartBody("lifecycle.yaml")
 
 	requireRouteError(t, routes, http.MethodGet, "/api/agents/runs", "", http.StatusConflict, "no case is active")
 	requireRouteError(t, routes, http.MethodPost, "/api/agents/runs", start, http.StatusConflict, "no case is active")
@@ -503,19 +515,16 @@ func TestAgentRunsFollowTheActiveServiceCase(t *testing.T) {
 	}
 }
 
-// A start request without "config" runs with the stored configuration, its
-// ${NAME} references resolved. A batch whose configuration is invalid starts
-// nothing.
+// A start request runs with the stored configuration. A batch that brings its
+// own configuration starts nothing.
 func TestAgentRunStartWithoutConfigUsesTheStoredOne(t *testing.T) {
-	restoreCWD := chdirTemp(t)
-	defer restoreCWD()
-	t.Setenv("THORLENS_TEST_AGENT_MODEL", "stored-model")
+	isolateAgentConfig(t)
 	lens := newAgentTestLens(t, lifecycleCompletePage)
 	handler, service := newAgentStartTestHandler(t, map[string]string{"lifecycle.yaml": lifecycleScenario})
 	service.SetMCPServerURL(lens.URL + "/mcp")
 	const reliability = "llm:\n  timeout_seconds: 5\n  retry_attempts: 1\n  structured_output_retries: 1\n  max_output_tokens: 64\n"
 	writeAgentConfigFile(t, "default_provider: ollama\nproviders:\n  ollama:\n    enabled: true\n"+
-		"    model: ${THORLENS_TEST_AGENT_MODEL}\n    base_url: http://127.0.0.1:1\n"+reliability)
+		"    model: stored-model\n    base_url: http://127.0.0.1:1\n"+reliability)
 	single := func() *httptest.ResponseRecorder {
 		return serveAgentRequest(handler.HandleStartAgentRun, http.MethodPost, "/api/agents/runs", "",
 			`{"scenario_path":"lifecycle.yaml","dry_run":true}`)
@@ -546,8 +555,8 @@ func TestAgentRunStartWithoutConfigUsesTheStoredOne(t *testing.T) {
 		}
 	}
 
-	requireAgentAnswer(t, "batch start, invalid config", batch(`,"config":{"llm":{"timeout_seconds":99999}}`),
-		http.StatusBadRequest, `{"error":"Invalid agent configuration: llm.timeout_seconds must be between 1 and 3600"}`)
+	requireAgentAnswer(t, "batch start with its own config", batch(`,"config":{"llm":{"timeout_seconds":60}}`),
+		http.StatusBadRequest, `{"error":"`+inlineAgentConfigRefused+`"}`)
 	if runs, err := service.ListRuns("", 10); err != nil || len(runs) != len(runIDs) {
 		t.Errorf("runs = %d (error %v), want only the %d started ones", len(runs), err, len(runIDs))
 	}

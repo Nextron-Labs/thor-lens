@@ -19,7 +19,7 @@ type OpenAIClient struct {
 func newOpenAIClient(config ProviderConfig, provider Provider) *OpenAIClient {
 	baseURL := strings.TrimRight(strings.TrimSpace(config.BaseURL), "/")
 	if baseURL == "" {
-		baseURL = "https://api.openai.com/v1"
+		baseURL = agentconfig.DefaultOpenAIBaseURL
 	}
 
 	model := config.Model

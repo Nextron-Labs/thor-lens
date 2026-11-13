@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"strings"
 
@@ -21,6 +20,9 @@ const (
 	DefaultOpenRouterModel         = "google/gemini-3.5-flash"
 	DefaultOllamaModel             = "gemma4:31b"
 	DefaultOllamaCloudModel        = "gemma4:cloud"
+	DefaultOpenAIBaseURL           = "https://api.openai.com/v1"
+	DefaultAnthropicBaseURL        = "https://api.anthropic.com"
+	DefaultOpenRouterBaseURL       = "https://openrouter.ai/api/v1"
 	DefaultOllamaBaseURL           = "http://localhost:11434"
 	DefaultOllamaCloudURL          = "https://ollama.com/api"
 	DefaultLLMTimeoutSeconds       = 120
@@ -72,6 +74,28 @@ type ProviderConfig struct {
 	Model   string `yaml:"model" json:"model"`
 	BaseURL string `yaml:"base_url" json:"base_url,omitempty"`
 	Cloud   bool   `yaml:"cloud,omitempty" json:"cloud,omitempty"`
+	// HasKey is not a setting and is never written to the file. The settings
+	// API reports with it whether a key is stored, since it never returns the
+	// key; a save with has_key false and no api_key removes the stored key.
+	HasKey *bool `yaml:"-" json:"has_key,omitempty"`
+}
+
+// NamedProvider is one provider block of the configuration and its key in the
+// file.
+type NamedProvider struct {
+	Name     string
+	Settings *ProviderConfig
+}
+
+// Named lists every provider block in file order, Gemini's included.
+func (p *ProvidersConfig) Named() []NamedProvider {
+	return []NamedProvider{
+		{"openai", &p.OpenAI},
+		{"anthropic", &p.Anthropic},
+		{"openrouter", &p.OpenRouter},
+		{"ollama", &p.Ollama},
+		{"gemini", &p.Gemini},
+	}
 }
 
 // DefaultLimitsConfig bounds the evidence context sent to the model.
@@ -105,8 +129,9 @@ type MCPConfig struct {
 	RetryAttempts  int    `yaml:"retry_attempts" json:"retry_attempts"`
 }
 
-// LoadConfig loads configuration from a YAML file. ${NAME} references in string
-// values are replaced by the value of the environment variable NAME.
+// LoadConfig loads configuration from a YAML file. ${NAME} references in API
+// keys are replaced by the value of the environment variable NAME; a reference
+// in any other setting makes the file invalid.
 func LoadConfig(path string) (*Config, error) {
 	return loadConfig(path, true)
 }
@@ -133,7 +158,8 @@ func loadConfig(path string, expandEnv bool) (*Config, error) {
 
 	// Expand environment references in the parsed values, so that neither a
 	// literal $ nor the content of a variable can change how the file parses.
-	// Config holds only plain values, so the copy is independent. Defaults and
+	// Config holds only plain values (HasKey, its one pointer, is never read
+	// from a file), so the copy is independent. Defaults and
 	// validation always judge this expanded form, which is what workers use,
 	// so that LoadConfig and LoadConfigRaw accept and reject the same files.
 	expanded := config
@@ -208,6 +234,9 @@ func ApplyDefaults(config *Config) {
 func Validate(config *Config) error {
 	if config == nil {
 		return fmt.Errorf("configuration is required")
+	}
+	if err := checkEnvReferences(config); err != nil {
+		return err
 	}
 
 	if value := config.LLM.TimeoutSeconds; value < 1 || value > MaxLLMTimeoutSeconds {
@@ -335,7 +364,7 @@ func applyDefaults(config *Config) {
 		config.Providers.Anthropic.Model = DefaultAnthropicModel
 	}
 	if config.Providers.OpenRouter.BaseURL == "" {
-		config.Providers.OpenRouter.BaseURL = "https://openrouter.ai/api/v1"
+		config.Providers.OpenRouter.BaseURL = DefaultOpenRouterBaseURL
 	}
 	if config.Providers.OpenRouter.Model == "" {
 		config.Providers.OpenRouter.Model = DefaultOpenRouterModel
@@ -364,21 +393,34 @@ func expandEnvRefs(s string) string {
 	})
 }
 
-// expandConfigEnv expands ${NAME} references in every string setting.
+// expandConfigEnv expands ${NAME} references in the API keys, the only
+// settings that may hold one.
 func expandConfigEnv(config *Config) {
-	expandStructEnv(reflect.ValueOf(config).Elem())
+	for _, provider := range config.Providers.Named() {
+		provider.Settings.APIKey = expandEnvRefs(provider.Settings.APIKey)
+	}
 }
 
-// expandStructEnv walks nested structs; Config holds nothing but scalar
-// settings, so strings are the only values that can carry a reference.
-func expandStructEnv(v reflect.Value) {
-	for i := 0; i < v.NumField(); i++ {
-		field := v.Field(i)
-		switch {
-		case field.Kind() == reflect.Struct:
-			expandStructEnv(field)
-		case field.Kind() == reflect.String && field.CanSet():
-			field.SetString(expandEnvRefs(field.String()))
+// checkEnvReferences refuses a ${NAME} reference outside an API key. Only keys
+// are expanded, so such a reference would reach a model request as written,
+// where earlier releases put the value of the variable: a model name or base
+// URL could carry any variable of the server's environment into a request and
+// into the run record.
+func checkEnvReferences(config *Config) error {
+	if ref := envRefPattern.FindString(config.DefaultProvider); ref != "" {
+		return envReferenceError("default_provider", ref)
+	}
+	for _, provider := range config.Providers.Named() {
+		if ref := envRefPattern.FindString(provider.Settings.Model); ref != "" {
+			return envReferenceError("providers."+provider.Name+".model", ref)
+		}
+		if ref := envRefPattern.FindString(provider.Settings.BaseURL); ref != "" {
+			return envReferenceError("providers."+provider.Name+".base_url", ref)
 		}
 	}
+	return nil
+}
+
+func envReferenceError(setting, ref string) error {
+	return fmt.Errorf("%s contains the environment reference %s; references are expanded only in api_key", setting, ref)
 }

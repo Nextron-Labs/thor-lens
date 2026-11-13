@@ -63,7 +63,7 @@ work separate from the immutable evidence.
 
 | Requirement | Version | Notes |
 |-------------|---------|-------|
-| Go | 1.25+ | Required by `go.mod` |
+| Go | 1.26+ | Required by `go.mod` |
 | Node.js | `^20.19.0` or `>=22.12.0` | Required by Vite 8 and the React plugin |
 | npm | Version bundled with a compatible Node.js release | Used by the frontend build |
 | Make | any recent version | Optional, but all common workflows use `make` |
@@ -116,7 +116,12 @@ flags, or an argument that is not a flag. The command's usage follows the error
 for an unknown command or flag, a flag value of the wrong type, a missing
 required flag, and an unexpected argument.
 
-`make build` builds the web UI and the main `thorlens` binary. Build the standalone agent CLI separately with:
+`make build` builds the web UI and the main `thorlens` binary. The web UI build
+is not committed: `make build` writes it to `internal/server/static/dist/`,
+which Git ignores, and embeds it in the binary. A plain `go build ./cmd/thorlens`
+or `go install` needs no Node.js, but that binary serves a page at `/` that says
+it was built without its web interface, and logs a warning when it starts; the
+HTTP API and MCP work as usual. Build the standalone agent CLI separately with:
 
 ```bash
 make build-agents
@@ -659,8 +664,8 @@ instructions for an AI client running on another system.
 | Target | Description |
 |--------|-------------|
 | `make` / `make build` | Build frontend and main backend binary. |
-| `make build-frontend` | Install frontend dependencies and build the React UI into the Go binary's embedded assets. |
-| `make build-backend` | Build `./thorlens`. |
+| `make build-frontend` | Install frontend dependencies and build the React UI into `internal/server/static/dist/`, which the Go binary embeds. |
+| `make build-backend` | Build `./thorlens` with the last web UI build, without rebuilding it. It says whether it embeds that build, a build older than the files in `web/`, or, with no build, the placeholder page. |
 | `make build-agents` | Build `./thorlens-agents`. |
 | `make build-release` | Build the web UI and `./thorlens` with one version: the release line from `internal/version/VERSION` and the commit, such as `0.7-4f3d2e6`, or `THORLENS_VERSION=...` for a release. The other targets stamp the binaries the same way, but their web UI shows only the release line; a plain `go build` reports the release line. |
 | `make rebuild` | Rebuild frontend and backend. |
@@ -671,7 +676,7 @@ instructions for an AI client running on another system.
 | `make import LOG_FILE=./audit.json CASE_NAME=demo` | Import a single log file. |
 | `make test` | Run Go tests under `./internal/...`. |
 | `make lint` | Run frontend ESLint. |
-| `make clean` | Remove build artifacts. |
+| `make clean` | Remove build artifacts, including the web UI build. |
 | `make clean-all` | Remove build artifacts and `web/node_modules`. |
 
 ## Development
@@ -690,6 +695,8 @@ npm run dev
 ```
 
 Open [http://127.0.0.1:5173](http://127.0.0.1:5173). The Vite server proxies API requests to the Go server on port `8080`.
+The Go server needs no web UI build for this; without one, its own port `8080`
+serves the placeholder page.
 
 Useful checks:
 
@@ -767,8 +774,8 @@ Keyboard shortcuts:
 | `b` | Toggle bookmark |
 | `t` | Focus tag input |
 | `/` | Focus search |
-| `f` | Add entity to exclusion filters |
-| `p` | Add parent path to exclusion filters |
+| `Shift+F` | Add entity to exclusion filters, after a confirmation that counts the rows it hides |
+| `Shift+P` | Add parent path to exclusion filters, after the same confirmation |
 | `d` | Clear histogram brush selection |
 | `c` | Clear search |
 
@@ -1001,7 +1008,7 @@ The local HTTP API has these route groups; the web UI uses most of them:
 | Bookmarks | `PUT/DELETE /api/event/{id}/bookmark` |
 | Case disposition | `PUT/DELETE /api/event/{id}/case-disposition` (an analyst's verdict; see below) |
 | Selections | `GET/POST /api/selections`, `GET/POST /api/selections/{id}/events`, `DELETE /api/selections/{id}/events/{eventId}` |
-| Exclusions | `GET/POST /api/exclusion-filters`, `DELETE /api/exclusion-filters/{id}` |
+| Exclusions | `GET/POST /api/exclusion-filters`, `DELETE /api/exclusion-filters/{id}`; read-only counts: `GET /api/exclusion-filters/preview?pattern=...` (the rows one pattern would hide) and `GET /api/exclusion-filters/hidden` (the rows the saved filters hide together) |
 | Exports | `GET /api/case-events/export` with `format=csv` or `format=html` (the default); `POST /api/export/selection/{id}` and `POST /api/export/query` are not implemented and answer `501` |
 | Config | `GET/POST /api/config` |
 | Agents | `/api/agents/...` for scenario editing, config, runs, progress, traces, annotations, rollback, pause/resume/stop, and deletion |
@@ -1020,6 +1027,13 @@ request body larger than 1 MiB answers `413`; earlier versions answered `400`
 as for a malformed body. `POST /api/selections` answers a name that is already
 taken with `409` and a message that gives the selection's ID; earlier versions
 answered `500` with the database's constraint message.
+
+With a case open, an unknown `/api` path answers `404` and a method that a
+route does not take answers `405` with an `Allow` header, both with that JSON
+body; earlier versions answered them in plain text. When the agent store of a
+case cannot be opened, the server log says why and every `/api/agents/...`
+route answers `503`; earlier versions answered `404` as for an unknown path.
+Every request passes the [request checks](#request-checks) first.
 
 `PUT /api/event/{id}/case-disposition` records an analyst's verdict on an
 event. `{"disposition": "confirmed", "reason": "malicious"}` (or
@@ -1065,11 +1079,14 @@ a job ends with status `failed` and an `error` that says THOR Lens is stopping,
 which a client sees only if its request arrives before the server closes.
 
 `POST /api/agents/runs` and `POST /api/agents/runs/batch` reject a body with an
-unknown field, such as `dryrun` for `dry_run`, with `400`. A start answers `400`
+unknown field, such as `dryrun` for `dry_run`, with `400`. A run always uses
+the stored agent configuration: a body that carries `config` answers `400`
+(earlier versions let it replace the stored provider settings for that run).
+A start answers `400`
 for an invalid request, configuration, or scenario (including a step-based
 one), `404` for a scenario file that does not exist, `503` when the server
 runs without MCP (`--mcp-port 0`) or is closing the case, and `500` when the
-request has no `config` and the stored configuration file exists but cannot be
+stored configuration file exists but cannot be
 loaded (see [Agent configuration](docs/agents/config.md)). A batch where some
 scenarios start answers `200` and lists the others in `failed`; a batch where
 none starts answers the status that all its failures share, `400` when they
@@ -1088,6 +1105,17 @@ worker has not returned yet (a stop records the run as cancelled at once),
 and for a run whose annotations were undone already. The scenario editor's `GET` and `PUT
 /api/agents/scenarios/content` answer `404` for a missing file and `500` when
 the file cannot be read or written.
+
+`GET /api/agents/config` never returns an API key; each provider carries
+`has_key`, which says whether one is stored. `POST /api/agents/config` stores a
+key without the blanks around it and answers `400` for a key with a blank or
+control character inside, for a base URL that it sets or changes unless that
+URL is `https`, or `http` to `localhost`, `127.0.0.0/8` or `::1`, without a
+user name or password, and for a `${NAME}` reference outside `api_key`. A blank
+key keeps the stored one, except that `"has_key": false` removes it and a new
+scheme, host or port in the base URL clears it; the answer then lists the
+provider in `cleared_api_keys`. See
+[Agent configuration](docs/agents/config.md#configure-in-the-web-ui).
 
 `GET /api/agents/scenarios` gives each scenario its `id`, which the runs of it
 record as `scenario_id`, and `effective_limits`: the budget a run starts with
@@ -1162,6 +1190,46 @@ close request as `If-Match: "<case_activation_id>"`. `POST /api/case/close`
 returns `428 Precondition Required` when the header is missing and `412
 Precondition Failed` when another case activation has replaced it.
 
+### Request checks
+
+THOR Lens has no authentication and listens on loopback only. Both listeners,
+the web port and a separate `--mcp-port`, refuse the requests that a web page
+open in the analyst's browser could send by itself:
+
+- The `Host` header must name `127.0.0.1`, `localhost` or `[::1]`. The port is
+  not checked, so an SSH tunnel to another local port keeps working. Any other
+  name, and a request without a `Host`, answers `403`.
+- A request that sends `Origin` must come from the same scheme and host. On
+  `/api` and `/mcp`, a browser request marked `Sec-Fetch-Site: cross-site` or
+  `same-site` is refused too; a page on another local port is same-site. Both
+  answer `403`.
+- An `/api` request other than `GET`, `HEAD` and `OPTIONS` needs the header
+  `X-THOR-Lens-Request: 1` (`403` without it) and, when it has a body,
+  `Content-Type: application/json` (`415` otherwise). The browser upload,
+  `POST /api/imports`, sends multipart form data instead. `/mcp` needs no
+  extra header.
+
+Earlier versions required the header only for the setup routes, read any body
+as JSON, and answered any `Host` and `Origin`. A script sends, for example:
+
+```bash
+curl -X POST -H 'X-THOR-Lens-Request: 1' -H 'Content-Type: application/json' \
+  -d '{"comment": "checked"}' http://127.0.0.1:8080/api/event/<event_id>/comments
+```
+
+These checks are not authentication. Any user or process on the THOR Lens host
+can send these headers, so it can still call the loopback API and the MCP
+endpoint, read every case, change annotations and delete cases. Run THOR Lens
+on a host whose local users you trust.
+
+The web interface comes with a Content Security Policy that allows only its
+own scripts and keeps it out of other pages' frames, and every answer carries
+`X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`. API and
+MCP answers carry `Cache-Control: no-store`. The files under `/assets/`, whose
+names hold a hash of their content, may be cached for a year; the page itself
+is checked again on every load. `/assets/` answers `404` instead of a list of
+its files.
+
 ## Architecture
 
 ```text
@@ -1235,6 +1303,14 @@ the executable with `make build` does not update a server process that is alread
 running. Stop the existing process, start the newly built `./thorlens serve`
 again, and reload the browser tab. Use a hard refresh if the tab still displays
 the previous interface.
+
+### The browser says the binary was built without its web interface
+
+The binary was built without a web UI build, for example with `go build` or
+`go install`, and serves a placeholder page instead; it logs the same warning
+when it starts. Run `make build` in a checkout of the repository and start the
+new `./thorlens serve`. `make build-backend` alone embeds only a web UI that an
+earlier `make build` or `make build-frontend` produced.
 
 ### Import rejects a JSON file
 
@@ -1356,6 +1432,18 @@ Check the configured endpoint:
   it then connects to `GET /mcp/sse` and sends to `POST /mcp/message?sessionId=...`.
   Without the flag those routes answer `404` with a message that names it.
 - Stdio mode requires a valid binary path and case path.
+
+### An API or MCP request answers 403 or 415
+
+THOR Lens refuses the requests that a web page could send by itself; see
+[Request checks](#request-checks). A script sends `X-THOR-Lens-Request: 1`
+with every `/api` request that changes something, and
+`Content-Type: application/json` with its body. A `403` that names
+`127.0.0.1, localhost or [::1]` means that the request reached THOR Lens under
+another host name, for example through a reverse proxy or a hosts-file alias:
+connect through `127.0.0.1` or `localhost`, directly or through an SSH tunnel.
+A page on another origin, another local port included, cannot call the API or
+MCP.
 
 ## License
 

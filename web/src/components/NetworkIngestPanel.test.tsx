@@ -896,6 +896,40 @@ describe('NetworkIngestPanel received case', () => {
     expect(button('Delete scan scan-b from HOST-B').disabled).toBe(true);
   });
 
+  it('groups the record, data, host and scan counts as the receiver summary', async () => {
+    serveReceiver(tlsReceiver({}, {
+      records: 900,
+      materialized_records: 900,
+      bytes: 1536 * 1024,
+      identified_scans: 2,
+      reported_complete_scans: 1,
+      scans: [
+        receivedScan('scan-a', 'HOST-A', { finish_observed: true, population_eligible: true }),
+        receivedScan('scan-b', 'HOST-B'),
+      ],
+    }));
+    renderReceiverPanel();
+
+    const card = await screen.findByRole('region', { name: 'live' });
+    const summary = within(card).getByLabelText('Receiver summary');
+    expect([...summary.children].map((metric) => metric.firstElementChild?.textContent)).toEqual([
+      'Records available', 'Data received', 'Hosts', 'Scans', 'Scans complete',
+    ]);
+    expect({
+      records: tile('Records available', summary),
+      bytes: tile('Data received', summary),
+      hosts: tile('Hosts', summary),
+      scans: tile('Scans', summary),
+      complete: tile('Scans complete', summary),
+    }).toEqual({
+      records: ['900', '900 received · all available'],
+      bytes: ['1.5 MiB'],
+      hosts: ['2'],
+      scans: ['2'],
+      complete: ['1 / 2'],
+    });
+  });
+
   it.each([
     {
       name: 'one record and one refused connection',

@@ -8,6 +8,7 @@ required_files=(
   go.sum
   cmd/thorlens/main.go
   cmd/thorlens-agents/main.go
+  internal/server/static/placeholder/index.html
   web/package.json
   web/package-lock.json
   web/src/main.tsx
@@ -38,6 +39,18 @@ ignored_paths="$(git check-ignore --no-index --verbose -- "${ignore_probes[@]}" 
 if [[ -n "${ignored_paths}" ]]; then
   echo "::error::.gitignore matches required build paths or their source directories"
   echo "${ignored_paths}"
+  failed=1
+fi
+
+# `make build` writes the web UI here. Committing it would let `go build`
+# embed a UI that no longer matches web/src.
+web_ui_build=internal/server/static/dist
+if [[ -n "$(git ls-files -- "${web_ui_build}")" ]]; then
+  echo "::error file=${web_ui_build}::The generated web UI build is tracked by Git"
+  failed=1
+fi
+if ! git check-ignore --no-index --quiet -- "${web_ui_build}/index.html"; then
+  echo "::error file=.gitignore::.gitignore does not ignore the generated web UI build in ${web_ui_build}"
   failed=1
 fi
 

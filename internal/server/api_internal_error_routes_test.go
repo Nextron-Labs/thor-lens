@@ -142,6 +142,8 @@ func TestInternalErrorsOfTheCaseAPI(t *testing.T) {
 				{method: http.MethodGet, target: "/api/buckets-by-type?bucket=hour", want: "Failed to load the timeline histogram"},
 				{method: http.MethodGet, target: "/api/buckets-by-score?bucket=hour", want: "Failed to load the timeline histogram"},
 				{method: http.MethodGet, target: "/api/event/{event}", want: "Failed to load event"},
+				{method: http.MethodGet, target: "/api/exclusion-filters/preview?pattern=svchost.exe", want: "Failed to count the rows the pattern hides"},
+				{method: http.MethodGet, target: "/api/exclusion-filters/hidden", want: "Failed to count the rows the exclusion filters hide"},
 			},
 		},
 		{
@@ -218,6 +220,7 @@ func TestInternalErrorsOfTheCaseAPI(t *testing.T) {
 				{method: http.MethodGet, target: "/api/exclusion-filters", want: "Failed to load exclusion filters"},
 				{method: http.MethodPost, target: "/api/exclusion-filters", body: `{"pattern":"svchost.exe"}`, want: "Failed to add exclusion filter"},
 				{method: http.MethodDelete, target: "/api/exclusion-filters/1", want: "Failed to remove exclusion filter"},
+				{method: http.MethodGet, target: "/api/exclusion-filters/hidden", want: "Failed to load exclusion filters"},
 			},
 		},
 		{
@@ -332,8 +335,8 @@ func TestInternalErrorsOfTheAgentAPI(t *testing.T) {
 			{method: http.MethodPost, target: "/api/agents/runs/run-1/revert-annotations", want: "Failed to undo agent run annotations"},
 			{method: http.MethodPost, target: "/api/agents/runs/run-1/stop", want: "Failed to stop agent run"},
 			{method: http.MethodDelete, target: "/api/agents/runs/run-1", want: "Failed to delete agent run"},
-			{method: http.MethodPost, target: "/api/agents/runs", body: `{"scenario_path":"mission.yaml","dry_run":true,"config":{}}`, want: "Failed to start agent run"},
-			{method: http.MethodPost, target: "/api/agents/runs/batch", body: `{"scenario_paths":["mission.yaml"],"dry_run":true,"config":{}}`, want: "Failed to start agent runs"},
+			{method: http.MethodPost, target: "/api/agents/runs", body: `{"scenario_path":"mission.yaml","dry_run":true}`, want: "Failed to start agent run"},
+			{method: http.MethodPost, target: "/api/agents/runs/batch", body: `{"scenario_paths":["mission.yaml"],"dry_run":true}`, want: "Failed to start agent runs"},
 		})
 	})
 }

@@ -109,6 +109,16 @@ its answer. `GET /mcp` opens an event stream on which THOR Lens sends nothing,
 and `DELETE /mcp` answers 200 without ending anything, because there is no
 session.
 
+The endpoint, on the web port or a separate `--mcp-port` alike, answers only
+requests whose `Host` is `127.0.0.1`, `localhost` or `[::1]`, on any port, so
+an SSH tunnel to another local port keeps working; another host name answers
+`403`. A request that carries an `Origin` other than the endpoint's own, or
+that a browser marks `Sec-Fetch-Site: cross-site` or `same-site`, answers
+`403` too, so a web page the analyst opens cannot call the tools. MCP clients
+send none of these headers and need no extra one. These checks are not
+authentication: any local user or process can still call the endpoint. See
+[Request checks](../README.md#request-checks).
+
 A request body may take at most 1 MiB (1,048,576 bytes), on `POST /mcp` and
 on the legacy `POST /mcp/message` alike. A larger body answers `413` with a
 JSON-RPC error, also when the request declares no length, and the message is
@@ -506,7 +516,7 @@ five lists; when any list is cut, `truncated` is `true` and `hint` points to
 
 | Tool | Parameters | Result |
 |---|---|---|
-| `search_events` | `{query, from, to, object_type, time_kinds, min_score, max_score, include_untimed, hostname, scan_states, scan_state_mode, sort_by, sort_descending, data_version, exclusion_version, limit, offset}` | Paginated event summaries with annotation and source-scan state. `time_kinds` and `scan_states` are comma-separated; scan-state mode is `include` (default) or `exclude`. `sort_by` accepts `timestamp` (default), `score`, `observation`, or the fixed scenario-oriented `discovery` order. Search covers object IDs, titles, entities, raw objects, and source/reference paths. `hostname` matches the stored hostname exactly, case and blanks included, as `get_hostname_counts` lists it and as the web API's hostname filter matches; `(unknown)` matches events without a hostname. |
+| `search_events` | `{query, from, to, object_type, time_kinds, min_score, max_score, include_untimed, hostname, scan_states, scan_state_mode, sort_by, sort_descending, data_version, exclusion_version, limit, offset}` | Paginated event summaries with annotation and source-scan state. `time_kinds` and `scan_states` are comma-separated; scan-state mode is `include` (default) or `exclude`. `sort_by` accepts `timestamp` (default), `score`, `observation`, or the fixed scenario-oriented `discovery` order. Search covers object IDs, titles, entities, raw objects, and source/reference paths; in raw objects and references a term also matches as JSON escapes it, so `C:\Windows\cmd.exe` finds `C:\\Windows\\cmd.exe` in the raw JSON. `hostname` matches the stored hostname exactly, case and blanks included, as `get_hostname_counts` lists it and as the web API's hostname filter matches; `(unknown)` matches events without a hostname. |
 | `get_event` | `event_id`, `{max_raw_bytes}` | Full event detail, raw object/reason/reference/record JSON (each cut to `max_raw_bytes`, default 32,768; 0 for complete fields), attributed tags and comments, bookmark state (`bookmarked` and `bookmark_categories`), and current human case disposition. |
 | `get_events_by_ids` | `event_ids[]`, `{max_raw_bytes}` | Full details for up to 50 IDs, in request order, plus a `not_found` list. A repeated ID is answered once. Raw fields are cut as for `get_event`. |
 | `get_events_around_time` | `timestamp` or `event_id`, `{window_minutes, limit, respect_exclusions}` | A balanced chronological neighborhood around a timestamp. An event pivot is included, even when a saved exclusion filter hides it, and must be timed. Default window: 30 minutes in each direction, maximum 5,256,000 (ten years); default limit: 50. The events nearest the center are taken in turn before and after it; `total` counts the events in the window and `has_more` says that some were left out. There is no `offset`: narrow the window, raise `limit`, or page through the window with `search_events`. |
@@ -939,7 +949,9 @@ and answered an unknown `selection_id` with an empty or successful result.
 | `remove_exclusion_filter` | `id` | Removes a saved filter; see [Remove results](#remove-results). |
 
 A pattern hides every event whose entity, title, or raw object JSON contains
-it as a case-insensitive substring. There are no wildcards: `*.tmp` hides only
+it as a case-insensitive substring. In the raw object it also matches as JSON
+escapes it, as the search does: `C:\Windows\Temp` hides a row whose raw JSON
+holds `C:\\Windows\\Temp`. There are no wildcards: `*.tmp` hides only
 events that contain the literal text `*.tmp`, such as a shim database entry
 that names it, and no `.tmp` file, while `.tmp` hides every row that mentions
 `.tmp` in one of those fields. A short fragment reaches far: `System32` hides

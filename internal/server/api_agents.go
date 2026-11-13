@@ -2,10 +2,12 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	agentconfig "github.com/NextronSystems/thor-lens/internal/agents/config"
 	"github.com/NextronSystems/thor-lens/internal/agents/status"
@@ -127,17 +129,27 @@ func (h *APIHandler) HandleGetAgentRun(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, response)
 }
 
+// inlineAgentConfigRefused answers a run start that carries "config". A run
+// uses the stored configuration only, so that a request cannot send case
+// evidence, or the stored key, to an endpoint the operator never configured.
+const inlineAgentConfigRefused = "config is not accepted: a run uses the stored agent configuration " +
+	"(Agent Management, Configure LLM, or POST /api/agents/config)"
+
 // HandleStartAgentRun starts a new agent run
 func (h *APIHandler) HandleStartAgentRun(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ScenarioPath string              `json:"scenario_path"`
-		DryRun       bool                `json:"dry_run"`
-		MaxActions   int                 `json:"max_actions,omitempty"`
-		Config       *agentconfig.Config `json:"config,omitempty"`
+		ScenarioPath string          `json:"scenario_path"`
+		DryRun       bool            `json:"dry_run"`
+		MaxActions   int             `json:"max_actions,omitempty"`
+		Config       json.RawMessage `json:"config,omitempty"`
 	}
 
 	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeBodyError(w, err, fmt.Sprintf("Invalid request: %v", err))
+		return
+	}
+	if req.Config != nil {
+		writeError(w, http.StatusBadRequest, inlineAgentConfigRefused)
 		return
 	}
 
@@ -146,17 +158,10 @@ func (h *APIHandler) HandleStartAgentRun(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// Load config if not provided
-	agentConfig := req.Config
-	if agentConfig == nil {
-		var err error
-		agentConfig, err = h.agentService.GetConfig()
-		if err != nil {
-			writeAgentConfigFileError(w, r, "Failed to load config", err)
-			return
-		}
-	} else {
-		agentconfig.ApplyDefaults(agentConfig)
+	agentConfig, err := h.agentService.GetConfig()
+	if err != nil {
+		writeAgentConfigFileError(w, r, "Failed to load config", err)
+		return
 	}
 	if err := agentconfig.Validate(agentConfig); err != nil {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("Invalid agent configuration: %v", err))
@@ -176,14 +181,18 @@ func (h *APIHandler) HandleStartAgentRun(w http.ResponseWriter, r *http.Request)
 // HandleStartBatchAgentRuns starts multiple agent runs in parallel
 func (h *APIHandler) HandleStartBatchAgentRuns(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ScenarioPaths []string            `json:"scenario_paths"`
-		DryRun        bool                `json:"dry_run"`
-		MaxActions    int                 `json:"max_actions,omitempty"`
-		Config        *agentconfig.Config `json:"config,omitempty"`
+		ScenarioPaths []string        `json:"scenario_paths"`
+		DryRun        bool            `json:"dry_run"`
+		MaxActions    int             `json:"max_actions,omitempty"`
+		Config        json.RawMessage `json:"config,omitempty"`
 	}
 
 	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeBodyError(w, err, fmt.Sprintf("Invalid request: %v", err))
+		return
+	}
+	if req.Config != nil {
+		writeError(w, http.StatusBadRequest, inlineAgentConfigRefused)
 		return
 	}
 
@@ -192,17 +201,10 @@ func (h *APIHandler) HandleStartBatchAgentRuns(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	// Load config if not provided
-	agentConfig := req.Config
-	if agentConfig == nil {
-		var err error
-		agentConfig, err = h.agentService.GetConfig()
-		if err != nil {
-			writeAgentConfigFileError(w, r, "Failed to load config", err)
-			return
-		}
-	} else {
-		agentconfig.ApplyDefaults(agentConfig)
+	agentConfig, err := h.agentService.GetConfig()
+	if err != nil {
+		writeAgentConfigFileError(w, r, "Failed to load config", err)
+		return
 	}
 	if err := agentconfig.Validate(agentConfig); err != nil {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("Invalid agent configuration: %v", err))
@@ -425,12 +427,21 @@ func (h *APIHandler) HandleGetAgentRunStats(w http.ResponseWriter, r *http.Reque
 }
 
 // agentConfigResponse is the body of GET /api/agents/config: the configuration
-// with blank API keys and, when the stored file exists but does not load, the
-// file and the reason. The settings are then the fallback, and saving them
-// replaces that file. Saves reject load_error: it is not a setting.
+// with blank API keys, has_key per provider and, when the stored file exists
+// but does not load, the file and the reason. The settings are then the
+// fallback, and saving them replaces that file. Saves reject load_error: it is
+// not a setting.
 type agentConfigResponse struct {
 	agentconfig.Config
 	LoadError string `json:"load_error,omitempty"`
+}
+
+// agentConfigSaveResponse is the body of POST /api/agents/config.
+// cleared_api_keys names the providers whose stored key the save removed
+// because their base URL now reaches another scheme, host or port.
+type agentConfigSaveResponse struct {
+	Status         string   `json:"status"`
+	ClearedAPIKeys []string `json:"cleared_api_keys,omitempty"`
 }
 
 // HandleGetAgentConfig gets agent configuration
@@ -442,11 +453,11 @@ func (h *APIHandler) HandleGetAgentConfig(w http.ResponseWriter, r *http.Request
 	}
 
 	redacted := agentConfigResponse{Config: *cfg}
-	redacted.Providers.OpenAI.APIKey = ""
-	redacted.Providers.Anthropic.APIKey = ""
-	redacted.Providers.OpenRouter.APIKey = ""
-	redacted.Providers.Gemini.APIKey = ""
-	redacted.Providers.Ollama.APIKey = ""
+	for _, provider := range redacted.Providers.Named() {
+		hasKey := provider.Settings.APIKey != ""
+		provider.Settings.HasKey = &hasKey
+		provider.Settings.APIKey = ""
+	}
 	if loadErr := storedConfigLoadError(getConfigPath()); loadErr != nil {
 		redacted.LoadError = fmt.Sprintf("%s: %v", getConfigPath(), loadErr)
 	}
@@ -470,20 +481,10 @@ func (h *APIHandler) HandleSaveAgentConfig(w http.ResponseWriter, r *http.Reques
 		writeInternalError(w, r, "Failed to load existing configuration", err)
 		return
 	}
-	if cfg.Providers.OpenAI.APIKey == "" {
-		cfg.Providers.OpenAI.APIKey = existing.Providers.OpenAI.APIKey
-	}
-	if cfg.Providers.Anthropic.APIKey == "" {
-		cfg.Providers.Anthropic.APIKey = existing.Providers.Anthropic.APIKey
-	}
-	if cfg.Providers.OpenRouter.APIKey == "" {
-		cfg.Providers.OpenRouter.APIKey = existing.Providers.OpenRouter.APIKey
-	}
-	if cfg.Providers.Gemini.APIKey == "" {
-		cfg.Providers.Gemini.APIKey = existing.Providers.Gemini.APIKey
-	}
-	if cfg.Providers.Ollama.APIKey == "" {
-		cfg.Providers.Ollama.APIKey = existing.Providers.Ollama.APIKey
+	cleared, err := applyStoredAPIKeys(&cfg, existing)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("Invalid agent configuration: %v", err))
+		return
 	}
 
 	if err := h.agentService.SaveConfig(&cfg); err != nil {
@@ -491,7 +492,45 @@ func (h *APIHandler) HandleSaveAgentConfig(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	writeJSON(w, map[string]string{"status": "ok"})
+	writeJSON(w, agentConfigSaveResponse{Status: "ok", ClearedAPIKeys: cleared})
+}
+
+// applyStoredAPIKeys completes a save against the stored configuration and
+// returns the providers whose stored key it cleared. A base URL that the save
+// sets or changes must pass ValidateBaseURL; an unchanged one is the
+// operator's and stays. A key in the save is stored without the blanks around
+// it. A blank key keeps the stored one, unless the save sends has_key false,
+// which removes it, or moves the provider to another scheme, host or port: the
+// stored key is then cleared rather than sent to the new endpoint.
+func applyStoredAPIKeys(cfg, existing *agentconfig.Config) ([]string, error) {
+	var cleared []string
+	stored := existing.Providers.Named()
+	for i, provider := range cfg.Providers.Named() {
+		settings, previous := provider.Settings, stored[i].Settings
+		removeKey := settings.HasKey != nil && !*settings.HasKey
+		settings.HasKey = nil
+		if settings.BaseURL != previous.BaseURL {
+			if err := agentconfig.ValidateBaseURL(settings.BaseURL); err != nil {
+				return nil, fmt.Errorf("providers.%s.base_url %w", provider.Name, err)
+			}
+		}
+		if key := strings.TrimSpace(settings.APIKey); key != "" {
+			if err := agentconfig.ValidateAPIKey(key); err != nil {
+				return nil, fmt.Errorf("providers.%s.api_key %w", provider.Name, err)
+			}
+			settings.APIKey = key
+			continue
+		}
+		settings.APIKey = ""
+		switch {
+		case removeKey || previous.APIKey == "":
+		case agentconfig.SameEndpoint(provider.Name, previous.BaseURL, settings.BaseURL):
+			settings.APIKey = previous.APIKey
+		default:
+			cleared = append(cleared, provider.Name)
+		}
+	}
+	return cleared, nil
 }
 
 // HandleListScenarios lists available scenarios

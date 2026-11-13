@@ -120,8 +120,11 @@ describe('useKeyboard', () => {
     onClearSearch: vi.fn(),
   });
 
-  const press = (key: string, target: Element = document.body, init: KeyboardEventInit = {}) => {
-    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init });
+  // Presses a key as Shortcut.keys names it: Shift+F is F with Shift held.
+  const press = (name: string, target: Element = document.body, init: KeyboardEventInit = {}) => {
+    const shifted = name.startsWith('Shift+');
+    const key = shifted ? name.slice('Shift+'.length) : name;
+    const event = new KeyboardEvent('keydown', { key, shiftKey: shifted, bubbles: true, cancelable: true, ...init });
     target.dispatchEvent(event);
     return event;
   };
@@ -131,13 +134,34 @@ describe('useKeyboard', () => {
     const { unmount } = renderHook(() => useKeyboard(calls));
 
     expect(press('j').defaultPrevented).toBe(true);
-    press('p');
+    press('Shift+P');
     expect(calls.onNext).toHaveBeenCalledTimes(1);
     expect(calls.onAddPathToExclusion).toHaveBeenCalledTimes(1);
 
     unmount();
     press('j');
     expect(calls.onNext).toHaveBeenCalledTimes(1);
+  });
+
+  // A saved exclusion hides rows in every view, so one stray letter must not
+  // ask for it: the exclusion shortcuts take Shift. Caps Lock alone makes an
+  // upper-case letter without Shift and asks for nothing.
+  it('asks for an exclusion on Shift+F and Shift+P only', () => {
+    const calls = handlers();
+    renderHook(() => useKeyboard(calls));
+
+    const plain = ['f', 'p'].map((key) => press(key).defaultPrevented);
+    const capsLock = ['F', 'P'].map((key) => press(key).defaultPrevented);
+    const ranBeforeShift = ran(calls);
+    const shifted = ['F', 'P'].map((key) => press(key, document.body, { shiftKey: true }).defaultPrevented);
+
+    expect({ plain, capsLock, ranBeforeShift, shifted, ran: ran(calls) }).toEqual({
+      plain: [false, false],
+      capsLock: [false, false],
+      ranBeforeShift: {},
+      shifted: [true, true],
+      ran: { onAddEntityToExclusion: 1, onAddPathToExclusion: 1 },
+    });
   });
 
   it('uses the handlers of the latest render', () => {
@@ -179,8 +203,8 @@ describe('useKeyboard', () => {
     ['/', 'onFocusSearch'],
     ['t', 'onFocusTag'],
     ['d', 'onClearBrushSelection'],
-    ['f', 'onAddEntityToExclusion'],
-    ['p', 'onAddPathToExclusion'],
+    ['Shift+F', 'onAddEntityToExclusion'],
+    ['Shift+P', 'onAddPathToExclusion'],
     ['c', 'onClearSearch'],
     ['Enter', 'onOpenDetail'],
     ['ArrowRight', 'onOpenDetail'],
@@ -230,8 +254,8 @@ describe('useKeyboard', () => {
       '/': true,
       t: true,
       d: true,
-      f: true,
-      p: true,
+      'Shift+F': true,
+      'Shift+P': true,
       c: true,
       Enter: true,
       ArrowRight: false,
@@ -244,8 +268,9 @@ describe('useKeyboard', () => {
     const calls = handlers();
     renderHook(() => useKeyboard(calls));
 
-    // Shift makes a letter upper case: J is not j.
-    for (const key of ['J', 'K', 'B', 'T', 'x', '?', ' ', 'Tab', 'Home', 'End', 'PageDown', 'Backspace', 'Delete']) {
+    // Shift makes a letter upper case: J is not j. f and p alone exclude
+    // nothing.
+    for (const key of ['J', 'K', 'B', 'T', 'Shift+J', 'f', 'p', 'x', '?', ' ', 'Tab', 'Home', 'End', 'PageDown', 'Backspace', 'Delete']) {
       expect(press(key).defaultPrevented, key).toBe(false);
     }
     expect(ran(calls)).toEqual({});
@@ -330,8 +355,9 @@ describe('useKeyboard', () => {
     expect(ran(calls)).toEqual({ onNext: 1 });
   });
 
-  // An open menu keeps every key: the event menu's b, t, f and p act on the
-  // event it opened on, and j or k would move the selection behind it.
+  // An open menu keeps every key: the event menu's b, t, Shift+F and Shift+P
+  // act on the event it opened on, and j or k would move the selection
+  // behind it.
   it.each([
     ['a menu item', '<div role="menu"><div data-target role="menuitem" tabindex="-1">Copy value</div></div>'],
     ['the menu itself', '<div data-target role="menu" tabindex="-1"><div tabindex="-1"></div></div>'],

@@ -790,22 +790,39 @@ func caseEventSourceLine(event storage.EventRow) string {
 	return strconv.FormatInt(event.SourceLine, 10)
 }
 
+var caseCSVHeader = []string{
+	"Timestamp (UTC)", "Time Kind", "Score", "Object Type", "Title", "Entity",
+	"Hostname", "Event ID", "Human Comments", "AI Comments", "Human Tags", "AI Tags",
+	"Human Bookmarks", "AI Bookmarks", "Observed At (UTC)", "Time Basis", "Record Kind",
+	"Module", "Scan ID", "Source File", "Source Line", "Case Lane", "AI Verdict",
+	"AI Confidence", "AI Assessment Summary", "AI Evidence References", "Human Disposition",
+}
+
+// caseCSVNumberColumns are the columns the export formats from numbers
+// itself. They hold only digits, a sign, a decimal point and separators, so
+// they are written as they are: a negative score stays a number.
+var caseCSVNumberColumns = map[string]bool{"Score": true, "Source Line": true, "AI Confidence": true}
+
+// spreadsheetTextCell returns a text cell that a spreadsheet would read as a
+// formula, one that starts with =, +, -, @, a tab or a carriage return, with a
+// leading apostrophe, so it opens as the text it is.
+func spreadsheetTextCell(value string) string {
+	if value != "" && strings.IndexByte("=+-@\t\r", value[0]) >= 0 {
+		return "'" + value
+	}
+	return value
+}
+
 func buildCaseCSV(events []storage.EventRow, selection caseEventsSelection) ([]byte, error) {
 	var buffer bytes.Buffer
 	buffer.WriteString("\xEF\xBB\xBF")
 	writer := csv.NewWriter(&buffer)
-	if err := writer.Write([]string{
-		"Timestamp (UTC)", "Time Kind", "Score", "Object Type", "Title", "Entity",
-		"Hostname", "Event ID", "Human Comments", "AI Comments", "Human Tags", "AI Tags",
-		"Human Bookmarks", "AI Bookmarks", "Observed At (UTC)", "Time Basis", "Record Kind",
-		"Module", "Scan ID", "Source File", "Source Line", "Case Lane", "AI Verdict",
-		"AI Confidence", "AI Assessment Summary", "AI Evidence References", "Human Disposition",
-	}); err != nil {
+	if err := writer.Write(caseCSVHeader); err != nil {
 		return nil, err
 	}
 	for _, event := range events {
 		annotations := filteredCaseAnnotations(event, selection)
-		if err := writer.Write([]string{
+		record := []string{
 			caseEventTimestamp(event),
 			event.TimeKind,
 			strconv.FormatFloat(event.Score, 'f', -1, 64),
@@ -833,7 +850,14 @@ func buildCaseCSV(events []storage.EventRow, selection caseEventsSelection) ([]b
 			joinCaseAssessmentSummaries(annotations.Assessments),
 			joinCaseAssessmentEvidence(annotations.Assessments),
 			event.CaseDisposition.Label(),
-		}); err != nil {
+		}
+		// Evidence, annotations and AI text can start like a formula.
+		for i, heading := range caseCSVHeader {
+			if !caseCSVNumberColumns[heading] {
+				record[i] = spreadsheetTextCell(record[i])
+			}
+		}
+		if err := writer.Write(record); err != nil {
 			return nil, err
 		}
 	}

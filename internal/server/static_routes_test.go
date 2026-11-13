@@ -1,6 +1,7 @@
 package server
 
 import (
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +10,8 @@ import (
 
 // The embedded UI has no client-side router, so the real route table serves
 // the document at "/" and answers every other missing file with a plain 404.
+// The document is the UI build's index, or the placeholder page in a test
+// binary built without the UI; the test holds for both.
 // Unknown /api paths never fall back to the UI document: the mux sends them to
 // the case API, and only a percent-encoded slash (/api%2Fx), which the mux does
 // not route to /api/, reaches the static handler's JSON guard.
@@ -19,7 +22,15 @@ func TestRegisterRoutesServesEmbeddedUIWithoutSPAFallback(t *testing.T) {
 	if index.Code != http.StatusOK {
 		t.Fatalf("GET / status = %d, want %d; body=%s", index.Code, http.StatusOK, index.Body.String())
 	}
-	if body := index.Body.String(); !strings.Contains(body, `<div id="root">`) {
+	ui, _, err := webUI(staticFS)
+	if err != nil {
+		t.Fatalf("webUI() error = %v", err)
+	}
+	wantIndex, err := fs.ReadFile(ui, "index.html")
+	if err != nil {
+		t.Fatalf("read the embedded UI document: %v", err)
+	}
+	if body := index.Body.String(); body != string(wantIndex) {
 		t.Fatalf("GET / body = %q, want the embedded UI document", body)
 	}
 
@@ -27,7 +38,7 @@ func TestRegisterRoutesServesEmbeddedUIWithoutSPAFallback(t *testing.T) {
 	if missingAsset.Code != http.StatusNotFound {
 		t.Fatalf("GET /assets/missing.js status = %d, want %d; body=%s", missingAsset.Code, http.StatusNotFound, missingAsset.Body.String())
 	}
-	if body := missingAsset.Body.String(); strings.Contains(body, `<div id="root">`) {
+	if body := missingAsset.Body.String(); strings.Contains(body, "<html") {
 		t.Fatalf("GET /assets/missing.js body = %q, want no UI document", body)
 	}
 
