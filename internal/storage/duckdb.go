@@ -1070,11 +1070,7 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 
 	// Apply exclusion patterns - exclude events matching any pattern
 	for _, pattern := range f.ExclusionPatterns {
-		// Use ILIKE for case-insensitive matching, check entity, title, and raw_object
-		query += fmt.Sprintf(" AND NOT (entity ILIKE $%d ESCAPE '~' OR title ILIKE $%d ESCAPE '~' OR raw_object ILIKE $%d ESCAPE '~')", argNum, argNum+1, argNum+2)
-		searchPattern := containsLikePattern(pattern)
-		args = append(args, searchPattern, searchPattern, searchPattern)
-		argNum += 3
+		query, args, argNum = appendExclusionPatternFilter(query, args, argNum, pattern)
 	}
 
 	// Filter by hostname
@@ -1614,10 +1610,7 @@ func (e *DuckDBEngine) countHiddenEvents(ctx context.Context, f EventsFilter) (i
 	query, args, argNum = appendEventIDFilter(query, args, argNum, f.EventIDs)
 
 	for _, pattern := range f.ExclusionPatterns {
-		query += fmt.Sprintf(" AND NOT (entity ILIKE $%d ESCAPE '~' OR title ILIKE $%d ESCAPE '~' OR raw_object ILIKE $%d ESCAPE '~')", argNum, argNum+1, argNum+2)
-		searchPattern := containsLikePattern(pattern)
-		args = append(args, searchPattern, searchPattern, searchPattern)
-		argNum += 3
+		query, args, argNum = appendExclusionPatternFilter(query, args, argNum, pattern)
 	}
 
 	if f.Hostname != "" {
@@ -1741,10 +1734,7 @@ func appendNonTemporalEventFilters(query string, args []interface{}, argNum int,
 
 	query, args, argNum = appendEventIDFilter(query, args, argNum, f.EventIDs)
 	for _, pattern := range f.ExclusionPatterns {
-		query += fmt.Sprintf(" AND NOT (entity ILIKE $%d ESCAPE '~' OR title ILIKE $%d ESCAPE '~' OR raw_object ILIKE $%d ESCAPE '~')", argNum, argNum+1, argNum+2)
-		searchPattern := containsLikePattern(pattern)
-		args = append(args, searchPattern, searchPattern, searchPattern)
-		argNum += 3
+		query, args, argNum = appendExclusionPatternFilter(query, args, argNum, pattern)
 	}
 
 	return query, args, argNum
@@ -1884,16 +1874,54 @@ func containsLikePattern(value string) string {
 	return "%" + escapeLike(value) + "%"
 }
 
+// rawJSONText returns text as it appears inside a JSON string in raw_object
+// and raw_references, and whether that differs from text. Both columns hold
+// JSON written with encoding/json's defaults, by THOR or by the importer:
+// backslashes, quotes and control characters are escaped, and so are <, >,
+// &, U+2028 and U+2029. Text with one of them is stored only in this form
+// wherever it occurs inside a JSON string.
+func rawJSONText(text string) (string, bool) {
+	encoded, err := json.Marshal(text)
+	if err != nil {
+		return "", false
+	}
+	inner := string(encoded[1 : len(encoded)-1])
+	return inner, inner != text
+}
+
+// rawJSONTextMatch returns the predicate that column, a raw JSON column,
+// contains the text bound at textArg or its JSON form bound at encodedArg,
+// ignoring case. contains(lower(...)) matches exactly what ILIKE does with
+// the escaped pattern, since ILIKE lowers both sides with the same function,
+// and has no wildcards. Two ILIKEs would scan the long raw text twice; this
+// costs about what the single ILIKE did.
+func rawJSONTextMatch(column string, textArg, encodedArg int) string {
+	return fmt.Sprintf("contains(lower(%s), lower($%d)) OR contains(lower(%s), lower($%d))", column, textArg, column, encodedArg)
+}
+
 func appendSearchFilter(query string, args []interface{}, argNum int, search string) (string, []interface{}, int) {
 	if search == "" {
 		return query, args, argNum
+	}
+
+	searchPattern := containsLikePattern(search)
+	// A path such as C:\Windows is stored as C:\\Windows inside the raw
+	// JSON, so the raw columns also match the term as JSON writes it.
+	if encoded, differs := rawJSONText(search); differs {
+		query += fmt.Sprintf(
+			" AND (object_id ILIKE $%d ESCAPE '~' OR title ILIKE $%d ESCAPE '~' OR entity ILIKE $%d ESCAPE '~' OR %s OR %s)",
+			argNum, argNum+1, argNum+2,
+			rawJSONTextMatch("raw_object", argNum+3, argNum+4),
+			rawJSONTextMatch("COALESCE(raw_references, '')", argNum+5, argNum+6),
+		)
+		args = append(args, searchPattern, searchPattern, searchPattern, search, encoded, search, encoded)
+		return query, args, argNum + 7
 	}
 
 	query += fmt.Sprintf(
 		" AND (object_id ILIKE $%d ESCAPE '~' OR title ILIKE $%d ESCAPE '~' OR entity ILIKE $%d ESCAPE '~' OR raw_object ILIKE $%d ESCAPE '~' OR COALESCE(raw_references, '') ILIKE $%d ESCAPE '~')",
 		argNum, argNum+1, argNum+2, argNum+3, argNum+4,
 	)
-	searchPattern := containsLikePattern(search)
 	args = append(args, searchPattern, searchPattern, searchPattern, searchPattern, searchPattern)
 	return query, args, argNum + 5
 }
