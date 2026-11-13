@@ -123,6 +123,11 @@ func (h *Handler) handleSearchEvents(ctx context.Context, request mcp.CallToolRe
 		maxScore = &parsed
 	}
 
+	from, to, errResult := timeBoundArguments(request)
+	if errResult != nil {
+		return errResult, nil
+	}
+
 	// Build filter
 	includeUntimed := mcp.ParseBoolean(request, "include_untimed", false)
 	sortBy := strings.ToLower(strings.TrimSpace(mcp.ParseString(request, "sort_by", "timestamp")))
@@ -130,8 +135,8 @@ func (h *Handler) handleSearchEvents(ctx context.Context, request mcp.CallToolRe
 		return toolError("sort_by must be timestamp, score, observation, or discovery"), nil
 	}
 	filter := storage.EventsFilter{
-		From:                  mcp.ParseString(request, "from", ""),
-		To:                    mcp.ParseString(request, "to", ""),
+		From:                  from,
+		To:                    to,
 		ObjectType:            mcp.ParseString(request, "object_type", ""),
 		Search:                mcp.ParseString(request, "query", ""),
 		MinScore:              minScore,
@@ -299,6 +304,9 @@ func (h *Handler) handleGetEventsAroundTime(ctx context.Context, request mcp.Cal
 	ts, err := time.Parse(time.RFC3339Nano, timestamp)
 	if err != nil {
 		return toolError("Invalid timestamp format", map[string]interface{}{"expected": "ISO 8601 / RFC3339"}), nil
+	}
+	if errResult := timeBoundArgument("timestamp", timestamp); errResult != nil {
+		return errResult, nil
 	}
 	if eventID != "" && !pivotTimestamp.Equal(ts) {
 		return toolError("timestamp does not match event timestamp", map[string]interface{}{

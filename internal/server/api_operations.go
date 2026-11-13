@@ -58,7 +58,7 @@ func (h *APIHandler) HandleOperations(w http.ResponseWriter, r *http.Request) {
 
 	measurement, err := h.operationsMeasurement(r.Context(), meta)
 	if err != nil {
-		if r.Context().Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if requestCancelled(w, r) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "case storage is unavailable")

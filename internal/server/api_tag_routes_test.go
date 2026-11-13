@@ -176,3 +176,17 @@ func TestAllTagsRouteCountsEachTagByOrigin(t *testing.T) {
 	}
 	requireRouteError(t, routes, http.MethodGet, "/api/tags?include=hosts", "", http.StatusBadRequest, "include must contain only origin")
 }
+
+// A tag made of dots only cannot be removed from one event: a browser and the
+// server's router resolve the path segment . or .. before the route sees it.
+// Adding one is refused, through the web API as through MCP (see
+// TestTextLimitErrorsNameTheArgument), so that no tag needs that route.
+func TestAddTagRefusesDotOnlyTags(t *testing.T) {
+	_, routes, ids := newRouteTestServer(t)
+	for _, tag := range []string{".", "..", "...", " .. "} {
+		requireRouteError(t, routes, http.MethodPost, "/api/event/"+ids[0]+"/tags", `{"tag":"`+tag+`"}`,
+			http.StatusBadRequest, "Tag must not consist only of dots")
+	}
+	requireRouteOK(t, routes, http.MethodPost, "/api/event/"+ids[0]+"/tags", `{"tag":".hidden-dll"}`, nil)
+	requireEventTags(t, routes, ids[0], "human:.hidden-dll")
+}

@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/NextronSystems/thor-lens/internal/storage"
 )
 
 const maxRequestBodyBytes = 1 << 20
@@ -150,20 +152,18 @@ func validateTimestampQuery(name, value string) (time.Time, error) {
 	if value == "" {
 		return time.Time{}, nil
 	}
-	for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05.999999999", "2006-01-02"} {
-		if parsed, err := time.Parse(layout, value); err == nil {
-			return parsed, nil
-		}
-	}
-	return time.Time{}, fmt.Errorf("%s must be an ISO 8601 timestamp", name)
+	return storage.ParseQueryTime(name, value)
 }
 
+// validateRangeQuery checks two bounds of the events a query reads: each is
+// empty or a time that storage.ParseQueryTimeBound accepts, and from is not
+// after to.
 func validateRangeQuery(fromName, from, toName, to string) error {
-	fromTime, err := validateTimestampQuery(fromName, from)
+	fromTime, err := validateTimeBoundQuery(fromName, from)
 	if err != nil {
 		return err
 	}
-	toTime, err := validateTimestampQuery(toName, to)
+	toTime, err := validateTimeBoundQuery(toName, to)
 	if err != nil {
 		return err
 	}
@@ -171,6 +171,13 @@ func validateRangeQuery(fromName, from, toName, to string) error {
 		return fmt.Errorf("%s must be before or equal to %s", fromName, toName)
 	}
 	return nil
+}
+
+func validateTimeBoundQuery(name, value string) (time.Time, error) {
+	if value == "" {
+		return time.Time{}, nil
+	}
+	return storage.ParseQueryTimeBound(name, value)
 }
 
 func parseSelectionID(r *http.Request) (int64, error) {

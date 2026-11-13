@@ -74,7 +74,7 @@ func (h *APIHandler) HandleGetAgentRunOutcome(w http.ResponseWriter, r *http.Req
 	}
 	outcome, err := h.agentRunOutcome(r.Context(), runID)
 	if err != nil {
-		if r.Context().Err() != nil {
+		if requestCancelled(w, r) {
 			return
 		}
 		writeInternalError(w, r, "Failed to load agent run outcome", err)

@@ -252,7 +252,7 @@ Import options:
 |--------|-------------|
 | `--log, -l` | Path to a THOR log file. Repeat `--log` for each file. A comma is part of the path, so `--log a.jsonl,b.jsonl` names one file. |
 | `--log-dir` | Import all supported log files from a directory. |
-| `--case, -c` | Case name. Required. This is not a filesystem path and cannot contain path separators. A new case name must also be a valid Windows folder name, as for browser imports: no `< > : " \| ? *`, no trailing period, and no device name such as `CON` or `LPT1`. An existing case with such a name can still be replaced. |
+| `--case, -c` | Case name. Required. This is not a filesystem path and cannot contain path separators. A new case name must also be a valid Windows folder name, as for browser imports: no `< > : " \| ? *`, no trailing period, and no device name such as `CON` or `LPT1`. It must not contain `[`, `]` or `=` either, which the query engine reads as a file pattern or as a column. An existing case with such a name can still be replaced. |
 | `--cases-dir` | Directory in which to create the case. Default: `./cases`. |
 | `--workers, -w` | Number of parallel workers, from `1` to `64`. Default: `4`. |
 | `--replace` | Replace an existing case after the staged import succeeds. The previous case directory, with its tags and comments, is kept; see [Replacing a case](#replacing-a-case). |
@@ -463,7 +463,17 @@ that is already taken, an unknown timezone, or a name that is not a valid
 Windows folder name is refused at once: case names must not contain
 `< > : " | ? *`, end with a period, or be a Windows device name such as `CON`,
 `NUL`, `COM1`, or `LPT1`, also with an extension, so that a case folder can be
-moved to any system. Existing cases with such names are still listed and open.
+moved to any system. They must not contain `[` or `]` either: the query engine
+reads a case's evidence through a file pattern, and an earlier version reads
+another case, such as `demo1` for `demo[1]`, or none. Existing cases with such
+names are still listed and open, and read only their own evidence. Nor may
+they contain `=`: the query engine reads every folder of the case path named
+`key=value` as a column, so a case named `score=5` showed every score as 5.
+A case whose path holds such a folder whose key names a column of the evidence
+or `month`, also a folder above the cases directory, is refused with an error
+that names the folder; earlier versions served the folder's value, or failed
+every query. Another `key=value` folder, such as `client=acme` above the cases
+directory, is read correctly.
 While an upload is being received, opening or deleting a case and starting
 another import are refused instead of waiting for it. When the disk of
 `--cases-dir` is full, the upload ends with `not enough disk space in the cases
@@ -1034,6 +1044,44 @@ body; earlier versions answered them in plain text. When the agent store of a
 case cannot be opened, the server log says why and every `/api/agents/...`
 route answers `503`; earlier versions answered `404` as for an unknown path.
 Every request passes the [request checks](#request-checks) first.
+
+The time bounds of the event list, the filtered counts and the histograms
+(`from`, `to`, `min_date`, `max_date`) take an RFC 3339 time, the same without
+an offset (read as UTC), or a date, between `1677-09-22T00:00:00Z` and
+`2262-04-11T23:47:16Z`, the range the timeline stores. A bound outside it
+answers `400` with that range; earlier versions answered `500`.
+`POST /api/config` answers `400` for a `timeline_min_date` that is not empty
+and not such a time, for a `timeline_future_days` other than `-1` (no maximum)
+or a number of days that keeps today plus those days in the range, and for a
+minimum after that maximum. Earlier versions saved such settings, and every
+timeline query of the case then failed. `GET /api/config` answers what a
+setting like that can be applied as, and the server logs a warning: a date
+outside the range moves to its nearer end, an unreadable one becomes the
+default `2000-01-01`, a negative number of days means no maximum, too many
+days become the most the range allows, and a minimum after the maximum becomes
+the default. The file keeps the stored settings until the next save, which
+replaces it as a whole (it is written to a temporary file that replaces
+`ui_config.json`).
+
+`GET /api/events`, `/api/filtered-counts`, `/api/buckets`,
+`/api/buckets-by-type` and `/api/buckets-by-score` answer `400` for a query
+parameter they do not read, with a message that lists the ones they accept.
+Earlier versions ignored it, so a misspelled filter, such as `sort` for
+`sort_by`, answered with the unfiltered evidence. The paging and selection
+parameters belong to `/api/events` alone; the histograms accept
+`include_untimed`, which the web UI sends with every filter, and ignore it.
+
+`POST /api/event/{id}/tags` answers `400` for a tag made of dots only, such as
+`.` or `..`: `DELETE /api/event/{id}/tags/{tag}` cannot address it, because
+the browser and the router resolve the path segment first. Such a tag that an
+earlier version stored can be removed with **Delete human tags…** in the
+Settings dialog's Danger zone (`DELETE /api/tags`).
+
+Closing the case, opening another one, or stopping the service cancels the
+case requests that are still running. Such a request answers `503` with
+`{"error": "the case was closed while the request ran"}`; earlier versions
+answered the event list, the counts, the histograms, Case View, event details,
+Operations, run outcomes and the case export with `200` and an empty body.
 
 `PUT /api/event/{id}/case-disposition` records an analyst's verdict on an
 event. `{"disposition": "confirmed", "reason": "malicious"}` (or

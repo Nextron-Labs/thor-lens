@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -124,6 +125,10 @@ func (r *caseRuntime) loadMeta(generation uint64) (*timeline.CaseMeta, error) {
 	return meta, err
 }
 
+// errCaseClosed is the cause of a case request's cancellation when the case
+// closes while the request runs. requestCancelled answers it with 503.
+var errCaseClosed = errors.New("the case was closed while the request ran")
+
 // acquireRequest keeps the runtime resources alive for the complete request
 // while allowing caseHost to release its global runtime lock before invoking a
 // handler. The returned request is cancelled when the runtime is closed, which
@@ -143,8 +148,10 @@ func (r *caseRuntime) acquireRequest(request *http.Request) (*http.Request, func
 		return nil, nil, false
 	}
 
-	requestCtx, cancelRequest := context.WithCancel(request.Context())
-	stopCancellation := context.AfterFunc(r.lifecycleCtx, cancelRequest)
+	// The close cancels with errCaseClosed as the cause, which a handler tells
+	// apart from a client that went away.
+	requestCtx, cancelRequest := context.WithCancelCause(request.Context())
+	stopCancellation := context.AfterFunc(r.lifecycleCtx, func() { cancelRequest(errCaseClosed) })
 	r.activeRequests.Add(1)
 	r.lifecycleMu.Unlock()
 
@@ -152,7 +159,7 @@ func (r *caseRuntime) acquireRequest(request *http.Request) (*http.Request, func
 	release := func() {
 		releaseOnce.Do(func() {
 			stopCancellation()
-			cancelRequest()
+			cancelRequest(nil)
 			r.activeRequests.Done()
 		})
 	}

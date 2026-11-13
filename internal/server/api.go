@@ -124,6 +124,20 @@ func writeError(w http.ResponseWriter, status int, message string) {
 	json.NewEncoder(w).Encode(map[string]string{"error": message})
 }
 
+// requestCancelled reports whether the request's context has ended, so that
+// the handler stops. When the case was closed during the request it answers
+// 503: the client is still waiting and learns why. When the client went away
+// it writes nothing, since no one reads the answer.
+func requestCancelled(w http.ResponseWriter, r *http.Request) bool {
+	if r.Context().Err() == nil {
+		return false
+	}
+	if errors.Is(context.Cause(r.Context()), errCaseClosed) {
+		writeError(w, http.StatusServiceUnavailable, errCaseClosed.Error())
+	}
+	return true
+}
+
 // apiError is a failed request as the client sees it: a status and the message
 // written into the error body. Request parsing returns it instead of writing
 // the response itself, so the caller decides when to stop.
@@ -223,6 +237,10 @@ func (h *APIHandler) HandleHostnameCounts(w http.ResponseWriter, r *http.Request
 
 // HandleFilteredCounts returns object type and time kind counts for the active filter context.
 func (h *APIHandler) HandleFilteredCounts(w http.ResponseWriter, r *http.Request) {
+	if apiErr := rejectUnknownParameters(r, filteredCountsParameters); apiErr != nil {
+		apiErr.write(w)
+		return
+	}
 	includeUntimed, err := parseBoolQuery(r, "include_untimed")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -247,7 +265,7 @@ func (h *APIHandler) HandleFilteredCounts(w http.ResponseWriter, r *http.Request
 	filter.IncludeUntimed = includeUntimed
 	result, err := h.query.GetFilteredCountsWithFilterContext(r.Context(), filter)
 	if err != nil {
-		if r.Context().Err() != nil {
+		if requestCancelled(w, r) {
 			return
 		}
 		writeInternalError(w, r, "Failed to count the filtered events", err)
@@ -280,6 +298,10 @@ func serveHistogram[T any](
 	r *http.Request,
 	query func(ctx context.Context, bucket string, filter storage.EventsFilter) ([]T, error),
 ) {
+	if apiErr := rejectUnknownParameters(r, histogramParameters); apiErr != nil {
+		apiErr.write(w)
+		return
+	}
 	bucket, err := parseBucketQuery(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -297,7 +319,7 @@ func serveHistogram[T any](
 
 	buckets, err := query(r.Context(), bucket, filter)
 	if err != nil {
-		if r.Context().Err() != nil {
+		if requestCancelled(w, r) {
 			return
 		}
 		writeInternalError(w, r, "Failed to load the timeline histogram", err)
@@ -309,6 +331,10 @@ func serveHistogram[T any](
 
 // HandleEvents returns paged events
 func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
+	if apiErr := rejectUnknownParameters(r, eventListParameters); apiErr != nil {
+		apiErr.write(w)
+		return
+	}
 	includeUntimed, err := parseBoolQuery(r, "include_untimed")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -336,7 +362,7 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 
 	selectedEventMatches, err := h.anchorSelectedEvent(r.Context(), &filter, page)
 	if err != nil {
-		if r.Context().Err() != nil {
+		if requestCancelled(w, r) {
 			return
 		}
 		log.Error().Err(err).Msg("Selected event filter check failed")
@@ -346,7 +372,7 @@ func (h *APIHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.query.GetEventsContext(r.Context(), filter)
 	if err != nil {
-		if r.Context().Err() != nil {
+		if requestCancelled(w, r) {
 			return
 		}
 		log.Error().Err(err).Msg("Event search failed")
@@ -453,7 +479,7 @@ func (h *APIHandler) HandleCaseEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	laneTotals, err := h.countExistingCaseLaneTotals(r.Context(), membership)
 	if err != nil {
-		if r.Context().Err() != nil {
+		if requestCancelled(w, r) {
 			return
 		}
 		log.Error().Err(err).Msg("Failed to count dismissed case events")
@@ -469,7 +495,7 @@ func (h *APIHandler) HandleCaseEvents(w http.ResponseWriter, r *http.Request) {
 		offset,
 	)
 	if err != nil {
-		if r.Context().Err() != nil {
+		if requestCancelled(w, r) {
 			return
 		}
 		log.Error().Err(err).Msg("Case event search failed")
@@ -540,7 +566,7 @@ func (h *APIHandler) HandleEventDetail(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "Event not found")
 			return
 		}
-		if r.Context().Err() != nil {
+		if requestCancelled(w, r) {
 			return
 		}
 		writeInternalError(w, r, "Failed to load event", err)
@@ -619,6 +645,10 @@ func (h *APIHandler) HandleAddTag(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tag, err := storage.NormalizeTag(req.Tag)
+	if errors.Is(err, storage.ErrDotOnlyTag) {
+		writeError(w, http.StatusBadRequest, "Tag must not consist only of dots")
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("Tag must be between 1 and %d characters", storage.MaxTagBytes))
 		return
@@ -947,8 +977,7 @@ func (h *APIHandler) HandleClearAllTags(w http.ResponseWriter, r *http.Request) 
 
 // HandleGetConfig returns the current UI configuration
 func (h *APIHandler) HandleGetConfig(w http.ResponseWriter, r *http.Request) {
-	cfg := config.LoadUIConfig(h.caseDir)
-	writeJSON(w, cfg)
+	writeJSON(w, loadUIConfig(h.caseDir, time.Now()))
 }
 
 // HandleSetConfig updates the UI configuration
@@ -958,7 +987,11 @@ func (h *APIHandler) HandleSetConfig(w http.ResponseWriter, r *http.Request) {
 		writeBodyError(w, err, "Invalid request body")
 		return
 	}
-	if err := config.SaveUIConfig(h.caseDir, cfg); err != nil {
+	if err := validateUIConfig(cfg, time.Now()); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := saveUIConfig(h.caseDir, cfg); err != nil {
 		writeInternalError(w, r, "Failed to save UI configuration", err)
 		return
 	}

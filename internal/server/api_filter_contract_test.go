@@ -61,6 +61,14 @@ func TestEventFilterEndpointsRejectInvalidParametersWithTheSameMessage(t *testin
 		{"min_date=nonsense", "min_date must be an ISO 8601 timestamp"},
 		{"max_date=nonsense", "max_date must be an ISO 8601 timestamp"},
 		{"min_date=2026-01-09T00:00:00Z&max_date=2026-01-08T00:00:00Z", "min_date must be before or equal to max_date"},
+		// The stored event times are nanoseconds since 1970 in 64 bits; DuckDB
+		// failed the whole query for a bound outside them.
+		{"from=1601-01-01", "from must be between 1677-09-22T00:00:00Z and 2262-04-11T23:47:16Z"},
+		{"from=1677-09-21T23:59:59Z", "from must be between 1677-09-22T00:00:00Z and 2262-04-11T23:47:16Z"},
+		{"to=2262-04-12", "to must be between 1677-09-22T00:00:00Z and 2262-04-11T23:47:16Z"},
+		{"to=2262-04-11T23:00:00-05:00", "to must be between 1677-09-22T00:00:00Z and 2262-04-11T23:47:16Z"},
+		{"min_date=1601-01-01T00:00:00Z", "min_date must be between 1677-09-22T00:00:00Z and 2262-04-11T23:47:16Z"},
+		{"max_date=9999-12-31", "max_date must be between 1677-09-22T00:00:00Z and 2262-04-11T23:47:16Z"},
 		{"object_type_mode=bad", "object_type_mode must be one of: include, exclude"},
 		{"time_kind_mode=bad", "time_kind_mode must be one of: include, exclude"},
 		{"time_basis_mode=bad", "time_basis_mode must be one of: include, exclude"},
@@ -94,6 +102,22 @@ func TestEventFilterEndpointsRejectInvalidParametersWithTheSameMessage(t *testin
 	}
 }
 
+// The ends of the storable range are valid bounds.
+func TestEventFilterEndpointsAcceptTheEndsOfTheStorableRange(t *testing.T) {
+	handler := newAPIContractHandler(t)
+	for _, query := range []string{
+		"from=1677-09-22T00:00:00Z&to=2262-04-11T23:47:16Z",
+		"min_date=1677-09-22&max_date=2262-04-11",
+		"from=1677-09-22T05:00:00%2B05:00",
+	} {
+		for _, endpoint := range eventFilterEndpoints(handler) {
+			t.Run(endpoint.name+"/"+query, func(t *testing.T) {
+				requireStatus(t, endpoint.serve, endpoint.path+"?"+query, http.StatusOK)
+			})
+		}
+	}
+}
+
 func TestHandleEventsRejectsInvalidPagingAndSelectionWithMessages(t *testing.T) {
 	handler := newAPIContractHandler(t)
 	for _, test := range []struct{ query, message string }{
@@ -115,17 +139,19 @@ func TestHandleEventsRejectsInvalidPagingAndSelectionWithMessages(t *testing.T) 
 	}
 }
 
-// Parameters outside an endpoint's contract are not validated by it: paging and
-// selection belong to the list alone, and the histograms never read
-// include_untimed because untimed evidence has no histogram position.
+// Paging and selection belong to the list alone: the other endpoints refuse
+// them as unknown parameters. The histograms accept include_untimed, which
+// the web UI sends with every filter, and never read it because untimed
+// evidence has no histogram position.
 func TestEventFilterEndpointsOnlyReadTheirOwnParameters(t *testing.T) {
 	handler := newAPIContractHandler(t)
-	const listOnly = "limit=0&offset=-1&sort_by=bogus&sort_direction=up&selected_event_id=nope&selected_event_ts=nonsense"
 	for _, endpoint := range eventFilterEndpoints(handler) {
 		if endpoint.name != "events" {
-			t.Run(endpoint.name+"/paging and selection", func(t *testing.T) {
-				requireStatus(t, endpoint.serve, endpoint.path+"?"+listOnly, http.StatusOK)
-			})
+			for _, param := range []string{"limit", "offset", "sort_by", "sort_direction", "selected_event_id", "selected_event_ts"} {
+				t.Run(endpoint.name+"/"+param, func(t *testing.T) {
+					requireStatus(t, endpoint.serve, endpoint.path+"?"+param+"=1", http.StatusBadRequest)
+				})
+			}
 		}
 		want := http.StatusOK
 		if endpoint.name == "events" || endpoint.name == "filtered-counts" {
@@ -133,6 +159,70 @@ func TestEventFilterEndpointsOnlyReadTheirOwnParameters(t *testing.T) {
 		}
 		t.Run(endpoint.name+"/include_untimed", func(t *testing.T) {
 			requireStatus(t, endpoint.serve, endpoint.path+"?include_untimed=yes", want)
+		})
+	}
+}
+
+// sharedFilterParameters are the parameters of the event filter that the list,
+// the counts and the histograms share, and data_version, which every case
+// route reads.
+var sharedFilterParameters = []string{
+	"bookmarked", "bookmarked_by", "commented", "commented_by", "data_version", "detection_bearing",
+	"from", "has_reasons", "hostname", "hostnames", "max_date", "max_score", "min_date", "min_score",
+	"object_type", "object_type_mode", "object_types", "q", "record_kind", "record_kind_mode", "record_kinds",
+	"scan_state", "scan_state_mode", "scan_states", "tag", "tag_logic", "tagged", "tagged_by", "tags",
+	"time_basis", "time_basis_mode", "time_bases", "time_kind_mode", "time_kinds", "to",
+}
+
+// A parameter that an endpoint does not read is refused with the parameters
+// it accepts. A misspelled filter, such as sort for sort_by, used to answer
+// 200 with the unfiltered evidence.
+func TestEventFilterEndpointsRejectUnknownParameters(t *testing.T) {
+	handler := newAPIContractHandler(t)
+	own := map[string][]string{
+		"events":           {"include_untimed", "limit", "offset", "selected_event_id", "selected_event_ts", "sort_by", "sort_direction"},
+		"filtered-counts":  {"include_untimed"},
+		"buckets":          {"bucket", "include_untimed"},
+		"buckets-by-type":  {"bucket", "include_untimed"},
+		"buckets-by-score": {"bucket", "include_untimed"},
+	}
+	for _, endpoint := range eventFilterEndpoints(handler) {
+		accepted := append(append([]string{}, sharedFilterParameters...), own[endpoint.name]...)
+		sort.Strings(accepted)
+		suffix := "; " + endpoint.path + " accepts " + strings.Join(accepted, ", ")
+		for _, test := range []struct{ query, message string }{
+			{"bogus=1", `unknown query parameter "bogus"`},
+			{"min_score=0&sort=desc&bogus=1", `unknown query parameters "bogus", "sort"`},
+			{"Q=evil", `unknown query parameter "Q"`},
+		} {
+			t.Run(endpoint.name+"/"+test.query, func(t *testing.T) {
+				requireAPIError(t, endpoint.serve, endpoint.path+"?"+test.query, http.StatusBadRequest, test.message+suffix)
+			})
+		}
+	}
+}
+
+// Every parameter that web/src/api/client.ts sends to an endpoint stays
+// accepted.
+func TestEventFilterEndpointsAcceptWhatTheWebClientSends(t *testing.T) {
+	handler, ids := newParityHandler(t)
+	for _, endpoint := range eventFilterEndpoints(handler) {
+		query := webClientEventsQuery()
+		query.Set("data_version", "1")
+		switch endpoint.name {
+		case "events":
+			query.Set("selected_event_id", ids[5])
+			query.Set("selected_event_ts", "2026-01-08T13:00:00.000Z")
+			query.Set("sort_by", "score")
+			query.Set("sort_direction", "desc")
+			query.Set("limit", "100")
+			query.Set("offset", "100")
+		case "filtered-counts":
+		default:
+			query.Set("bucket", "day")
+		}
+		t.Run(endpoint.name, func(t *testing.T) {
+			requireStatus(t, endpoint.serve, endpoint.path+"?"+query.Encode(), http.StatusOK)
 		})
 	}
 }

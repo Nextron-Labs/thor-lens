@@ -257,10 +257,37 @@ func (e *DuckDBEngine) CurrentQueryGeneration() uint64 {
 	return e.gate.generation
 }
 
-// createView creates a view over the Parquet files
+// literalFilePattern returns path as a DuckDB file pattern that matches only
+// path itself: each pattern character becomes a set holding just that
+// character. DuckDB's patterns know *, ? and [...] sets (with ! for "not");
+// ] alone and braces are plain characters.
+func literalFilePattern(path string) string {
+	var pattern strings.Builder
+	for _, character := range path {
+		switch character {
+		case '*', '?', '[':
+			pattern.WriteByte('[')
+			pattern.WriteRune(character)
+			pattern.WriteByte(']')
+		default:
+			pattern.WriteRune(character)
+		}
+	}
+	return pattern.String()
+}
+
+// createView creates a view over the Parquet files. DuckDB expands the file
+// pattern for every query, so the view also reads the parts that a live
+// publication adds later. The case path is a literal part of that pattern: a
+// case named demo[1] would otherwise read the case demo1. A path with a folder
+// that DuckDB would read as a column is refused (checkPartitionFolders).
 func (e *DuckDBEngine) createView() error {
-	eventsPath := filepath.Join(e.caseDir, "events", "**", "*.parquet")
+	eventsDir := filepath.Join(e.caseDir, "events")
+	eventsPath := literalFilePattern(eventsDir) + string(filepath.Separator) + filepath.Join("**", "*.parquet")
 	eventsPath = strings.ReplaceAll(eventsPath, "'", "''")
+	if err := e.checkPartitionFolders(eventsDir, eventsPath); err != nil {
+		return err
+	}
 
 	// Inspect the physical schema before binding the normalized view. Cases are
 	// immutable, but older imports legitimately lack columns introduced by

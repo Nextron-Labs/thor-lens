@@ -80,3 +80,36 @@ func TestValidateNewCaseName(t *testing.T) {
 		}
 	}
 }
+
+// DuckDB reads the case's evidence through a file pattern in which [ and ]
+// enclose a set of characters (like ? and *, which Windows refuses anyway), so
+// a new case name must not contain them. Braces mean nothing to DuckDB.
+func TestValidateNewCaseNameRefusesFilePatternBrackets(t *testing.T) {
+	for _, name := range []string{"demo[1]", "a[b", "a]b", "[x]"} {
+		err := ValidateNewCaseName(name)
+		if err == nil || err.Error() != "case name must not contain [ or ] (they would make it a file pattern)" {
+			t.Errorf("ValidateNewCaseName(%q) = %v, want the error for [ and ]", name, err)
+		}
+		if err := ValidateCaseName(name); err != nil {
+			t.Errorf("ValidateCaseName(%q) = %v; an existing case with this name must stay available", name, err)
+		}
+	}
+	if err := ValidateNewCaseName("x{a,b}"); err != nil {
+		t.Errorf(`ValidateNewCaseName("x{a,b}") = %v, want nil`, err)
+	}
+}
+
+// DuckDB reads a folder named key=value in a case path as a column, so a case
+// named score=5 would show every score as 5: a new case name must not contain
+// =. An existing case with one stays listed, and opening it reports the folder.
+func TestValidateNewCaseNameRefusesEquals(t *testing.T) {
+	for _, name := range []string{"score=5", "client=acme", "a=b=c", "=x", "x="} {
+		err := ValidateNewCaseName(name)
+		if err == nil || err.Error() != "case name must not contain = (the query engine would read the folder as a column)" {
+			t.Errorf("ValidateNewCaseName(%q) = %v, want the error for =", name, err)
+		}
+		if err := ValidateCaseName(name); err != nil {
+			t.Errorf("ValidateCaseName(%q) = %v; an existing case with this name must stay available", name, err)
+		}
+	}
+}

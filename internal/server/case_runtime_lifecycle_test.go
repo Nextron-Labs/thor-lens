@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -127,6 +128,58 @@ func TestReplacementRuntimeServesRequestsAfterPersistentMCPDeactivation(t *testi
 	}
 	if !host.deactivateCase(false) {
 		t.Fatal("deactivateCase returned false, want replacement runtime deactivated")
+	}
+}
+
+// newClosingCaseHost returns a host whose active case serves the contract case
+// API. While the case is open, a request runs inside runtime.apiHandler.
+func newClosingCaseHost(t *testing.T) (*caseHost, *caseRuntime, http.Handler) {
+	t.Helper()
+	api := newAPIContractHandler(t)
+	runtime := &caseRuntime{meta: &timeline.CaseMeta{CaseName: "closing-case"}, caseDir: api.caseDir}
+	caseAPI := newCaseAPIHandler(api, false)
+	runtime.apiHandler = caseAPI
+	return &caseHost{serviceCase: serviceCase{runtime: runtime}}, runtime, caseAPI
+}
+
+// Closing a case cancels the requests that run on it. Such a request answers
+// 503 with a JSON error, so that the browser tab which sent it can say why.
+// It used to answer 200 with an empty body, which the tab failed to parse.
+func TestCaseCloseAnswersTheRequestsItCancelsWith503(t *testing.T) {
+	for _, target := range []string{"/api/events?limit=1", "/api/filtered-counts", "/api/buckets-by-type"} {
+		t.Run(target, func(t *testing.T) {
+			host, runtime, caseAPI := newClosingCaseHost(t)
+			deactivated := make(chan struct{})
+			runtime.apiHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// The case closes while the request runs.
+				go func() {
+					defer close(deactivated)
+					host.deactivateCase(false)
+				}()
+				<-r.Context().Done()
+				caseAPI.ServeHTTP(w, r)
+			})
+			response := httptest.NewRecorder()
+			host.handleCaseAPI(response, httptest.NewRequest(http.MethodGet, target, nil))
+			waitForLifecycleSignal(t, deactivated, "the case to close")
+			if response.Code != http.StatusServiceUnavailable ||
+				response.Body.String() != `{"error":"the case was closed while the request ran"}`+"\n" {
+				t.Fatalf("GET %s = %d %q; want 503 and a JSON error", target, response.Code, response.Body.String())
+			}
+		})
+	}
+}
+
+// A request whose client went away is cancelled as well, but no one reads its
+// answer: nothing is written.
+func TestCaseRequestCancelledByItsClientWritesNothing(t *testing.T) {
+	host, _, _ := newClosingCaseHost(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	response := httptest.NewRecorder()
+	host.handleCaseAPI(response, httptest.NewRequest(http.MethodGet, "/api/events?limit=1", nil).WithContext(ctx))
+	if response.Body.Len() != 0 {
+		t.Fatalf("GET /api/events for a client that went away = %d %q; want nothing written", response.Code, response.Body.String())
 	}
 }
 
