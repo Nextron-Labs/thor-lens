@@ -1026,6 +1026,13 @@ as for a malformed body. `POST /api/selections` answers a name that is already
 taken with `409` and a message that gives the selection's ID; earlier versions
 answered `500` with the database's constraint message.
 
+With a case open, an unknown `/api` path answers `404` and a method that a
+route does not take answers `405` with an `Allow` header, both with that JSON
+body; earlier versions answered them in plain text. When the agent store of a
+case cannot be opened, the server log says why and every `/api/agents/...`
+route answers `503`; earlier versions answered `404` as for an unknown path.
+Every request passes the [request checks](#request-checks) first.
+
 `PUT /api/event/{id}/case-disposition` records an analyst's verdict on an
 event. `{"disposition": "confirmed", "reason": "malicious"}` (or
 `"suspicious"`) confirms it: the event is **Actionable** whatever the AI
@@ -1180,6 +1187,46 @@ Closing a case is guarded against stale clients. Read the current
 close request as `If-Match: "<case_activation_id>"`. `POST /api/case/close`
 returns `428 Precondition Required` when the header is missing and `412
 Precondition Failed` when another case activation has replaced it.
+
+### Request checks
+
+THOR Lens has no authentication and listens on loopback only. Both listeners,
+the web port and a separate `--mcp-port`, refuse the requests that a web page
+open in the analyst's browser could send by itself:
+
+- The `Host` header must name `127.0.0.1`, `localhost` or `[::1]`. The port is
+  not checked, so an SSH tunnel to another local port keeps working. Any other
+  name, and a request without a `Host`, answers `403`.
+- A request that sends `Origin` must come from the same scheme and host. On
+  `/api` and `/mcp`, a browser request marked `Sec-Fetch-Site: cross-site` or
+  `same-site` is refused too; a page on another local port is same-site. Both
+  answer `403`.
+- An `/api` request other than `GET`, `HEAD` and `OPTIONS` needs the header
+  `X-THOR-Lens-Request: 1` (`403` without it) and, when it has a body,
+  `Content-Type: application/json` (`415` otherwise). The browser upload,
+  `POST /api/imports`, sends multipart form data instead. `/mcp` needs no
+  extra header.
+
+Earlier versions required the header only for the setup routes, read any body
+as JSON, and answered any `Host` and `Origin`. A script sends, for example:
+
+```bash
+curl -X POST -H 'X-THOR-Lens-Request: 1' -H 'Content-Type: application/json' \
+  -d '{"comment": "checked"}' http://127.0.0.1:8080/api/event/<event_id>/comments
+```
+
+These checks are not authentication. Any user or process on the THOR Lens host
+can send these headers, so it can still call the loopback API and the MCP
+endpoint, read every case, change annotations and delete cases. Run THOR Lens
+on a host whose local users you trust.
+
+The web interface comes with a Content Security Policy that allows only its
+own scripts and keeps it out of other pages' frames, and every answer carries
+`X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`. API and
+MCP answers carry `Cache-Control: no-store`. The files under `/assets/`, whose
+names hold a hash of their content, may be cached for a year; the page itself
+is checked again on every load. `/assets/` answers `404` instead of a list of
+its files.
 
 ## Architecture
 
@@ -1381,6 +1428,18 @@ Check the configured endpoint:
   already occupied. `ExitOnForwardFailure=yes` makes a failed forward explicit.
 - SSE clients should connect to `GET /mcp/sse` and send to `POST /mcp/message?sessionId=...`.
 - Stdio mode requires a valid binary path and case path.
+
+### An API or MCP request answers 403 or 415
+
+THOR Lens refuses the requests that a web page could send by itself; see
+[Request checks](#request-checks). A script sends `X-THOR-Lens-Request: 1`
+with every `/api` request that changes something, and
+`Content-Type: application/json` with its body. A `403` that names
+`127.0.0.1, localhost or [::1]` means that the request reached THOR Lens under
+another host name, for example through a reverse proxy or a hosts-file alias:
+connect through `127.0.0.1` or `localhost`, directly or through an SSH tunnel.
+A page on another origin, another local port included, cannot call the API or
+MCP.
 
 ## License
 

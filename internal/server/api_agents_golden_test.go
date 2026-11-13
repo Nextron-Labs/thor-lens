@@ -504,10 +504,10 @@ func TestScenarioListAnswerGolden(t *testing.T) {
 }
 
 // TestAgentRoutesNeedTheServiceAndARunID pins what lets the agent handlers
-// skip two checks: their routes exist only when the agent service does, and
-// no request with an empty run ID reaches a handler. The mux answers such a
-// request itself, with a redirect or a plain-text error; a handler would have
-// answered JSON.
+// skip two checks: without the agent service every agent route answers 503
+// before a handler, and no request with an empty run ID reaches a handler.
+// The mux answers such a request itself, with a redirect or a plain-text
+// error; a handler would have answered JSON.
 func TestAgentRoutesNeedTheServiceAndARunID(t *testing.T) {
 	store, err := status.NewStatusStore(t.TempDir())
 	if err != nil {
@@ -554,8 +554,10 @@ func TestAgentRoutesNeedTheServiceAndARunID(t *testing.T) {
 	}
 	t.Run("without the agent service", func(t *testing.T) {
 		for _, request := range agentRequests {
-			if response := requireMuxAnswer(t, withoutAgents, request.method, request.target); response.Code != http.StatusNotFound {
-				t.Errorf("%s %s: status = %d, want 404", request.method, request.target, response.Code)
+			response := routeResponse(t, withoutAgents, request.method, request.target, "")
+			if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "AI agents are not available") {
+				t.Errorf("%s %s: status = %d, body %s; want 503 saying that agents are not available",
+					request.method, request.target, response.Code, response.Body.String())
 			}
 		}
 	})
