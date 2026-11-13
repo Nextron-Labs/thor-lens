@@ -95,8 +95,9 @@ service automatically activates its destination after the first queryable
 batch. Navigating to Operations does not deactivate it; explicit deactivation
 interrupts MCP requests and built-in AI runs, and pauses receiver auto-binding
 for the rest of the process. Manual activation restores MCP access; a service
-restart restores automatic binding. Older clients may use the SSE
-compatibility routes at `/mcp/sse` and `/mcp/message`; stdio clients can run:
+restart restores automatic binding. Older clients may use the legacy SSE
+routes at `/mcp/sse` and `/mcp/message`, which `serve` adds only with
+`--mcp-legacy-sse`; stdio clients can run:
 
 ```bash
 ./thorlens serve --case ./cases/<name> --mcp-stdio

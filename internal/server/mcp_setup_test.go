@@ -1,9 +1,13 @@
 package server
 
 import (
+	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -100,7 +104,7 @@ func TestSeparateMCPServerIsLoopbackOnlyAndOwnsMCPRoutes(t *testing.T) {
 		response.WriteHeader(http.StatusNoContent)
 	})
 	host := &caseHost{
-		cfg: Config{Port: 8080, MCPPort: 9091},
+		cfg: Config{Port: 8080, MCPPort: 9091, MCPLegacySSE: true},
 		serviceCase: serviceCase{runtime: &caseRuntime{
 			meta:    &timeline.CaseMeta{CaseName: "incident-42"},
 			mcpHTTP: marker,
@@ -135,6 +139,68 @@ func TestSeparateMCPServerIsLoopbackOnlyAndOwnsMCPRoutes(t *testing.T) {
 	webMux.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/mcp", nil))
 	if response.Code != http.StatusNotFound {
 		t.Fatalf("web-port MCP status = %d, want 404 when MCP is moved", response.Code)
+	}
+}
+
+// The legacy SSE transport is off unless serve runs with --mcp-legacy-sse.
+// Its routes answer a JSON 404 that names the flag, on the web port and on a
+// separate MCP port, with and without an open case; /mcp is still served.
+func TestLegacySSERoutesAreOffWithoutTheFlag(t *testing.T) {
+	marker := http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+		response.WriteHeader(http.StatusNoContent)
+	})
+	for _, topology := range []struct {
+		name   string
+		cfg    Config
+		host   string // the listener's address, which a client sends as Host
+		routes func(*caseHost) http.Handler
+	}{
+		{"web port", Config{Port: 8080, MCPPort: -1}, "127.0.0.1:8080", func(host *caseHost) http.Handler {
+			mux := http.NewServeMux()
+			host.registerRoutes(mux)
+			return mux
+		}},
+		{"separate port", Config{Port: 8080, MCPPort: 9091}, "127.0.0.1:9091", func(host *caseHost) http.Handler {
+			return newSeparateMCPHTTPServer(host.cfg, host).Handler
+		}},
+	} {
+		// httptest.NewRequest sends Host example.com; a local client sends the
+		// loopback address it connected to.
+		newRequest := func(method, target string, body io.Reader) *http.Request {
+			request := httptest.NewRequest(method, target, body)
+			request.Host = topology.host
+			return request
+		}
+		for _, open := range []bool{true, false} {
+			host := &caseHost{cfg: topology.cfg}
+			if open {
+				host.runtime = &caseRuntime{meta: &timeline.CaseMeta{CaseName: "incident-42"}, mcpHTTP: marker, mcpSSE: marker}
+			}
+			routes := topology.routes(host)
+			for _, request := range []struct{ method, target string }{
+				{http.MethodGet, "/mcp/sse"},
+				{http.MethodPost, "/mcp/sse"},
+				{http.MethodPost, "/mcp/message?sessionId=x"},
+			} {
+				call := fmt.Sprintf("%s, case open %v: %s %s", topology.name, open, request.method, request.target)
+				response := httptest.NewRecorder()
+				routes.ServeHTTP(response, newRequest(request.method, request.target, strings.NewReader("{}")))
+				var body struct {
+					Error string `json:"error"`
+				}
+				if err := json.Unmarshal(response.Body.Bytes(), &body); response.Code != http.StatusNotFound || err != nil ||
+					!strings.Contains(body.Error, "--mcp-legacy-sse") || !strings.Contains(body.Error, "/mcp") {
+					t.Errorf("%s = %d %q, want a JSON 404 that names --mcp-legacy-sse and /mcp", call, response.Code, response.Body.String())
+				}
+			}
+			if open {
+				response := httptest.NewRecorder()
+				routes.ServeHTTP(response, newRequest(http.MethodPost, "/mcp", nil))
+				if response.Code != http.StatusNoContent {
+					t.Errorf("%s: POST /mcp = %d, want the MCP handler (204)", topology.name, response.Code)
+				}
+			}
+		}
 	}
 }
 
@@ -212,6 +278,24 @@ func TestOpenCaseUsesTheConfiguredMCPEndpoint(t *testing.T) {
 				t.Fatalf("open case MCP endpoint = %q, want %q", state.MCP.Endpoint, test.want)
 			}
 		})
+	}
+}
+
+// --mcp-legacy-sse adds routes to the MCP HTTP listener, so it is refused
+// where there is none.
+func TestValidateConfigRefusesLegacySSEWithoutMCPOverHTTP(t *testing.T) {
+	for _, cfg := range []Config{
+		{Port: 8080, MCPPort: 0, MCPLegacySSE: true},
+		{CaseDir: "/case", Port: 8080, MCPPort: -1, MCPStdio: true, MCPLegacySSE: true},
+	} {
+		if err := ValidateConfig(cfg); err == nil || !strings.Contains(err.Error(), "--mcp-legacy-sse") {
+			t.Errorf("ValidateConfig(%+v) = %v, want an error naming --mcp-legacy-sse", cfg, err)
+		}
+	}
+	for _, port := range []int{-1, 8080, 9091} {
+		if err := ValidateConfig(Config{Port: 8080, MCPPort: port, MCPLegacySSE: true}); err != nil {
+			t.Errorf("ValidateConfig with --mcp-port %d --mcp-legacy-sse = %v, want no error", port, err)
+		}
 	}
 }
 

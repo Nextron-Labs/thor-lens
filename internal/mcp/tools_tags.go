@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -27,7 +28,7 @@ func (h *Handler) registerTagTools() {
 		mcp.WithDescription("Add a tag to an event. Tags help categorize and filter events. " + canonicalTagHint + " The reply's tag is the stored tag, and requested_tag the tag as sent when the two differ. The reply's added and status (applied or unchanged) say whether this call added the tag."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID to tag")),
 		mcp.WithString("tag", mcp.Required(), mcp.Description("The tag to add (e.g., 'suspicious', 'ioc', 'reviewed')")),
-		mcp.WithString("category", mcp.Description("Tag category: 'agent' (default) or 'human'"), mcp.Enum(storage.AnnotationCategoryAgent, storage.AnnotationCategoryHuman)),
+		agentCategoryArgument(),
 	}
 	addTagOptions = append(addTagOptions, annotationProvenanceToolOptions()...)
 	h.addTool(mcp.NewTool("add_tag", addTagOptions...), h.handleAddTag)
@@ -54,8 +55,32 @@ func (h *Handler) registerTagTools() {
 		mcp.WithDescription("Add a tag to multiple events at once. Max 100 events per request. "+canonicalTagHint+" The reply's tag is the stored tag, and requested_tag the tag as sent when the two differ. The reply lists every distinct event ID under results with its status: applied, unchanged, failed (with the reason in error), not_found, or invalid."),
 		mcp.WithArray("event_ids", mcp.Required(), mcp.Description("Array of event IDs to tag"), mcp.WithStringItems()),
 		mcp.WithString("tag", mcp.Required(), mcp.Description("The tag to add")),
-		mcp.WithString("category", mcp.Description("Tag category: 'agent' (default) or 'human'"), mcp.Enum(storage.AnnotationCategoryAgent, storage.AnnotationCategoryHuman)),
+		agentCategoryArgument(),
 	), h.handleBulkAddTag)
+}
+
+// agentCategoryArgument declares the category argument of add_tag and
+// bulk_add_tag. MCP tags are always agent tags: a human tag counts as analyst
+// work in the Actionable lane, passes the dismissed-event guard, stays when a
+// run is rolled back and cannot be removed through MCP, and nothing tells
+// whether an MCP caller is a person. The argument stays so that callers that
+// send "agent" keep working.
+func agentCategoryArgument() mcp.ToolOption {
+	return mcp.WithString("category",
+		mcp.Description("Tag category. Only 'agent', the default: MCP tags are always agent tags, and an analyst adds human tags in the web interface."),
+		mcp.Enum(storage.AnnotationCategoryAgent))
+}
+
+// tagCategoryArgument returns the category of an add_tag or bulk_add_tag
+// call, which must be agent. The schema already refuses other values; this
+// keeps the handler from writing a human tag if a caller bypasses it.
+func tagCategoryArgument(request mcp.CallToolRequest) (string, *mcp.CallToolResult) {
+	category := strings.TrimSpace(mcp.ParseString(request, "category", storage.AnnotationCategoryAgent))
+	if category == "" || strings.EqualFold(category, storage.AnnotationCategoryAgent) {
+		return storage.AnnotationCategoryAgent, nil
+	}
+	return "", toolError("category must be 'agent': MCP tags are always agent tags, and an analyst adds human tags in the web interface",
+		map[string]interface{}{"argument": "category", "allowed_values": []string{storage.AnnotationCategoryAgent}})
 }
 
 // handleListTags handles the list_tags tool
@@ -120,9 +145,9 @@ func (h *Handler) handleAddTag(ctx context.Context, request mcp.CallToolRequest)
 		return errResult, nil
 	}
 
-	category := mcp.ParseString(request, "category", storage.AnnotationCategoryAgent)
-	if category == "" {
-		category = storage.AnnotationCategoryAgent
+	category, errResult := tagCategoryArgument(request)
+	if errResult != nil {
+		return errResult, nil
 	}
 
 	provenance, hasProvenance, provenanceError := parseAnnotationProvenance(request)
@@ -133,7 +158,6 @@ func (h *Handler) handleAddTag(ctx context.Context, request mcp.CallToolRequest)
 	var err error
 	if hasProvenance {
 		added, err = h.annotations.AddTagWithProvenanceIfMissing(eventID, tag, provenance)
-		category = storage.AnnotationCategoryAgent
 	} else {
 		added, err = h.annotations.AddTagIfMissing(eventID, tag, category)
 	}
@@ -282,9 +306,9 @@ func (h *Handler) handleBulkAddTag(ctx context.Context, request mcp.CallToolRequ
 		return errResult, nil
 	}
 
-	category := mcp.ParseString(request, "category", storage.AnnotationCategoryAgent)
-	if category == "" {
-		category = storage.AnnotationCategoryAgent
+	category, errResult := tagCategoryArgument(request)
+	if errResult != nil {
+		return errResult, nil
 	}
 
 	outcome, err := h.writeEach(ctx, eventIDs, func(eventID string) (bool, error) {

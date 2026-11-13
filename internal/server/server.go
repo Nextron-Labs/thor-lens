@@ -43,6 +43,7 @@ type Config struct {
 	Port                int
 	MCPStdio            bool   // Enable MCP over stdio
 	MCPPort             int    // MCP HTTP port (-1=default same as web UI, 0=disabled, N=separate loopback port)
+	MCPLegacySSE        bool   // Also serve the legacy SSE transport at /mcp/sse and /mcp/message
 	ScenarioDir         string // Optional: path to scenarios directory (default: ./scenarios in current working directory)
 	IngestListen        string
 	IngestSenderAddress string
@@ -127,6 +128,9 @@ func defaultReceiverAllowCIDRs(host string) []string {
 func ValidateConfig(cfg Config) error {
 	if cfg.MCPPort < -1 || cfg.MCPPort > 65535 {
 		return fmt.Errorf("--mcp-port must be -1, 0, or a port between 1 and 65535")
+	}
+	if cfg.MCPLegacySSE && (cfg.MCPStdio || cfg.MCPPort == 0) {
+		return fmt.Errorf("--mcp-legacy-sse needs MCP over HTTP; it cannot be used with --mcp-stdio or --mcp-port 0")
 	}
 	if err := importer.ValidateLogTimezone(cfg.IngestLogTimezone); err != nil {
 		return fmt.Errorf("invalid --ingest-log-timezone: %w", err)
