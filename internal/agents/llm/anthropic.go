@@ -20,7 +20,7 @@ type AnthropicClient struct {
 func NewAnthropicClient(config ProviderConfig) *AnthropicClient {
 	baseURL := strings.TrimRight(config.BaseURL, "/")
 	if baseURL == "" {
-		baseURL = "https://api.anthropic.com"
+		baseURL = agentconfig.DefaultAnthropicBaseURL
 	}
 
 	model := config.Model

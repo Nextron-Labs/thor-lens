@@ -62,10 +62,13 @@ function storedConfig() {
   };
 }
 
-let savedBodies: Array<ReturnType<typeof storedConfig>>;
+type ProviderBody = ReturnType<typeof storedConfig>['providers']['openai'] & { has_key?: boolean };
+let savedBodies: Array<ReturnType<typeof storedConfig> & { providers: Record<string, ProviderBody> }>;
 // The answers to the next GET requests; the stored configuration once they
 // are used up.
 let getResponses: Array<() => Response>;
+// The answers to the next saves; {"status":"ok"} once they are used up.
+let postResponses: Array<() => Response>;
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -77,10 +80,11 @@ function jsonResponse(body: unknown, status = 200): Response {
 beforeEach(() => {
   savedBodies = [];
   getResponses = [];
+  postResponses = [];
   vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init: RequestInit = {}) => {
     if ((init.method ?? 'GET').toUpperCase() === 'POST') {
       savedBodies.push(JSON.parse(String(init.body)));
-      return new Response(JSON.stringify({ status: 'ok' }), { status: 200 });
+      return postResponses.shift()?.() ?? new Response(JSON.stringify({ status: 'ok' }), { status: 200 });
     }
     return getResponses.shift()?.() ?? jsonResponse(storedConfig());
   }));
@@ -185,15 +189,107 @@ describe('AgentConfigModal unsaved changes', () => {
   });
 });
 
+// The configuration as GET /api/agents/config sends it with a stored OpenAI and
+// OpenRouter key: has_key, never the key.
+function configWithStoredKeys() {
+  const config = storedConfig();
+  return {
+    ...config,
+    providers: {
+      openai: { ...config.providers.openai, has_key: true },
+      anthropic: { ...config.providers.anthropic, has_key: false },
+      openrouter: { ...config.providers.openrouter, has_key: true },
+      ollama: { ...config.providers.ollama, has_key: false },
+      gemini: { ...config.providers.gemini, has_key: false },
+    },
+  };
+}
+
+// The key fields in page order: OpenAI, Anthropic, OpenRouter (Ollama's shows
+// only in cloud mode).
+function keyFields(): HTMLInputElement[] {
+  return Array.from(document.querySelectorAll<HTMLInputElement>('input[type="password"]'));
+}
+
 describe('AgentConfigModal API keys', () => {
-  it('does not claim that a key is stored', async () => {
+  it('shows which providers have a stored key', async () => {
+    getResponses.push(() => jsonResponse(configWithStoredKeys()));
     await openModal();
-    // The server never returns a stored key, nor whether there is one.
-    const keyFields = document.querySelectorAll<HTMLInputElement>('input[type="password"]');
-    expect(keyFields.length).toBeGreaterThan(0);
-    for (const field of keyFields) {
-      expect(field.placeholder).toBe('Leave blank to keep any saved key');
-    }
+
+    const [openai, anthropic, openrouter] = keyFields();
+    expect(openai.placeholder).toBe('Leave blank to keep the stored key');
+    expect(anthropic.placeholder).toBe('No key stored');
+    expect(openrouter.placeholder).toBe('Leave blank to keep the stored key');
+    expect(screen.getAllByText('Key stored')).toHaveLength(2);
+    expect(screen.getByRole('button', { name: 'Remove the stored OpenAI key' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Remove the stored Anthropic key' })).toBeNull();
+  });
+
+  it('removes a stored key on save, and Keep key takes the removal back', async () => {
+    getResponses.push(() => jsonResponse(configWithStoredKeys()));
+    await openModal();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove the stored OpenAI key' }));
+    expect(screen.getByText('Removed when you save')).toBeTruthy();
+    expect(keyFields()[0].placeholder).toBe('No key stored');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove the stored OpenRouter key' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Keep the stored OpenRouter key' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(savedBodies).toHaveLength(1));
+    expect(savedBodies[0].providers.openai).toMatchObject({ has_key: false, api_key: '' });
+    expect(savedBodies[0].providers.openrouter).toMatchObject({ has_key: true, api_key: '' });
+  });
+
+  it('sends a key without the blanks around it', async () => {
+    await openModal();
+    fireEvent.change(keyFields()[1], { target: { value: '  sk-test-anthropic \n' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(savedBodies).toHaveLength(1));
+    expect(savedBodies[0].providers.anthropic.api_key).toBe('sk-test-anthropic');
+  });
+
+  it('refuses a key with a blank or control character inside', async () => {
+    const onClose = await openModal();
+    fireEvent.change(keyFields()[0], { target: { value: 'sk-test first' } });
+    expect(keyFields()[0].getAttribute('aria-invalid')).toBe('true');
+    expect(screen.getByText('An API key cannot contain spaces or control characters.')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(savedBodies).toEqual([]);
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.change(keyFields()[0], { target: { value: 'sk-test\u0007' } });
+    expect(keyFields()[0].getAttribute('aria-invalid')).toBe('true');
+  });
+
+  it('says that a base URL on another host removes the stored key', async () => {
+    getResponses.push(() => jsonResponse(configWithStoredKeys()));
+    postResponses.push(() => jsonResponse({ status: 'ok', cleared_api_keys: ['openrouter'] }));
+    const onClose = await openModal();
+    const baseURL = screen.getAllByRole('textbox', { name: 'Base URL' })[1] as HTMLInputElement;
+    expect(baseURL.value).toBe('https://openrouter.ai/api/v1');
+
+    fireEvent.change(baseURL, { target: { value: 'https://openrouter.ai/api/v2' } });
+    expect(screen.queryByText(/now points to another host/)).toBeNull();
+    fireEvent.change(baseURL, { target: { value: 'https://gateway.example/v1' } });
+    expect(screen.getByText(/now points to another host/)).toBeTruthy();
+
+    // The server answers which keys it cleared; the dialog stays open to say so.
+    getResponses.push(() => jsonResponse({
+      ...configWithStoredKeys(),
+      providers: {
+        ...configWithStoredKeys().providers,
+        openrouter: { ...configWithStoredKeys().providers.openrouter, base_url: 'https://gateway.example/v1', has_key: false },
+      },
+    }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const notice = await screen.findByText(/stored API key of OpenRouter was removed/);
+    expect(notice).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Remove the stored OpenRouter key' })).toBeNull();
   });
 });
 
