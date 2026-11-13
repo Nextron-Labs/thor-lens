@@ -498,6 +498,40 @@ describe('DetailPane comments', () => {
 
     expect(screen.getByText('2024-03-05 07:08:09 UTC')).toBeTruthy();
   });
+
+  // An image element would request its address as soon as the tab opens.
+  it('shows an image in a comment as its alt text, without loading it', () => {
+    renderInspector({
+      root: detail('00000000000000c3', 'commented', {
+        comments: [
+          {
+            id: 4,
+            event_id: '00000000000000c3',
+            comment: '[AI agent] Beacon ![status chart](http://127.0.0.1:9/pixel.png?host=host1) seen',
+            category: 'agent',
+            created_at: '2024-03-05T07:08:09Z',
+          },
+          {
+            id: 5,
+            event_id: '00000000000000c3',
+            comment: '![](http://127.0.0.1:9/blank.png)',
+            category: 'human',
+            created_at: '2024-03-05T08:08:09Z',
+          },
+        ],
+      }),
+    });
+    fireEvent.click(screen.getByRole('tab', { name: /Comments/ }));
+    const panel = screen.getByRole('tabpanel');
+
+    expect(panel.querySelector('img')).toBeNull();
+    expect(within(panel).getByText('[image: status chart]').parentElement?.textContent)
+      .toBe('Beacon [image: status chart] seen');
+    expect(within(panel).getByText('[image]')).toBeTruthy();
+    // The address shows on hover only.
+    expect(within(panel).getByText('[image: status chart]').getAttribute('title'))
+      .toBe('http://127.0.0.1:9/pixel.png?host=host1');
+  });
 });
 
 // An event that fills every tab.

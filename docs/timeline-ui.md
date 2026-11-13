@@ -355,13 +355,18 @@ Detail tabs wrap onto further rows, so all of them stay on screen, and are:
 - **Assessments**: the event's structured AI assessments as consensus cards
   (see [Case review](#case-review)); hidden when the event has none;
 - **Comments**: attributed analyst/AI comments, Markdown rendering, provenance,
-  and new analyst comments;
+  and new analyst comments. A Markdown image is not loaded: it shows as
+  `[image: <alt text>]`, with its address on hover;
 - **Subject**: structured `raw_object` data;
 - **Reasons**: detection reasons from `raw_reasons`;
 - **Refs**: structured references and navigable targets from `raw_references`;
   hidden when no meaningful reference exists; and
 - **Raw JSON**: the complete imported source record from `raw_record`, always
   last.
+
+A web address in the evidence is shown as text with a copy button, which says
+**Copied** when it has copied it; only the references of a detection's
+signature on **Reasons** are links, which open in a new tab.
 
 Only the shown tab is drawn: a large subject or record is laid out only when
 its tab is opened. Sections expanded inside a tab collapse again once another
@@ -499,6 +504,9 @@ source, and object ID, so the cards show only the path and the points' times.
 
 The selected Case lane can be exported as CSV or a printable HTML report.
 Exports honor the lane, selected annotation types, origins, and sort direction.
+A CSV text cell that starts like a spreadsheet formula (`=`, `+`, `-`, `@`, a
+tab, or a carriage return) is written with a leading apostrophe, so it opens as
+text; the Score, Source Line, and AI Confidence columns stay numbers.
 
 **View in Case** on an agent run card opens the Case view on that run's items:
 the events it assessed or still annotates. A bar under the toolbar names the

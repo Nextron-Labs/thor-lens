@@ -711,14 +711,15 @@ describe('ReferencesDetails with THOR references', () => {
       ['Confidence', '0.9'],
       ['Note', 'from the process tree'],
     ]);
-    // A web address opens in a new tab instead.
+    // A web address is not looked up, and only copied.
     expect(screen.getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual([
       'Open referenced object File:<REDACTED_PATH>\\<REDACTED_HOST>',
       'Open referenced object File:<REDACTED_PATH>\\<REDACTED_HOST>',
       'Open referenced object File:<REDACTED_PATH>\\64bitmailagent.exe',
       'Open referenced object Process:4242',
+      'Copy URL',
     ]);
-    expect(screen.getByRole('link', { name: 'https://example.org/advisory' }).getAttribute('target')).toBe('_blank');
+    expect(screen.queryAllByRole('link')).toEqual([]);
   });
 
   it('offers no lookup without a handler', () => {
@@ -861,6 +862,75 @@ describe('SubjectDetails with a THOR file subject', () => {
       'No subject details',
       'This event does not include a structured subject.',
     ]);
+  });
+});
+
+// Evidence comes from the scanned host, so a web address in it is text with
+// a copy control, not a link one click opens. A signature's references come
+// from the rule's author and stay links.
+describe('web addresses', () => {
+  const ADDRESS = 'http://198.51.100.7/stage2.ps1';
+  let writes: string[];
+
+  beforeEach(() => {
+    writes = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: async (text: string) => { writes.push(text); } },
+      configurable: true,
+    });
+  });
+
+  afterEach(() => {
+    delete (navigator as { clipboard?: unknown }).clipboard;
+  });
+
+  it('shows an evidence address as text and copies it with a button', async () => {
+    const view = renderView(<SubjectDetails raw={JSON.stringify({ type: 'url', url: ADDRESS })} />);
+
+    expect(view.querySelector('a')).toBeNull();
+    expect(fields(view)).toEqual([['Type', 'url'], ['Url', ADDRESS]]);
+    const copy = screen.getByRole<HTMLButtonElement>('button', { name: 'Copy URL' });
+    // A native button: Tab reaches it, Enter and Space press it.
+    expect({ tag: copy.tagName, type: copy.type, tabIndex: copy.tabIndex }).toEqual({
+      tag: 'BUTTON',
+      type: 'button',
+      tabIndex: 0,
+    });
+
+    copy.focus();
+    fireEvent.click(copy);
+
+    expect((await screen.findByRole('status')).textContent).toBe('Copied');
+    expect(writes).toEqual([ADDRESS]);
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('URL copied');
+  });
+
+  it('says when the address could not be copied', async () => {
+    delete (navigator as { clipboard?: unknown }).clipboard;
+    renderView(<SubjectDetails raw={JSON.stringify({ url: ADDRESS })} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Copy URL' }));
+
+    expect((await screen.findByRole('status')).textContent).toBe('Copy failed: select the URL to copy it');
+  });
+
+  it('links only the references of a signature', () => {
+    const reason = {
+      ...YARA_REASON,
+      matched: [{ data: ADDRESS, field: '/content' }],
+    };
+    renderView(<ReasonsDetails raw={JSON.stringify([reason])} />);
+    renderView(<ReferencesDetails raw={JSON.stringify([{ target_id: ADDRESS }])} onSelectEvent={() => {}} />);
+
+    expect(screen.getAllByRole('link').map((link) => ({
+      href: link.getAttribute('href'),
+      target: link.getAttribute('target'),
+      rel: link.getAttribute('rel'),
+    }))).toEqual([
+      { href: 'https://github.com/upx/upx', target: '_blank', rel: 'noopener noreferrer' },
+    ]);
+    // The matched string and the reference target.
+    expect(screen.getAllByRole('button', { name: 'Copy URL' })).toHaveLength(2);
   });
 });
 
