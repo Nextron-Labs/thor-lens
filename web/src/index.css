@@ -273,6 +273,33 @@ body {
   text-decoration: underline;
 }
 
+/* An evidence URL: its text, the copy button beside it, the result below. */
+.structured-value--url {
+  display: inline-grid;
+  max-width: 100%;
+  grid-template-columns: minmax(0, auto) auto;
+  align-items: start;
+  column-gap: 4px;
+  vertical-align: top;
+}
+
+.structured-value--url > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.structured-url-status {
+  grid-column: 1 / -1;
+  color: var(--mantine-color-forensicGreen-3);
+  font-family: var(--mantine-font-family);
+  font-size: 10px;
+  text-shadow: none;
+}
+
+.structured-url-status--failed {
+  color: var(--mantine-color-red-4);
+}
+
 .structured-section {
   min-width: 0;
   padding: 0;

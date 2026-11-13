@@ -28,8 +28,8 @@ mission: |
 
 // newAgentStartTestHandler returns an API handler whose agent service reads
 // the given files from its scenario directory. The MCP URL is never contacted:
-// the requests send "config":{}, which enables no LLM provider, so a started
-// run fails at once; Close waits for it.
+// after isolateAgentConfig a start uses the defaults, which enable no LLM
+// provider, so a started run fails at once; Close waits for it.
 func newAgentStartTestHandler(t *testing.T, scenarios map[string]string) (*APIHandler, *AgentService) {
 	t.Helper()
 	scenarioDir := t.TempDir()
@@ -47,6 +47,14 @@ func newAgentStartTestHandler(t *testing.T, scenarios map[string]string) (*APIHa
 	return &APIHandler{agentService: service}, service
 }
 
+// isolateAgentConfig gives the test a working directory and home directory of
+// its own, so that a run start reads only the configuration the test stores
+// there: config/agent_config.yaml, or the defaults without one.
+func isolateAgentConfig(t *testing.T) {
+	t.Helper()
+	t.Cleanup(chdirTemp(t))
+}
+
 // serveAgentRequest calls one agent handler directly. runID, when set, is the
 // request's {run_id} path value.
 func serveAgentRequest(handle http.HandlerFunc, method, target, runID, body string) *httptest.ResponseRecorder {
@@ -60,9 +68,10 @@ func serveAgentRequest(handle http.HandlerFunc, method, target, runID, body stri
 }
 
 func TestHandleStartBatchAgentRunsReportsScenariosThatDidNotStart(t *testing.T) {
+	isolateAgentConfig(t)
 	handler, _ := newAgentStartTestHandler(t, map[string]string{"mission.yaml": testMissionScenario})
 
-	body := `{"scenario_paths":["mission.yaml","missing.yaml"],"dry_run":true,"config":{}}`
+	body := `{"scenario_paths":["mission.yaml","missing.yaml"],"dry_run":true}`
 	response := serveAgentRequest(handler.HandleStartBatchAgentRuns, http.MethodPost, "/api/agents/runs/batch", "", body)
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", response.Code, response.Body.String())
@@ -99,17 +108,17 @@ func TestAgentRunStartRejectsUnknownFieldsAndTrailingData(t *testing.T) {
 		status int
 	}{
 		{"single, misspelled dry_run", handler.HandleStartAgentRun, "/api/agents/runs",
-			`{"scenario_path":"mission.yaml","dryrun":true,"config":{}}`, http.StatusBadRequest},
+			`{"scenario_path":"mission.yaml","dryrun":true}`, http.StatusBadRequest},
 		{"single, second JSON value", handler.HandleStartAgentRun, "/api/agents/runs",
-			`{"scenario_path":"mission.yaml","dry_run":true,"config":{}} {}`, http.StatusBadRequest},
+			`{"scenario_path":"mission.yaml","dry_run":true} {}`, http.StatusBadRequest},
 		{"single, body over the size limit", handler.HandleStartAgentRun, "/api/agents/runs",
-			`{"scenario_path":"` + oversizedPath + `","dry_run":true,"config":{}}`, http.StatusRequestEntityTooLarge},
+			`{"scenario_path":"` + oversizedPath + `","dry_run":true}`, http.StatusRequestEntityTooLarge},
 		{"batch, misspelled dry_run", handler.HandleStartBatchAgentRuns, "/api/agents/runs/batch",
-			`{"scenario_paths":["mission.yaml"],"dryrun":true,"config":{}}`, http.StatusBadRequest},
+			`{"scenario_paths":["mission.yaml"],"dryrun":true}`, http.StatusBadRequest},
 		{"batch, second JSON value", handler.HandleStartBatchAgentRuns, "/api/agents/runs/batch",
-			`{"scenario_paths":["mission.yaml"],"dry_run":true,"config":{}} {}`, http.StatusBadRequest},
+			`{"scenario_paths":["mission.yaml"],"dry_run":true} {}`, http.StatusBadRequest},
 		{"batch, body over the size limit", handler.HandleStartBatchAgentRuns, "/api/agents/runs/batch",
-			`{"scenario_paths":["` + oversizedPath + `"],"dry_run":true,"config":{}}`, http.StatusRequestEntityTooLarge},
+			`{"scenario_paths":["` + oversizedPath + `"],"dry_run":true}`, http.StatusRequestEntityTooLarge},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			response := serveAgentRequest(test.handle, http.MethodPost, test.target, "", test.body)
@@ -163,6 +172,7 @@ steps:
 }
 
 func TestHandleStartAgentRunStatusCodes(t *testing.T) {
+	isolateAgentConfig(t)
 	handler, service := newAgentStartTestHandler(t, agentStartTestScenarios)
 	outside := filepath.Join(filepath.Dir(service.scenarioDir), "outside.yaml")
 	if err := os.WriteFile(outside, []byte(testMissionScenario), 0o644); err != nil {
@@ -173,15 +183,15 @@ func TestHandleStartAgentRunStatusCodes(t *testing.T) {
 		body string
 		want int
 	}{
-		{"mission scenario", `{"scenario_path":"mission.yaml","dry_run":true,"config":{}}`, http.StatusOK},
-		{"step-based scenario", `{"scenario_path":"steps.yaml","dry_run":true,"config":{}}`, http.StatusBadRequest},
-		{"scenario that fails validation", `{"scenario_path":"invalid.yaml","dry_run":true,"config":{}}`, http.StatusBadRequest},
-		{"scenario that does not parse", `{"scenario_path":"broken.yaml","dry_run":true,"config":{}}`, http.StatusBadRequest},
-		{"file without a YAML extension", `{"scenario_path":"notes.txt","dry_run":true,"config":{}}`, http.StatusBadRequest},
-		{"path outside the scenario directory", `{"scenario_path":"../outside.yaml","dry_run":true,"config":{}}`, http.StatusBadRequest},
-		{"no scenario path", `{"dry_run":true,"config":{}}`, http.StatusBadRequest},
-		{"invalid configuration", `{"scenario_path":"mission.yaml","dry_run":true,"config":{"llm":{"timeout_seconds":99999}}}`, http.StatusBadRequest},
-		{"missing scenario", `{"scenario_path":"missing.yaml","dry_run":true,"config":{}}`, http.StatusNotFound},
+		{"mission scenario", `{"scenario_path":"mission.yaml","dry_run":true}`, http.StatusOK},
+		{"step-based scenario", `{"scenario_path":"steps.yaml","dry_run":true}`, http.StatusBadRequest},
+		{"scenario that fails validation", `{"scenario_path":"invalid.yaml","dry_run":true}`, http.StatusBadRequest},
+		{"scenario that does not parse", `{"scenario_path":"broken.yaml","dry_run":true}`, http.StatusBadRequest},
+		{"file without a YAML extension", `{"scenario_path":"notes.txt","dry_run":true}`, http.StatusBadRequest},
+		{"path outside the scenario directory", `{"scenario_path":"../outside.yaml","dry_run":true}`, http.StatusBadRequest},
+		{"no scenario path", `{"dry_run":true}`, http.StatusBadRequest},
+		{"provider settings in the request", `{"scenario_path":"mission.yaml","dry_run":true,"config":{"llm":{"timeout_seconds":60}}}`, http.StatusBadRequest},
+		{"missing scenario", `{"scenario_path":"missing.yaml","dry_run":true}`, http.StatusNotFound},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			response := serveAgentRequest(handler.HandleStartAgentRun, http.MethodPost, "/api/agents/runs", "", test.body)
@@ -193,6 +203,7 @@ func TestHandleStartAgentRunStatusCodes(t *testing.T) {
 }
 
 func TestHandleStartBatchAgentRunsStatusWhenNothingStarts(t *testing.T) {
+	isolateAgentConfig(t)
 	handler, _ := newAgentStartTestHandler(t, agentStartTestScenarios)
 	for _, test := range []struct {
 		name  string
@@ -205,7 +216,7 @@ func TestHandleStartBatchAgentRunsStatusWhenNothingStarts(t *testing.T) {
 		{"no scenarios", `[]`, http.StatusBadRequest},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			body := `{"scenario_paths":` + test.paths + `,"dry_run":true,"config":{}}`
+			body := `{"scenario_paths":` + test.paths + `,"dry_run":true}`
 			response := serveAgentRequest(handler.HandleStartBatchAgentRuns, http.MethodPost, "/api/agents/runs/batch", "", body)
 			if response.Code != test.want {
 				t.Fatalf("status = %d, want %d; body=%s", response.Code, test.want, response.Body.String())
@@ -217,9 +228,9 @@ func TestHandleStartBatchAgentRunsStatusWhenNothingStarts(t *testing.T) {
 // startBothWays sends one single and one batch start of mission.yaml.
 func startBothWays(handler *APIHandler) (single, batch *httptest.ResponseRecorder) {
 	single = serveAgentRequest(handler.HandleStartAgentRun, http.MethodPost, "/api/agents/runs", "",
-		`{"scenario_path":"mission.yaml","dry_run":true,"config":{}}`)
+		`{"scenario_path":"mission.yaml","dry_run":true}`)
 	batch = serveAgentRequest(handler.HandleStartBatchAgentRuns, http.MethodPost, "/api/agents/runs/batch", "",
-		`{"scenario_paths":["mission.yaml"],"dry_run":true,"config":{}}`)
+		`{"scenario_paths":["mission.yaml"],"dry_run":true}`)
 	return single, batch
 }
 
@@ -233,6 +244,7 @@ func requireAgentStatus(t *testing.T, what string, response *httptest.ResponseRe
 // Agent runs reach the case through MCP. Without an MCP URL a run used to
 // start and then fail.
 func TestAgentRunStartIsUnavailableWithoutMCP(t *testing.T) {
+	isolateAgentConfig(t)
 	handler, service := newAgentStartTestHandler(t, agentStartTestScenarios)
 	service.SetMCPServerURL("")
 	single, batch := startBothWays(handler)
@@ -241,6 +253,7 @@ func TestAgentRunStartIsUnavailableWithoutMCP(t *testing.T) {
 }
 
 func TestAgentRunStartIsUnavailableWhileTheServiceCloses(t *testing.T) {
+	isolateAgentConfig(t)
 	handler, service := newAgentStartTestHandler(t, agentStartTestScenarios)
 	if err := service.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
@@ -251,6 +264,7 @@ func TestAgentRunStartIsUnavailableWhileTheServiceCloses(t *testing.T) {
 }
 
 func TestAgentRunStartReportsStoreFailuresAsServerErrors(t *testing.T) {
+	isolateAgentConfig(t)
 	handler, service := newAgentStartTestHandler(t, agentStartTestScenarios)
 	if err := service.statusStore.Close(); err != nil {
 		t.Fatalf("close status store: %v", err)
@@ -272,6 +286,7 @@ func TestAgentRunsNeedMCP(t *testing.T) {
 		{"MCP on the web port", -1, http.StatusOK},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			isolateAgentConfig(t)
 			caseDir := newCaseWithRunningRun(t)
 			scenarioDir := filepath.Join(filepath.Dir(caseDir), "scenarios")
 			if err := os.Mkdir(scenarioDir, 0o755); err != nil {
@@ -291,7 +306,7 @@ func TestAgentRunsNeedMCP(t *testing.T) {
 				t.Fatalf("activateCase() error = %v", err)
 			}
 			response := serveAgentRequest(host.runtime.api.HandleStartAgentRun, http.MethodPost, "/api/agents/runs", "",
-				`{"scenario_path":"mission.yaml","dry_run":true,"config":{}}`)
+				`{"scenario_path":"mission.yaml","dry_run":true}`)
 			requireAgentStatus(t, "start", response, test.want)
 		})
 	}

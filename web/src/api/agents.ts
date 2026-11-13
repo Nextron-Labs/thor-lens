@@ -23,12 +23,12 @@ export async function getAgentRun(runId: string, signal?: AbortSignal): Promise<
   return fetchJSON<AgentRun>(`${API_BASE}/agents/runs/${runId}`, { signal });
 }
 
-// Start a single agent run
+// Start a single agent run. A run uses the stored agent configuration; the
+// server refuses a request that brings its own.
 export async function startAgentRun(request: {
   scenario_path: string;
   dry_run?: boolean;
   max_actions?: number;
-  config?: AgentConfig;
 }): Promise<{ run_id: string }> {
   return fetchJSON<{ run_id: string }>(`${API_BASE}/agents/runs`, {
     method: 'POST',
@@ -55,7 +55,6 @@ export async function startMultipleAgentRuns(request: {
   scenario_paths: string[];
   dry_run?: boolean;
   max_actions?: number;
-  config?: AgentConfig;
 }): Promise<BatchRunsResult> {
   return fetchJSON<BatchRunsResult>(`${API_BASE}/agents/runs/batch`, {
     method: 'POST',
@@ -168,9 +167,16 @@ export async function getAgentConfig(): Promise<AgentConfigResponse> {
   return fetchJSON<AgentConfigResponse>(`${API_BASE}/agents/config`);
 }
 
+export interface AgentConfigSaveResult {
+  status: string;
+  // Providers whose stored key the save removed because their base URL now
+  // points to another scheme, host or port. Absent when there are none.
+  cleared_api_keys?: string[];
+}
+
 // Save agent configuration
-export async function saveAgentConfig(config: AgentConfig): Promise<void> {
-  await fetchJSON<{ status: string }>(`${API_BASE}/agents/config`, {
+export async function saveAgentConfig(config: AgentConfig): Promise<AgentConfigSaveResult> {
+  return fetchJSON<AgentConfigSaveResult>(`${API_BASE}/agents/config`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(config),

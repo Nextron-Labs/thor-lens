@@ -133,7 +133,9 @@ button.
 The evidence table supports:
 
 - case-insensitive text search across object IDs, normalized titles and
-  entities, raw object data, and source/reference paths;
+  entities, raw object data, and source/reference paths (type a path as it
+  reads, `C:\Windows\cmd.exe`: the raw data also matches it with the
+  backslashes JSON doubles);
 - object-type, time-kind, and timestamp-basis include/exclude filters;
 - separate filters for assessment evidence and scan activity;
 - counted hostname filtering in multi-host cases;
@@ -185,9 +187,12 @@ alone, as the filters panel would. The range chip's × clears the selected range
 like **Clear Selection**, so **Back to previous selection** restores it.
 Removing the record role also removes the detection-bearing scope, which needs
 the assessment role. Saved exclusions have no ×: remove them in the panel's
-**Exclusions** section. **Reset table filters** still clears every filter
-except the exclusions. The range chip shows dates alone when the range covers
-whole UTC days, from 00:00 to 23:59:59. Any other range also shows its times in
+**Exclusions** section. While exclusions are saved, the scope bar also shows
+how many rows they hide together over the whole case, such as **18 rows hidden
+by exclusions**; its tooltip names the total and the highest hidden score, and
+selecting it opens the **Exclusions** section. **Reset table filters** still
+clears every filter except the exclusions. The range chip shows dates alone
+when the range covers whole UTC days, from 00:00 to 23:59:59. Any other range also shows its times in
 UTC, for example `2026-08-03 18:34 → 19:34 UTC` for a one-hour pivot.
 
 | In the breakdown | What it counts |
@@ -323,7 +328,7 @@ context-menu key and `Shift+F10` on a focused row. In order, it offers
 **Bookmark** (**Remove bookmark** once the analyst bookmarked the event) and
 **Tag…**; the **Show related events** pivots; **Copy event ID** and **Copy
 entity**; and **Exclude entity** and **Exclude path**. Bookmark, Tag…, and the
-exclusions do what `b`, `t`, `f`, and `p` do, shown beside them, but to the
+exclusions do what `b`, `t`, `Shift+F`, and `Shift+P` do, shown beside them, but to the
 event the menu opened on, which need not be the selected one: the selection and
 the details stay, and the notice's **Undo** reverts that event's change. Only
 **Tag…** selects the event, to open its details with the tag field focused.
@@ -332,7 +337,20 @@ through it, and `Esc` closes it and returns the focus. On a touch screen the
 menu opens where the browser turns a long press into a right click (Chrome on
 Android does; Safari on iOS does not). `Command/Ctrl+C` on a focused row copies
 its visible cells, separated by tabs, unless text is selected. Selecting useful
-text also offers quick search/filter actions.
+text also offers **Search for this** and **Copy string**, and below them
+**Add to exclusion filters** and, for a path, **Add parent path to exclusions**.
+
+A saved exclusion hides every row whose entity, title, or raw record contains
+its text, ignoring case, in every view, every browser tab, later sessions, and
+the AI runs. So `Shift+F`, `Shift+P`, the event menu's exclusions, and the
+selection menu's exclusion actions all ask first: **Save exclusion filter?**
+shows the text and counts the rows it would hide, as in **Hide 18 of 1,865,482
+rows (highest score 92, Alert) in every view, every tab, later sessions and AI
+runs?**, also when it hides none. The count covers the whole case, regardless
+of the other filters. The focus starts on **Cancel**, so `Enter` or `Space`
+right after the shortcut saves nothing; **Cancel**, `Esc`, or a click outside
+the dialog saves nothing. The confirm button names the rows it hides and is red
+when the highest hidden score is in the Warning band or above.
 
 The inspector can follow resolvable references into another event while keeping
 a bounded back stack. Use **Reveal in timeline** to reset incompatible filters,
@@ -355,13 +373,18 @@ Detail tabs wrap onto further rows, so all of them stay on screen, and are:
 - **Assessments**: the event's structured AI assessments as consensus cards
   (see [Case review](#case-review)); hidden when the event has none;
 - **Comments**: attributed analyst/AI comments, Markdown rendering, provenance,
-  and new analyst comments;
+  and new analyst comments. A Markdown image is not loaded: it shows as
+  `[image: <alt text>]`, with its address on hover;
 - **Subject**: structured `raw_object` data;
 - **Reasons**: detection reasons from `raw_reasons`;
 - **Refs**: structured references and navigable targets from `raw_references`;
   hidden when no meaningful reference exists; and
 - **Raw JSON**: the complete imported source record from `raw_record`, always
   last.
+
+A web address in the evidence is shown as text with a copy button, which says
+**Copied** when it has copied it; only the references of a detection's
+signature on **Reasons** are links, which open in a new tab.
 
 Only the shown tab is drawn: a large subject or record is laid out only when
 its tab is opened. Sections expanded inside a tab collapse again once another
@@ -397,7 +420,7 @@ click's **Show related events** actions replace the filters with what the event
 relates to: its parent path, the 30 minutes on either side of it, or a value of
 it as the search. Saved exclusions stay. A notice names what the pivot shows and
 the filters it cleared. Of a command line or a detection summary, the parent
-path and the **Filename** are those of the program or file it names, which `p`
+path and the **Filename** are those of the program or file it names, which `Shift+P`
 and **Exclude path** use too: `C:\WINDOWS\System32\` and `Taskmgr.exe` for
 `"C:\WINDOWS\System32\Taskmgr.exe" /2`, and `ctfmon.exe` without a location
 for `Sigma rule … · \ctfmon.exe · /QuitInfo:`. Switches such as `/2`, `-k`, or
@@ -499,6 +522,9 @@ source, and object ID, so the cards show only the path and the points' times.
 
 The selected Case lane can be exported as CSV or a printable HTML report.
 Exports honor the lane, selected annotation types, origins, and sort direction.
+A CSV text cell that starts like a spreadsheet formula (`=`, `+`, `-`, `@`, a
+tab, or a carriage return) is written with a leading apostrophe, so it opens as
+text; the Score, Source Line, and AI Confidence columns stay numbers.
 
 **View in Case** on an agent run card opens the Case view on that run's items:
 the events it assessed or still annotates. A bar under the toolbar names the
@@ -546,8 +572,8 @@ details drawer is open, `b` and `t` act on the event it shows, `Left` and `Esc`
 go back in reference inspection, and `Esc` closes the drawer when there is
 nothing to go back to. While the filters drawer is open, `/` and `c` focus and
 clear its search box. The other shortcuts would change the timeline behind a
-drawer and do nothing. While the event menu is open, `b`, `t`, `f`, and `p` act
-on the event it opened on, and the other shortcuts do nothing.
+drawer and do nothing. While the event menu is open, `b`, `t`, `Shift+F`, and
+`Shift+P` act on the event it opened on, and the other shortcuts do nothing.
 
 | Key | Action |
 |---|---|
@@ -558,8 +584,8 @@ on the event it opened on, and the other shortcuts do nothing.
 | `b` | Toggle the analyst bookmark. |
 | `t` | Focus the tag input; opens the closed details of the selected event first. |
 | `/` | Focus evidence search; on narrower screens it opens the filters drawer first. |
-| `f` | Add the selected entity to exclusions. |
-| `p` | Add its parent path to exclusions. |
+| `Shift+F` | Add the selected entity to exclusions, after a confirmation that counts the rows it hides. |
+| `Shift+P` | Add its parent path to exclusions, after the same confirmation. |
 | `d` | Clear the histogram selection. |
 | `c` | Clear search. |
 

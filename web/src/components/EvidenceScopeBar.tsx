@@ -10,12 +10,15 @@ import {
 } from '@mantine/core';
 import {
   IconAdjustmentsHorizontal,
+  IconEyeOff,
   IconFilterOff,
   IconInfoCircle,
   IconX,
 } from '@tabler/icons-react';
 import type { CaseMeta, ExclusionFilter } from '../api/types';
 import type { Filters } from '../hooks/useAppState';
+import type { ExclusionHiddenRows } from '../hooks/useExclusionHiddenRows';
+import { formatRows, highestHiddenScore } from '../utils/exclusionMatches';
 import { getActiveFilters } from '../utils/filterSummary';
 import { CaseSummaryPopover } from './CaseSummaryPopover';
 
@@ -28,6 +31,10 @@ interface EvidenceScopeBarProps {
   loading: boolean;
   filters: Filters;
   exclusionFilters: ExclusionFilter[];
+  // The rows the saved exclusions hide together, while some are saved.
+  exclusionHiddenRows?: ExclusionHiddenRows | null;
+  // Shows the saved exclusions in the filters panel.
+  onShowExclusions?: () => void;
   hiddenEventsCount: number;
   compact: boolean;
   onClearAll: () => void;
@@ -74,6 +81,43 @@ function untimedShortcutRows(meta: CaseMeta | null, recordRoleSemanticsAvailable
   return Math.max(0, assessmentRecords - timedAssessmentRecords);
 }
 
+// While exclusions are saved, how many rows they hide in every view; it
+// opens them in the filters panel.
+function ExclusionHiddenRowsButton({
+  hiddenRows: { matches, counting, error },
+  compact,
+  onClick,
+}: {
+  hiddenRows: ExclusionHiddenRows;
+  compact: boolean;
+  onClick?: () => void;
+}) {
+  let label = 'Exclusions active';
+  let tooltip = `The rows the saved exclusions hide could not be counted${error ? ` (${error})` : ''}.`;
+  if (matches) {
+    const hidden = formatRows(matches.hidden_events);
+    label = compact ? `${hidden} hidden` : `${hidden} hidden by exclusions`;
+    tooltip = `Saved exclusions hide ${matches.hidden_events.toLocaleString()} of ${formatRows(matches.total_events)}`
+      + `${highestHiddenScore(matches)} in every view.`;
+  } else if (counting) {
+    label = 'Counting hidden rows…';
+    tooltip = 'Counting the rows the saved exclusions hide.';
+  }
+  return (
+    <Tooltip label={`${tooltip} Show the exclusions in the filters.`} withArrow multiline maw={320}>
+      <Button
+        size="compact-xs"
+        variant="light"
+        color="forensicYellow"
+        leftSection={counting ? <Loader size={10} color="forensicYellow" /> : <IconEyeOff size={12} />}
+        onClick={onClick}
+      >
+        {label}
+      </Button>
+    </Tooltip>
+  );
+}
+
 export function EvidenceScopeBar({
   meta,
   totalEvents,
@@ -82,6 +126,8 @@ export function EvidenceScopeBar({
   loading,
   filters,
   exclusionFilters,
+  exclusionHiddenRows,
+  onShowExclusions,
   hiddenEventsCount,
   compact,
   onClearAll,
@@ -214,6 +260,14 @@ export function EvidenceScopeBar({
             <Badge size="sm" variant="light" color="forensicYellow" tt="none">
               {hiddenEventsCount.toLocaleString()} outside scope
             </Badge>
+          ) : null}
+
+          {exclusionHiddenRows ? (
+            <ExclusionHiddenRowsButton
+              hiddenRows={exclusionHiddenRows}
+              compact={compact}
+              onClick={onShowExclusions}
+            />
           ) : null}
         </Group>
 

@@ -23,6 +23,7 @@ import { CaseView, type CaseRunFilter } from './components/CaseView';
 import { CompactDetailDrawer } from './components/CompactDetailDrawer';
 import { CaseWarnings } from './components/CaseWarnings';
 import { EvidenceScopeBar } from './components/EvidenceScopeBar';
+import { ExclusionConfirmModal, type ExclusionRequest } from './components/ExclusionConfirmModal';
 import { PageShell, type UndoNotice } from './components/PageShell';
 import { ServiceOperationsView } from './components/ServiceOperationsView';
 import { ViewRouter, WhileShown } from './components/ViewRouter';
@@ -36,6 +37,7 @@ import {
   type Filters,
   type TimelineView,
 } from './hooks/useAppState';
+import { useExclusionHiddenRows } from './hooks/useExclusionHiddenRows';
 import { useHostComparison } from './hooks/useHostComparison';
 import { useInspectorStack } from './hooks/useInspectorStack';
 import { useKeyboard, extractParentPath } from './hooks/useKeyboard';
@@ -191,6 +193,11 @@ function App({
   // of the event (by ID) focused.
   const [searchFocusRequested, setSearchFocusRequested] = useState(false);
   const [tagFocusEventId, setTagFocusEventId] = useState<string | null>(null);
+  // The scope bar's hidden-rows count opens the filters' Exclusions section;
+  // each request is a new number.
+  const [exclusionsRevealRequest, setExclusionsRevealRequest] = useState(0);
+  // An exclusion asked for and not yet confirmed or cancelled.
+  const [exclusionRequest, setExclusionRequest] = useState<ExclusionRequest | null>(null);
   const [undoNotice, setUndoNotice] = useState<UndoNotice | null>(null);
   const [caseRefreshVersion, setCaseRefreshVersion] = useState(0);
   const [importWarningDismissed, setImportWarningDismissed] = useState(false);
@@ -296,6 +303,7 @@ function App({
     clearAllTags,
     noteAnnotationsChanged,
   } = useAppState({ caseName: activeCaseName, timelineActive: timelineShown });
+  const exclusionHiddenRows = useExclusionHiddenRows(exclusionFilters, meta?.timeline_rows, timelineShown);
 
   // A hidden Timeline's histogram measures no width. Keep the bucket count it
   // last had room for, so that hiding it changes neither its query nor a
@@ -442,7 +450,13 @@ function App({
   const closeFiltersDrawer = useCallback(() => {
     setFiltersDrawerOpen(false);
     setSearchFocusRequested(false);
+    setExclusionsRevealRequest(0);
   }, []);
+
+  const showExclusions = useCallback(() => {
+    if (compactLayout) setFiltersDrawerOpen(true);
+    setExclusionsRevealRequest((request) => request + 1);
+  }, [compactLayout]);
 
   // Opening the Case view from another view closes the evidence details.
   const navigate = useCallback((view: ViewMode) => {
@@ -880,20 +894,33 @@ function App({
   // Keep that expansion local to this view instead of rewriting user settings.
   const showHiddenEvents = showFullCaseRange;
 
-  // f and p exclude the selected event's entity or its parent path, the
-  // event menu's Exclude entity and Exclude path the menu event's.
+  // A saved exclusion hides rows in every view, every tab, later sessions
+  // and the AI runs: every way of adding one asks first, with the rows the
+  // pattern hides (ExclusionConfirmModal). Only a confirmed one is saved.
+  const requestExclusion = useCallback((pattern: string, filterType: 'entity' | 'path') => {
+    const trimmed = pattern.trim();
+    if (trimmed) setExclusionRequest({ pattern: trimmed, filterType });
+  }, []);
+
+  const confirmExclusion = useCallback((request: ExclusionRequest) => {
+    setExclusionRequest(null);
+    void handleAddExclusion(request.pattern, request.filterType);
+  }, [handleAddExclusion]);
+
+  // Shift+F and Shift+P exclude the selected event's entity or its parent
+  // path, the event menu's Exclude entity and Exclude path the menu event's.
   const excludeEntityOf = useCallback((event: EventSummary) => {
     if (event.entity) {
-      void handleAddExclusion(event.entity, 'entity');
+      requestExclusion(event.entity, 'entity');
     }
-  }, [handleAddExclusion]);
+  }, [requestExclusion]);
 
   const excludePathOf = useCallback((event: EventSummary) => {
     const parentPath = extractParentPath(event.entity);
     if (parentPath && parentPath !== event.entity) {
-      void handleAddExclusion(parentPath, 'path');
+      requestExclusion(parentPath, 'path');
     }
-  }, [handleAddExclusion]);
+  }, [requestExclusion]);
 
   // t and the event menu's Tag…: the tag field of the event's details. An
   // event the details do not show is selected first, and a referenced event
@@ -1198,6 +1225,7 @@ function App({
       scanStateCounts={networkIngestion ? scanStateCounts : {}}
       comparedHostnames={comparedHostnames}
       exclusionFilters={exclusionFilters}
+      exclusionsRevealRequest={exclusionsRevealRequest}
       searchInputRef={searchInputRef}
       autoFocusSearch={searchFocusRequested}
       onFiltersChange={setFilters}
@@ -1283,6 +1311,8 @@ function App({
         loading={loading}
         filters={filters}
         exclusionFilters={exclusionFilters}
+        exclusionHiddenRows={exclusionHiddenRows}
+        onShowExclusions={showExclusions}
         hiddenEventsCount={hiddenEventsCount}
         compact={compactLayout}
         onClearAll={clearAllEvidenceFilters}
@@ -1526,7 +1556,7 @@ function App({
         <>
           {/* Text selection context menu */}
           <TextSelectionMenu
-            onAddToExclusion={(pattern, filterType) => void handleAddExclusion(pattern, filterType)}
+            onAddToExclusion={requestExclusion}
             onSearchFor={(text) => {
               applySearch(text);
               setViewMode('timeline');
@@ -1557,6 +1587,12 @@ function App({
           />
         </>
       ) : null}
+
+      <ExclusionConfirmModal
+        request={exclusionRequest}
+        onCancel={() => setExclusionRequest(null)}
+        onConfirm={confirmExclusion}
+      />
     </PageShell>
   );
 }

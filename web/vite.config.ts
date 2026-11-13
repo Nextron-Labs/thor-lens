@@ -4,8 +4,7 @@ import react from '@vitejs/plugin-react'
 
 // The version the UI shows. `make build-release` sets THORLENS_VERSION to the
 // version it builds into the binary. Other builds show the release line from
-// internal/version/VERSION, which the binary embeds too, so that rebuilding
-// the committed bundle does not change it.
+// internal/version/VERSION, which the binary embeds too.
 const appVersion =
   process.env.THORLENS_VERSION?.trim() ||
   readFileSync(new URL('../internal/version/VERSION', import.meta.url), 'utf8').trim()
@@ -21,7 +20,9 @@ export default defineConfig({
     proxy: {
       '/api': {
         target: 'http://127.0.0.1:8080',
-        changeOrigin: true,
+        // Keep the browser's Host: the server refuses a request whose Origin
+        // is not its own scheme and Host.
+        changeOrigin: false,
       },
     },
   },
@@ -29,8 +30,10 @@ export default defineConfig({
     // Build directly into the Go package so release binaries always embed the
     // same React application that was just compiled. Keeping a second
     // web/dist tree made local checkouts work while standalone binaries fell
-    // back to the legacy UI.
-    outDir: '../internal/server/static',
+    // back to the legacy UI. Git ignores this directory. emptyOutDir clears
+    // only it, never the committed internal/server/static/placeholder/ page
+    // that a binary built without the UI serves.
+    outDir: '../internal/server/static/dist',
     emptyOutDir: true,
     rollupOptions: {
       output: {

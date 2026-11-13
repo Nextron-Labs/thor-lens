@@ -1,7 +1,24 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
-import { bindCaseAPIToAppState, downloadCaseExport, fetchJSON, getAllTags, onCaseAPIBindingChange } from './client';
-import type { MCPInfo, ServerAppState } from './types';
+import {
+  addComment,
+  addExclusionFilter,
+  addTag,
+  bindCaseAPIToAppState,
+  clearAllTags,
+  downloadCaseExport,
+  fetchJSON,
+  getAllTags,
+  getMeta,
+  onCaseAPIBindingChange,
+  removeExclusionFilter,
+  restoreCaseEvent,
+  saveConfig,
+  setBookmark,
+  setCaseDisposition,
+} from './client';
+import { stopAgentRun } from './agents';
+import type { MCPInfo, ServerAppState, UIConfig } from './types';
 
 describe('downloadCaseExport', () => {
   const { createObjectURL, revokeObjectURL } = URL;
@@ -149,5 +166,53 @@ describe('fetchJSON', () => {
 
     await vi.advanceTimersByTimeAsync(1_000);
     expect(send).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the request header', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  // The service refuses an API request that changes something unless it
+  // carries X-THOR-Lens-Request: 1. The shared request helper sends it, so
+  // that no request function can leave it out.
+  it('goes with every request that changes something and with no read', async () => {
+    const send = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(async () => new Response(
+      '{"created":true,"id":1}',
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    ));
+    vi.stubGlobal('fetch', send);
+    const eventID = '0123456789abcdef';
+
+    await addTag(eventID, 'reviewed');
+    await addComment(eventID, 'checked');
+    await setBookmark(eventID);
+    await setCaseDisposition(eventID, { disposition: 'dismissed', reason: 'false_positive' });
+    await restoreCaseEvent(eventID);
+    await addExclusionFilter('C:\\Temp', 'path');
+    await removeExclusionFilter(1);
+    await clearAllTags();
+    await saveConfig({} as UIConfig);
+    await stopAgentRun('run-1');
+    await getMeta();
+
+    const sent = send.mock.calls.map(([input, init]) => ({
+      request: `${init?.method || 'GET'} ${String(input)}`,
+      header: new Headers(init?.headers).get('X-THOR-Lens-Request'),
+    }));
+    expect(sent).toEqual([
+      { request: `POST /api/event/${eventID}/tags`, header: '1' },
+      { request: `POST /api/event/${eventID}/comments`, header: '1' },
+      { request: `PUT /api/event/${eventID}/bookmark`, header: '1' },
+      { request: `PUT /api/event/${eventID}/case-disposition`, header: '1' },
+      { request: `DELETE /api/event/${eventID}/case-disposition`, header: '1' },
+      { request: 'POST /api/exclusion-filters', header: '1' },
+      { request: 'DELETE /api/exclusion-filters/1', header: '1' },
+      { request: 'DELETE /api/tags', header: '1' },
+      { request: 'POST /api/config', header: '1' },
+      { request: 'POST /api/agents/runs/run-1/stop', header: '1' },
+      { request: 'GET /api/meta', header: null },
+    ]);
   });
 });

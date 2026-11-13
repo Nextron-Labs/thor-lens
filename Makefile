@@ -11,11 +11,15 @@ all: build
 # The version: the release line from internal/version/VERSION, the only place
 # that names it, and the commit, such as 0.7-4f3d2e6. The binaries get it with
 # -X; build-release builds it into the web UI as well. Other builds show the
-# release line in the web UI, so that rebuilding the committed bundle does not
-# change it. Override it for a release: make build-release THORLENS_VERSION=0.8.0
+# release line in the web UI. Override it for a release:
+# make build-release THORLENS_VERSION=0.8.0
 THORLENS_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null)
 THORLENS_VERSION ?= $(shell cat internal/version/VERSION)$(if $(THORLENS_COMMIT),-$(THORLENS_COMMIT))
 GO_LDFLAGS = -X github.com/NextronSystems/thor-lens/internal/version.Version=$(THORLENS_VERSION)
+
+# The web UI build that the binary embeds. Vite writes it here and Git ignores
+# it; without it, the binary serves the committed placeholder page instead.
+WEB_UI_INDEX := internal/server/static/dist/index.html
 
 # Full build (frontend + backend). The backend must start only after Vite has
 # finished replacing the directory that Go embeds, including under `make -j`.
@@ -36,11 +40,20 @@ build-frontend: install
 	@# serve a newly built UI against its older API surface.
 	rm -rf web/dist
 	cd web && npm run build
-	@echo "   Output: internal/server/static/ (embedded in the Go binary)"
+	@echo "   Output: internal/server/static/dist/ (embedded in the Go binary)"
 
-# Build backend (Go)
+# Build backend (Go). It embeds the web UI that build-frontend last built and
+# does not rebuild it, so that Go changes, and the Vite dev server, need no
+# Node.js build; `make build` rebuilds both. It says which UI it embeds.
 build-backend:
 	@echo "🔨 Building backend..."
+	@if [ ! -f $(WEB_UI_INDEX) ]; then \
+		echo "   ⚠️  No web UI build: the binary serves a placeholder page. Run 'make build' for the web UI."; \
+	elif [ -n "$$(find web/src web/public web/index.html -newer $(WEB_UI_INDEX) 2>/dev/null | head -n 1)" ]; then \
+		echo "   ⚠️  web/ changed after the last web UI build: the binary embeds that older UI. Run 'make build' to rebuild it."; \
+	else \
+		echo "   Embedding the web UI built in internal/server/static/dist/"; \
+	fi
 	go build -ldflags "$(GO_LDFLAGS)" -o thorlens ./cmd/thorlens
 	@echo "   Output: thorlens"
 
@@ -61,6 +74,7 @@ clean:
 	@echo "🧹 Cleaning build artifacts..."
 	rm -f thorlens thorlens-agents
 	rm -rf web/dist
+	rm -rf internal/server/static/dist
 	rm -rf web/node_modules/.vite
 	@echo "   Done!"
 
@@ -127,7 +141,7 @@ help:
 	@echo "  all            Build everything (default)"
 	@echo "  build          Build frontend and backend"
 	@echo "  build-frontend Build the React frontend for embedding"
-	@echo "  build-backend  Build Go backend"
+	@echo "  build-backend  Build Go backend with the last web UI build"
 	@echo "  build-agents   Build agents binary (thorlens-agents)"
 	@echo "  build-release  Build with one version in the UI and binary (THORLENS_VERSION)"
 	@echo "  rebuild        Quick rebuild after changes"

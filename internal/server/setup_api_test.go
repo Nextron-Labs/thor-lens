@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -67,30 +66,6 @@ func TestCaseHostStartsInSetupModeWithoutCase(t *testing.T) {
 	}
 	if state.ActiveCase != nil || state.ActiveImport != nil {
 		t.Fatalf("unexpected active state: case=%#v import=%#v", state.ActiveCase, state.ActiveImport)
-	}
-}
-
-func TestEmbeddedUIContainsCaseImporter(t *testing.T) {
-	t.Helper()
-	found := false
-	err := fs.WalkDir(staticFS, "static", func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil || entry.IsDir() || filepath.Ext(path) != ".js" {
-			return walkErr
-		}
-		data, err := staticFS.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if bytes.Contains(data, []byte("Import THOR evidence")) && bytes.Contains(data, []byte("/imports")) {
-			found = true
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("inspect embedded UI: %v", err)
-	}
-	if !found {
-		t.Fatal("embedded UI does not contain the browser case importer")
 	}
 }
 

@@ -67,8 +67,8 @@ describe('KeyboardHints', () => {
       '↑ / ↓ nav',
       'b bookmark',
       't tag',
-      'f exclude',
-      'p excl. path',
+      'Shift+F exclude',
+      'Shift+P excl. path',
       // d clears the time range of the histogram, not the selected event.
       'd clear range',
       'c clear search',

@@ -237,7 +237,6 @@ func TestLoadConfigKeepsLiteralDollar(t *testing.T) {
 func TestLoadConfigExpandsBracedEnvOnly(t *testing.T) {
 	t.Setenv("EXPAND_TEST_KEY", "sk-from-env")
 	t.Setenv("EXPAND_TEST_HOST", "gateway.example")
-	t.Setenv("EXPAND_TEST_MODEL", "env-model")
 	t.Setenv("EXPAND_TEST_UNSET", "")
 	if err := os.Unsetenv("EXPAND_TEST_UNSET"); err != nil {
 		t.Fatalf("unset variable: %v", err)
@@ -247,11 +246,8 @@ providers:
   openai:
     enabled: true
     api_key: "${EXPAND_TEST_KEY}"
-    model: "${EXPAND_TEST_MODEL}"
-    base_url: "https://${EXPAND_TEST_HOST}/v1"
   anthropic:
     api_key: "${EXPAND_TEST_UNSET}"
-    model: "${EXPAND_TEST_UNSET}"
   openrouter:
     api_key: "$EXPAND_TEST_KEY"
   ollama:
@@ -265,21 +261,12 @@ providers:
 	if got := cfg.Providers.OpenAI.APIKey; got != "sk-from-env" {
 		t.Fatalf("OpenAI api_key = %q, want the environment value", got)
 	}
-	if got := cfg.Providers.OpenAI.Model; got != "env-model" {
-		t.Fatalf("OpenAI model = %q, want the environment value", got)
-	}
-	if got := cfg.Providers.OpenAI.BaseURL; got != "https://gateway.example/v1" {
-		t.Fatalf("OpenAI base_url = %q, want the reference replaced inside the URL", got)
-	}
 	if got := cfg.Providers.Ollama.APIKey; got != "sk-from-env-gateway.example" {
 		t.Fatalf("Ollama api_key = %q, want both references replaced", got)
 	}
-	// An unset variable becomes empty, and the usual default then applies.
+	// An unset variable becomes empty.
 	if got := cfg.Providers.Anthropic.APIKey; got != "" {
 		t.Fatalf("Anthropic api_key = %q, want empty for an unset variable", got)
-	}
-	if got := cfg.Providers.Anthropic.Model; got != DefaultAnthropicModel {
-		t.Fatalf("Anthropic model = %q, want the default %q", got, DefaultAnthropicModel)
 	}
 	// A name without braces is not a reference.
 	if got := cfg.Providers.OpenRouter.APIKey; got != "$EXPAND_TEST_KEY" {
@@ -287,35 +274,25 @@ providers:
 	}
 }
 
-func TestLoadConfigExpandsEveryStringSetting(t *testing.T) {
-	t.Setenv("EXPAND_TEST_PROVIDER", "openai")
+// Every provider block's key is expanded, Gemini's included.
+func TestLoadConfigExpandsEveryAPIKey(t *testing.T) {
 	t.Setenv("EXPAND_TEST_VALUE", "from-env")
-	path := writeConfig(t, `default_provider: "${EXPAND_TEST_PROVIDER}"
+	path := writeConfig(t, `default_provider: openai
 providers:
-  openai: {enabled: true, api_key: "${EXPAND_TEST_VALUE}", model: "${EXPAND_TEST_VALUE}", base_url: "${EXPAND_TEST_VALUE}"}
-  anthropic: {api_key: "${EXPAND_TEST_VALUE}", model: "${EXPAND_TEST_VALUE}", base_url: "${EXPAND_TEST_VALUE}"}
-  openrouter: {api_key: "${EXPAND_TEST_VALUE}", model: "${EXPAND_TEST_VALUE}", base_url: "${EXPAND_TEST_VALUE}"}
-  ollama: {api_key: "${EXPAND_TEST_VALUE}", model: "${EXPAND_TEST_VALUE}", base_url: "${EXPAND_TEST_VALUE}"}
-  gemini: {api_key: "${EXPAND_TEST_VALUE}", model: "${EXPAND_TEST_VALUE}", base_url: "${EXPAND_TEST_VALUE}"}
+  openai: {enabled: true, api_key: "${EXPAND_TEST_VALUE}"}
+  anthropic: {api_key: "${EXPAND_TEST_VALUE}"}
+  openrouter: {api_key: "${EXPAND_TEST_VALUE}"}
+  ollama: {api_key: "${EXPAND_TEST_VALUE}"}
+  gemini: {api_key: "${EXPAND_TEST_VALUE}"}
 `)
 
 	cfg, err := LoadConfig(path)
 	if err != nil {
 		t.Fatalf("LoadConfig() error = %v", err)
 	}
-	if cfg.DefaultProvider != "openai" {
-		t.Fatalf("default_provider = %q, want the environment value", cfg.DefaultProvider)
-	}
-	providers := map[string]ProviderConfig{
-		"openai":     cfg.Providers.OpenAI,
-		"anthropic":  cfg.Providers.Anthropic,
-		"openrouter": cfg.Providers.OpenRouter,
-		"ollama":     cfg.Providers.Ollama,
-		"gemini":     cfg.Providers.Gemini,
-	}
-	for name, provider := range providers {
-		if provider.APIKey != "from-env" || provider.Model != "from-env" || provider.BaseURL != "from-env" {
-			t.Errorf("%s = %+v, want every string setting expanded", name, provider)
+	for _, provider := range cfg.Providers.Named() {
+		if provider.Settings.APIKey != "from-env" {
+			t.Errorf("%s api_key = %q, want the environment value", provider.Name, provider.Settings.APIKey)
 		}
 	}
 }
@@ -340,15 +317,13 @@ func TestLoadConfigEnvValueCannotChangeConfigStructure(t *testing.T) {
 
 func TestLoadConfigRawKeepsEnvReferences(t *testing.T) {
 	t.Setenv("RAW_TEST_KEY", "sk-from-env")
-	t.Setenv("RAW_TEST_MODEL", "env-model")
-	t.Setenv("RAW_TEST_HOST", "gateway.example")
 	path := writeConfig(t, `default_provider: openai
 providers:
   openai:
     enabled: true
     api_key: "${RAW_TEST_KEY}"
-    model: "${RAW_TEST_MODEL}"
-    base_url: "https://${RAW_TEST_HOST}/v1"
+    model: "gateway-model"
+    base_url: "https://gateway.example/v1"
 `)
 
 	raw, err := LoadConfigRaw(path)
@@ -356,8 +331,8 @@ providers:
 		t.Fatalf("LoadConfigRaw() error = %v", err)
 	}
 	openai := raw.Providers.OpenAI
-	if openai.APIKey != "${RAW_TEST_KEY}" || openai.Model != "${RAW_TEST_MODEL}" || openai.BaseURL != "https://${RAW_TEST_HOST}/v1" {
-		t.Fatalf("LoadConfigRaw() expanded the references: %+v", openai)
+	if openai.APIKey != "${RAW_TEST_KEY}" || openai.Model != "gateway-model" || openai.BaseURL != "https://gateway.example/v1" {
+		t.Fatalf("LoadConfigRaw() expanded the reference: %+v", openai)
 	}
 	// Defaults still fill in whatever the file leaves out.
 	if raw.LLM.TimeoutSeconds != DefaultLLMTimeoutSeconds || raw.Providers.Anthropic.Model != DefaultAnthropicModel {
@@ -369,48 +344,12 @@ providers:
 		t.Fatalf("LoadConfig() error = %v", err)
 	}
 	openai = expanded.Providers.OpenAI
-	if openai.APIKey != "sk-from-env" || openai.Model != "env-model" || openai.BaseURL != "https://gateway.example/v1" {
-		t.Fatalf("LoadConfig() did not expand the references: %+v", openai)
+	if openai.APIKey != "sk-from-env" || openai.Model != "gateway-model" || openai.BaseURL != "https://gateway.example/v1" {
+		t.Fatalf("LoadConfig() did not expand the reference: %+v", openai)
 	}
 }
 
 func TestLoadConfigRawDecidesLikeLoadConfig(t *testing.T) {
-	t.Run("default provider from the environment", func(t *testing.T) {
-		tests := []struct {
-			name     string
-			provider string
-			wantErr  bool
-			want     string
-		}{
-			{"enabled provider", "openai", false, "openai"},
-			{"empty or unset falls back to the first enabled provider", "", false, "openai"},
-			{"unsupported provider", "nonsense", true, ""},
-			{"disabled provider", "anthropic", true, ""},
-		}
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				t.Setenv("RAW_TEST_PROVIDER", tt.provider)
-				path := writeConfig(t, "default_provider: \"${RAW_TEST_PROVIDER}\"\nproviders:\n  openai:\n    enabled: true\n")
-
-				expanded, expandedErr := LoadConfig(path)
-				raw, rawErr := LoadConfigRaw(path)
-
-				if (expandedErr != nil) != tt.wantErr || (rawErr != nil) != tt.wantErr {
-					t.Fatalf("LoadConfig() error = %v, LoadConfigRaw() error = %v, want an error: %v", expandedErr, rawErr, tt.wantErr)
-				}
-				if tt.wantErr {
-					return
-				}
-				if expanded.DefaultProvider != tt.want {
-					t.Fatalf("LoadConfig() default_provider = %q, want %q", expanded.DefaultProvider, tt.want)
-				}
-				if raw.DefaultProvider != "${RAW_TEST_PROVIDER}" {
-					t.Fatalf("LoadConfigRaw() default_provider = %q, want the reference kept", raw.DefaultProvider)
-				}
-			})
-		}
-	})
-
 	t.Run("unreadable files", func(t *testing.T) {
 		tests := []struct {
 			name string
@@ -419,6 +358,7 @@ func TestLoadConfigRawDecidesLikeLoadConfig(t *testing.T) {
 			{"malformed YAML", "providers: ["},
 			{"value out of range", "llm:\n  timeout_seconds: 99999\n"},
 			{"disabled default provider", "default_provider: ollama\n"},
+			{"environment reference outside api_key", "providers:\n  openai:\n    model: \"${HOME}\"\n"},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {

@@ -176,7 +176,12 @@ jq --exit-status '
 case_activation_id="$(jq --exit-status --raw-output '.mcp.case_activation_id' \
   "${smoke_root}/api-reactivation.json")"
 
-grep --quiet --fixed-strings '<div id="root"></div>' "${smoke_root}/index.html"
+# A binary built without the web UI serves a placeholder page at / instead.
+if ! grep --quiet --fixed-strings '<div id="root"></div>' "${smoke_root}/index.html"; then
+  echo "::error::The binary does not serve the web UI; did make build embed internal/server/static/dist?" >&2
+  head -c 2000 "${smoke_root}/index.html" >&2
+  exit 1
+fi
 
 asset_path="$(grep --only-matching --extended-regexp '/assets/[^" ]+\.js' "${smoke_root}/index.html" | sed -n '1p')"
 if [[ -z "${asset_path}" ]]; then
@@ -187,7 +192,13 @@ curl --fail --silent --show-error \
   "http://127.0.0.1:${smoke_port}${asset_path}" \
   >"${smoke_root}/frontend.js"
 test -s "${smoke_root}/frontend.js"
-grep --quiet --fixed-strings 'Import THOR evidence' "${smoke_root}/frontend.js"
+# Text from the current application's importer and case menu.
+for marker in 'Import THOR evidence' 'Switch case'; do
+  if ! grep --quiet --fixed-strings "${marker}" "${smoke_root}/frontend.js"; then
+    echo "::error::The served web UI (${asset_path}) does not contain \"${marker}\"" >&2
+    exit 1
+  fi
+done
 
 curl --fail --silent --show-error \
   --request POST \

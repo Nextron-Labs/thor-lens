@@ -256,7 +256,7 @@ func (r *caseRuntime) Close() {
 func newCaseAPIHandler(api *APIHandler, agentsAvailable bool) http.Handler {
 	apiMux := http.NewServeMux()
 	registerCaseAPIRoutes(apiMux, api, agentsAvailable)
-	querySnapshotAPI := api.WithQuerySnapshot(apiMux)
+	querySnapshotAPI := api.WithQuerySnapshot(jsonRouteErrors(apiMux))
 	caseMux := http.NewServeMux()
 	// Keep Operations outside the request-wide query-generation lease so its
 	// filesystem walk cannot delay a live publication. The optional audit host
@@ -264,6 +264,46 @@ func newCaseAPIHandler(api *APIHandler, agentsAvailable bool) http.Handler {
 	caseMux.HandleFunc("GET /api/operations", api.HandleOperations)
 	caseMux.Handle("/", querySnapshotAPI)
 	return caseMux
+}
+
+// jsonRouteErrors answers a request that mux has no route for as the API
+// answers its other errors, with a JSON body: 404 for an unknown path, and 405
+// with the Allow header for a method the path does not take.
+func jsonRouteErrors(mux *http.ServeMux) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, pattern := mux.Handler(r); pattern != "" {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		mux.ServeHTTP(&routeErrorWriter{ResponseWriter: w}, r)
+	})
+}
+
+// routeErrorWriter replaces the plain-text 404 and 405 answers of a
+// ServeMux with JSON ones.
+type routeErrorWriter struct {
+	http.ResponseWriter
+	replaced bool
+}
+
+func (w *routeErrorWriter) WriteHeader(status int) {
+	switch status {
+	case http.StatusNotFound:
+		writeError(w.ResponseWriter, status, "API endpoint not found")
+	case http.StatusMethodNotAllowed:
+		writeError(w.ResponseWriter, status, "method not allowed")
+	default:
+		w.ResponseWriter.WriteHeader(status)
+		return
+	}
+	w.replaced = true
+}
+
+func (w *routeErrorWriter) Write(data []byte) (int, error) {
+	if w.replaced {
+		return len(data), nil
+	}
+	return w.ResponseWriter.Write(data)
 }
 
 func registerCaseAPIRoutes(mux *http.ServeMux, api *APIHandler, agentsAvailable bool) {
@@ -309,8 +349,15 @@ func registerCaseAPIRoutes(mux *http.ServeMux, api *APIHandler, agentsAvailable 
 	mux.HandleFunc("GET /api/exclusion-filters", api.HandleGetExclusionFilters)
 	mux.HandleFunc("POST /api/exclusion-filters", api.HandleAddExclusionFilter)
 	mux.HandleFunc("DELETE /api/exclusion-filters/{id}", api.HandleRemoveExclusionFilter)
+	mux.HandleFunc("GET /api/exclusion-filters/preview", api.HandlePreviewExclusionFilter)
+	mux.HandleFunc("GET /api/exclusion-filters/hidden", api.HandleExclusionFiltersHidden)
 
 	if !agentsAvailable {
+		// The agent store did not open (see newCaseRuntime). Say so on every
+		// agent route instead of answering it as an unknown path.
+		mux.HandleFunc("/api/agents/", func(w http.ResponseWriter, _ *http.Request) {
+			writeError(w, http.StatusServiceUnavailable, "AI agents are not available for this case; the server log says why")
+		})
 		return
 	}
 	mux.HandleFunc("GET /api/agents/runs", api.HandleListAgentRuns)

@@ -23,7 +23,9 @@ When the application runs from the repository root:
 - A run started from Agent Management reads the same files, but a file that
   exists and fails to load is not skipped: the start is refused (HTTP `500`)
   with the file's path and the reason, so a run never starts with other
-  settings than the stored ones. Fix the file, or save the settings again.
+  settings than the stored ones. Fix the file, or save the settings again. A
+  start request cannot bring its own settings either: one that carries
+  `config` is refused (HTTP `400`).
 - Saving from Agent Management writes `./config/agent_config.yaml` atomically
   (a temporary file in the same directory is flushed and renamed over it), with
   mode `0600` when the file is created. An existing file keeps its permissions.
@@ -43,9 +45,11 @@ When the application runs from the repository root:
 
 The `config/` directory is ignored by Git because it may contain API keys. Do
 not commit, paste, or log a populated configuration. The configuration API
-returns blank API-key fields; saving a blank field preserves the already stored
-key (including a `${VAR}` reference, see [Example](#example)) rather than
-erasing it.
+returns blank API-key fields and, per provider, `has_key`, which says whether a
+key is stored. Saving a blank field keeps the stored key (including a `${VAR}`
+reference, see [Example](#example)), with two exceptions: `"has_key": false`
+removes it, and a base URL with another scheme, host, or port clears it (see
+[Configure in the web UI](#configure-in-the-web-ui)).
 
 ## Configure in the web UI
 
@@ -71,9 +75,24 @@ fix it and open the modal again. `GET /api/agents/config` reports this case in
 an additional `load_error` field; it is not a setting, and a save that sends it
 back is rejected like any other unknown field.
 
-API key fields are always empty, because the server never returns a key or
-whether one is saved. Leave a field blank to keep any saved key. The web UI
-cannot remove a saved key; edit the configuration file to do that.
+API key fields are always empty, because the server never returns a key. A
+provider with a stored key shows **Key stored** and **Remove key**; leave the
+field blank to keep the key, or choose **Remove key** (and **Keep key** to take
+that back) and save to delete it. A key is saved without the blanks around it;
+a key with a space or a control character inside is refused.
+
+A key belongs to the endpoint it was saved for. When a save changes a
+provider's base URL to another scheme, host, or port and leaves its key field
+blank, the stored key is removed instead of being sent to the new host. The
+dialog warns about this under the key field before you save, and after the save
+it stays open and names the provider whose key was removed, so that you can
+enter the key for the new endpoint. A new path on the same host keeps the key.
+
+A base URL set or changed in the dialog (or through the API) must be `https`,
+or `http` to `localhost`, `127.0.0.0/8`, or `::1`, and must not contain a user
+name or password. A base URL written into the file by hand, such as `http` to
+another machine on the network, keeps working, and the configuration API keeps
+it when a save does not change it.
 
 Redaction is optional and all four options default to off. Save applies your
 choices to new runs; the Start Agent dialog shows the saved On/Off state of
@@ -139,10 +158,19 @@ safety:
     strip_ips: false
 ```
 
-`${VAR_NAME}` references in string values are expanded from the environment
+`${VAR_NAME}` references in `api_key` values are expanded from the environment
 after the YAML has been parsed, so the content of a variable can never change
 the structure of the file. If the named variable is absent, the value becomes
 empty and an enabled cloud provider will fail when it needs that credential.
+
+`api_key` is the only setting that may hold a reference. A reference in any
+other setting, such as `model`, `base_url`, or `default_provider`, makes the
+file invalid: the server reports it as a file that does not load (see
+[Configuration files](#configuration-files)) with the setting and the
+reference, and `thorlens-agents` stops with the same reason. Earlier releases
+expanded references in every setting, which let a model name or base URL carry
+any variable of the server's environment into model requests and run records;
+write such values into the file directly.
 
 Only the braced form with a plain name (letters, digits, and underscores, not
 starting with a digit) is a reference. A `$` anywhere else, including `$NAME`
@@ -150,10 +178,9 @@ and `$$`, is kept as written, so a key or token that contains `$` works
 unchanged. Shell-style defaults such as `${VAR:-value}` are not supported.
 
 Agent Management keeps references when it saves. The configuration API returns
-`model`, `base_url`, and the other settings as they are written in the file,
-with the API key blank, so a save from the UI never replaces
-`${OPENAI_API_KEY}` with the key's value. Workers and the CLI use the expanded
-values.
+the settings as they are written in the file, with the API key blank, so a save
+from the UI never replaces `${OPENAI_API_KEY}` with the key's value. Workers
+and the CLI use the expanded key.
 
 ## Provider fields
 
@@ -164,7 +191,7 @@ Every provider accepts:
 | `enabled` | Makes the provider available for default selection. |
 | `api_key` | Provider credential; use an environment-variable reference where practical. |
 | `model` | Provider-specific model identifier. |
-| `base_url` | Optional endpoint override. A trailing `/` is ignored. |
+| `base_url` | Optional endpoint override. A trailing `/` is ignored. Agent Management accepts a new value only for `https`, or `http` to the loopback interface; see [Configure in the web UI](#configure-in-the-web-ui). |
 
 `ollama` additionally accepts `cloud`. Local mode normally uses
 `http://localhost:11434` and calls Ollama's native chat API, `/api/chat`

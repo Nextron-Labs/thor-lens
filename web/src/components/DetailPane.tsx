@@ -183,6 +183,14 @@ function markdownComponents(color: string, borderColor: string): Components {
     ),
     strong: ({ children }) => <Text component="strong" fw={600}>{children}</Text>,
     em: ({ children }) => <Text component="em" fs="italic">{children}</Text>,
+    // An image element would request its address as soon as the comment is
+    // shown, so an agent's comment could call out with no click. It shows as
+    // its alt text; the address is on hover.
+    img: ({ alt, src }) => (
+      <Text component="span" c="dimmed" title={src}>
+        {alt ? `[image: ${alt}]` : '[image]'}
+      </Text>
+    ),
   };
 }
 
