@@ -43,6 +43,8 @@ const goldenManifestFile = `{
 	"finalized_at": "2026-10-01T08:00:58Z",
 	"allow_partial": true,
 	"error": "finalization did not complete and must be retried",
+	"refused_records": 18,
+	"unstored_diagnostics": 19,
 	"scan_log": {
 		"file": "manifest-scans-00000000000000aa.jsonl",
 		"bytes": 1478,
@@ -432,6 +434,7 @@ func goldenManifestFixture() manifest {
 		Records: 11, Bytes: 4096, Rejected: 6, Diagnostics: 7,
 		FirstReceivedAt: goldenTime(1), LastReceivedAt: goldenTime(59), FinalizedAt: goldenTime(58),
 		AllowPartial: true, Error: "finalization did not complete and must be retried",
+		RefusedRecords: 18, UnstoredDiagnostics: 19,
 		ScanLog: &manifestScanLog{File: goldenScanLogFile, Bytes: 1478, Base: 17},
 		Sources: map[string]*manifestSource{key: {
 			Key: key, RelativePath: "sources/HOST-A_scan-a_00aa.jsonl", SourceEvidence: timeline.SourceEvidence{
@@ -494,9 +497,11 @@ func goldenMinimalManifestFixture() manifest {
 }
 
 // singleFileFixture returns what reading state from a version-1 manifest
-// yields: the receiver names no scan log for it until Open upgrades it.
+// yields: the receiver names no scan log for it until Open upgrades it, and
+// the counters of the receiver limits came later.
 func singleFileFixture(state manifest) manifest {
 	state.Version, state.ScanLog = manifestVersionSingleFile, &manifestScanLog{}
+	state.RefusedRecords, state.UnstoredDiagnostics = 0, 0
 	return state
 }
 
