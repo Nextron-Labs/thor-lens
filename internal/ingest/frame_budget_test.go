@@ -13,31 +13,49 @@ import (
 )
 
 func TestStalledPartialFramesDoNotDelayOtherSenders(t *testing.T) {
-	receiver, cancel, serveDone := startTestReceiver(t, Config{
-		CasesDir: t.TempDir(), CaseName: "stalled-senders", ListenAddress: "127.0.0.1:0",
-	})
-	defer func() { cancel(); receiver.Close(); <-serveDone }()
 	record := v3Record("THOR assessment", "Info", "Files", "HOST", "scan", "one", `{}`)
-	stalledSenders := receiver.cfg.MaxInFlightFrames
-	for range stalledSenders {
-		stalled := dialReceiver(t, receiver)
-		defer stalled.Close()
-		// Half a record, then silence: a suspended laptop or a stalled WAN link.
-		fmt.Fprint(stalled, record[:len(record)/2])
-	}
-	waitSnapshot(t, receiver, func(snapshot Snapshot) bool { return snapshot.ActiveConnections == stalledSenders })
-	time.Sleep(200 * time.Millisecond) // let every handler start reading its partial frame
+	for _, test := range []struct {
+		name string
+		// partial is what a stalled sender sends of a frame, given the
+		// receiver's record size limit.
+		partial func(maxRecordBytes int) string
+	}{
+		{name: "newline", partial: func(int) string { return record[:len(record)/2] }},
+		{
+			// An RFC 6587 frame that declares the largest record allowed.
+			name: "octet",
+			partial: func(maxRecordBytes int) string {
+				return fmt.Sprintf("%d %s", maxRecordBytes, record[:len(record)/2])
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			receiver, cancel, serveDone := startTestReceiver(t, Config{
+				CasesDir: t.TempDir(), CaseName: "stalled-senders", ListenAddress: "127.0.0.1:0",
+			})
+			defer func() { cancel(); receiver.Close(); <-serveDone }()
+			stalledSenders := receiver.cfg.MaxInFlightFrames
+			for range stalledSenders {
+				stalled := dialReceiver(t, receiver)
+				defer stalled.Close()
+				// Part of a frame, then silence: a suspended laptop or a stalled WAN link.
+				fmt.Fprint(stalled, test.partial(receiver.cfg.MaxRecordBytes))
+			}
+			waitSnapshot(t, receiver, func(snapshot Snapshot) bool { return snapshot.ActiveConnections == stalledSenders })
+			time.Sleep(200 * time.Millisecond) // let every handler start reading its partial frame
 
-	healthy := dialReceiver(t, receiver)
-	defer healthy.Close()
-	started := time.Now()
-	fmt.Fprintf(healthy, "%s\n", record)
-	for receiver.Snapshot().Records == 0 {
-		if waited := time.Since(started); waited > time.Second {
-			t.Fatalf("a complete record waited %v behind %d stalled partial frames (frame timeout %v)",
-				waited.Round(time.Millisecond), stalledSenders, receiver.cfg.FrameTimeout)
-		}
-		time.Sleep(5 * time.Millisecond)
+			healthy := dialReceiver(t, receiver)
+			defer healthy.Close()
+			started := time.Now()
+			fmt.Fprintf(healthy, "%s\n", record)
+			for receiver.Snapshot().Records == 0 {
+				if waited := time.Since(started); waited > time.Second {
+					t.Fatalf("a complete record waited %v behind %d stalled partial frames (frame timeout %v)",
+						waited.Round(time.Millisecond), stalledSenders, receiver.cfg.FrameTimeout)
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		})
 	}
 }
 
@@ -122,13 +140,22 @@ func TestOversizedFrameThatItsSenderCutsOffIsOneRejection(t *testing.T) {
 // record per connection.
 func TestFramesBeingReceivedStayWithinTheFrameBudget(t *testing.T) {
 	const recordBytes = 1 << 20
+	body := strings.Repeat("x", recordBytes-1024)
+	for name, partial := range map[string][]byte{
+		"newline": []byte(body), // no delimiter: the frame never completes
+		"octet":   []byte(fmt.Sprintf("%d %s", recordBytes, body)),
+	} {
+		t.Run(name, func(t *testing.T) { requireFramesWithinTheFrameBudget(t, recordBytes, partial) })
+	}
+}
+
+func requireFramesWithinTheFrameBudget(t *testing.T, recordBytes int, partial []byte) {
 	const senders = 64
 	receiver, cancel, serveDone := startTestReceiver(t, Config{
 		CasesDir: t.TempDir(), CaseName: "frame-memory", ListenAddress: "127.0.0.1:0", MaxRecordBytes: recordBytes,
 	})
 	defer func() { cancel(); receiver.Close(); <-serveDone }()
 	budget := receiver.cfg.MaxInFlightFrames * recordBytes
-	partial := []byte(strings.Repeat("x", recordBytes-1024)) // no delimiter: the frame never completes
 	connections := make([]net.Conn, 0, senders)
 	for range senders {
 		connections = append(connections, dialReceiver(t, receiver))
