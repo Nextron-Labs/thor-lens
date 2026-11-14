@@ -137,7 +137,9 @@ const goldenIngestionState = `{
 		"data_revision": 16,
 		"materialized_records": 17,
 		"projection_status": "degraded",
-		"projection_error": "projection failed once"
+		"projection_error": "projection failed once",
+		"projection_failures": 18,
+		"projection_retry_at": "2026-10-01T09:01:00Z"
 	}
 }`
 
@@ -311,6 +313,7 @@ func newGoldenIngestionHost(t *testing.T) http.Handler {
 		caseName: "incoming", listenAddress: "127.0.0.1:9443", senderAddress: "lens.example.org:9443", transport: "tls",
 		liveSnapshot:     importer.LiveSnapshot{Materialized: true, Revision: 16, ProjectedRecords: 17},
 		projectionStatus: "degraded", projectionError: "projection failed once",
+		projectionFailures: 18, projectionRetryAt: *goldenIngestionTime(60),
 	}
 	return handler
 }
