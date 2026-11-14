@@ -68,6 +68,7 @@ type networkIngestionReceiver interface {
 	RemoveScansIfUnchanged([]ingest.ScanRemoval) ([]ingest.ScanRemoval, error)
 	RestoreScans([]ingest.ScanRemoval) error
 	DiscardRemovedScanSources([]string) error
+	DiscardPendingRemovedScanSources() error
 }
 
 // generationNetworkIngestionReceiver tells an idle projection tick that the
@@ -463,6 +464,11 @@ func (s *ingestionService) finishInterruptedScanRemovalLocked(
 	s.statusMu.Unlock()
 	log.Info().Str("case", s.caseName).Int64("records", next.ProjectedRecords).
 		Msg("Live case rebuilt to finish an interrupted scan removal")
+	// The removal never reached the discard of its scans' spools.
+	if err := s.receiver.DiscardPendingRemovedScanSources(); err != nil {
+		log.Warn().Err(err).Str("case", s.caseName).
+			Msg("Removed scan spools could not all be discarded automatically; the next removal or start tries again")
+	}
 	return nil
 }
 

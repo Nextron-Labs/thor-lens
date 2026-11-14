@@ -244,6 +244,32 @@ func (r *Receiver) DiscardRemovedScanSources(scanRefs []string) error {
 	defer r.processMu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.discardRemovedScanSourcesLocked(scanRefs)
+}
+
+// DiscardPendingRemovedScanSources discards the retained spools of every
+// removed scan whose tombstone does not record the discard yet: a discard that
+// failed, or one that a stopped process never reached. Only a removal that is
+// still rebuilding its case needs a retained spool, to restore the scan if the
+// rebuild fails; call this only where no removal is in progress (Open, and the
+// projection under its lock).
+func (r *Receiver) DiscardPendingRemovedScanSources() error {
+	r.finalizeMu.Lock()
+	defer r.finalizeMu.Unlock()
+	r.processMu.Lock()
+	defer r.processMu.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var pending []string
+	for _, removed := range r.state.RemovedScans {
+		if removed != nil && !removed.SourceDiscarded {
+			pending = append(pending, removed.ScanRef)
+		}
+	}
+	return r.discardRemovedScanSourcesLocked(pending)
+}
+
+func (r *Receiver) discardRemovedScanSourcesLocked(scanRefs []string) error {
 	var failures []error
 	keys := make([]string, 0, len(scanRefs))
 	directories := make(map[string]struct{})

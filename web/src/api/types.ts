@@ -87,6 +87,13 @@ export interface IngestScanRemovalPreview {
   expires_at?: string;
 }
 
+// The answer to a received scan's deletion. warning says that the scan left
+// the case but some of its raw records could not be deleted.
+export interface IngestScanRemovalResult {
+  removed_scan?: IngestScanSummary;
+  warning?: string;
+}
+
 export interface IngestFinalizeCleanupScan {
   scan_ref: string;
   confirmation_token: string;

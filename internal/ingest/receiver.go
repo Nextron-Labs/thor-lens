@@ -158,6 +158,12 @@ func Open(cfg Config) (*Receiver, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A removal that stopped, or failed, before it discarded its scans'
+	// spools left them behind; no removal is in progress yet.
+	if err := receiver.DiscardPendingRemovedScanSources(); err != nil {
+		log.Warn().Err(err).Str("case", normalized.CaseName).
+			Msg("Network ingestion could not discard the spools of removed scans; the next start tries again")
+	}
 	caseSession, caseInspectErr := inspectPublishedCaseSession(normalized.CasesDir, normalized.CaseName)
 	if caseInspectErr != nil {
 		return nil, caseInspectErr

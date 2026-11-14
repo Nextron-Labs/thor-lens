@@ -24,6 +24,7 @@ import type {
   IngestScanRemovalPreview,
   TagOrigin,
   TagOriginCounts,
+  IngestScanRemovalResult,
 } from './types';
 
 const API_BASE = '/api';
@@ -219,10 +220,12 @@ export async function previewNetworkIngestScanRemoval(
   );
 }
 
+// The answer's warning says that some of the scan's raw records could not be
+// deleted.
 export async function removeNetworkIngestScan(
   scanRef: string,
   removalToken: string,
-): Promise<void> {
+): Promise<IngestScanRemovalResult> {
   const response = await fetchWithCaseBinding(`${API_BASE}/ingest/scans/${encodeURIComponent(scanRef)}`, {
     method: 'DELETE',
     headers: { 'If-Match': `"${removalToken}"` },
@@ -230,6 +233,7 @@ export async function removeNetworkIngestScan(
   if (!response.ok) {
     throw await apiResponseError(response);
   }
+  return response.json().catch(() => ({}));
 }
 
 interface ImportUploadOptions {
