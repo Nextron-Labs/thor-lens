@@ -2,6 +2,8 @@ package ingest
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -97,5 +99,77 @@ func TestARecordOfAScanWhoseSpoolNameIsTakenIsRefused(t *testing.T) {
 	if checkpoint.Summary.Rejected != 1 || checkpoint.Summary.Health != HealthDegraded {
 		t.Fatalf("checkpoint summary rejected %d, health %s; want 1 rejected record and a degraded session",
 			checkpoint.Summary.Rejected, checkpoint.Summary.Health)
+	}
+}
+
+// legacySpoolName is the name that earlier receivers gave the spool of a
+// scan: 64 bits of the digest of its key.
+func legacySpoolName(hostname, scanID string) string {
+	key, displayHost, displayScan, _ := canonicalIdentity(hostname, scanID)
+	digest := sha256.Sum256([]byte(key))
+	return safeSourceComponent(displayHost) + "_" + safeSourceComponent(displayScan) + "_" + hex.EncodeToString(digest[:8]) + ".jsonl"
+}
+
+// A session that an older receiver started keeps the names of its spools: a
+// listed spool by its manifest, and a spool that a crash left unlisted
+// because it is named the way that receiver named it. New records of either
+// scan go on in the same spool.
+func TestSpoolsNamedByAnOlderReceiverAreKept(t *testing.T) {
+	cfg := Config{CasesDir: t.TempDir(), CaseName: "legacy-spool-names", ListenAddress: "127.0.0.1:0"}
+	receiver, err := Open(cfg)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer receiver.Close()
+	receiver.processFrame([]byte(v3Record("THOR message", "Info", "Startup", "HOST-A", "scan-a", "started", `{}`)))
+	receiver.mu.Lock()
+	err = receiver.flushLocked()
+	receiver.mu.Unlock()
+	if err != nil {
+		t.Fatalf("checkpoint: %v", err)
+	}
+	receiver.stopFlushLoop()
+	receiver.processFrame([]byte(v3Record("THOR message", "Info", "Startup", "HOST-B", "scan-b", "started", `{}`)))
+	spoolA, spoolB := spoolOf(t, receiver, "HOST-A", "scan-a"), spoolOf(t, receiver, "HOST-B", "scan-b")
+	crash(t, receiver)
+
+	// Name both spools as an older receiver did, scan-a's in the manifest too.
+	sessionDir := filepath.Dir(filepath.Dir(spoolA))
+	legacyA, legacyB := legacySpoolName("HOST-A", "scan-a"), legacySpoolName("HOST-B", "scan-b")
+	for spool, legacy := range map[string]string{spoolA: legacyA, spoolB: legacyB} {
+		if err := os.Rename(spool, filepath.Join(sessionDir, "sources", legacy)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(sessionDir, manifestFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = bytes.ReplaceAll(data, []byte(filepath.Base(spoolA)), []byte(legacyA))
+	if err := os.WriteFile(filepath.Join(sessionDir, manifestFileName), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	recovered, err := Open(cfg)
+	if err != nil {
+		t.Fatalf("reopen after the crash: %v", err)
+	}
+	defer recovered.Close()
+	requireRecovered(t, recovered, recoveredState{
+		records: 2, health: HealthHealthy,
+		scans:   map[string]int64{"scan-a": 1, "scan-b": 1},
+		sources: map[string]int64{"scan-a": 1, "scan-b": 1},
+	})
+	recovered.processFrame([]byte(v3Record("THOR message", "Info", "Scan", "HOST-A", "scan-a", "next", `{}`)))
+	recovered.processFrame([]byte(v3Record("THOR message", "Info", "Scan", "HOST-B", "scan-b", "next", `{}`)))
+	for _, scan := range []struct{ hostname, scanID, legacy string }{
+		{"HOST-A", "scan-a", legacyA}, {"HOST-B", "scan-b", legacyB},
+	} {
+		if got := filepath.Base(spoolOf(t, recovered, scan.hostname, scan.scanID)); got != scan.legacy {
+			t.Errorf("spool of %s = %s, want the older name %s", scan.scanID, got, scan.legacy)
+		}
+		if lines := bytes.Count(readSessionFile(t, filepath.Join(sessionDir, "sources", scan.legacy)), []byte{'\n'}); lines != 2 {
+			t.Errorf("spool %s holds %d records, want 2", scan.legacy, lines)
+		}
 	}
 }
