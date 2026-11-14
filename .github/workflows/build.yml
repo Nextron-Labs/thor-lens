@@ -47,5 +47,10 @@ jobs:
       - name: Build THOR Lens agents
         run: make build-agents
 
+      # Every Go module that the release binaries link on Linux, Windows and
+      # macOS, and every production web package, must have an allowed licence.
+      - name: Check third-party licences
+        run: make check-licenses
+
       - name: Smoke test binaries, import, and server
         run: ./.github/scripts/smoke-test.sh

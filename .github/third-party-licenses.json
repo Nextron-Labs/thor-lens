@@ -1,0 +1,55 @@
+{
+  "allowed": [
+    "0BSD",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "blessing",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "MPL-2.0",
+    "Unlicense",
+    "Zlib"
+  ],
+  "go": {
+    "packages": ["./cmd/thorlens", "./cmd/thorlens-agents"],
+    "targets": ["linux/amd64", "windows/amd64", "darwin/arm64"],
+    "modules": {
+      "github.com/JohnCGriffin/overflow": {
+        "version": "v0.0.0-20211019200055-46fa312c352c",
+        "license": "MIT",
+        "file": "README.md",
+        "from": "MIT License",
+        "reason": "The module has no licence file; its README ends with the MIT licence."
+      }
+    },
+    "embedded": [
+      {
+        "module": "github.com/marcboeker/go-duckdb",
+        "moduleVersion": "v1.8.3",
+        "name": "DuckDB",
+        "version": "1.1.3",
+        "license": "MIT",
+        "file": "deps/LICENSE.txt",
+        "purl": "pkg:github/duckdb/duckdb@v1.1.3",
+        "cpe": "cpe:2.3:a:duckdb:duckdb:1.1.3:*:*:*:*:*:*:*",
+        "note": "Linked from the module's prebuilt static library (deps/<os>_<arch>/libduckdb.a). DuckDB includes further third-party code under its own licences, listed in https://github.com/duckdb/duckdb/tree/v1.1.3/third_party."
+      },
+      {
+        "module": "github.com/mattn/go-sqlite3",
+        "name": "SQLite",
+        "versionFile": "sqlite3-binding.c",
+        "versionPattern": "#define SQLITE_VERSION\\s+\"([^\"]+)\"",
+        "license": "blessing",
+        "cpeTemplate": "cpe:2.3:a:sqlite:sqlite:{version}:*:*:*:*:*:*:*",
+        "text": "SQLite is in the public domain (https://www.sqlite.org/copyright.html). In place of a licence, its source carries this blessing:\n\n    May you do good and not evil.\n    May you find forgiveness for yourself and forgive others.\n    May you share freely, never taking more than you give.",
+        "note": "Compiled from the module's SQLite amalgamation (sqlite3-binding.c)."
+      }
+    ]
+  },
+  "npm": {
+    "directory": "web"
+  }
+}

@@ -2,8 +2,8 @@
 # ==================
 # Build and development automation
 
-.PHONY: all build build-frontend build-backend build-agents build-release install clean clean-all \
-	dev dev-frontend rebuild import serve test lint help
+.PHONY: all build build-frontend build-backend build-agents build-release notices check-licenses \
+	install clean clean-all dev dev-frontend rebuild import serve test lint help
 
 # Default target
 all: build
@@ -68,6 +68,17 @@ build-release: export THORLENS_VERSION := $(THORLENS_VERSION)
 build-release: build-frontend
 	@echo "🔨 Building release binary $(THORLENS_VERSION)..."
 	go build -ldflags "$(GO_LDFLAGS)" -o thorlens ./cmd/thorlens
+
+# Write the third-party notices for this machine's binaries to dist/; the web
+# packages' licence texts need `npm ci` in web/ first.
+notices:
+	@mkdir -p dist
+	node .github/scripts/third-party.mjs --notices dist/THIRD_PARTY_NOTICES.txt
+
+# Check the licences of the Go modules linked on every release platform and of
+# the web interface's production packages against .github/third-party-licenses.json.
+check-licenses:
+	node .github/scripts/third-party.mjs --check
 
 # Clean build artifacts
 clean:
@@ -144,6 +155,8 @@ help:
 	@echo "  build-backend  Build Go backend with the last web UI build"
 	@echo "  build-agents   Build agents binary (thorlens-agents)"
 	@echo "  build-release  Build with one version in the UI and binary (THORLENS_VERSION)"
+	@echo "  notices        Write the third-party notices to dist/THIRD_PARTY_NOTICES.txt"
+	@echo "  check-licenses Check third-party licences against the allowlist"
 	@echo "  rebuild        Quick rebuild after changes"
 	@echo "  install        Install frontend dependencies only"
 	@echo ""
