@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"flag"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -107,42 +108,56 @@ func newCaseExportGoldenHandler(t *testing.T) *APIHandler {
 var generatedAtPattern = regexp.MustCompile(`Generated \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC`)
 
 // The case export answers byte for byte as the golden files from before it was
-// streamed in pages say, in both formats.
+// streamed in pages say, in both formats, whatever the page size: with pages
+// of one event a day heading follows a page boundary, with pages of two the
+// two events of 9 January share a page.
 func TestCaseExportMatchesGolden(t *testing.T) {
 	handler := newCaseExportGoldenHandler(t)
 	routes := newCaseAPIHandler(handler, false)
+	defaultPageSize := caseExportPageSize
+	t.Cleanup(func() { caseExportPageSize = defaultPageSize })
 	for _, test := range []struct{ name, query string }{
 		{"open.csv", "format=csv"},
 		{"open.html", "format=html"},
 		{"actionable-asc.html", "format=html&lane=actionable&sort_direction=asc"},
 		{"dismissed.csv", "format=csv&lane=dismissed"},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			response := httptest.NewRecorder()
-			routes.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/case-events/export?"+test.query, nil))
-			if response.Code != http.StatusOK {
-				t.Fatalf("export %s = %d %s", test.query, response.Code, response.Body.String())
-			}
-			got := generatedAtPattern.ReplaceAll(response.Body.Bytes(), []byte("Generated 2026-01-01 00:00:00 UTC"))
-			golden := filepath.Join("testdata", "case_export_golden."+test.name)
-			if *updateCaseExportGolden {
-				if err := os.WriteFile(golden, got, 0o644); err != nil {
-					t.Fatal(err)
-				}
-			}
-			want, err := os.ReadFile(golden)
-			if err != nil {
-				t.Fatalf("read golden (rewrite it with -update-case-export-golden): %v", err)
-			}
-			if !bytes.Equal(got, want) {
-				at := 0
-				for at < len(got) && at < len(want) && got[at] == want[at] {
-					at++
-				}
-				t.Errorf("export %s differs from %s at byte %d of %d (golden %d):\n got: %q\nwant: %q",
-					test.query, golden, at, len(got), len(want), excerpt(got, at), excerpt(want, at))
-			}
-		})
+		for _, pageSize := range []int{defaultPageSize, 1, 2, 3} {
+			t.Run(fmt.Sprintf("%s/page-%d", test.name, pageSize), func(t *testing.T) {
+				caseExportPageSize = pageSize
+				requireCaseExportGolden(t, routes, test.name, test.query)
+			})
+		}
+	}
+}
+
+// requireCaseExportGolden requests the export that query names and compares it
+// with the golden file of name.
+func requireCaseExportGolden(t *testing.T, routes http.Handler, name, query string) {
+	t.Helper()
+	response := httptest.NewRecorder()
+	routes.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/case-events/export?"+query, nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("export %s = %d %s", query, response.Code, response.Body.String())
+	}
+	got := generatedAtPattern.ReplaceAll(response.Body.Bytes(), []byte("Generated 2026-01-01 00:00:00 UTC"))
+	golden := filepath.Join("testdata", "case_export_golden."+name)
+	if *updateCaseExportGolden {
+		if err := os.WriteFile(golden, got, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatalf("read golden (rewrite it with -update-case-export-golden): %v", err)
+	}
+	if !bytes.Equal(got, want) {
+		at := 0
+		for at < len(got) && at < len(want) && got[at] == want[at] {
+			at++
+		}
+		t.Errorf("export %s differs from %s at byte %d of %d (golden %d):\n got: %q\nwant: %q",
+			query, golden, at, len(got), len(want), excerpt(got, at), excerpt(want, at))
 	}
 }
 

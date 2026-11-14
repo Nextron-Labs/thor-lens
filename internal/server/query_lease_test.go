@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -179,6 +180,65 @@ func TestStalledClientHoldsUpNeitherPublicationNorClose(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// blockingResponse is a ResponseWriter whose first Write waits until release
+// is closed, as a download does whose client stopped reading.
+type blockingResponse struct {
+	header   http.Header
+	written  chan struct{}
+	release  chan struct{}
+	once     sync.Once
+	received bytes.Buffer
+}
+
+func (b *blockingResponse) Header() http.Header { return b.header }
+
+func (b *blockingResponse) WriteHeader(int) {}
+
+func (b *blockingResponse) Write(data []byte) (int, error) {
+	b.once.Do(func() {
+		close(b.written)
+		<-b.release
+	})
+	return b.received.Write(data)
+}
+
+// A case export whose client reads slowly holds no query-generation lease
+// while it waits to write, so a live publication goes ahead.
+func TestSlowCaseExportDownloadDoesNotHoldUpPublication(t *testing.T) {
+	handler := newCaseExportGoldenHandler(t)
+	routes := newCaseAPIHandler(handler, false)
+	response := &blockingResponse{header: http.Header{}, written: make(chan struct{}), release: make(chan struct{})}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(response.release) }) }
+	exported := make(chan struct{})
+	go func() {
+		defer close(exported)
+		routes.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/case-events/export?format=html", nil))
+	}()
+	t.Cleanup(func() {
+		release()
+		<-exported
+	})
+	select {
+	case <-response.written:
+	case <-time.After(testWaitTimeout):
+		t.Fatal("the export wrote nothing")
+	}
+
+	published := make(chan struct{})
+	go func() {
+		defer close(published)
+		_, _ = handler.query.CommitQueryGeneration(nil)
+	}()
+	select {
+	case <-published:
+	case <-time.After(3 * time.Second):
+		t.Error("a live publication still waits for the export download after 3 s: the export holds its query-generation lease while it writes")
+		release()
+		<-published
 	}
 }
 

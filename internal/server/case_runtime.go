@@ -307,6 +307,10 @@ func newCaseAPIHandler(api *APIHandler, agentsAvailable bool) http.Handler {
 	// filesystem walk cannot delay a live publication. The optional audit host
 	// inference acquires its own short lease around only that DuckDB query.
 	caseMux.HandleFunc("GET /api/operations", api.HandleOperations)
+	// The case export streams its answer and takes a lease per page itself.
+	// registerCaseAPIRoutes lists it as well, so that another method still
+	// answers 405.
+	caseMux.HandleFunc("GET /api/case-events/export", api.HandleCaseEventsExport)
 	caseMux.Handle("/", querySnapshotAPI)
 	return caseMux
 }
