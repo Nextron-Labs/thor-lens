@@ -1502,6 +1502,41 @@ describe('SetupPage receiver tab', () => {
     expect(tab.textContent).toContain('Receiving stopped');
     expect(tab.textContent).not.toContain('Not accepting');
   });
+
+  it('shows the receiver controls while no case is open', async () => {
+    const ingestion = {
+      enabled: true,
+      accepting: true,
+      case_name: 'live',
+      transport: 'tcp',
+      listen_address: '127.0.0.1:9514',
+      display_address: 'tcp://127.0.0.1:9514',
+      session: {
+        case_name: 'live',
+        lifecycle: 'open',
+        active_connections: 0,
+        records: 4,
+        materialized_records: 4,
+        identified_scans: 1,
+        scans: [{ scan_ref: 'scan-a', hostname: 'HOST-A', scan_id: 'scan-a', records: 4 }],
+      },
+    } satisfies ServerAppState['ingestion'];
+    route('GET /api/app-state', () => json({ ...setupState, ingestion, mcp: mcpInfo({ binding_mode: 'receiver' }) }));
+    route('GET /api/ingest', () => json(ingestion));
+    renderSetupPage({ initialIngestion: ingestion, initialTab: 'receiver' });
+    await settle();
+
+    const received = screen.getByRole('region', { name: 'Received scans' });
+    expect({
+      seal: screen.getByRole<HTMLButtonElement>('button', { name: 'Stop receiving and seal case live' }).disabled,
+      delete: within(received).getByRole('button', { name: 'Delete scan scan-a from HOST-A' }).tagName,
+      sender: screen.getByText(/ --remote-log /).textContent,
+    }).toEqual({
+      seal: false,
+      delete: 'BUTTON',
+      sender: 'sudo ./thor-linux-64 --remote-log 127.0.0.1:9514:JSON:TCP',
+    });
+  });
 });
 
 describe('SetupPage Connect AI tab', () => {
