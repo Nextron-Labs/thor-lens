@@ -1,8 +1,10 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -11,9 +13,9 @@ import (
 // registerSelectionTools registers selection management tools
 func (h *Handler) registerSelectionTools() {
 	// list_selections - List all named selections
-	h.addAnnotationTool(mcp.NewTool("list_selections",
-		mcp.WithDescription("List all named event selections. Selections group related events together."),
-	), h.handleListSelections)
+	h.addAnnotationTool(mcp.NewTool("list_selections", append([]mcp.ToolOption{
+		mcp.WithDescription("List the named event selections, newest first, a page at a time. Selections group related events together."),
+	}, listPagingArguments()...)...), h.handleListSelections)
 
 	// create_selection - Create a new selection
 	h.addAnnotationTool(mcp.NewTool("create_selection",
@@ -22,10 +24,10 @@ func (h *Handler) registerSelectionTools() {
 	), h.handleCreateSelection)
 
 	// get_selection_events - Get event IDs in a selection
-	h.addAnnotationTool(mcp.NewTool("get_selection_events",
-		mcp.WithDescription("Get all event IDs in a named selection."),
+	h.addAnnotationTool(mcp.NewTool("get_selection_events", append([]mcp.ToolOption{
+		mcp.WithDescription("Get the event IDs in a named selection, in event ID order, a page at a time."),
 		mcp.WithNumber("selection_id", mcp.Required(), mcp.Description("The selection ID"), integerArgument(), mcp.Min(1)),
-	), h.handleGetSelectionEvents)
+	}, listPagingArguments()...)...), h.handleGetSelectionEvents)
 
 	// add_to_selection - Add an event to a selection
 	h.addTool(mcp.NewTool("add_to_selection",
@@ -56,14 +58,16 @@ func (h *Handler) handleListSelections(ctx context.Context, request mcp.CallTool
 		return toolError("Failed to list selections", map[string]interface{}{"details": err.Error()}), nil
 	}
 
-	if selections == nil {
-		selections = []Selection{}
+	// Newest first, as stored; equal creation times by ID.
+	slices.SortStableFunc(selections, func(a, b Selection) int {
+		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), cmp.Compare(b.ID, a.ID))
+	})
+	page, response, errResult := pageList(request, selections)
+	if errResult != nil {
+		return errResult, nil
 	}
-
-	return toolResult(map[string]interface{}{
-		"selections": selections,
-		"count":      len(selections),
-	}), nil
+	response["selections"] = page
+	return toolResult(response), nil
 }
 
 // Selection is re-exported from storage for convenience
@@ -112,15 +116,14 @@ func (h *Handler) handleGetSelectionEvents(ctx context.Context, request mcp.Call
 		return toolError("Failed to get selection events", map[string]interface{}{"details": err.Error()}), nil
 	}
 
-	if eventIDs == nil {
-		eventIDs = []string{}
+	slices.Sort(eventIDs)
+	page, response, errResult := pageList(request, eventIDs)
+	if errResult != nil {
+		return errResult, nil
 	}
-
-	return toolResult(map[string]interface{}{
-		"selection_id": selectionID,
-		"event_ids":    eventIDs,
-		"count":        len(eventIDs),
-	}), nil
+	response["selection_id"] = selectionID
+	response["event_ids"] = page
+	return toolResult(response), nil
 }
 
 // handleAddToSelection handles the add_to_selection tool

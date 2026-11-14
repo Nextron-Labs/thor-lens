@@ -334,7 +334,9 @@ Example client configuration:
   timeline stores; a value outside it, or a `from` or `to` in another form, is
   a tool error that names the argument. Earlier versions passed such a value
   to the query, which failed with the database's conversion error or, when
-  no stored month matched, returned nothing.
+  no stored month matched, returned nothing. A `from` after its `to` is the
+  tool error `from must be before or equal to to`, as in the web API; earlier
+  versions answered such a range with no rows.
 - Event IDs are 16-character lowercase hexadecimal strings. Always use an
   exact ID returned by a query tool.
 - Score filters are inclusive and use the range `0..100`.
@@ -356,6 +358,13 @@ Example client configuration:
   `get_log_line_neighborhood` return a neighborhood of a pivot, which has no
   pages: their `has_more` says that events were left out; narrow the window or
   raise `limit`.
+- `list_tags`, `list_selections`, `get_selection_events`, and `list_bookmarks`
+  page the same way, with `limit` (default 100, maximum 500) and `offset`,
+  and report `count` (this page), `total` (the whole list), `offset`, `limit`,
+  `has_more`, and `next_offset`. A call without them gets the first 100
+  entries and `has_more: true` when there are more. Earlier versions returned
+  the whole list at once and, past 256 KiB, only the oversized-result error:
+  a selection of about 14,000 events could not be read.
 - Untimed evidence uses `time_kind: UNTIMED` and `ts_precision: none`. Use
   `include_untimed: true` when a range-filtered search must retain it.
 - Standard JSON log v3 keeps the THOR logging timestamp in `observed_at`; it is
@@ -876,8 +885,8 @@ The scope is applied before counting neighbors or applying the result limit.
 
 | Tool | Parameters | Result or effect |
 |---|---|---|
-| `list_tags` | none | All tag names, each with the number of events that carry it, the highest count first and equal counts by name. A tag that an older version stored with blanks around it counts under its name without them, as `get_events_by_tags` finds it. Its description asks agents to reuse a listed tag for the same finding. |
-| `get_event_tags` | `event_id` | Tags and their human/agent category and provenance. |
+| `list_tags` | `{limit, offset}` | A page of the tag names, each with the number of events that carry it, the highest count first and equal counts by name; `total_tags` is the number of tags. A tag that an older version stored with blanks around it counts under its name without them, as `get_events_by_tags` finds it. Its description asks agents to reuse a listed tag for the same finding. |
+| `get_event_tags` | `event_id` | Tags and their human/agent category and provenance. An `event_id` that names no event of the case is a tool error that names it (`Event '<id>' not found. ...`); earlier versions answered an empty tag list. |
 | `add_tag` | `event_id, tag`, `{category}` | Adds an agent tag in its [canonical form](#canonical-tags). `category` accepts only `agent`, the default. The reply's `added` and `status` (`applied` or `unchanged`) say whether the event already carried the agent tag. |
 | `remove_tag` | `event_id, tag` | Removes the agent-category copy of the tag and ends the run attribution recorded for it; see [Remove results](#remove-results). |
 | `bulk_add_tag` | `event_ids[], tag`, `{category}` | Adds one agent tag to up to 100 events and reports the outcome of each ID; see [Bulk write results](#bulk-write-results). `category` accepts only `agent`. |
@@ -994,7 +1003,7 @@ stayed.
 
 | Tool | Parameters | Result or effect |
 |---|---|---|
-| `list_bookmarks` | none | Bookmarked event IDs. |
+| `list_bookmarks` | `{limit, offset}` | A page of the bookmarked event IDs, in event ID order. |
 | `set_bookmark` | `event_id`, `{label}` | Adds the agent bookmark, or replaces its label. The label is stored, but no MCP tool returns it. |
 | `remove_bookmark` | `event_id` | Removes the agent-category bookmark, leaving any analyst bookmark intact, and ends the run attribution recorded for it; see [Remove results](#remove-results). |
 
@@ -1014,9 +1023,9 @@ Earlier versions answered every call with "Event ... bookmarked".
 
 | Tool | Parameters | Result or effect |
 |---|---|---|
-| `list_selections` | none | Named selections and their IDs. |
+| `list_selections` | `{limit, offset}` | A page of the named selections and their IDs, newest first. |
 | `create_selection` | `name` | Creates a uniquely named selection. A name that is taken (compared after trimming, case-sensitively) is a tool error that carries the existing selection's `selection_id` and `name`; nothing is created. Earlier versions returned the database's `UNIQUE constraint failed` message instead. |
-| `get_selection_events` | `selection_id` | Event IDs in a selection. |
+| `get_selection_events` | `selection_id`, `{limit, offset}` | A page of the event IDs in a selection, in event ID order. |
 | `add_to_selection` | `selection_id, event_id` | Adds one event. The reply's `added` and `status` (`applied` or `unchanged`) say whether it was already a member. |
 | `remove_from_selection` | `selection_id, event_id` | Removes one event; see [Remove results](#remove-results). |
 | `bulk_add_to_selection` | `selection_id, event_ids[]` | Adds up to 100 events and reports the outcome of each ID; see [Bulk write results](#bulk-write-results). |
