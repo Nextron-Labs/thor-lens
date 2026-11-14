@@ -175,6 +175,12 @@ export interface NetworkIngestSnapshot {
   case_available?: boolean;
   projection_status?: LiveProjectionStatus;
   projection_error?: string;
+  // Connections refused because their source address held its share, the
+  // connections that carried no record for a minute, and whether Stop
+  // receiving stopped this open session.
+  source_limit_refusals?: number;
+  idle_connections?: number;
+  receipt_stopped?: boolean;
 }
 
 export interface NetworkIngestResponse {

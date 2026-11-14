@@ -210,6 +210,12 @@ export async function finalizeNetworkIngest(
   }
 }
 
+// Stops receiving without sealing: the receiver closes its listener and every
+// sender connection. Returns the receiver status, as getNetworkIngest does.
+export async function stopNetworkIngest(): Promise<NetworkIngestResponse> {
+  return fetchJSON<NetworkIngestResponse>(`${API_BASE}/ingest/stop`, { method: 'POST' });
+}
+
 export async function previewNetworkIngestScanRemoval(
   scanRef: string,
 ): Promise<IngestScanRemovalPreview> {

@@ -40,6 +40,7 @@ import { ReceiverDataPathStatus } from './ReceiverDataPathStatus';
 import { RoleAlert } from './RoleAlert';
 import { ScanRemovalModal } from './ScanRemovalModal';
 import { SealReviewModal } from './SealReviewModal';
+import { StopReceivingControl } from './StopReceivingControl';
 
 // Whether the analyst last opened or closed the setup details of a receiver
 // that is not configured. Without a stored choice they are open.
@@ -338,6 +339,7 @@ export function NetworkIngestPanel({
             triggerRefresh={triggerRefresh}
           />
         )}
+        <StopReceivingControl ingestResponse={ingestResponse} onStopped={triggerRefresh} announce={setAnnouncement} />
       </Stack>
 
       <ScanRemovalModal removal={scanRemoval} />
