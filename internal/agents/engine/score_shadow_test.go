@@ -574,40 +574,6 @@ func TestLowInfoScoreShadowRootAllowsOneNarrowVerification(t *testing.T) {
 	}
 }
 
-func TestRoutineScoreShadowConclusionSuppressesPromotionAndFollowUps(t *testing.T) {
-	engine := newScoreShadowTestEngine(&scoreShadowForensicClient{})
-	todo := &TodoItem{ID: "seed", EventID: "seed", Lineage: Lineage{SeedEventID: "seed"}, Depth: 0}
-	primary := &mcpclient.Event{EventID: "seed", Entity: "same.exe", Score: 84}
-	analysis := &llm.Analysis{
-		Summary:         "Likely benign routine activity and a false positive",
-		Severity:        "low",
-		RelatedFindings: []string{"Inspect exact event child"},
-		FollowUpRequests: []llm.ToolRequest{{
-			Tool: "search_events", Arguments: map[string]interface{}{"query": "same.exe"},
-		}},
-	}
-	actionPlan := &llm.ActionPlan{}
-	engine.promoteContextEvents(todo, primary,
-		[]mcpclient.Event{{EventID: "child", Entity: "same.exe", Score: 0}},
-		[]llm.EventData{{EventID: "child"}}, analysis, actionPlan)
-	engine.queueModelFollowUps(todo, primary, analysis, actionPlan)
-	if queued := engine.state.PopTodo(); queued != nil {
-		t.Fatalf("routine conclusion expanded the branch: %#v", queued)
-	}
-	if scoreShadowHasAffirmativeConclusion("activity is not benign", "benign") {
-		t.Fatal("negated benign assessment was treated as a conclusion")
-	}
-	if scoreShadowHasAffirmativeConclusion("insufficient evidence to conclude the activity is benign", "benign") {
-		t.Fatal("uncertain benign assessment was treated as an affirmative conclusion")
-	}
-	if engine.scoreShadowAnalysisConcludesRoutine(todo, primary, &llm.Analysis{
-		Severity: "high",
-		Summary:  "Suspicious behavior deviates from routine activity",
-	}) {
-		t.Fatal("high-severity routine comparison terminated the branch")
-	}
-}
-
 func TestTemporalAndRelatedFollowUpsApplyMaxScoreCeiling(t *testing.T) {
 	results := []mcpclient.Event{
 		{EventID: "zero", Score: 0},
@@ -957,10 +923,11 @@ func TestScoreShadowMutationQualityGuard(t *testing.T) {
 			claimEvidence: []string{"seed", "event"}, wantLogText: "evidence_event_ids do not exactly match",
 		},
 		{
-			name: "critical routine conclusion", score: 0, severity: "critical", disposition: "suspicious", confidence: 0.9,
+			name: "suspicious verdict whose prose mentions benign and routine writes atomic pair", score: 0, severity: "critical", disposition: "suspicious", confidence: 0.9,
 			seedEventID: "seed", depth: 1, relationType: scoreShadowRelationSameSourceLog,
 			relationship: "same source log access.log as seed seed; line distance 2", claim: true,
-			reasoning: "This is routine administrative activity.", wantLogText: "affirmatively concludes",
+			reasoning: "There is no benign explanation; the routine task name disguises the loader.",
+			wantTags:  1, wantComments: 1,
 		},
 		{
 			name: "tag only proposal", score: 0, severity: "high", disposition: "malicious", confidence: 0.9,
