@@ -24,6 +24,11 @@ Do not make a shared automated test depend on an ignored file. Unit and
 integration tests should generate minimal evidence at runtime or use an
 explicitly reviewed, committed fixture.
 
+`testdata/standard-log-seeds.jsonl` is such a fixture: nine records copied
+unchanged from the two local THOR JSON log v3 test scans of throwaway cloud test
+hosts, chosen to hold no SIDs, IP addresses, credentials or personal names. The
+fuzz targets of the receiver and the normaliser start from them.
+
 ## Ground truth
 
 Small YAML files may be committed when they contain reviewable object-based

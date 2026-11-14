@@ -1544,6 +1544,23 @@ Increase worker count:
 ./thorlens import --log ./audit.jsonl --case demo --workers 8
 ```
 
+### A diagnostic or an error says `internal error`
+
+THOR Lens hit a panic, a bug in its own code, and kept it to the work that hit
+it, so that one record cannot stop the service. A record whose parse panics,
+in a file import or among received records, is kept as an unparsed record with
+an `internal_error` import diagnostic, and the import or projection goes on; a
+received frame whose record parse panics is kept as a receiver diagnostic. A
+panic while an import reads a file or writes its events fails that import with
+`internal error (details in the log)`, a panic in a browser import fails its
+job, a panic on a receiver connection closes that connection and counts a
+transport error, and a panic in the live projection makes it retry after a
+delay that grows from one second to one minute. The panic value and its stack
+are in the service log, at most ten parse panics a minute, and not in the
+case. A restart does not parse such a record again: its unparsed record stays
+in its live batch, and receiver diagnostics are never parsed as records.
+Please report the log entry, with the record if you can share it.
+
 ### A case does not open after its annotations database could not be upgraded
 
 `annotations.sqlite` records its schema version. When a newer THOR Lens opens a
