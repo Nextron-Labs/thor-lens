@@ -3,6 +3,7 @@ import { createRef, useState, type ComponentProps } from 'react';
 import { MantineProvider } from '@mantine/core';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ExclusionFilter } from '../api/types';
 import { DEFAULT_FILTERS, type Filters } from '../hooks/useAppState';
 import { theme } from '../theme';
 import { getThorScoreBand, scoreBandColor } from '../utils/thorScore';
@@ -481,6 +482,34 @@ describe('FiltersPanel facet sections', { timeout: 15_000 }, () => {
 
     fireEvent.click(within(box).getByRole('button', { name: 'Remove exclusion svchost.exe' }));
     expect(onRemoveExclusionFilter).toHaveBeenCalledWith(9);
+  });
+
+  // An exclusion hides evidence from every view, so the panel says who saved
+  // each one, and an agent's stands apart from the analyst's.
+  it('says who saved each exclusion and marks the agents\'', () => {
+    renderPanel({
+      exclusionFilters: [
+        {
+          id: 3, pattern: 'winlogon.exe {F4819BED', filter_type: 'entity', created_at: '2026-11-14T10:02:11Z',
+          origin: 'agent', client: 'claude-code', run_id: '3f2a9c1b-77aa-4e00-9d1c-0123456789ab', scenario_id: 'triage',
+        } as ExclusionFilter,
+        { id: 2, pattern: 'svchost.exe', filter_type: 'entity', created_at: '2026-11-13T08:00:00Z', origin: 'agent' } as ExclusionFilter,
+        {
+          id: 1, pattern: 'C:\\Temp', filter_type: 'path', created_at: '2026-11-12T07:30:00Z', origin: 'analyst', client: 'web',
+        } as ExclusionFilter,
+        { id: 0, pattern: 'noise', filter_type: 'entity', created_at: '2026-01-01T00:00:00Z', origin: 'unknown' } as ExclusionFilter,
+      ],
+    });
+    const box = openSection('Exclusions');
+    const rows = within(box).getAllByRole('listitem');
+    expect(rows.map((row) => within(row).getByText(/^(Added by|Origin not recorded)/).textContent)).toEqual([
+      'Added by agent · claude-code · run 3f2a9c1b · 2026-11-14 10:02:11 UTC',
+      'Added by agent · client not named · 2026-11-13 08:00:00 UTC',
+      'Added by analyst · web · 2026-11-12 07:30:00 UTC',
+      'Origin not recorded · 2026-01-01 00:00:00 UTC',
+    ]);
+    expect(rows.map((row) => within(row).queryByRole('img', { name: 'Saved by an agent' }) !== null))
+      .toEqual([true, true, false, false]);
   });
 });
 

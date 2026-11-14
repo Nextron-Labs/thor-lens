@@ -1493,6 +1493,48 @@ describe('App filter chips', { timeout: 15_000 }, () => {
   });
 });
 
+// Another tab or an MCP client can save or remove an exclusion while this
+// tab is open. The tab must show it, or rows vanish without a visible cause.
+describe('App exclusions saved elsewhere', { timeout: 15_000 }, () => {
+  const agentFilter = {
+    id: 3, pattern: 'C:\\Temp', filter_type: 'path', created_at: '2026-01-01T00:00:00Z', origin: 'agent', client: 'claude-code',
+  } as ExclusionFilter;
+  const countRequests = () => ({
+    filters: requestsTo('GET', '/api/exclusion-filters').length,
+    events: requestsTo('GET', '/api/events').length,
+    counts: requestsTo('GET', '/api/filtered-counts').length,
+  });
+
+  it('loads the exclusions again when the polled filter-set version changes', async () => {
+    server.appState = { ...server.appState, exclusion_filters_version: '0-0' } as ServerAppState;
+    await renderTimeline();
+    await waitFor(() => expect(requestsTo('GET', '/api/app-state').length).toBeGreaterThan(0));
+    const before = countRequests();
+
+    server.exclusionFilters = [agentFilter];
+    server.appState = { ...server.appState, exclusion_filters_version: '1-3' } as ServerAppState;
+    // The app state is polled every 5 s and when the window gains focus.
+    fireEvent.focus(window);
+
+    await screen.findByText('Excluded patterns: C:\\Temp');
+    await waitFor(() => {
+      const after = countRequests();
+      expect(after.filters).toBeGreaterThan(before.filters);
+      expect(after.events).toBeGreaterThan(before.events);
+      expect(after.counts).toBeGreaterThan(before.counts);
+    });
+  });
+
+  it('loads the exclusions again on Refresh', async () => {
+    await renderTimeline();
+    server.exclusionFilters = [agentFilter];
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh evidence and annotations' }));
+
+    await screen.findByText('Excluded patterns: C:\\Temp');
+  });
+});
+
 describe('App untimed evidence shortcut', () => {
   function row(index: number, title: string, recordKind: string, objectType: string, timeKind: string): EventSummary {
     const untimed = timeKind === 'UNTIMED';
