@@ -134,7 +134,7 @@ export function NetworkIngestPanel({
     announce: setAnnouncement,
     triggerRefresh,
   });
-  const { finalizePending, openFinalizeReview, performFinalize } = sealReview;
+  const { finalizePending, openFinalizeReview, openSealConfirmation } = sealReview;
 
   // Not configured: the service answers enabled: false when it was started
   // without --ingest-listen, so nothing listens until it restarts with one.
@@ -222,11 +222,13 @@ export function NetworkIngestPanel({
     publishedCaseName,
     partialReasons,
   } = view;
+  // Every seal asks first. A session that would be sealed as partial is
+  // reviewed; a complete one is only confirmed.
   const requestFinalize = () => {
     if (!canFinalize) return;
     setActionError(null);
     if (safeToFinalize) {
-      void performFinalize(false);
+      openSealConfirmation();
       return;
     }
     openFinalizeReview();
