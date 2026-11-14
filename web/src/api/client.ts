@@ -24,6 +24,7 @@ import type {
   IngestScanRemovalPreview,
   TagOrigin,
   TagOriginCounts,
+  CaseRemovalPreview,
   IngestScanRemovalResult,
 } from './types';
 
@@ -159,6 +160,15 @@ export async function getCases(signal?: AbortSignal): Promise<CaseSummary[]> {
 
 export async function getCaseSystemInfo(caseName: string, signal?: AbortSignal): Promise<CaseSystemInfo> {
   return fetchJSON<CaseSystemInfo>(`${API_BASE}/cases/${encodeURIComponent(caseName)}/system-info`, {
+    cache: 'no-store',
+    signal,
+  });
+}
+
+// What deleting the case destroys besides what the case list says. Ask for it
+// when the delete dialog opens: it reads the case's databases.
+export async function getCaseRemovalPreview(caseName: string, signal?: AbortSignal): Promise<CaseRemovalPreview> {
+  return fetchJSON<CaseRemovalPreview>(`${API_BASE}/cases/${encodeURIComponent(caseName)}/removal-preview`, {
     cache: 'no-store',
     signal,
   });
@@ -351,8 +361,8 @@ export async function closeCase(caseActivationID: string): Promise<ServerAppStat
 export async function removeCase(
   caseName: string,
   removalToken: string,
-): Promise<{ removed_case: string }> {
-  return fetchJSON<{ removed_case: string }>(
+): Promise<{ removed_case: string; removed_receive_session?: boolean }> {
+  return fetchJSON<{ removed_case: string; removed_receive_session?: boolean }>(
     `${API_BASE}/cases/${encodeURIComponent(caseName)}`,
     {
       method: 'DELETE',

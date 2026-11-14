@@ -49,6 +49,8 @@ function servePreview(preview: Record<string, unknown>) {
   return fetch;
 }
 
+const noWork = { tags: 0, comments: 0, verdicts: 0, bookmarks: 0, agent_runs: 0 };
+
 const receivedCase: CaseSummary = {
   name: 'alpha',
   removal_token: 'token',
@@ -79,7 +81,8 @@ function renderModal(caseToRemove: CaseSummary, onConfirm = () => {}) {
 describe('RemoveCaseModal', () => {
   // Deleting is permanent, so the dialog says Delete (never Remove), names
   // the case and says that it cannot be undone.
-  it('names the case to delete and says that it cannot be undone', () => {
+  it('names the case to delete and says that it cannot be undone', async () => {
+    servePreview({ saved_work: noWork });
     const onConfirm = vi.fn();
     render(
       <MantineProvider theme={theme} env="test">
@@ -97,6 +100,7 @@ describe('RemoveCaseModal', () => {
     );
 
     const dialog = screen.getByRole('dialog', { name: 'Permanently delete case?' });
+    await within(dialog).findByText('No tags, comments, verdicts, bookmarks or agent runs.');
     const text = dialog.textContent ?? '';
     expect(text).toContain('You are about to permanently delete:alpha');
     expect(text).toContain('The original source log is not deleted when it is stored outside the case folder.');
@@ -110,6 +114,7 @@ describe('RemoveCaseModal', () => {
   });
 
   it('lists everything in the case folder that removal deletes', () => {
+    servePreview({ saved_work: noWork });
     render(
       <MantineProvider theme={theme} env="test">
         <RemoveCaseModal
@@ -137,7 +142,9 @@ describe('RemoveCaseModal', () => {
 
   // The warning is an alert, read at once; the pause is a status message,
   // read when the user is idle.
-  it('reports a deletion paused by the open case as a status', () => {
+  it('reports a deletion paused by the open case as a status', async () => {
+    // A case open in this process has its work not counted.
+    servePreview({});
     render(
       <MantineProvider theme={theme} env="test">
         <RemoveCaseModal
@@ -154,6 +161,8 @@ describe('RemoveCaseModal', () => {
     );
 
     const dialog = screen.getByRole('dialog', { name: 'Permanently delete case?' });
+    await within(dialog).findByText(/could not be counted/);
+    expect(within(dialog).queryByRole('textbox')).toBeNull();
     expect({
       alerts: within(dialog).queryAllByRole('alert').map((alert) => alert.textContent),
       statuses: within(dialog).queryAllByRole('status').map((status) => status.textContent),
@@ -199,7 +208,7 @@ describe('RemoveCaseModal', () => {
   });
 
   it('deletes a case without saved work without asking for its name', async () => {
-    servePreview({ saved_work: { tags: 0, comments: 0, verdicts: 0, bookmarks: 0, agent_runs: 0 } });
+    servePreview({ saved_work: noWork });
     const onConfirm = vi.fn();
     const dialog = renderModal({ name: 'alpha', removal_token: 'token', source_records: 5 }, onConfirm);
 

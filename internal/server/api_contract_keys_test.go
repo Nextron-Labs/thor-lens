@@ -35,6 +35,8 @@ func TestAPIContractKeysMatchTheGoEncoding(t *testing.T) {
 	encoded := map[string][]string{
 		"ServerAppState":        encodedKeys(t, serverAppState{}),
 		"CaseSummary":           encodedKeys(t, caseSummary{}),
+		"CaseRemovalPreview":    encodedKeys(t, caseRemovalPreview{}),
+		"CaseWorkCounts":        encodedKeys(t, storage.CaseWorkCounts{}),
 		"ImportJob":             encodedKeys(t, importJobDTO{}),
 		"MCPInfo":               encodedKeys(t, mcpSetupDTO{}),
 		"NetworkIngestResponse": encodedKeys(t, ingestionServiceDTO{}),

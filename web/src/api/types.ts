@@ -237,6 +237,28 @@ export interface CaseSummary {
   last_opened?: string;
 }
 
+// What the delete-case dialog shows besides the facts of the case card.
+export interface CaseRemovalPreview {
+  name: string;
+  min_ts?: string;
+  max_ts?: string;
+  // The raw records the receiver kept for the case are deleted with it.
+  receive_session?: boolean;
+  // Another THOR Lens process has the case open: its work is not counted,
+  // and the case cannot be deleted.
+  open_elsewhere?: boolean;
+  // Missing when the work could not be counted.
+  saved_work?: CaseWorkCounts;
+}
+
+export interface CaseWorkCounts {
+  tags: number;
+  comments: number;
+  verdicts: number;
+  bookmarks: number;
+  agent_runs: number;
+}
+
 export interface CaseSystemInfo {
   hostname: string;
   observed_at?: string;

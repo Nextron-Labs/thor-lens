@@ -3,13 +3,16 @@ package server
 import (
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/filelock"
 	"github.com/NextronSystems/thor-lens/internal/ingest"
+	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
 
@@ -143,4 +146,76 @@ func TestRemovingACaseRefusesWhileAnotherProcessHasItOpen(t *testing.T) {
 		t.Errorf("case after the refusal: %v, want it kept", err)
 	}
 	requireNoRemovalLeftovers(t, host.casesDir)
+}
+
+func getCaseRemovalPreview(t *testing.T, handler http.Handler, name string) caseRemovalPreview {
+	t.Helper()
+	response := serveSetupRequest(handler, httptest.NewRequest(http.MethodGet, "/api/cases/"+name+"/removal-preview", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("removal preview status = %d, want 200; body=%s", response.Code, response.Body.String())
+	}
+	var preview caseRemovalPreview
+	decodeSetupResponse(t, response, &preview)
+	return preview
+}
+
+// The delete-case dialog shows the time range, the saved work and whether the
+// raw received records go too.
+func TestCaseRemovalPreviewCountsTheSavedWork(t *testing.T) {
+	host, handler := newSetupTestHost(t)
+	name := "live-thor-network-2026-08-24"
+	writeReceivedCase(t, host.casesDir, name, "")
+	caseDir := filepath.Join(host.casesDir, name)
+	meta, err := timeline.LoadCaseMeta(caseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, last := time.Date(2026, 8, 24, 12, 0, 0, 0, time.UTC), time.Date(2026, 8, 24, 13, 0, 0, 0, time.UTC)
+	meta.MinTs, meta.MaxTs = &first, &last
+	if err := meta.Save(caseDir); err != nil {
+		t.Fatal(err)
+	}
+	annotations, err := storage.NewAnnotationsStore(caseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := annotations.AddTag("event-1", "lateral", storage.AnnotationCategoryHuman); err != nil {
+		t.Fatal(err)
+	}
+	if err := annotations.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	preview := getCaseRemovalPreview(t, handler, name)
+	if !preview.ReceiveSession || preview.OpenElsewhere || preview.SavedWork == nil ||
+		*preview.SavedWork != (storage.CaseWorkCounts{Tags: 1}) ||
+		preview.MinTs == nil || !preview.MinTs.Equal(first) || preview.MaxTs == nil || !preview.MaxTs.Equal(last) {
+		t.Fatalf("preview = %+v (saved work %+v), want the session, one tag and the time range", preview, preview.SavedWork)
+	}
+}
+
+// The saved work of a case that another process has open is not read, and
+// the check leaves the case lock, and with it the case's last opened time,
+// as it was.
+func TestCaseRemovalPreviewDoesNotReadACaseOpenElsewhere(t *testing.T) {
+	host, handler := newSetupTestHost(t)
+	writeListedCase(t, host.casesDir, "open-elsewhere", &timeline.CaseMeta{CaseName: "open-elsewhere"})
+	caseDir := filepath.Join(host.casesDir, "open-elsewhere")
+	holdCaseLock(t, caseDir)
+	lockPath := filepath.Join(caseDir, caseLockFileName)
+	opened := time.Date(2026, 8, 24, 9, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(lockPath, opened, opened); err != nil {
+		t.Fatal(err)
+	}
+
+	preview := getCaseRemovalPreview(t, handler, "open-elsewhere")
+	if !preview.OpenElsewhere || preview.SavedWork != nil || preview.ReceiveSession {
+		t.Fatalf("preview = %+v, want open elsewhere, without counts", preview)
+	}
+	if info, err := os.Stat(lockPath); err != nil || !info.ModTime().Equal(opened) {
+		t.Fatalf("case lock after the preview: %v, %v; want it unchanged", info, err)
+	}
+	if _, err := os.Lstat(filepath.Join(caseDir, "annotations.sqlite")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the preview created the annotations database: %v", err)
+	}
 }
