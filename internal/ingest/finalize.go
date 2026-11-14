@@ -32,6 +32,7 @@ func (r *Receiver) Snapshot() Snapshot {
 	listenAddress := r.listenAddress
 	autoManaged := r.state.AutoManaged
 	resumed := r.resumed
+	limits := r.limitsLocked()
 	r.mu.RUnlock()
 	active := r.activeConnections()
 	transport := TransportIdle
@@ -42,7 +43,7 @@ func (r *Receiver) Snapshot() Snapshot {
 	}
 	return Snapshot{
 		Summary: summary, Transport: transport, ListenAddress: listenAddress,
-		ActiveConnections: active, Error: errorMessage,
+		ActiveConnections: active, Error: errorMessage, Limits: limits,
 		AutoManaged: autoManaged, Resumed: resumed,
 	}
 }

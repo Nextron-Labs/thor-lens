@@ -367,6 +367,9 @@ func validateConfig(cfg Config) (Config, []netip.Prefix, error) {
 	} else if cfg.FrameTimeout < 0 {
 		return Config{}, nil, fmt.Errorf("frame completion timeout must not be negative")
 	}
+	if err := validateLimits(&cfg); err != nil {
+		return Config{}, nil, err
+	}
 	host, _, err := net.SplitHostPort(cfg.ListenAddress)
 	if err != nil {
 		return Config{}, nil, fmt.Errorf("invalid listen address: %w", err)
@@ -706,7 +709,11 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 	r.appendsMu.RLock()
 	defer r.appendsMu.RUnlock()
 	key, hostname, scanID, ambiguous := canonicalIdentity(envelope.Meta.Hostname, envelope.Meta.ScanID)
-	source, appendLock := r.recordSource(connection, key, hostname, scanID, ambiguous)
+	source, appendLock, refusal := r.recordSource(connection, key, hostname, scanID, ambiguous)
+	if refusal != "" {
+		r.refuseRecord(frame, refusal)
+		return
+	}
 	if source == nil {
 		return
 	}
@@ -758,30 +765,40 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 
 // recordSource returns the source that a record of the scan with this
 // identity is written to, and the source's append lock, or nil when receipt
-// has stopped or the scan was removed. A record of a listed source needs r.mu
-// for reading only; the first record of a source and a record of a removed
-// scan take it for writing. A new source stays in newSources, which no
-// checkpoint lists, until its first record is counted.
-func (r *Receiver) recordSource(connection net.Conn, key, hostname, scanID string, ambiguous bool) (*manifestSource, *sync.Mutex) {
+// has stopped or the scan was removed; refusal says why a scan limit refuses
+// the record. A record of a listed source needs r.mu for reading only; the
+// first record of a source and a record of a removed scan take it for
+// writing. A new source stays in newSources, which no checkpoint lists, until
+// its first record is counted.
+func (r *Receiver) recordSource(connection net.Conn, key, hostname, scanID string, ambiguous bool) (source *manifestSource, appendLock *sync.Mutex, refusal string) {
 	r.mu.RLock()
-	source, appendLock := r.state.Sources[key], r.appendLocks[key]
+	source, appendLock = r.state.Sources[key], r.appendLocks[key]
 	if r.state.Lifecycle == LifecycleOpen && source != nil && appendLock != nil {
 		// A listed scan is not a removed one: removal moves it from Sources to
 		// RemovedScans.
 		if !ambiguous {
+			if refusal = r.scanLimitRefusalLocked(connection, key); refusal != "" {
+				r.mu.RUnlock()
+				return nil, nil, refusal
+			}
 			r.bindConnectionIdentityLocked(connection, key)
 		}
 		r.mu.RUnlock()
-		return source, appendLock
+		return source, appendLock, ""
 	}
 	r.mu.RUnlock()
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.state.Lifecycle != LifecycleOpen {
-		return nil, nil
+		return nil, nil, ""
 	}
 	if !ambiguous {
+		if r.state.RemovedScans[key] == nil {
+			if refusal = r.scanLimitRefusalLocked(connection, key); refusal != "" {
+				return nil, nil, refusal
+			}
+		}
 		r.bindConnectionIdentityLocked(connection, key)
 		if removed := r.state.RemovedScans[key]; removed != nil {
 			now := time.Now().UTC()
@@ -789,7 +806,7 @@ func (r *Receiver) recordSource(connection net.Conn, key, hostname, scanID strin
 			removed.LastIgnoredAt = timePointer(now)
 			r.markDirtyLocked(nil)
 			r.dirtyKeys[key] = struct{}{}
-			return nil, nil
+			return nil, nil, ""
 		}
 	}
 	source = r.state.Sources[key]
@@ -799,7 +816,7 @@ func (r *Receiver) recordSource(connection net.Conn, key, hostname, scanID strin
 	if source == nil {
 		if err := ensureManagedDirectory(filepath.Join(r.sessionDir, "sources"), 0o700); err != nil {
 			r.failLocked("could not create protected source spool directory", err)
-			return nil, nil
+			return nil, nil, ""
 		}
 		source = sourceForIdentity(key, hostname, scanID, ambiguous)
 		r.newSources[key] = source
@@ -809,7 +826,7 @@ func (r *Receiver) recordSource(connection net.Conn, key, hostname, scanID strin
 		appendLock = new(sync.Mutex)
 		r.appendLocks[key] = appendLock
 	}
-	return source, appendLock
+	return source, appendLock, ""
 }
 
 func (r *Receiver) updateScanLocked(key, hostname, scanID string, envelope recordEnvelope, receivedAt time.Time) {

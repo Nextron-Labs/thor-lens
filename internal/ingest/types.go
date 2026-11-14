@@ -23,6 +23,13 @@ const (
 	minimumRecordBytes        = 1 << 10
 	checkpointRecordLimit     = 256
 	checkpointInterval        = 100 * time.Millisecond
+	// defaultMaxScans is the largest session the receiver cost benchmarks
+	// cover. A THOR process sends one scan over its own connection;
+	// defaultMaxScansPerConnection leaves room for a relay that forwards many,
+	// while one connection can fill no more than a tenth of a session.
+	defaultMaxScans              = 10000
+	defaultMaxScansPerConnection = 1000
+	maximumScans                 = 1000000
 )
 
 var (

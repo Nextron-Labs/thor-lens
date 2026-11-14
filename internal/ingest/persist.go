@@ -59,6 +59,7 @@ type manifest struct {
 	FinalizedAt         *time.Time                      `json:"finalized_at,omitempty"`
 	AllowPartial        bool                            `json:"allow_partial"`
 	Error               string                          `json:"error,omitempty"`
+	RefusedRecords      int64                           `json:"refused_records,omitempty"`
 	ScanLog             *manifestScanLog                `json:"scan_log,omitempty"`
 	Sources             map[string]*manifestSource      `json:"sources,omitempty"`
 	Scans               map[string]*manifestScan        `json:"scans,omitempty"`
