@@ -70,6 +70,7 @@ func (h *Handler) registerQueryTools() {
 	h.addTool(mcp.NewTool("get_hostname_counts",
 		mcp.WithDescription("Get timeline-row counts grouped by hostname as stored, the spelling the hostname filter of search_events matches, with population_context warning that incomplete scans are not negative evidence."),
 		respectExclusionsArgument(),
+		countWindowArgument(),
 	), h.handleGetHostnameCounts)
 
 	// get_high_score_events - Get events with high detection scores
@@ -398,7 +399,11 @@ func (h *Handler) handleGetHostnameCounts(ctx context.Context, request mcp.CallT
 	if errResult != nil {
 		return errResult, nil
 	}
-	counts, err := h.query.GetHostnameCountsContext(ctx, patterns)
+	minDate, maxDate, errResult := h.countWindow(request)
+	if errResult != nil {
+		return errResult, nil
+	}
+	counts, err := h.query.GetHostnameCountsInWindowContext(ctx, minDate, maxDate, patterns)
 	if err != nil {
 		return toolError("Failed to get hostname counts", map[string]interface{}{"details": err.Error()}), nil
 	}

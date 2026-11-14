@@ -817,6 +817,12 @@ func TestSelectionEndpointsRejectMissingSelectionAndEvent(t *testing.T) {
 
 func newAPIContractHandler(t *testing.T) *APIHandler {
 	t.Helper()
+	return newScoredAPIContractHandler(t, 70, 80, 90)
+}
+
+// newScoredAPIContractHandler imports one file event per score, at most ten.
+func newScoredAPIContractHandler(t *testing.T, scores ...int) *APIHandler {
+	t.Helper()
 	dir := t.TempDir()
 	caseDir := filepath.Join(dir, "case")
 	logPath := filepath.Join(dir, "audit.jsonl")
@@ -824,7 +830,7 @@ func newAPIContractHandler(t *testing.T) *APIHandler {
 	if err != nil {
 		t.Fatalf("create fixture: %v", err)
 	}
-	for i, score := range []int{70, 80, 90} {
+	for i, score := range scores {
 		line := fmt.Sprintf(`{"id":"file:C:\\Temp\\file-%d.exe","object":{"type":"file","path":"C:\\Temp\\file-%d.exe"},"timestamps":{"MODIFIED":"2026-01-08T14:0%d:07Z"},"reasons":[{"signature":{"score":%d}}]}`+"\n", i, i, i, score)
 		if _, err := file.WriteString(line); err != nil {
 			file.Close()

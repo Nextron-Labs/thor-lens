@@ -69,23 +69,46 @@ func writeDetailCase(t *testing.T, count int) (*DuckDBEngine, []string) {
 func logEventStatements(t *testing.T, engine *DuckDBEngine) func() int {
 	t.Helper()
 	logPath := filepath.Join(t.TempDir(), "queries.log")
-	enable := fmt.Sprintf("SET log_query_path = '%s'", strings.ReplaceAll(logPath, "'", "''"))
-	conns := make([]*sql.Conn, 0, 2)
-	for range max(engine.db.Stats().OpenConnections, 1) {
-		conn, err := engine.db.Conn(t.Context())
-		if err != nil {
-			t.Fatalf("take a DuckDB connection: %v", err)
+	setLogPath := func(ctx context.Context, path string) error {
+		statement := fmt.Sprintf("SET log_query_path = '%s'", strings.ReplaceAll(path, "'", "''"))
+		conns := make([]*sql.Conn, 0, 2)
+		defer func() {
+			for _, conn := range conns {
+				_ = conn.Close()
+			}
+		}()
+		for range max(engine.db.Stats().OpenConnections, 1) {
+			conn, err := engine.db.Conn(ctx)
+			if err != nil {
+				return fmt.Errorf("take a DuckDB connection: %w", err)
+			}
+			conns = append(conns, conn)
+			if _, err := conn.ExecContext(ctx, statement); err != nil {
+				return err
+			}
 		}
-		conns = append(conns, conn)
-		if _, err := conn.ExecContext(t.Context(), enable); err != nil {
-			t.Fatalf("enable the DuckDB query log: %v", err)
+		return nil
+	}
+	if err := setLogPath(t.Context(), logPath); err != nil {
+		t.Fatalf("enable the DuckDB query log: %v", err)
+	}
+	// DuckDB holds the log open for writing, and Windows lets nobody else
+	// read or delete such a file. An empty path closes it: stop logging before
+	// the log is read and before the temporary directory is removed.
+	stopped := false
+	stop := func() {
+		if stopped {
+			return
+		}
+		stopped = true
+		if err := setLogPath(context.Background(), ""); err != nil {
+			t.Errorf("stop the DuckDB query log: %v", err)
 		}
 	}
-	for _, conn := range conns {
-		_ = conn.Close()
-	}
+	t.Cleanup(stop)
 	return func() int {
 		t.Helper()
+		stop()
 		logged, err := os.ReadFile(logPath)
 		if os.IsNotExist(err) {
 			return 0

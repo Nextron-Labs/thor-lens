@@ -1971,6 +1971,13 @@ func (s *AnnotationsStore) GetEventAnnotationsBatch(eventIDs []string) (map[stri
 	return s.loadAnnotations(eventIDs, annotationLoad{})
 }
 
+// GetEventAnnotationsDetailBatch returns what GetEventAnnotations returns for
+// one event for every requested event: the tags and bookmarks with their
+// provenance and the comment count. The MCP list tools use it for a page.
+func (s *AnnotationsStore) GetEventAnnotationsDetailBatch(eventIDs []string) (map[string]*EventAnnotations, error) {
+	return s.loadAnnotations(eventIDs, annotationLoad{details: true})
+}
+
 // GetEventAnnotationsFullBatch returns the annotation content needed by the
 // case view: what GetEventAnnotations returns plus every comment. The normal
 // event list deliberately uses GetEventAnnotationsBatch so it does not

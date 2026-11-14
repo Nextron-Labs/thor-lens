@@ -27,7 +27,7 @@ type toolCall struct {
 // SQLite annotation sidecar and are registered with addAnnotationTool.
 // add_exclusion_filter is not one: it counts the events the pattern hides.
 var annotationOnlyToolNames = []string{
-	"create_selection", "get_event_comments", "get_event_tags",
+	"create_selection", "get_event_comments",
 	"get_selection_events", "list_bookmarks", "list_exclusion_filters", "list_selections",
 	"list_tags", "remove_bookmark", "remove_exclusion_filter", "remove_from_selection", "remove_tag",
 }
@@ -50,7 +50,6 @@ func annotationOnlyToolCalls(t *testing.T, handler *Handler) []toolCall {
 	}
 	return []toolCall{
 		{"list_tags", nil},
-		{"get_event_tags", map[string]any{"event_id": fileID}},
 		{"remove_tag", map[string]any{"event_id": fileID, "tag": "annotation-probe"}},
 		{"get_event_comments", map[string]any{"event_id": fileID}},
 		{"list_bookmarks", nil},

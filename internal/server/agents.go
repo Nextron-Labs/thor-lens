@@ -27,11 +27,13 @@ type AgentService struct {
 	scenarioDir  string
 	mcpServerURL string
 	annotations  *storage.AnnotationsStore
-	workers      map[string]*AgentWorker
-	workerWG     sync.WaitGroup
-	closing      bool // set by BeginClose and Close: no run starts any more
-	closed       bool // set by Close
-	mu           sync.RWMutex
+	// runs are the runs that may attribute annotations; MCP checks them.
+	runs     *agentRunRegistry
+	workers  map[string]*AgentWorker
+	workerWG sync.WaitGroup
+	closing  bool // set by BeginClose and Close: no run starts any more
+	closed   bool // set by Close
+	mu       sync.RWMutex
 }
 
 // HasActiveRuns reports whether an agent worker can still read or annotate the
@@ -144,6 +146,7 @@ func NewAgentService(caseDir, scenarioDir string) (*AgentService, error) {
 		statusStore: statusStore,
 		caseDir:     caseDir,
 		scenarioDir: scenarioDir,
+		runs:        newAgentRunRegistry(),
 		workers:     make(map[string]*AgentWorker),
 	}, nil
 }
@@ -249,6 +252,13 @@ func (s *AgentService) StartRun(ctx context.Context, scenarioPath string, agentC
 	worker := NewAgentWorker(runID, sc, scenarioPath, agentConfig, s.statusStore, dryRun, maxActions)
 	worker.SetMCPServerURL(mcpServerURL)
 	worker.SetAssessmentStore(annotations)
+	// The run may attribute annotations while its worker runs; runWorker
+	// ends the registration.
+	runToken, err := s.runs.register(runID, sc.ID, false)
+	if err != nil {
+		return "", err
+	}
+	worker.runToken = runToken
 	runCtx, cancelRun := context.WithCancel(ctx)
 	worker.SetRunCancel(cancelRun)
 
@@ -259,6 +269,7 @@ func (s *AgentService) StartRun(ctx context.Context, scenarioPath string, agentC
 	if s.closing {
 		s.mu.Unlock()
 		cancelRun()
+		s.runs.unregister(runID)
 		return "", agentErrorf(errAgentUnavailable, "agent service is closing")
 	}
 	s.workerWG.Add(1)
@@ -268,6 +279,7 @@ func (s *AgentService) StartRun(ctx context.Context, scenarioPath string, agentC
 	if err := s.statusStore.CreateRunWithLimits(runID, sc.ID, sc.Name, scenarioPath, dryRun, worker.limits); err != nil {
 		s.workerWG.Done()
 		cancelRun()
+		s.runs.unregister(runID)
 		return "", fmt.Errorf("failed to create run record: %w", err)
 	}
 	s.mu.Lock()
@@ -296,6 +308,7 @@ func (s *AgentService) runWorker(ctx context.Context, cancelRun context.CancelFu
 		delete(s.workers, worker.runID)
 		s.mu.Unlock()
 	}()
+	defer s.runs.unregister(worker.runID)
 	defer cancelRun()
 	worker.runGuarded(ctx, run)
 }
@@ -615,24 +628,82 @@ func (s *AgentService) MarkRunAnnotationsReverted(runID, revertStatus string) er
 	return s.statusStore.MarkRunAnnotationsReverted(runID, revertStatus)
 }
 
-// RevertRunAnnotations undoes the case annotations attributable to one
-// terminal live run and records that on the run, which keeps its trace and
-// provenance for audit. It returns "completed", or "partial" when annotations
-// were skipped, and what the revert did.
+// RevertRunAnnotations undoes the case annotations and assessments
+// attributable to one run and records that on the run's record, which keeps
+// its trace and provenance for audit. A run without a record (see
+// revertableRun) is undone by its provenance alone, and its registration
+// ends first, so it can attribute nothing more. It returns "completed", or
+// "partial" when annotations were skipped, and what the revert did.
 func (s *AgentService) RevertRunAnnotations(runID string) (string, storage.AgentAnnotationRevertResult, error) {
+	annotations, run, err := s.revertableRun(runID)
+	if err != nil {
+		return "", storage.AgentAnnotationRevertResult{}, err
+	}
+	if run == nil {
+		s.runs.unregister(runID)
+	}
+	result, err := annotations.RevertAgentAnnotations(runID)
+	if err != nil {
+		return "", storage.AgentAnnotationRevertResult{}, err
+	}
+	countLegacyRevertSkips(run, &result)
+	revertStatus := "completed"
+	if result.Skipped > 0 {
+		revertStatus = "partial"
+	}
+	if run != nil {
+		if err := s.MarkRunAnnotationsReverted(runID, revertStatus); err != nil {
+			return "", storage.AgentAnnotationRevertResult{}, err
+		}
+	}
+	return revertStatus, result, nil
+}
+
+// PreviewRunRevert returns what RevertRunAnnotations would do now, without
+// changing anything.
+func (s *AgentService) PreviewRunRevert(runID string) (storage.AgentAnnotationRevertResult, error) {
+	annotations, run, err := s.revertableRun(runID)
+	if err != nil {
+		return storage.AgentAnnotationRevertResult{}, err
+	}
+	result, err := annotations.PreviewAgentAnnotationRevert(runID)
+	if err != nil {
+		return storage.AgentAnnotationRevertResult{}, err
+	}
+	countLegacyRevertSkips(run, &result)
+	return result, nil
+}
+
+// revertableRun checks that the changes of runID can be undone now. It returns
+// the annotations store and the run's record, or a nil record for a run that
+// has none: a run of thorlens-agents or another MCP client, or a deleted one.
+// Such a run qualifies by its changes in the case alone.
+func (s *AgentService) revertableRun(runID string) (*storage.AnnotationsStore, *status.AgentRun, error) {
 	s.mu.RLock()
 	annotations := s.annotations
 	s.mu.RUnlock()
 	if annotations == nil {
-		return "", storage.AgentAnnotationRevertResult{}, agentErrorf(errAgentUnavailable, "Annotations store not available")
+		return nil, nil, agentErrorf(errAgentUnavailable, "Annotations store not available")
 	}
 
 	run, err := s.GetRunStatus(runID)
+	if errors.Is(err, status.ErrRunNotFound) {
+		changes, err := annotations.ListAgentRunChanges()
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, run := range changes {
+			if run.RunID == runID && run.Total() > 0 {
+				return annotations, nil, nil
+			}
+		}
+		return nil, nil, agentErrorf(errAgentNotFound, "no run record and no changes in the case for agent run %s", runID)
+	}
 	if err != nil {
-		return "", storage.AgentAnnotationRevertResult{}, err
+		return nil, nil, err
 	}
 	if run.Status == "pending" || run.Status == "running" {
-		return "", storage.AgentAnnotationRevertResult{}, agentErrorf(errAgentConflict, "stop the agent run before undoing its annotations")
+		return nil, nil, agentErrorf(errAgentConflict, "stop the agent run before undoing its annotations")
 	}
 	// A stop records the run as cancelled at once, but its worker can still
 	// write annotations until it has returned and left the registry.
@@ -640,35 +711,53 @@ func (s *AgentService) RevertRunAnnotations(runID string) (string, storage.Agent
 	_, stopping := s.workers[runID]
 	s.mu.RUnlock()
 	if stopping {
-		return "", storage.AgentAnnotationRevertResult{}, agentErrorf(errAgentConflict, "the agent run is still stopping; undo its annotations once it has ended")
+		return nil, nil, agentErrorf(errAgentConflict, "the agent run is still stopping; undo its annotations once it has ended")
 	}
 	if run.DryRun {
-		return "", storage.AgentAnnotationRevertResult{}, agentErrorf(errAgentInvalidRequest, "dry runs do not change case annotations")
+		return nil, nil, agentErrorf(errAgentInvalidRequest, "dry runs do not change case annotations")
 	}
 	if run.AnnotationRevertStatus != "" {
-		return "", storage.AgentAnnotationRevertResult{}, agentErrorf(errAgentConflict, "annotations for this run have already been undone")
+		return nil, nil, agentErrorf(errAgentConflict, "annotations for this run have already been undone")
 	}
+	return annotations, run, nil
+}
 
-	result, err := annotations.RevertAgentAnnotations(runID)
-	if err != nil {
-		return "", storage.AgentAnnotationRevertResult{}, err
-	}
+// countLegacyRevertSkips counts the annotations a run's record says it made
+// as skipped when no provenance of the run was found: an earlier version
+// wrote them without provenance, and the undo cannot find them.
+func countLegacyRevertSkips(run *status.AgentRun, result *storage.AgentAnnotationRevertResult) {
 	observedAnnotations := result.TagsRemoved + result.TagsPreserved + result.CommentsRemoved +
 		result.BookmarksRemoved + result.BookmarksRestored + result.BookmarksPreserved + result.Skipped
-	if observedAnnotations == 0 && run.Stats != nil {
+	if observedAnnotations == 0 && run != nil && run.Stats != nil {
 		legacyActions := run.Stats.TagsApplied + run.Stats.CommentsAdded + run.Stats.BookmarksSet
 		if legacyActions > 0 {
 			result.Skipped = legacyActions
 		}
 	}
-	revertStatus := "completed"
-	if result.Skipped > 0 {
-		revertStatus = "partial"
+}
+
+// AnnotationOnlyRuns lists the runs that still have changes in the case but
+// no run record, with what they have there.
+func (s *AgentService) AnnotationOnlyRuns() ([]storage.AgentRunChanges, error) {
+	s.mu.RLock()
+	annotations := s.annotations
+	s.mu.RUnlock()
+	if annotations == nil {
+		return nil, agentErrorf(errAgentUnavailable, "Annotations store not available")
 	}
-	if err := s.MarkRunAnnotationsReverted(runID, revertStatus); err != nil {
-		return "", storage.AgentAnnotationRevertResult{}, err
+	changes, err := annotations.ListAgentRunChanges()
+	if err != nil {
+		return nil, err
 	}
-	return revertStatus, result, nil
+	runs := []storage.AgentRunChanges{}
+	for _, run := range changes {
+		if _, err := s.GetRunStatus(run.RunID); errors.Is(err, status.ErrRunNotFound) {
+			runs = append(runs, run)
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	return runs, nil
 }
 
 // DeleteRun deletes a run from the database

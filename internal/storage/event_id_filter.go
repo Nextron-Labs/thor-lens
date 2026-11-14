@@ -104,6 +104,31 @@ func eventIDCondition(args []interface{}, argNum int, ids []string) (string, []i
 	return "(" + strings.Join(terms, " OR ") + ")", args, argNum
 }
 
+// EventScoresContext returns the score of every stored event whose ID is in
+// eventIDs. IDs that are not stored are absent from the result. An empty list
+// returns an empty map.
+func (e *DuckDBEngine) EventScoresContext(ctx context.Context, eventIDs []string) (map[string]float64, error) {
+	scores := make(map[string]float64, len(eventIDs))
+	if len(eventIDs) == 0 {
+		return scores, nil
+	}
+	query, args, _ := appendEventIDFilter("SELECT event_id, score FROM events WHERE 1=1", nil, 1, eventIDs)
+	rows, err := e.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var eventID string
+		var score float64
+		if err := rows.Scan(&eventID, &score); err != nil {
+			return nil, err
+		}
+		scores[eventID] = score
+	}
+	return scores, rows.Err()
+}
+
 // ExistingEventIDsContext returns the event_id of every stored event row whose
 // ID is in eventIDs. IDs that are not stored are absent from the result, and an
 // ID that is stored twice is reported twice. An empty list returns nothing.

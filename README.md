@@ -63,7 +63,8 @@ work separate from the immutable evidence.
 
 | Requirement | Version | Notes |
 |-------------|---------|-------|
-| Go | 1.26+ | Required by `go.mod` |
+| Go | 1.26+ | Required by `go.mod`, which pins the `go1.26.11` toolchain; an older Go 1.26 downloads it on first use |
+| C compiler | gcc or clang; MinGW-w64 gcc on Windows | DuckDB and SQLite are linked through cgo |
 | Node.js | `^20.19.0` or `>=22.12.0` | Required by Vite 8 and the React plugin |
 | npm | Version bundled with a compatible Node.js release | Used by the frontend build |
 | Make | any recent version | Optional, but all common workflows use `make` |
@@ -677,7 +678,9 @@ instructions for an AI client running on another system.
 | `make build-frontend` | Install frontend dependencies and build the React UI into `internal/server/static/dist/`, which the Go binary embeds. |
 | `make build-backend` | Build `./thorlens` with the last web UI build, without rebuilding it. It says whether it embeds that build, a build older than the files in `web/`, or, with no build, the placeholder page. |
 | `make build-agents` | Build `./thorlens-agents`. |
-| `make build-release` | Build the web UI and `./thorlens` with one version: the release line from `internal/version/VERSION` and the commit, such as `0.7-4f3d2e6`, or `THORLENS_VERSION=...` for a release. The other targets stamp the binaries the same way, but their web UI shows only the release line; a plain `go build` reports the release line. |
+| `make build-release` | Build a release for this machine's platform into `dist/`, as the Release workflow does (see [Releases](#releases)): the web UI from `npm ci` and both binaries with one version, the release line from `internal/version/VERSION` and the commit, such as `0.7-4f3d2e6`, or `THORLENS_VERSION=...` for a release; then the smoke test, the archive, its SBOM and `SHA256SUMS`. The other targets stamp the binaries the same way, but their web UI shows only the release line; a plain `go build` reports the release line. |
+| `make notices` | Write the third-party notices for this machine's binaries to `dist/THIRD_PARTY_NOTICES.txt`. |
+| `make check-licenses` | Check the licences of the linked Go modules and the production web packages against `.github/third-party-licenses.json`. |
 | `make rebuild` | Rebuild frontend and backend. |
 | `make dev` | Start backend server for `./cases/demo` on port `8080`. |
 | `make dev-frontend` | Start Vite dev server on port `5173`. |
@@ -722,6 +725,71 @@ npm test
 `npm test` runs the Vitest unit tests (`*.test.ts(x)` next to the code) once;
 `npm run test:watch` reruns them on every change. The tests need Node.js
 `^22.13.0`, `^24.0.0` or `>=26.0.0`.
+
+## Releases
+
+The **Release** workflow (`.github/workflows/release.yml`) builds the release
+files. A version tag such as `v0.7.0` runs it and uploads the files to a
+**draft** GitHub release. Nextron's release process signs the binaries and
+publishes the release: this repository holds no signing key, and its workflows
+sign nothing. Running the workflow by hand (`gh workflow run release.yml --ref
+master`, or **Actions → Release → Run workflow**) builds the same files and
+keeps them as workflow artifacts for seven days. A tag must be on the release
+line of `internal/version/VERSION`, such as `v0.7.0` or `v0.7.1` for `0.7`.
+
+Each platform is built on its own runner, because DuckDB and SQLite are linked
+through cgo. A release has, for each platform:
+
+| File | Contents |
+|------|----------|
+| `thorlens_<version>_<os>_<arch>.tar.gz`, `.zip` for Windows | `thorlens`, `thorlens-agents`, `LICENSE`, `README.md`, `scenarios/` and `THIRD_PARTY_NOTICES.txt` |
+| `thorlens_<version>_<os>_<arch>.sbom.cdx.json` | A CycloneDX 1.6 SBOM: the Go modules and Go standard library that cyclonedx-gomod reads from both binaries, the C libraries DuckDB and SQLite with their CPEs, and the web interface's npm packages, each with its licence |
+
+and one `SHA256SUMS` with the SHA-256 of every archive and SBOM. Before the
+draft is created, `govulncheck` scans the six binaries and `npm audit
+--omit=dev` the web packages; a finding fails the release. A release binary
+also serves its notices at `/THIRD_PARTY_NOTICES.txt`.
+
+`make build-release` runs the same build for the machine's own platform into
+`dist/`. It needs Go, Node.js, a C compiler, `curl` and `jq` for the smoke
+test, and access to the Go module proxy and the npm registry.
+
+### Platform support
+
+| Platform | Release archive | Built and tested in CI |
+|----------|-----------------|------------------------|
+| Linux amd64 | Yes, built on Ubuntu 22.04 | Every pull request: `go test -race ./...`, the production build and smoke test, frontend lint and tests |
+| Windows amd64 | Yes, built on Windows Server 2022 with MinGW-w64 gcc | Master, tags and nightly: `go vet ./...`, the cgo build and `go test ./...` |
+| macOS arm64 (Apple silicon) | Yes, built on macOS 15 for macOS 12 or later | Master, tags and nightly: `go vet ./...`, the cgo build and `go test ./...` |
+| Linux arm64, macOS amd64 (Intel) | No | No; go-duckdb has libraries for both, so `make build` works there |
+
+The Windows and macOS jobs (`.github/workflows/platforms.yml`) run on pushes to
+master, on version tags and every night, not on every pull request: on this
+private repository a Windows minute costs two and a macOS minute ten Linux
+minutes. A pull request that changes `platforms.yml`, `go.mod` or `go.sum` runs
+them too. The nightly run skips them when a successful run has already tested
+the commit that master is at.
+
+### Supply-chain checks
+
+- `govulncheck` and `npm audit --omit=dev` run on pushes to master, on tags and
+  every night (`platforms.yml`), and on the release binaries. A finding fails
+  the run: an advisory that the Go code can reach, or any advisory in a web
+  package that ships. Advisories in Go modules whose affected code is not
+  called are listed only.
+- `make check-licenses` runs in the production build of every pull request. It
+  fails when a Go module linked on any release platform, or a production web
+  package, has a licence outside the allowlist in
+  `.github/third-party-licenses.json`, or when a Go module's licence cannot be
+  read from its licence file. The allowlist is MIT, MIT-0, ISC, 0BSD,
+  BSD-2-Clause, BSD-3-Clause, Apache-2.0, MPL-2.0, Zlib, Unlicense, CC0-1.0
+  and SQLite's blessing.
+- `go.mod` pins the Go toolchain; `actions/setup-go` installs that version in
+  every job. Every action is pinned by commit SHA.
+- Dependabot (`.github/dependabot.yml`) proposes grouped monthly updates of the
+  Go modules, the npm packages and the actions.
+- [SECURITY.md](SECURITY.md) names the supported versions and how to verify a
+  release.
 
 ## Case Layout
 
@@ -810,7 +878,8 @@ Agents support:
 - Configurable LLM timeouts, transient retries, structured-output repair retries, and output limits.
 - Dry-run mode for read-only investigation.
 - Web UI monitoring with completed, partial, failed, and cancelled run outcomes, progress, persistent investigation traces, steps, and stats.
-- Agent annotation provenance and safe rollback of changes made by a completed run.
+- Agent annotation provenance and safe rollback of the changes of a run,
+  also of a `thorlens-agents` run, another MCP client's run, or a deleted run.
 - Canonical `malicious`, `suspicious`, `benign`, and `unknown` verdicts with
   confidence, summary, evidence references, provider/model/run/schema version,
   and timestamp.
@@ -956,9 +1025,14 @@ HTTP transport routes:
 
 | Route | Description |
 |-------|-------------|
-| `POST /mcp` | Send MCP JSON-RPC messages. The body may take at most 1 MiB; a larger one answers `413`. |
-| `GET /mcp` | Open an event stream; THOR Lens sends no notifications on it. |
-| `DELETE /mcp` | Accepted; the transport is stateless, so there is no session to end. |
+| `POST /mcp` | Send MCP JSON-RPC messages. The body may take at most 1 MiB; a larger one answers `413`. `initialize` opens a session and returns its ID in `Mcp-Session-Id`; every later request sends it back, or answers `400`. |
+| `GET /mcp` | Open an event stream in a session; THOR Lens sends no notifications on it. |
+| `DELETE /mcp` | End the session. |
+
+A session ends when its case is closed, switched or reopened, and its next
+request answers `404`; the client then sends a new `initialize`. Earlier
+versions issued no session, so a client kept working in whichever case was
+open. See [Streamable HTTP](docs/MCP.md#streamable-http).
 | `GET /mcp/sse` | Establish a legacy SSE connection. Only with `--mcp-legacy-sse`; otherwise `404`. |
 | `POST /mcp/message?sessionId=...` | Send messages for SSE clients; the body must be `application/json` (otherwise `415`) and at most 1 MiB (otherwise `413`). Only with `--mcp-legacy-sse`; otherwise `404`. |
 
@@ -1013,7 +1087,7 @@ The local HTTP API has these route groups; the web UI uses most of them:
 | Network ingestion | `GET /api/ingest`, `POST /api/ingest/finalize`, `POST /api/ingest/scans/{scan_ref}/removal-preview`, `DELETE /api/ingest/scans/{scan_ref}` |
 | Case and counts | `GET /api/meta`, `/api/time-kinds`, `/api/hostname-counts`, `/api/filtered-counts` |
 | Buckets | `GET /api/buckets`, `/api/buckets-by-type`, `/api/buckets-by-score` |
-| Events | `GET /api/events`, `GET /api/event/{id}`, `GET /api/reference-targets`, and lane-aware `GET /api/case-events` (`actionable`, `needs_review`, `ai_cleared`, or `dismissed`; annotation `types` include `assessment`; `run_id` keeps one agent run's events) |
+| Events | `GET /api/events`, `GET /api/event/{id}`, `GET /api/reference-targets`, and lane-aware `GET /api/case-events` (`actionable`, `needs_review`, `ai_cleared`, or `dismissed`; annotation `types` include `assessment`; `run_id` keeps one agent run's events; a row that Needs review holds for a benign AI verdict on a score of 60 or higher carries `case_lane_reason: "benign_high_score"`) |
 | Tags and comments | `GET/POST /api/event/{id}/tags`, `DELETE /api/event/{id}/tags/{tag}`, `GET/POST /api/event/{id}/comments`, `DELETE /api/event/{id}/comments/{commentId}`, `POST /api/event/{id}/comments/{commentId}/restore`, `GET/DELETE /api/tags` |
 | Bookmarks | `PUT/DELETE /api/event/{id}/bookmark` |
 | Case disposition | `PUT/DELETE /api/event/{id}/case-disposition` (an analyst's verdict; see below) |
@@ -1044,6 +1118,20 @@ body; earlier versions answered them in plain text. When the agent store of a
 case cannot be opened, the server log says why and every `/api/agents/...`
 route answers `503`; earlier versions answered `404` as for an unknown path.
 Every request passes the [request checks](#request-checks) first.
+
+A case request reads the case data of one version while it queries, and a live
+publication waits for it. It does not hold that version while it waits for its
+client: the request body, at most 1 MiB, is read first and must arrive within
+30 seconds (otherwise `400`), and the answer is sent after the queries are done.
+`GET /api/case-events/export` reads the lane's events in one query and then
+sends the export 500 events at a time, without `Content-Length`; a failure
+after the export has started ends the connection, so the download fails
+instead of saving a shortened file. Closing or switching the case cancels its
+requests and MCP calls; one that still waits for its client two seconds later,
+because the client stopped sending or reading, is disconnected. Earlier
+versions held the case data while a request waited for its client, so such a
+client held up live publications, the requests behind them, and **Close
+case…** for as long as it stayed connected.
 
 The time bounds of the event list, the filtered counts and the histograms
 (`from`, `to`, `min_date`, `max_date`) take an RFC 3339 time, the same without
@@ -1197,6 +1285,23 @@ answers `404` for a run that does not exist. `GET /api/case-events` and
 assessed outside a dry run or still annotates; the lane totals, pages, and
 exports then count those events only, and an unknown run selects none.
 
+`POST /api/agents/runs/{id}/revert-annotations` also undoes a run that has no
+run record: a run of `thorlens-agents` or another MCP client, or a deleted run.
+Such a run qualifies by its changes in the case alone, it answers `404` only
+when the run has neither a record nor a change left, and undoing a registered
+run of another client ends its registration first. Earlier versions answered
+`404` for every run without a record. The undo withdraws the run's tags,
+comments, and bookmarks (keeping those another run still claims) and its AI
+assessments, which keep their rows for audit; it is final. `GET
+/api/agents/runs/{id}/revert-preview` answers what the undo would do now, with
+the same `result` fields as the undo (`assessments_reverted` included), and
+`lane_exits`, the number of the run's events that would leave each Case lane
+(`actionable`, `needs_review`, `ai_cleared`, `dismissed`) once its assessments
+are withdrawn; it changes nothing and answers as the undo would refuse. `GET
+/api/agents/annotation-runs` lists the runs without a record that still have
+changes in the case, each with its `run_id`, `scenario_id`, and the number of
+`tags`, `comments`, `bookmarks`, and `assessments` an undo would withdraw.
+
 Earlier versions also routed `POST /api/agents/runs/all`, which started
 nothing and always answered `501`. The route is gone, so such a request now
 answers `405`; `POST /api/agents/runs/batch` starts several scenarios.
@@ -1335,6 +1440,9 @@ xcode-select --install
 sudo apt update
 sudo apt install golang-go nodejs npm build-essential
 ```
+
+On Windows, put a MinGW-w64 gcc on the `PATH` (for example MSYS2's
+`mingw-w64-ucrt-x86_64-gcc`); cgo needs it for DuckDB and SQLite.
 
 ### Port already in use
 

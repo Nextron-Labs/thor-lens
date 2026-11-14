@@ -13,13 +13,14 @@ import (
 // registerTagTools registers tag management tools
 func (h *Handler) registerTagTools() {
 	// list_tags - List all tags with usage counts
-	h.addAnnotationTool(mcp.NewTool("list_tags",
-		mcp.WithDescription("List all tags with their usage counts. Shows how events have been categorized. Before adding a tag, reuse a listed tag for the same finding rather than a new spelling."),
-	), h.handleListTags)
+	h.addAnnotationTool(mcp.NewTool("list_tags", append([]mcp.ToolOption{
+		mcp.WithDescription("List the tags with their usage counts, the most used first, a page at a time. Shows how events have been categorized. Before adding a tag, reuse a listed tag for the same finding rather than a new spelling."),
+	}, listPagingArguments()...)...), h.handleListTags)
 
-	// get_event_tags - Get tags for a specific event
-	h.addAnnotationTool(mcp.NewTool("get_event_tags",
-		mcp.WithDescription("Get all tags assigned to a specific event."),
+	// get_event_tags - Get tags for a specific event. It checks the event
+	// against the case, so it takes a query-generation lease.
+	h.addTool(mcp.NewTool("get_event_tags",
+		mcp.WithDescription("Get all tags assigned to a specific event. An event_id that names no event of the case is an error."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID")),
 	), h.handleGetEventTags)
 
@@ -101,10 +102,13 @@ func (h *Handler) handleListTags(ctx context.Context, request mcp.CallToolReques
 		result = append(result, tagCount{Tag: tag, Count: counts[tag]})
 	}
 
-	return toolResult(map[string]interface{}{
-		"tags":       result,
-		"total_tags": len(result),
-	}), nil
+	page, response, errResult := pageList(request, result)
+	if errResult != nil {
+		return errResult, nil
+	}
+	response["tags"] = page
+	response["total_tags"] = len(result)
+	return toolResult(response), nil
 }
 
 // handleGetEventTags handles the get_event_tags tool
@@ -112,6 +116,9 @@ func (h *Handler) handleGetEventTags(ctx context.Context, request mcp.CallToolRe
 	eventID := mcp.ParseString(request, "event_id", "")
 	if eventID == "" {
 		return toolError("event_id is required"), nil
+	}
+	if errResult := h.validateEventID(ctx, eventID); errResult != nil {
+		return errResult, nil
 	}
 
 	tags, err := h.annotations.GetTags(eventID)
@@ -150,7 +157,7 @@ func (h *Handler) handleAddTag(ctx context.Context, request mcp.CallToolRequest)
 		return errResult, nil
 	}
 
-	provenance, hasProvenance, provenanceError := parseAnnotationProvenance(request)
+	provenance, hasProvenance, provenanceError := h.parseAnnotationProvenance(request)
 	if provenanceError != nil {
 		return provenanceError, nil
 	}

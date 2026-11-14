@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -11,9 +12,9 @@ import (
 // registerBookmarkTools registers bookmark management tools
 func (h *Handler) registerBookmarkTools() {
 	// list_bookmarks - List all bookmarked event IDs
-	h.addAnnotationTool(mcp.NewTool("list_bookmarks",
-		mcp.WithDescription("List all bookmarked event IDs. Bookmarks mark important events for quick access."),
-	), h.handleListBookmarks)
+	h.addAnnotationTool(mcp.NewTool("list_bookmarks", append([]mcp.ToolOption{
+		mcp.WithDescription("List the bookmarked event IDs, in event ID order, a page at a time. Bookmarks mark important events for quick access."),
+	}, listPagingArguments()...)...), h.handleListBookmarks)
 
 	// get_bookmarked_events - Page through the bookmarked events
 	h.addTool(mcp.NewTool("get_bookmarked_events",
@@ -46,14 +47,13 @@ func (h *Handler) handleListBookmarks(ctx context.Context, request mcp.CallToolR
 		return toolError("Failed to list bookmarks", map[string]interface{}{"details": err.Error()}), nil
 	}
 
-	if eventIDs == nil {
-		eventIDs = []string{}
+	slices.Sort(eventIDs)
+	page, response, errResult := pageList(request, eventIDs)
+	if errResult != nil {
+		return errResult, nil
 	}
-
-	return toolResult(map[string]interface{}{
-		"event_ids": eventIDs,
-		"count":     len(eventIDs),
-	}), nil
+	response["event_ids"] = page
+	return toolResult(response), nil
 }
 
 // handleGetBookmarkedEvents handles the get_bookmarked_events tool
@@ -117,7 +117,7 @@ func (h *Handler) handleSetBookmark(ctx context.Context, request mcp.CallToolReq
 		return errResult, nil
 	}
 
-	provenance, hasProvenance, provenanceError := parseAnnotationProvenance(request)
+	provenance, hasProvenance, provenanceError := h.parseAnnotationProvenance(request)
 	if provenanceError != nil {
 		return provenanceError, nil
 	}

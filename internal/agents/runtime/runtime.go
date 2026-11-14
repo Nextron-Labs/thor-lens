@@ -149,7 +149,10 @@ func ResolveLimits(sc *scenario.Scenario, requestedMaxActions int) Limits {
 // configuration nor the scenario.
 type EngineOptions struct {
 	MCPServerURL string
-	DryRun       bool
+	// RunToken is the token of the run's registration, which the MCP client
+	// sends with every call so that the run's annotations are attributed.
+	RunToken string
+	DryRun   bool
 	// Debug turns on the engine's debug output and log file (the CLI's
 	// --debug).
 	Debug bool
@@ -164,6 +167,7 @@ type EngineOptions struct {
 func BuildEngineConfig(cfg *config.Config, provider Provider, limits Limits, opts EngineOptions) engine.EngineConfig {
 	return engine.EngineConfig{
 		MCPServerURL:       opts.MCPServerURL,
+		RunToken:           opts.RunToken,
 		LLMProvider:        provider.ID,
 		LLMConfig:          provider.Config,
 		AgentConfig:        cfg,

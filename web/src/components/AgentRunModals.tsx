@@ -1,7 +1,7 @@
 import { Alert, Box, Button, Group, Modal, Stack, Text } from '@mantine/core';
 import { IconAlertCircle, IconRestore, IconTrash } from '@tabler/icons-react';
-import type { ReactNode } from 'react';
-import type { AgentAnnotationRevertResult } from '../api/agents';
+import { useEffect, useState, type ReactNode } from 'react';
+import { getAgentRunRevertPreview, type AgentAnnotationRevertResult, type AgentRunRevertPreview } from '../api/agents';
 import type { AgentRun } from '../api/types';
 
 export interface UndoRunResult {
@@ -9,8 +9,8 @@ export interface UndoRunResult {
   result: AgentAnnotationRevertResult;
 }
 
-interface RunModalProps {
-  run: AgentRun;
+interface RunModalProps<Run = AgentRun> {
+  run: Run;
   opened: boolean;
   // The request is in flight: the dialog cannot be closed.
   busy: boolean;
@@ -19,7 +19,11 @@ interface RunModalProps {
   onConfirm: () => void;
 }
 
-function RunIdentity({ run }: { run: AgentRun }) {
+// The run an undo names. A run found only in annotations has no record, so
+// its scenario is the ID its provenance names.
+export type UndoRunTarget = Pick<AgentRun, 'run_id' | 'scenario_name'>;
+
+function RunIdentity({ run }: { run: UndoRunTarget }) {
   return (
     <Box>
       <Text size="xs" c="dimmed">Scenario</Text>
@@ -96,9 +100,61 @@ export function DeleteRunModal({ run, opened, busy, error, onClose, onConfirm }:
   );
 }
 
+// kindLine names what an undo does to one kind of change, e.g. "Tags: 2
+// removed, 1 kept (shared or older)", or "none".
+function kindLine(kind: string, parts: Array<[number, string]>): string {
+  const named = parts.filter(([count]) => count > 0).map(([count, what]) => `${count} ${what}`);
+  return `${kind}: ${named.length > 0 ? named.join(', ') : 'none'}`;
+}
+
+/** What an undo withdraws, or withdrew, kind by kind. */
+function RevertCounts({ counts }: { counts: AgentAnnotationRevertResult }) {
+  return (
+    <Box component="ul" m={0} pl="lg" style={{ fontSize: 'var(--mantine-font-size-sm)' }}>
+      <li>{kindLine('Tags', [[counts.tags_removed, 'removed'], [counts.tags_preserved, 'kept (shared or older)']])}</li>
+      <li>{kindLine('Comments', [[counts.comments_removed, 'removed']])}</li>
+      <li>{kindLine('Bookmarks', [
+        [counts.bookmarks_removed, 'removed'],
+        [counts.bookmarks_restored, 'restored to an earlier label'],
+        [counts.bookmarks_preserved, 'kept (shared or newer)'],
+      ])}</li>
+      <li>{kindLine('AI assessments', [[counts.assessments_reverted, 'withdrawn']])}</li>
+      {/* Few runs save exclusion filters; the line shows only for one that did. */}
+      {(counts.exclusion_filters_removed ?? 0) > 0 ? (
+        <li>{kindLine('Exclusion filters', [[counts.exclusion_filters_removed ?? 0, 'removed']])}</li>
+      ) : null}
+    </Box>
+  );
+}
+
+const caseLaneNames: Array<[string, string]> = [
+  ['ai_cleared', 'AI-cleared'],
+  ['actionable', 'Actionable'],
+  ['needs_review', 'Needs review'],
+  ['dismissed', 'Dismissed'],
+];
+
+// laneExitText names the Case lanes the run's events would leave.
+function laneExitText(exits: Record<string, number>): string {
+  const parts = caseLaneNames
+    .filter(([lane]) => (exits[lane] ?? 0) > 0)
+    .map(([lane, name]) => {
+      const count = exits[lane];
+      return count === 1 ? `1 event leaves ${name}` : `${count} events leave ${name}`;
+    });
+  return parts.length > 0 ? `Case view: ${parts.join(', ')}.` : 'Case view: no event changes its lane.';
+}
+
+function legacySkipText(skipped: number, done: boolean): string {
+  const changes = `${skipped} legacy annotation change${skipped === 1 ? '' : 's'}`;
+  return done
+    ? `${changes} could not be matched safely and may need manual review.`
+    : `${changes} cannot be matched safely and will stay in the case.`;
+}
+
 /**
- * Confirms that a run's annotation changes are undone, then shows what the
- * server removed, restored and preserved until the analyst closes it.
+ * Confirms that a run's changes are undone, showing first what the undo would
+ * withdraw, then shows what the server withdrew until the analyst closes it.
  */
 export function UndoRunModal({
   run,
@@ -108,10 +164,25 @@ export function UndoRunModal({
   result,
   onClose,
   onConfirm,
-}: RunModalProps & { result: UndoRunResult | null }) {
+}: RunModalProps<UndoRunTarget> & { result: UndoRunResult | null }) {
+  const [preview, setPreview] = useState<AgentRunRevertPreview | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const runId = run.run_id;
+  const wantPreview = opened && !result;
+  useEffect(() => {
+    if (!wantPreview) return undefined;
+    const controller = new AbortController();
+    setPreview(null);
+    setPreviewError(null);
+    getAgentRunRevertPreview(runId, controller.signal).then(setPreview).catch((err: unknown) => {
+      if (controller.signal.aborted) return;
+      setPreviewError(err instanceof Error ? err.message : 'Failed to count the run’s changes');
+    });
+    return () => controller.abort();
+  }, [runId, wantPreview]);
+
   if (result) {
     const counts = result.result;
-    const skipped = counts.skipped;
     return (
       <RunModal
         opened={opened}
@@ -122,22 +193,14 @@ export function UndoRunModal({
         actions={<Button onClick={onClose} data-autofocus>Done</Button>}
       >
         <RunIdentity run={run} />
-        <Box component="ul" m={0} pl="lg" style={{ fontSize: 'var(--mantine-font-size-sm)' }}>
-          <li>Removed: {counts.tags_removed + counts.comments_removed + counts.bookmarks_removed}</li>
-          <li>Restored previous bookmarks: {counts.bookmarks_restored}</li>
-          <li>Preserved shared or newer annotations: {counts.tags_preserved + counts.bookmarks_preserved}</li>
-        </Box>
+        <RevertCounts counts={counts} />
         {result.status === 'partial' ? (
-          <Text size="sm" c="orange.4">
-            {skipped} legacy annotation change{skipped === 1 ? '' : 's'} could not be matched safely
-            and may need manual review.
-          </Text>
+          <Text size="sm" c="orange.4">{legacySkipText(counts.skipped, true)}</Text>
         ) : null}
       </RunModal>
     );
   }
 
-  const stats = run.stats;
   return (
     <RunModal
       opened={opened}
@@ -155,15 +218,25 @@ export function UndoRunModal({
       )}
     >
       <RunIdentity run={run} />
-      {stats ? (
-        <Text size="sm">
-          Recorded by this run: {stats.tags_applied} tags, {stats.comments_added} comments, {stats.bookmarks_set} bookmarks.
+      {preview ? (
+        <>
+          <Text size="sm">Undoing withdraws from the case:</Text>
+          <RevertCounts counts={preview.result} />
+          <Text size="sm">{laneExitText(preview.lane_exits)}</Text>
+          {preview.result.skipped > 0 ? (
+            <Text size="sm" c="orange.4">{legacySkipText(preview.result.skipped, false)}</Text>
+          ) : null}
+        </>
+      ) : (
+        <Text size="sm" c={previewError ? 'orange.4' : 'dimmed'}>
+          {previewError ? `The run’s changes could not be counted: ${previewError}` : 'Counting the run’s changes…'}
         </Text>
-      ) : null}
+      )}
       <Text size="sm" c="dimmed">
         Human annotations and annotations still used by other agent runs will be preserved.
-        The run and its investigation trace will remain for audit.
+        The provenance records, and the run with its investigation trace, remain for audit.
       </Text>
+      <Text size="sm" fw={600}>Undoing is final: what it withdraws cannot be restored.</Text>
     </RunModal>
   );
 }

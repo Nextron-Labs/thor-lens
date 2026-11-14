@@ -468,9 +468,9 @@ complete event stream. It has four lanes and opens on **Actionable**:
 
 | Lane | What appears there |
 |---|---|
-| **Actionable** | Any event an analyst confirmed as malicious or suspicious, any event with a human tag, comment, or bookmark, plus events whose highest-confidence effective AI assessment is decisive (confidence `>= 0.7`) and malicious or suspicious. The comments that record an analyst's verdict do not count as such a comment. |
-| **Needs review** | A highest-confidence assessment that is unknown, invalid, or below `0.7`; an equal-confidence tie between benign and harmful conclusions; and legacy or otherwise unclassified AI annotations that do not have a structured assessment. |
-| **AI-cleared** | Events whose highest-confidence effective assessment is decisive and benign, provided there is no human annotation. These are deliberately absent from the default Actionable lane but remain fully inspectable. |
+| **Actionable** | Any event an analyst confirmed as malicious or suspicious, any event with a human tag, comment, or bookmark, plus events with a decisive (confidence `>= 0.7`) malicious or suspicious effective AI assessment, however confident a benign one is. The comments that record an analyst's verdict do not count as such a comment. |
+| **Needs review** | Harmful AI assessments that are all below `0.7`; otherwise a highest-confidence assessment that is unknown, invalid, or below `0.7`; a decisive benign assessment on an event scored 60 or higher (THOR's Warning band and up), marked **Confirm benign**; and legacy or otherwise unclassified AI annotations that do not have a structured assessment. |
+| **AI-cleared** | Events scored below 60 whose highest-confidence effective assessment is decisive and benign, provided there is no harmful assessment and no human annotation. These are deliberately absent from the default Actionable lane but remain fully inspectable. |
 | **Dismissed** | Events dismissed by a human analyst. A human verdict, confirmed or dismissed, takes precedence over every AI result. |
 
 For each event and scenario, the newest active non-dry-run assessment is
@@ -482,9 +482,13 @@ provider/model/worker, assessment time, evidence-reference count, and the
 contributing scenario/run sources; in the Case view these sources sit behind
 **Details**. The underlying assessment records also
 retain their scenario and schema versions and concrete evidence event IDs.
-Across effective scenarios, the highest confidence determines the Case lane;
-lower-confidence disagreement remains visible without overruling that result.
-An equal-confidence benign-versus-harmful tie remains in **Needs review**. The
+A harmful verdict outweighs the others: when any effective assessment is
+malicious or suspicious, the most confident of those alone determines the
+Case lane, however confident a benign or unknown assessment is. Otherwise the
+highest confidence determines it, and lower-confidence disagreement remains
+visible without overruling that result. A benign AI verdict never clears an
+event scored 60 or higher on its own: the event waits in **Needs review**,
+marked **Confirm benign**, until the analyst dismisses or confirms it. The
 cards are ordered by confidence. When two or more workers reach different
 conclusions, the cards also label the leading or tied conclusion.
 

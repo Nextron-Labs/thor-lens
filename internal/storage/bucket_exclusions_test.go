@@ -11,8 +11,9 @@ import (
 )
 
 // TestBucketExclusionsComplementTheBuckets checks that the bucket rows plus
-// the excluded counts are every row in scope, for the default and an explicit
-// minimum date.
+// the excluded counts are every row in scope, without a window and with a
+// minimum or a maximum date. Without a minimum the buckets hold every timed
+// row; they used to leave out the rows dated before DefaultMinDate.
 func TestBucketExclusionsComplementTheBuckets(t *testing.T) {
 	caseDir := t.TempDir()
 	writer, err := NewParquetWriter(filepath.Join(caseDir, "events"))
@@ -49,33 +50,35 @@ func TestBucketExclusionsComplementTheBuckets(t *testing.T) {
 	defer engine.Close()
 
 	tests := []struct {
-		minDate     string
-		wantMinDate string
-		wantBefore  int64
+		minDate, maxDate string
+		wantBefore       int64
+		wantAfter        int64
 	}{
-		{"", DefaultMinDate, 2},
-		{"1985-03-15T00:00:00Z", "1985-03-15T00:00:00Z", 1},
+		{"", "", 0, 0},
+		{"1985-03-15T00:00:00Z", "", 1, 0},
+		{"", DefaultMinDate, 0, 1},
 	}
 	for _, test := range tests {
-		filter := EventsFilter{MinDate: test.minDate}
+		filter := EventsFilter{MinDate: test.minDate, MaxDate: test.maxDate}
 		excluded, err := engine.CountBucketExclusionsContext(context.Background(), filter)
 		if err != nil {
-			t.Fatalf("CountBucketExclusionsContext(%q) error = %v", test.minDate, err)
+			t.Fatalf("CountBucketExclusionsContext(%q, %q) error = %v", test.minDate, test.maxDate, err)
 		}
-		want := BucketExclusions{UntimedRows: 1, BeforeMinDateRows: test.wantBefore, MinDate: test.wantMinDate}
+		want := BucketExclusions{UntimedRows: 1, BeforeMinDateRows: test.wantBefore, AfterMaxDateRows: test.wantAfter,
+			MinDate: test.minDate, MaxDate: test.maxDate}
 		if *excluded != want {
-			t.Errorf("CountBucketExclusionsContext(%q) = %+v, want %+v", test.minDate, *excluded, want)
+			t.Errorf("CountBucketExclusionsContext(%q, %q) = %+v, want %+v", test.minDate, test.maxDate, *excluded, want)
 		}
 		buckets, err := engine.GetBucketsWithFilterContext(context.Background(), "year", filter)
 		if err != nil {
-			t.Fatalf("GetBucketsWithFilterContext(%q) error = %v", test.minDate, err)
+			t.Fatalf("GetBucketsWithFilterContext(%q, %q) error = %v", test.minDate, test.maxDate, err)
 		}
 		var bucketRows int64
 		for _, bucket := range buckets {
 			bucketRows += bucket.Count
 		}
-		if got := bucketRows + excluded.UntimedRows + excluded.BeforeMinDateRows; got != 4 {
-			t.Errorf("min date %q: bucket rows %d + excluded %+v = %d, want all 4 rows", test.minDate, bucketRows, *excluded, got)
+		if got := bucketRows + excluded.UntimedRows + excluded.BeforeMinDateRows + excluded.AfterMaxDateRows; got != 4 {
+			t.Errorf("window %q to %q: bucket rows %d + excluded %+v = %d, want all 4 rows", test.minDate, test.maxDate, bucketRows, *excluded, got)
 		}
 	}
 }

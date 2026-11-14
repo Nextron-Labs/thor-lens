@@ -260,6 +260,30 @@ func TestExistingEventIDsContext(t *testing.T) {
 	})
 }
 
+func TestEventScoresContext(t *testing.T) {
+	engine, events := writeParityCase(t, 600)
+	stored := parityIDs(events)
+
+	// Six hundred IDs are sent packed, a few are sent one by one.
+	for _, ids := range [][]string{stored, stored[:3]} {
+		scores, err := engine.EventScoresContext(context.Background(), append(slices.Clone(ids), "ffffffffffffffff", "x' OR '1'='1"))
+		if err != nil {
+			t.Fatalf("EventScoresContext() error = %v", err)
+		}
+		if len(scores) != len(ids) {
+			t.Fatalf("got %d scores for %d stored IDs", len(scores), len(ids))
+		}
+		for index, eventID := range ids {
+			if score, ok := scores[eventID]; !ok || score != float64(index%100) {
+				t.Fatalf("score of event %d = %v (found %v), want %d", index, score, ok, index%100)
+			}
+		}
+	}
+	if scores, err := engine.EventScoresContext(context.Background(), nil); err != nil || len(scores) != 0 {
+		t.Fatalf("EventScoresContext(nil) = %v, %v; want an empty map", scores, err)
+	}
+}
+
 // An ID that is stored in two rows counts twice: the Case View lane totals
 // count events the way the event list does, row by row.
 func TestExistingEventIDsContextReportsEveryStoredRow(t *testing.T) {

@@ -217,8 +217,11 @@ func (h *APIHandler) HandleMeta(w http.ResponseWriter, r *http.Request) {
 
 // HandleTimeKinds returns counts by time_kind
 func (h *APIHandler) HandleTimeKinds(w http.ResponseWriter, r *http.Request) {
-	counts, err := h.query.GetTimeKindCounts()
+	counts, err := h.query.GetTimeKindCountsContext(r.Context(), nil)
 	if err != nil {
+		if requestCancelled(w, r) {
+			return
+		}
 		writeInternalError(w, r, "Failed to count events by time kind", err)
 		return
 	}
@@ -227,8 +230,11 @@ func (h *APIHandler) HandleTimeKinds(w http.ResponseWriter, r *http.Request) {
 
 // HandleHostnameCounts returns counts by hostname
 func (h *APIHandler) HandleHostnameCounts(w http.ResponseWriter, r *http.Request) {
-	counts, err := h.query.GetHostnameCounts()
+	counts, err := h.query.GetHostnameCountsContext(r.Context(), nil)
 	if err != nil {
+		if requestCancelled(w, r) {
+			return
+		}
 		writeInternalError(w, r, "Failed to count events by host", err)
 		return
 	}
@@ -315,6 +321,11 @@ func serveHistogram[T any](
 	if empty {
 		writeJSON(w, []T{})
 		return
+	}
+	// Without a min_date the histogram leaves out the rows dated before
+	// 2000-01-01, mostly epoch and other sentinel stamps, as it always did.
+	if filter.MinDate == "" {
+		filter.MinDate = storage.DefaultMinDate
 	}
 
 	buckets, err := query(r.Context(), bucket, filter)
@@ -616,7 +627,7 @@ func (h *APIHandler) HandleEventDetail(w http.ResponseWriter, r *http.Request) {
 // Tag handlers
 func (h *APIHandler) HandleGetTags(w http.ResponseWriter, r *http.Request) {
 	eventID := r.PathValue("id")
-	if !h.requireEvent(w, eventID) {
+	if !h.requireEvent(w, r, eventID) {
 		return
 	}
 	tags, err := h.annotations.GetTags(eventID)
@@ -641,7 +652,7 @@ func (h *APIHandler) HandleAddTag(w http.ResponseWriter, r *http.Request) {
 		writeBodyError(w, err, "Invalid request body")
 		return
 	}
-	if !h.requireEvent(w, eventID) {
+	if !h.requireEvent(w, r, eventID) {
 		return
 	}
 	tag, err := storage.NormalizeTag(req.Tag)
@@ -678,7 +689,7 @@ func (h *APIHandler) HandleAddTag(w http.ResponseWriter, r *http.Request) {
 func (h *APIHandler) HandleDeleteTag(w http.ResponseWriter, r *http.Request) {
 	eventID := r.PathValue("id")
 	tag := r.PathValue("tag")
-	if !h.requireEvent(w, eventID) {
+	if !h.requireEvent(w, r, eventID) {
 		return
 	}
 	if strings.TrimSpace(tag) == "" {
@@ -710,7 +721,7 @@ func (h *APIHandler) HandleSetCaseDisposition(w http.ResponseWriter, r *http.Req
 		writeBodyError(w, err, "Invalid request body")
 		return
 	}
-	if !h.requireEvent(w, eventID) {
+	if !h.requireEvent(w, r, eventID) {
 		return
 	}
 	var (
@@ -744,7 +755,7 @@ func (h *APIHandler) HandleSetCaseDisposition(w http.ResponseWriter, r *http.Req
 // without deleting any audit history, comments, or AI annotations.
 func (h *APIHandler) HandleRestoreCaseEvent(w http.ResponseWriter, r *http.Request) {
 	eventID := r.PathValue("id")
-	if !h.requireEvent(w, eventID) {
+	if !h.requireEvent(w, r, eventID) {
 		return
 	}
 	disposition, err := h.annotations.RestoreCaseEvent(eventID)
@@ -758,7 +769,7 @@ func (h *APIHandler) HandleRestoreCaseEvent(w http.ResponseWriter, r *http.Reque
 // Comment handlers
 func (h *APIHandler) HandleGetComments(w http.ResponseWriter, r *http.Request) {
 	eventID := r.PathValue("id")
-	if !h.requireEvent(w, eventID) {
+	if !h.requireEvent(w, r, eventID) {
 		return
 	}
 	comments, err := h.annotations.GetComments(eventID)
@@ -778,7 +789,7 @@ func (h *APIHandler) HandleAddComment(w http.ResponseWriter, r *http.Request) {
 		writeBodyError(w, err, "Invalid request body")
 		return
 	}
-	if !h.requireEvent(w, eventID) {
+	if !h.requireEvent(w, r, eventID) {
 		return
 	}
 	comment, err := storage.NormalizeComment(req.Comment)
@@ -838,7 +849,7 @@ func (h *APIHandler) changeComment(w http.ResponseWriter, r *http.Request, failu
 // Bookmark handlers
 func (h *APIHandler) HandleSetBookmark(w http.ResponseWriter, r *http.Request) {
 	eventID := r.PathValue("id")
-	if !h.requireEvent(w, eventID) {
+	if !h.requireEvent(w, r, eventID) {
 		return
 	}
 	var req struct {
@@ -864,7 +875,7 @@ func (h *APIHandler) HandleSetBookmark(w http.ResponseWriter, r *http.Request) {
 
 func (h *APIHandler) HandleDeleteBookmark(w http.ResponseWriter, r *http.Request) {
 	eventID := r.PathValue("id")
-	if !h.requireEvent(w, eventID) {
+	if !h.requireEvent(w, r, eventID) {
 		return
 	}
 	if err := h.annotations.DeleteBookmark(eventID); err != nil {
@@ -942,7 +953,7 @@ func (h *APIHandler) HandleAddToSelection(w http.ResponseWriter, r *http.Request
 		writeBodyError(w, err, "Invalid request body")
 		return
 	}
-	if !h.requireEvent(w, req.EventID) {
+	if !h.requireEvent(w, r, req.EventID) {
 		return
 	}
 	if err := h.annotations.AddToSelection(selectionID, req.EventID); err != nil {
@@ -962,7 +973,7 @@ func (h *APIHandler) HandleRemoveFromSelection(w http.ResponseWriter, r *http.Re
 		return
 	}
 	eventID := r.PathValue("eventId")
-	if !h.requireEvent(w, eventID) {
+	if !h.requireEvent(w, r, eventID) {
 		return
 	}
 	if err := h.annotations.RemoveFromSelection(selectionID, eventID); err != nil {
@@ -1029,7 +1040,7 @@ func (h *APIHandler) HandleSetConfig(w http.ResponseWriter, r *http.Request) {
 		writeBodyError(w, err, "Invalid request body")
 		return
 	}
-	if err := validateUIConfig(cfg, time.Now()); err != nil {
+	if err := config.ValidateUIConfig(cfg, time.Now()); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}

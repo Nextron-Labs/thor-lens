@@ -26,6 +26,7 @@ import { formatEventTime } from '../utils/eventTime';
 import {
   getEvidenceReferences,
   getProvenanceRelationshipText,
+  labelProvenanceRelationship,
   type EvidenceReference,
   type EvidenceRole,
 } from '../utils/annotationPresentation';
@@ -238,7 +239,10 @@ function ProvenanceAudit({
   provenance: AnnotationProvenance;
   currentEventId: string;
 }) {
-  const relationship = getProvenanceRelationshipText(provenance, currentEventId);
+  const relationship = labelProvenanceRelationship(
+    provenance,
+    getProvenanceRelationshipText(provenance, currentEventId),
+  );
 
   return (
     <Box
@@ -258,9 +262,9 @@ function ProvenanceAudit({
       <Text size="xs" c="dimmed" ff="monospace" style={{ overflowWrap: 'anywhere' }}>
         Run: {provenance.run_id}
       </Text>
-      {relationship ? (
+      {relationship.text ? (
         <Text size="xs" c="dimmed" mt={3} style={{ overflowWrap: 'anywhere' }}>
-          Relationship: {relationship}
+          {relationship.label}: {relationship.text}
         </Text>
       ) : null}
     </Box>

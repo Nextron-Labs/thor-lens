@@ -5,8 +5,13 @@ import (
 	"github.com/NextronSystems/thor-lens/internal/agents/mcpclient"
 )
 
+// modelHypothesisPrefix marks a stored relationship that a model wrote.
+const modelHypothesisPrefix = "Model hypothesis (unverified): "
+
 // Lineage is the branch an investigation todo belongs to: the root seed, the
 // exact event that led to it and the engine-owned proof of their relation.
+// When ModelWritten is set, Relationship is instead the reason a model gave
+// for the follow-up that found the event, which the engine never checked.
 // TodoItem embeds it, so its fields encode flat in the todo's JSON.
 type Lineage struct {
 	SeedEventID      string   `json:"seed_event_id,omitempty"`      // Root high-score pivot for this branch
@@ -16,6 +21,7 @@ type Lineage struct {
 	DiscoveryFamily  string   `json:"discovery_family,omitempty"`   // Engine-admitted deterministic discovery family
 	RelationType     string   `json:"relation_type,omitempty"`      // Engine-verified structured relationship class
 	EvidenceEventIDs []string `json:"evidence_event_ids,omitempty"` // Exact evidence rows supporting the relationship
+	ModelWritten     bool     `json:"model_written,omitempty"`      // Relationship is a model's unverified hypothesis
 }
 
 // clone returns the lineage with its own copy of the evidence IDs.
@@ -35,6 +41,7 @@ func (l Lineage) replacedBy(next Lineage) Lineage {
 	}
 	if next.Relationship != "" {
 		l.Relationship = next.Relationship
+		l.ModelWritten = next.ModelWritten
 	}
 	if next.CandidateFamily != "" {
 		l.CandidateFamily = next.CandidateFamily
@@ -51,11 +58,16 @@ func (l Lineage) replacedBy(next Lineage) Lineage {
 	return l
 }
 
-// applyTo puts the lineage into the investigation context the model sees.
+// applyTo puts the lineage into the investigation context the model sees. A
+// model-written relationship goes there as a hypothesis, never as the
+// engine's relationship.
 func (l Lineage) applyTo(investigation *llm.InvestigationContext) {
 	investigation.SeedEventID = l.SeedEventID
 	investigation.ParentEventID = l.ParentEventID
 	investigation.Relationship = l.Relationship
+	if l.ModelWritten {
+		investigation.Relationship, investigation.ModelHypothesis = "", l.Relationship
+	}
 	investigation.CandidateFamily = l.CandidateFamily
 	investigation.DiscoveryFamily = l.DiscoveryFamily
 	investigation.RelationType = l.RelationType
@@ -64,18 +76,23 @@ func (l Lineage) applyTo(investigation *llm.InvestigationContext) {
 
 // provenance binds an annotation to the run and the branch that produced
 // it. Provenance records one family: the candidate family, or the discovery
-// family when the branch has none.
+// family when the branch has none. A model-written relationship is stored
+// marked as a model hypothesis.
 func (l Lineage) provenance(runID, scenarioID string) mcpclient.AnnotationProvenance {
 	family := l.CandidateFamily
 	if family == "" {
 		family = l.DiscoveryFamily
+	}
+	relationship := l.Relationship
+	if l.ModelWritten && relationship != "" {
+		relationship = modelHypothesisPrefix + relationship
 	}
 	return mcpclient.AnnotationProvenance{
 		RunID:            runID,
 		ScenarioID:       scenarioID,
 		SeedEventID:      l.SeedEventID,
 		ParentEventID:    l.ParentEventID,
-		Relationship:     l.Relationship,
+		Relationship:     relationship,
 		RelationType:     l.RelationType,
 		EvidenceEventIDs: append([]string(nil), l.EvidenceEventIDs...),
 		CandidateFamily:  family,

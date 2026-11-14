@@ -249,6 +249,7 @@ beforeEach(() => {
     get: () => (pageHidden ? 'hidden' : 'visible'),
   });
   route('GET /api/agents/scenarios', () => ({ scenarios: [scenario], directory: 'scenarios', count: 1 }));
+  route('GET /api/agents/annotation-runs', () => ({ runs: [] }));
   route('GET /api/agents/scenarios/content', (search) => ({
     path: search.get('path'),
     content: 'name: Test scenario\n',

@@ -31,7 +31,7 @@ const (
 	// RegisteredToolCount and RegisteredResourceCount describe the static MCP
 	// catalogue. A contract test compares them with a fully registered handler so
 	// additions cannot silently make the setup metadata stale.
-	RegisteredToolCount     = 47
+	RegisteredToolCount     = 49
 	RegisteredResourceCount = 1
 
 	serverInstructions = `Start with get_case_info to understand the active case, its hosts, scans, time coverage, and completeness context.
@@ -48,6 +48,10 @@ type Handler struct {
 	annotations      *storage.AnnotationsStore
 	caseDir          string
 	caseActivationID string
+	// agentRuns decides which run provenance the write tools accept.
+	agentRuns AgentRuns
+	// sessions are the Streamable HTTP sessions of this case activation.
+	sessions mcpSessions
 	// toolTimeout bounds one tool call; zero selects defaultToolTimeout. Tests
 	// shorten it.
 	toolTimeout time.Duration
@@ -151,6 +155,9 @@ func (h *Handler) registerTools() {
 
 	// Atomic score-shadow annotation bundle
 	h.registerAnnotationBundleTools()
+
+	// Agent run registration (begin_agent_run, end_agent_run)
+	h.registerAgentRunTools()
 
 	// Selection tools
 	h.registerSelectionTools()
@@ -307,14 +314,14 @@ func writeTransportError(w http.ResponseWriter, status int, message string) {
 	_ = json.NewEncoder(w).Encode(mcp.NewJSONRPCError(mcp.NewRequestId(nil), mcp.INVALID_REQUEST, message, nil))
 }
 
-// ServeHTTP returns a StreamableHTTPServer for HTTP transport (stateless, no SSE required)
-// This is compatible with Claude Code's HTTP transport which POSTs directly to the endpoint
-// A request body may take at most maxRequestBodyBytes.
+// ServeHTTP returns the Streamable HTTP transport. Its sessions last as long
+// as the handler's case activation (requireSession). A request body may take
+// at most maxRequestBodyBytes.
 func (h *Handler) ServeHTTP() http.Handler {
-	return limitRequestBody(server.NewStreamableHTTPServer(h.server,
-		server.WithStateLess(true), // Stateless mode - no session management required
+	return limitRequestBody(h.requireSession(server.NewStreamableHTTPServer(h.server,
+		server.WithStateLess(true), // requireSession checks the sessions; mcp-go keeps none
 		server.WithEndpointPath("/mcp"),
-	))
+	)))
 }
 
 // RunStdio runs the MCP server in stdio mode (blocking)

@@ -69,7 +69,9 @@ func TestExclusionFilterOriginsAcrossTheWebUIAndMCP(t *testing.T) {
 	if afterAdd == initial {
 		t.Fatalf("exclusion_filters_version stayed %q after an MCP client added a filter", afterAdd)
 	}
-	requireFilter("evil.exe -run", map[string]any{"origin": "agent"})
+	// A Streamable HTTP session remembers the client name its initialize
+	// gave, so the filter records it although mcp-go runs stateless.
+	requireFilter("evil.exe -run", map[string]any{"origin": "agent", "client": "thor-lens-agents"})
 
 	var removed map[string]any
 	callMCPTool(t, client, "remove_exclusion_filter", map[string]any{"id": added.ID}, &removed)

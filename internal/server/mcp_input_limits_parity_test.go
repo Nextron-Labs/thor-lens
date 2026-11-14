@@ -76,7 +76,7 @@ func TestMCPTagLimitsMatchHTTPAPI(t *testing.T) {
 		bundleRuns++
 		values := map[string]any{
 			"event_id": child, "tags": []any{"input-limits"}, "comment": fmt.Sprintf("bundle %d", bundleRuns),
-			"run_id": fmt.Sprintf("input-limits-%d", bundleRuns), "scenario_id": "input-limits",
+			"run_id": beginAgentRun(t, agent, "input-limits"), "scenario_id": "input-limits",
 			"seed_event_id": direct, "parent_event_id": direct, "evidence_event_ids": []any{child, direct},
 			"relationship": "same source log", "relation_type": "same_source_log", "candidate_family": "input-limits",
 			"severity": "medium", "disposition": "suspicious", "gate_version": "score-shadow-v1", "reason": "input limits",

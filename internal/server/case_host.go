@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/importer"
+	"github.com/NextronSystems/thor-lens/internal/mcp"
 	mcpprotocol "github.com/NextronSystems/thor-lens/internal/mcp/protocol"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 	"github.com/rs/zerolog/log"
@@ -258,7 +259,7 @@ func (h *caseHost) handleCaseAPI(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "the current case changed; return to Operations and reopen the intended case")
 		return
 	}
-	request, release, acquired := runtime.acquireRequest(r)
+	request, release, acquired := runtime.acquireRequest(w, r)
 	h.runtimeMu.RUnlock()
 	if !acquired {
 		writeError(w, http.StatusConflict, "no case is active")
@@ -273,7 +274,7 @@ func (h *caseHost) handleMCP(w http.ResponseWriter, r *http.Request) {
 	runtime := h.runtime
 	if runtime == nil {
 		h.runtimeMu.RUnlock()
-		writeError(w, http.StatusServiceUnavailable, "no case is active")
+		writeNoActiveMCPCase(w, r)
 		return
 	}
 	if runtime.mcpHTTP == nil {
@@ -281,14 +282,16 @@ func (h *caseHost) handleMCP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "MCP is disabled")
 		return
 	}
-	request, release, acquired := runtime.acquireRequest(r)
+	request, release, acquired := runtime.acquireRequest(w, r)
 	if !acquired {
 		h.runtimeMu.RUnlock()
-		writeError(w, http.StatusServiceUnavailable, "no case is active")
+		writeNoActiveMCPCase(w, r)
 		return
 	}
 	runtime.activeMCPRequests.Add(1)
 	h.runtimeMu.RUnlock()
+	// A call with a run's token keeps the run's registration alive.
+	runtime.agentRuns.touch(strings.TrimSpace(r.Header.Get(mcpprotocol.AgentRunTokenHeader)))
 	defer func() {
 		runtime.activeMCPRequests.Add(-1)
 		release()
@@ -308,6 +311,18 @@ func (h *caseHost) handleMCP(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
+}
+
+// writeNoActiveMCPCase answers an MCP request while no case is open: 503,
+// except for a request in a Streamable HTTP session. That session belonged to
+// a case that is no longer open, so it answers 404, which tells the client to
+// start a new session (docs/MCP.md, Streamable HTTP).
+func writeNoActiveMCPCase(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get(mcpprotocol.SessionIDHeader) != "" {
+		writeError(w, http.StatusNotFound, mcp.SessionEndedMessage)
+		return
+	}
+	writeError(w, http.StatusServiceUnavailable, "no case is active")
 }
 
 func (h *caseHost) caseDirForName(name string) (string, error) {

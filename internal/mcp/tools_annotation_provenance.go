@@ -25,8 +25,10 @@ const (
 // parseAnnotationProvenance returns no provenance for legacy callers. Agent
 // callers must provide both run_id and scenario_id; partial attribution is
 // rejected rather than silently producing annotations that cannot be audited.
-// Every field is trimmed and must keep within the limits above.
-func parseAnnotationProvenance(request mcp.CallToolRequest) (storage.AnnotationProvenance, bool, *mcp.CallToolResult) {
+// Every field is trimmed and must keep within the limits above. The run must
+// be registered and running, and the request must carry its token (see
+// verifyRunProvenance).
+func (h *Handler) parseAnnotationProvenance(request mcp.CallToolRequest) (storage.AnnotationProvenance, bool, *mcp.CallToolResult) {
 	evidenceEventIDs, errResult := parseStrictStringArray(request, "evidence_event_ids")
 	if errResult != nil {
 		return storage.AnnotationProvenance{}, false, errResult
@@ -86,6 +88,9 @@ func parseAnnotationProvenance(request mcp.CallToolRequest) (storage.AnnotationP
 	if provenance.RunID == "" || provenance.ScenarioID == "" {
 		return storage.AnnotationProvenance{}, false, toolError("run_id and scenario_id are both required when annotation provenance is supplied")
 	}
+	if errResult := h.verifyRunProvenance(request, provenance.RunID, provenance.ScenarioID); errResult != nil {
+		return storage.AnnotationProvenance{}, false, errResult
+	}
 	return provenance, true, nil
 }
 
@@ -128,8 +133,8 @@ func boundedProvenanceText(argument string) func(string) (string, error) {
 
 func annotationProvenanceToolOptions() []mcp.ToolOption {
 	return []mcp.ToolOption{
-		mcp.WithString("run_id", mcp.Description("Agent run ID for durable attribution")),
-		mcp.WithString("scenario_id", mcp.Description("Scenario ID for durable attribution")),
+		mcp.WithString("run_id", mcp.Description("Agent run ID for durable attribution: a run registered with begin_agent_run whose token this request carries")),
+		mcp.WithString("scenario_id", mcp.Description("Scenario ID for durable attribution, as registered with begin_agent_run")),
 		mcp.WithString("seed_event_id", mcp.Description("Root seed event that led to this annotation")),
 		mcp.WithString("parent_event_id", mcp.Description("Immediate parent event that led to this annotation")),
 		mcp.WithString("relationship", mcp.Description("Factual relationship between this event and the seed (at most 8192 bytes)")),

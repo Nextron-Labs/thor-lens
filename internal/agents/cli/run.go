@@ -2,12 +2,16 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	agentconfig "github.com/NextronSystems/thor-lens/internal/agents/config"
@@ -89,23 +93,31 @@ func runExecute(cmd *cobra.Command, args []string) error {
 	printRunScenario(sc)
 	printRunTarget()
 
-	eng, err := newRunEngine(cfg, sc)
+	ctx, interrupted, stopSignals := notifyInterrupt(cmd.ErrOrStderr())
+	defer stopSignals()
+	eng, run, err := newRunEngine(ctx, cfg, sc)
 	if err != nil {
+		if sig := interrupted(); sig != nil {
+			return interruptedError(cmd, sig)
+		}
 		return err
 	}
-	runID, err := runEngine(eng, sc)
+	err = runEngine(ctx, eng, sc, run.id)
+	run.end()
 
 	fmt.Println()
 
-	if err != nil {
+	sig := interrupted()
+	if err != nil && sig == nil {
 		// Cobra prints the returned error once, on stderr.
 		return fmt.Errorf("investigation failed: %w", err)
 	}
 
-	report := reportRun(eng, runID, sc.ID, time.Since(startTime))
+	report := reportRun(eng, run.id, sc.ID, time.Since(startTime))
+	report.interrupted = sig != nil
 	printRunSummary(report)
 	if runDebug {
-		// The run itself succeeded, so a log that cannot be written is only
+		// The run itself ended, so a log that cannot be written is only
 		// reported.
 		if logFile, err := writeDebugLog(report, eng.GetThinkingLog().GetAll()); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: debug log not written: %v\n", err)
@@ -114,10 +126,112 @@ func runExecute(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	if sig != nil {
+		return interruptedError(cmd, sig)
+	}
 	if report.partial {
 		return fmt.Errorf("investigation completed partially: %s", report.partialMessage)
 	}
 	return nil
+}
+
+// notifyInterrupt returns a context that the first SIGINT or SIGTERM cancels,
+// so the run stops and ends its registration; a second signal ends the
+// process at once. interrupted returns the first signal, or nil; stop
+// releases the signals.
+func notifyInterrupt(stderr io.Writer) (ctx context.Context, interrupted func() os.Signal, stop func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	signals := make(chan os.Signal, 2)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	received := make(chan os.Signal, 1)
+	done := make(chan struct{})
+	go func() {
+		select {
+		case sig := <-signals:
+			received <- sig
+			fmt.Fprintf(stderr, "\nInterrupted (%v): stopping the run; send the signal again to exit at once\n", sig)
+			cancel()
+		case <-done:
+			return
+		}
+		select {
+		case sig := <-signals:
+			os.Exit(signalExitCode(sig))
+		case <-done:
+		}
+	}()
+	var first os.Signal
+	interrupted = func() os.Signal {
+		if first == nil && ctx.Err() != nil {
+			first = <-received
+		}
+		return first
+	}
+	stop = func() {
+		signal.Stop(signals)
+		close(done)
+		cancel()
+	}
+	return ctx, interrupted, stop
+}
+
+// signalExitCode is the exit status of a process ended by sig: 128 plus the
+// signal's number, as a shell reports it.
+func signalExitCode(sig os.Signal) int {
+	if number, ok := sig.(syscall.Signal); ok {
+		return 128 + int(number)
+	}
+	return 130
+}
+
+// interruptedError ends the command with the exit status of sig.
+func interruptedError(cmd *cobra.Command, sig os.Signal) error {
+	err := fmt.Errorf("investigation interrupted (%v)", sig)
+	fmt.Fprintf(cmd.ErrOrStderr(), "Error: %v\n", err)
+	return exitWith(cmd, signalExitCode(sig), err)
+}
+
+// cliRun is the identity of a run. The server registers a run that changes
+// annotations (begin_agent_run) and gives it its ID and the token that its
+// MCP calls carry, so that its annotations are attributed to it; a dry run
+// changes none and has a local ID.
+type cliRun struct {
+	id, token string
+	client    *mcpclient.Client
+}
+
+func registerRun(ctx context.Context, scenarioID string) (cliRun, error) {
+	if runDryRun {
+		return cliRun{id: fmt.Sprintf("cli-run-%d", time.Now().UnixNano())}, nil
+	}
+	client := mcpclient.NewClient(runServer)
+	raw, err := client.CallTool(ctx, "begin_agent_run", map[string]interface{}{"scenario_id": scenarioID})
+	if err != nil {
+		return cliRun{}, fmt.Errorf("failed to register the run with the MCP server: %w", err)
+	}
+	var registration struct {
+		RunID    string `json:"run_id"`
+		RunToken string `json:"run_token"`
+	}
+	if err := json.Unmarshal(raw, &registration); err != nil || registration.RunID == "" || registration.RunToken == "" {
+		return cliRun{}, fmt.Errorf("failed to register the run with the MCP server: begin_agent_run answered without a run ID and token")
+	}
+	client.SetRunToken(registration.RunToken)
+	return cliRun{id: registration.RunID, token: registration.RunToken, client: client}, nil
+}
+
+// end ends the run's registration, so that nothing more can be attributed to
+// it. A failure is only reported: the registration then expires 30 minutes
+// after the run's last call.
+func (r cliRun) end() {
+	if r.client == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := r.client.CallTool(ctx, "end_agent_run", map[string]interface{}{"run_id": r.id}); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: the registration of run %s was not ended (%v); it expires 30 minutes after the run's last call\n", r.id, err)
+	}
 }
 
 // debug prints a debug line to stdout when --debug is set.
@@ -265,13 +379,15 @@ func printRunTarget() {
 
 // newRunEngine creates the engine for a run of sc with the shared run setup:
 // the configured provider and the scenario's budget, --max-actions applied.
-func newRunEngine(cfg *agentconfig.Config, sc *scenario.Scenario) (*engine.Engine, error) {
+// Once those are settled it registers the run (registerRun); the run must end
+// its registration.
+func newRunEngine(ctx context.Context, cfg *agentconfig.Config, sc *scenario.Scenario) (*engine.Engine, cliRun, error) {
 	// Create engine config
 	debug("Creating engine configuration...")
 
 	provider, err := agentruntime.ResolveProvider(cfg)
 	if err != nil {
-		return nil, err
+		return nil, cliRun{}, err
 	}
 	debug("Using %s provider, model: %s", provider.Name(), provider.Config.Model)
 
@@ -279,9 +395,15 @@ func newRunEngine(cfg *agentconfig.Config, sc *scenario.Scenario) (*engine.Engin
 	debug("Engine limits: maxRuntime=%v, maxLLMCalls=%d, maxActions=%d, maxTodos=%d, maxSteps=%d, maxDepth=%d, patternThreshold=%d",
 		limits.MaxRuntime, limits.MaxLLMCalls, limits.MaxActions, limits.MaxTodos, limits.MaxSteps, limits.MaxDepth, limits.PatternThreshold)
 
+	run, err := registerRun(ctx, sc.ID)
+	if err != nil {
+		return nil, cliRun{}, err
+	}
+
 	// No AssessmentRecorder: the assessment store is not reachable over MCP.
 	engineCfg := agentruntime.BuildEngineConfig(cfg, provider, limits, agentruntime.EngineOptions{
 		MCPServerURL: runServer,
+		RunToken:     run.token,
 		DryRun:       runDryRun,
 		Debug:        runDebug,
 	})
@@ -292,16 +414,15 @@ func newRunEngine(cfg *agentconfig.Config, sc *scenario.Scenario) (*engine.Engin
 
 	eng, err := engine.NewEngine(engineCfg)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create engine: %w", err)
+		run.end()
+		return nil, cliRun{}, fmt.Errorf("failed to create engine: %w", err)
 	}
-	return eng, nil
+	return eng, run, nil
 }
 
-// runEngine runs sc to its end, printing the engine's thinking entries as
-// they arrive, and returns the run ID.
-func runEngine(eng *engine.Engine, sc *scenario.Scenario) (string, error) {
-	// Generate run ID
-	runID := fmt.Sprintf("cli-run-%d", time.Now().UnixNano())
+// runEngine runs sc as run runID to its end, or until ctx is cancelled,
+// printing the engine's thinking entries as they arrive.
+func runEngine(ctx context.Context, eng *engine.Engine, sc *scenario.Scenario, runID string) error {
 	debug("Run ID: %s", runID)
 
 	// Set up callbacks to print progress
@@ -319,12 +440,11 @@ func runEngine(eng *engine.Engine, sc *scenario.Scenario) (string, error) {
 	stopThinking := printThinking(eng.GetThinkingLog())
 
 	// Run the engine
-	ctx := context.Background()
 	err := eng.Run(ctx, sc, runID)
 
 	// Run has returned, so no entry is added any more.
 	stopThinking()
-	return runID, err
+	return err
 }
 
 // printThinking prints the entries added to thinking from now on, as they
@@ -360,7 +480,9 @@ type runReport struct {
 	pending        int
 	partial        bool
 	partialMessage string
-	elapsed        time.Duration
+	// interrupted: a signal stopped the run.
+	interrupted bool
+	elapsed     time.Duration
 }
 
 func reportRun(eng *engine.Engine, runID, scenarioID string, elapsed time.Duration) runReport {
@@ -380,7 +502,9 @@ func reportRun(eng *engine.Engine, runID, scenarioID string, elapsed time.Durati
 func printRunSummary(report runReport) {
 	stats := report.stats
 	fmt.Println("╔══════════════════════════════════════════════════════════════╗")
-	if report.partial {
+	if report.interrupted {
+		fmt.Println("║  Investigation Interrupted                                   ║")
+	} else if report.partial {
 		fmt.Println("║  Investigation Partial                                       ║")
 	} else {
 		fmt.Println("║  Investigation Complete                                      ║")

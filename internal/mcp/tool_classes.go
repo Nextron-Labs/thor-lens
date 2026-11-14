@@ -12,10 +12,11 @@ const (
 	readClass toolClass = iota + 1
 	// annotateClass tools add annotations (tags, comments, bookmarks,
 	// selections) and never delete one; set_bookmark and the bundle replace
-	// the label of the agent's own bookmark on the event.
+	// the label of the agent's own bookmark on the event. begin_agent_run adds
+	// a run that annotations can be attributed to.
 	annotateClass
 	// removeClass tools delete an annotation or an exclusion filter; repeating
-	// a call changes nothing more.
+	// a call changes nothing more. end_agent_run ends a run's registration.
 	removeClass
 	// hideClass tools save an exclusion filter. Nothing is deleted, but the
 	// hidden evidence leaves every view of the analyst and of later agent
@@ -69,11 +70,13 @@ var toolClassByName = map[string]toolClass{
 	"add_tag":                       annotateClass,
 	"add_to_selection":              annotateClass,
 	"apply_agent_annotation_bundle": annotateClass,
+	"begin_agent_run":               annotateClass,
 	"bulk_add_tag":                  annotateClass,
 	"bulk_add_to_selection":         annotateClass,
 	"create_selection":              annotateClass,
 	"set_bookmark":                  annotateClass,
 
+	"end_agent_run":           removeClass,
 	"remove_bookmark":         removeClass,
 	"remove_exclusion_filter": removeClass,
 	"remove_from_selection":   removeClass,

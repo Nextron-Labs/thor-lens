@@ -359,7 +359,8 @@ func TestRevertAgentRunAnnotationsAnswers(t *testing.T) {
 	}
 	revert := func(runID string) *httptest.ResponseRecorder { return revertWith(handler, runID) }
 
-	requireAgentAnswer(t, "unknown run", revert("run-unknown"), http.StatusNotFound, `{"error":"run not found: run-unknown"}`)
+	requireAgentAnswer(t, "unknown run", revert("run-unknown"), http.StatusNotFound,
+		`{"error":"no run record and no changes in the case for agent run run-unknown"}`)
 	for _, runID := range []string{"run-pending", "run-running"} {
 		requireAgentAnswer(t, runID, revert(runID), http.StatusConflict,
 			`{"error":"stop the agent run before undoing its annotations"}`)
@@ -487,11 +488,16 @@ func TestScenarioListAnswerGolden(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("list %s: status = %d body=%s", dir, response.Code, response.Body.String())
 		}
-		escaped, err := json.Marshal(filepath.ToSlash(dir))
-		if err != nil {
-			t.Fatal(err)
+		// The answer holds dir as a JSON string, which on Windows has \\ for
+		// each separator; the golden writes / after <dir>.
+		body := response.Body.String()
+		for _, replace := range [][2]string{{dir + string(filepath.Separator), "<dir>/"}, {dir, "<dir>"}} {
+			escaped, err := json.Marshal(replace[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			body = strings.ReplaceAll(body, strings.Trim(string(escaped), `"`), replace[1])
 		}
-		body := strings.ReplaceAll(response.Body.String(), strings.Trim(string(escaped), `"`), "<dir>")
 		return strings.TrimSuffix(body, "\n")
 	}
 	if got, want := list(resolvedDir), compactGolden(t, goldenScenarioList); got != want {

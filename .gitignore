@@ -233,6 +233,8 @@ logs/
 /thorlens
 /thorlens-agents
 *.test
+# Release archives, SBOMs and notices (`make build-release`, `make notices`)
+/dist/
 
 # Node.js / Frontend
 web/node_modules/

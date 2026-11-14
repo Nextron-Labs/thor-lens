@@ -39,6 +39,7 @@ web/                   React frontend
 ```bash
 make build
 make build-agents
+make check-licenses
 go test ./internal/...
 
 cd web
@@ -56,6 +57,11 @@ not change in place. The frontend build in `internal/server/static/dist/` is
 ignored by Git and never committed; a binary built without it (`go build`,
 `make build-backend` on a fresh clone) serves the committed placeholder page
 in `internal/server/static/placeholder/` and logs a warning.
+
+`make build-release` builds what the Release workflow builds for this
+platform (archive, SBOM, notices, `SHA256SUMS`) into the ignored `dist/`.
+Windows and macOS build and test only in `.github/workflows/platforms.yml`, on
+master, tags and nightly; see the README's Releases section.
 
 ## Running the application
 
@@ -95,7 +101,9 @@ service automatically activates its destination after the first queryable
 batch. Navigating to Operations does not deactivate it; explicit deactivation
 interrupts MCP requests and built-in AI runs, and pauses receiver auto-binding
 for the rest of the process. Manual activation restores MCP access; a service
-restart restores automatic binding. Older clients may use the legacy SSE
+restart restores automatic binding. A Streamable HTTP session belongs to one
+case activation: after a close or switch its requests answer `404`, and the
+client starts a new session with `initialize`. Older clients may use the legacy SSE
 routes at `/mcp/sse` and `/mcp/message`, which `serve` adds only with
 `--mcp-legacy-sse`; stdio clients can run:
 

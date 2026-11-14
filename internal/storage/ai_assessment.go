@@ -416,6 +416,18 @@ func scanAIAssessment(scanner interface{ Scan(...any) error }) (*AIAssessment, e
 // assessment for each requested event and scenario. A single event can have an
 // effective conclusion from more than one scenario.
 func (s *AnnotationsStore) GetEffectiveAIAssessmentsBatch(eventIDs []string) (map[string][]AIAssessment, error) {
+	return s.effectiveAIAssessmentsBatch(eventIDs, "")
+}
+
+// GetEffectiveAIAssessmentsBatchWithoutRun is GetEffectiveAIAssessmentsBatch
+// as it would be once the assessments of runID are undone.
+func (s *AnnotationsStore) GetEffectiveAIAssessmentsBatchWithoutRun(eventIDs []string, runID string) (map[string][]AIAssessment, error) {
+	return s.effectiveAIAssessmentsBatch(eventIDs, strings.TrimSpace(runID))
+}
+
+// effectiveAIAssessmentsBatch leaves out the assessments of withoutRunID
+// unless it is empty.
+func (s *AnnotationsStore) effectiveAIAssessmentsBatch(eventIDs []string, withoutRunID string) (map[string][]AIAssessment, error) {
 	result := make(map[string][]AIAssessment)
 	unique := make([]string, 0, len(eventIDs))
 	seen := make(map[string]struct{}, len(eventIDs))
@@ -437,13 +449,18 @@ func (s *AnnotationsStore) GetEffectiveAIAssessmentsBatch(eventIDs []string) (ma
 	assessments := make([]*AIAssessment, 0)
 	err := forEachChunk(unique, func(chunk []string) error {
 		placeholders, args := annotationIDArgs(chunk)
+		withoutRun, withoutLatestRun := "", ""
+		if withoutRunID != "" {
+			withoutRun, withoutLatestRun = " AND a.run_id <> ?", " AND latest.run_id <> ?"
+			args = append(args, withoutRunID, withoutRunID)
+		}
 		rows, err := s.db.Query(`
 			SELECT a.id, a.event_id, a.run_id, a.scenario_id, a.scenario_version,
 			       a.verdict, a.confidence, a.summary, a.provider, a.model,
 			       a.worker_version, a.schema_version, a.dry_run,
 			       a.created_at, a.updated_at, a.reverted_at
 			FROM ai_assessments a
-			WHERE a.event_id IN (`+placeholders+`)
+			WHERE a.event_id IN (`+placeholders+`)`+withoutRun+`
 			  AND a.reverted_at IS NULL
 			  AND a.dry_run = 0
 			  AND a.id = (
@@ -452,7 +469,7 @@ func (s *AnnotationsStore) GetEffectiveAIAssessmentsBatch(eventIDs []string) (ma
 				WHERE latest.event_id = a.event_id
 				  AND latest.scenario_id = a.scenario_id
 				  AND latest.reverted_at IS NULL
-				  AND latest.dry_run = 0
+				  AND latest.dry_run = 0`+withoutLatestRun+`
 				ORDER BY latest.updated_at DESC, latest.id DESC
 				LIMIT 1
 			  )

@@ -93,12 +93,15 @@ export async function deleteAgentRun(runId: string): Promise<void> {
 
 export interface AgentAnnotationRevertResult {
   run_id: string;
+  assessments_reverted: number;
   tags_removed: number;
   tags_preserved: number;
   comments_removed: number;
   bookmarks_removed: number;
   bookmarks_restored: number;
   bookmarks_preserved: number;
+  // The exclusion filters the run saved, which the undo withdraws.
+  exclusion_filters_removed?: number;
   skipped: number;
 }
 
@@ -106,9 +109,37 @@ export async function revertAgentRunAnnotations(runId: string): Promise<{
   status: 'completed' | 'partial';
   result: AgentAnnotationRevertResult;
 }> {
-  return fetchJSON(`${API_BASE}/agents/runs/${runId}/revert-annotations`, {
+  return fetchJSON(`${API_BASE}/agents/runs/${encodeURIComponent(runId)}/revert-annotations`, {
     method: 'POST',
   });
+}
+
+// What undoing a run would withdraw now, as the undo reports it, and the
+// number of events that would leave each Case lane. It changes nothing.
+export interface AgentRunRevertPreview {
+  run_id: string;
+  result: AgentAnnotationRevertResult;
+  lane_exits: Record<string, number>;
+}
+
+export async function getAgentRunRevertPreview(runId: string, signal?: AbortSignal): Promise<AgentRunRevertPreview> {
+  return fetchJSON<AgentRunRevertPreview>(`${API_BASE}/agents/runs/${encodeURIComponent(runId)}/revert-preview`, { signal });
+}
+
+// A run that still has changes in the case but no run record: a run of
+// thorlens-agents or another MCP client, or a deleted run.
+export interface AnnotationOnlyAgentRun {
+  run_id: string;
+  scenario_id: string;
+  tags: number;
+  comments: number;
+  bookmarks: number;
+  assessments: number;
+}
+
+export async function listAnnotationOnlyAgentRuns(signal?: AbortSignal): Promise<AnnotationOnlyAgentRun[]> {
+  const response = await fetchJSON<{ runs: AnnotationOnlyAgentRun[] }>(`${API_BASE}/agents/annotation-runs`, { signal });
+  return response.runs;
 }
 
 // Get thinking log for a run

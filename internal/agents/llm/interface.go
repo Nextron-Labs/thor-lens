@@ -123,14 +123,18 @@ type HumanCaseDisposition struct {
 // InvestigationContext keeps the scenario mission and the event's lineage
 // visible during every per-event model call. In particular, a low-score child
 // must be judged in relation to the high-score seed that led the engine to it,
-// rather than as an isolated event.
+// rather than as an isolated event. ModelHypothesis is the relationship a
+// model wrote when it proposed the follow-up that found the event; the engine
+// never checked it, so it is a lead, not a proof. The clients send the mission
+// and goals in the system prompt and ModelHypothesis with the evidence.
 type InvestigationContext struct {
-	Mission                string     `json:"mission"`
+	Mission                string     `json:"mission,omitempty"`
 	Goals                  []GoalData `json:"goals,omitempty"`
 	AnnotationContext      string     `json:"annotation_context"`
 	SeedEventID            string     `json:"seed_event_id"`
 	ParentEventID          string     `json:"parent_event_id,omitempty"`
 	Relationship           string     `json:"relationship,omitempty"`
+	ModelHypothesis        string     `json:"untrusted_model_hypothesis,omitempty"`
 	CandidateFamily        string     `json:"candidate_family,omitempty"`
 	DiscoveryFamily        string     `json:"discovery_family,omitempty"`
 	AnnotationEligible     bool       `json:"annotation_eligible,omitempty"`
