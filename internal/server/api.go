@@ -987,7 +987,7 @@ func (h *APIHandler) HandleSetConfig(w http.ResponseWriter, r *http.Request) {
 		writeBodyError(w, err, "Invalid request body")
 		return
 	}
-	if err := validateUIConfig(cfg, time.Now()); err != nil {
+	if err := config.ValidateUIConfig(cfg, time.Now()); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
