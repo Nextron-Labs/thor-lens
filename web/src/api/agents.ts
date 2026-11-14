@@ -100,6 +100,8 @@ export interface AgentAnnotationRevertResult {
   bookmarks_removed: number;
   bookmarks_restored: number;
   bookmarks_preserved: number;
+  // The exclusion filters the run saved, which the undo withdraws.
+  exclusion_filters_removed?: number;
   skipped: number;
 }
 
