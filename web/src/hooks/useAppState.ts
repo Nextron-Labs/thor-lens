@@ -69,6 +69,8 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     showSettings,
     setShowSettings,
     exclusionFilters,
+    reloadExclusionFilters,
+    noteExclusionFiltersVersion,
     setExclusionFilters,
     setMeta,
     liveDataRevisionRef,
@@ -176,6 +178,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     setMeta,
     initialMetaSettled,
     exclusionFilters,
+    reloadExclusionFilters,
     liveDataRevisionRef,
     liveMetaSignatureRef,
     filters,
@@ -312,6 +315,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     exclusionFilters,
     addExclusionFilter,
     removeExclusionFilter,
+    noteExclusionFiltersVersion,
     
     // Actions
     selectEvent,

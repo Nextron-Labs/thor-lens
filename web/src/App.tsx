@@ -277,6 +277,7 @@ function App({
     exclusionFilters,
     addExclusionFilter,
     removeExclusionFilter,
+    noteExclusionFiltersVersion,
     selectEvent: selectTimelineEvent,
     selectNext: selectNextTimelineEvent,
     selectPrev: selectPrevTimelineEvent,
@@ -371,7 +372,10 @@ function App({
     // Polled every 5 s: keep the previous object when nothing changed so an
     // idle Timeline does not re-render.
     setMCPInfo((previous) => (shallowEqual(previous, appState.mcp) ? previous : appState.mcp));
-  }, [activeCaseName, caseActivationID, onServiceCaseChanged]);
+    // The same poll shows exclusions saved in another tab or over MCP within
+    // 5 s, without a request of its own.
+    noteExclusionFiltersVersion(appState.exclusion_filters_version);
+  }, [activeCaseName, caseActivationID, onServiceCaseChanged, noteExclusionFiltersVersion]);
 
   useEffect(() => {
     const controller = new AbortController();
