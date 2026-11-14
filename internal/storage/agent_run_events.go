@@ -67,6 +67,62 @@ func (s *AnnotationsStore) GetAgentRunEvents(runID string) (AgentRunEvents, erro
 	return AgentRunEvents{Assessments: assessments, AnnotatedEventIDs: annotated}, nil
 }
 
+// AgentRunChanges counts what one agent run has in the case that its undo
+// would withdraw: the annotations it holds an open claim on, each counted
+// once, and its assessments that were not undone.
+type AgentRunChanges struct {
+	RunID       string `json:"run_id"`
+	ScenarioID  string `json:"scenario_id"`
+	Tags        int    `json:"tags"`
+	Comments    int    `json:"comments"`
+	Bookmarks   int    `json:"bookmarks"`
+	Assessments int    `json:"assessments"`
+}
+
+// Total is the number of changes of every kind.
+func (c AgentRunChanges) Total() int {
+	return c.Tags + c.Comments + c.Bookmarks + c.Assessments
+}
+
+// ListAgentRunChanges returns, by run ID, every run that still has a change
+// in the case, whatever started it: the service, thorlens-agents or another
+// MCP client.
+func (s *AnnotationsStore) ListAgentRunChanges() ([]AgentRunChanges, error) {
+	rows, err := s.db.Query(`
+		SELECT run_id, MAX(scenario_id),
+		       COUNT(DISTINCT CASE WHEN kind = 'tag' THEN item END),
+		       COUNT(DISTINCT CASE WHEN kind = 'comment' THEN item END),
+		       COUNT(DISTINCT CASE WHEN kind = 'bookmark' THEN item END),
+		       COUNT(DISTINCT CASE WHEN kind = 'assessment' THEN item END)
+		FROM (
+			SELECT run_id, scenario_id, annotation_type AS kind,
+			       CASE annotation_type
+			         WHEN 'tag' THEN event_id || char(31) || value || char(31) || category
+			         WHEN 'comment' THEN CAST(annotation_row_id AS TEXT)
+			         ELSE event_id || char(31) || category
+			       END AS item
+			FROM annotation_provenance WHERE reverted_at IS NULL
+			UNION ALL
+			SELECT run_id, scenario_id, 'assessment', CAST(id AS TEXT)
+			FROM ai_assessments WHERE reverted_at IS NULL
+		)
+		GROUP BY run_id
+		ORDER BY run_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	runs := []AgentRunChanges{}
+	for rows.Next() {
+		var run AgentRunChanges
+		if err := rows.Scan(&run.RunID, &run.ScenarioID, &run.Tags, &run.Comments, &run.Bookmarks, &run.Assessments); err != nil {
+			return nil, err
+		}
+		runs = append(runs, run)
+	}
+	return runs, rows.Err()
+}
+
 func (s *AnnotationsStore) agentRunAssessments(runID string) ([]AgentRunAssessment, error) {
 	rows, err := s.db.Query(`
 		SELECT event_id, verdict, confidence, dry_run

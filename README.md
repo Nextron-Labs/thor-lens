@@ -810,7 +810,8 @@ Agents support:
 - Configurable LLM timeouts, transient retries, structured-output repair retries, and output limits.
 - Dry-run mode for read-only investigation.
 - Web UI monitoring with completed, partial, failed, and cancelled run outcomes, progress, persistent investigation traces, steps, and stats.
-- Agent annotation provenance and safe rollback of changes made by a completed run.
+- Agent annotation provenance and safe rollback of the changes of a run,
+  also of a `thorlens-agents` run, another MCP client's run, or a deleted run.
 - Canonical `malicious`, `suspicious`, `benign`, and `unknown` verdicts with
   confidence, summary, evidence references, provider/model/run/schema version,
   and timestamp.
@@ -1013,7 +1014,7 @@ The local HTTP API has these route groups; the web UI uses most of them:
 | Network ingestion | `GET /api/ingest`, `POST /api/ingest/finalize`, `POST /api/ingest/scans/{scan_ref}/removal-preview`, `DELETE /api/ingest/scans/{scan_ref}` |
 | Case and counts | `GET /api/meta`, `/api/time-kinds`, `/api/hostname-counts`, `/api/filtered-counts` |
 | Buckets | `GET /api/buckets`, `/api/buckets-by-type`, `/api/buckets-by-score` |
-| Events | `GET /api/events`, `GET /api/event/{id}`, `GET /api/reference-targets`, and lane-aware `GET /api/case-events` (`actionable`, `needs_review`, `ai_cleared`, or `dismissed`; annotation `types` include `assessment`; `run_id` keeps one agent run's events) |
+| Events | `GET /api/events`, `GET /api/event/{id}`, `GET /api/reference-targets`, and lane-aware `GET /api/case-events` (`actionable`, `needs_review`, `ai_cleared`, or `dismissed`; annotation `types` include `assessment`; `run_id` keeps one agent run's events; a row that Needs review holds for a benign AI verdict on a score of 60 or higher carries `case_lane_reason: "benign_high_score"`) |
 | Tags and comments | `GET/POST /api/event/{id}/tags`, `DELETE /api/event/{id}/tags/{tag}`, `GET/POST /api/event/{id}/comments`, `GET/DELETE /api/tags` |
 | Bookmarks | `PUT/DELETE /api/event/{id}/bookmark` |
 | Case disposition | `PUT/DELETE /api/event/{id}/case-disposition` (an analyst's verdict; see below) |
@@ -1044,6 +1045,20 @@ body; earlier versions answered them in plain text. When the agent store of a
 case cannot be opened, the server log says why and every `/api/agents/...`
 route answers `503`; earlier versions answered `404` as for an unknown path.
 Every request passes the [request checks](#request-checks) first.
+
+A case request reads the case data of one version while it queries, and a live
+publication waits for it. It does not hold that version while it waits for its
+client: the request body, at most 1 MiB, is read first and must arrive within
+30 seconds (otherwise `400`), and the answer is sent after the queries are done.
+`GET /api/case-events/export` reads the lane's events in one query and then
+sends the export 500 events at a time, without `Content-Length`; a failure
+after the export has started ends the connection, so the download fails
+instead of saving a shortened file. Closing or switching the case cancels its
+requests and MCP calls; one that still waits for its client two seconds later,
+because the client stopped sending or reading, is disconnected. Earlier
+versions held the case data while a request waited for its client, so such a
+client held up live publications, the requests behind them, and **Close
+case…** for as long as it stayed connected.
 
 The time bounds of the event list, the filtered counts and the histograms
 (`from`, `to`, `min_date`, `max_date`) take an RFC 3339 time, the same without
@@ -1184,6 +1199,23 @@ answers `404` for a run that does not exist. `GET /api/case-events` and
 `GET /api/case-events/export` take `run_id` to keep the events that run
 assessed outside a dry run or still annotates; the lane totals, pages, and
 exports then count those events only, and an unknown run selects none.
+
+`POST /api/agents/runs/{id}/revert-annotations` also undoes a run that has no
+run record: a run of `thorlens-agents` or another MCP client, or a deleted run.
+Such a run qualifies by its changes in the case alone, it answers `404` only
+when the run has neither a record nor a change left, and undoing a registered
+run of another client ends its registration first. Earlier versions answered
+`404` for every run without a record. The undo withdraws the run's tags,
+comments, and bookmarks (keeping those another run still claims) and its AI
+assessments, which keep their rows for audit; it is final. `GET
+/api/agents/runs/{id}/revert-preview` answers what the undo would do now, with
+the same `result` fields as the undo (`assessments_reverted` included), and
+`lane_exits`, the number of the run's events that would leave each Case lane
+(`actionable`, `needs_review`, `ai_cleared`, `dismissed`) once its assessments
+are withdrawn; it changes nothing and answers as the undo would refuse. `GET
+/api/agents/annotation-runs` lists the runs without a record that still have
+changes in the case, each with its `run_id`, `scenario_id`, and the number of
+`tags`, `comments`, `bookmarks`, and `assessments` an undo would withdraw.
 
 Earlier versions also routed `POST /api/agents/runs/all`, which started
 nothing and always answered `501`. The route is gone, so such a request now

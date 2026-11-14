@@ -366,6 +366,92 @@ func (h *APIHandler) HandleRevertAgentRunAnnotations(w http.ResponseWriter, r *h
 	})
 }
 
+// HandleGetAgentRunRevertPreview answers what undoing one run's changes would
+// withdraw now, kind by kind as the undo reports it, and the Case lanes its
+// events would leave. It changes nothing.
+func (h *APIHandler) HandleGetAgentRunRevertPreview(w http.ResponseWriter, r *http.Request) {
+	runID := r.PathValue("run_id")
+	result, err := h.agentService.PreviewRunRevert(runID)
+	if err != nil {
+		writeAgentError(w, r, "Failed to preview the undo of agent run changes", err)
+		return
+	}
+	laneExits, err := h.revertLaneExits(runID)
+	if err != nil {
+		writeInternalError(w, r, "Failed to preview the undo of agent run changes", err)
+		return
+	}
+	writeJSON(w, map[string]interface{}{
+		"run_id":     runID,
+		"result":     result,
+		"lane_exits": laneExits,
+	})
+}
+
+// revertLaneExits counts, by the Case lane they are in now, the events that
+// would leave their lane once the assessments of runID are withdrawn: their
+// lane is recomputed from the assessments that would then be effective.
+func (h *APIHandler) revertLaneExits(runID string) (map[string]int, error) {
+	runEvents, err := h.annotations.GetAgentRunEvents(runID)
+	if err != nil {
+		return nil, err
+	}
+	eventIDs := make([]string, 0, len(runEvents.Assessments))
+	for _, assessment := range runEvents.Assessments {
+		if !assessment.DryRun {
+			eventIDs = append(eventIDs, assessment.EventID)
+		}
+	}
+	exits := map[string]int{}
+	if len(eventIDs) == 0 {
+		return exits, nil
+	}
+	before, err := h.annotations.GetEffectiveAIAssessmentsBatch(eventIDs)
+	if err != nil {
+		return nil, err
+	}
+	after, err := h.annotations.GetEffectiveAIAssessmentsBatchWithoutRun(eventIDs, runID)
+	if err != nil {
+		return nil, err
+	}
+	dispositions, err := h.annotations.GetCaseDispositions()
+	if err != nil {
+		return nil, err
+	}
+	humanEventIDs, err := h.caseAnnotationEventIDs([]string{"comment", "tag", "bookmark"}, []string{storage.AnnotationCategoryHuman})
+	if err != nil {
+		return nil, err
+	}
+	human := stringSet(humanEventIDs)
+	// A benign verdict clears only an event scored below the Warning band, so
+	// the lanes before and after the undo need the events' scores, as the Case
+	// view's do.
+	scores, err := h.query.EventScoresContext(context.Background(), eventIDs)
+	if err != nil {
+		return nil, fmt.Errorf("load scores of the run's events: %w", err)
+	}
+	for _, eventID := range eventIDs {
+		isHuman := hasStringSetValue(human, eventID)
+		lane, _ := classifyCaseLane(dispositions[eventID], isHuman, before[eventID], scores[eventID])
+		if afterLane, _ := classifyCaseLane(dispositions[eventID], isHuman, after[eventID], scores[eventID]); afterLane != lane {
+			exits[lane]++
+		}
+	}
+	return exits, nil
+}
+
+// HandleListAnnotationOnlyAgentRuns lists the runs that still have changes in
+// the case but no run record: runs of thorlens-agents or another MCP client,
+// and deleted runs. Their changes can be undone by run ID.
+func (h *APIHandler) HandleListAnnotationOnlyAgentRuns(w http.ResponseWriter, r *http.Request) {
+	runs, err := h.agentService.AnnotationOnlyRuns()
+	if err != nil {
+		writeAgentError(w, r, "Failed to list agent runs found in annotations", err)
+		return
+	}
+	writeJSON(w, map[string]interface{}{"runs": runs})
+}
+
 // HandleGetAgentProgress gets the current progress of a run
 func (h *APIHandler) HandleGetAgentProgress(w http.ResponseWriter, r *http.Request) {
 	runID := r.PathValue("run_id")

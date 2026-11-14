@@ -106,6 +106,7 @@
     "bookmarks",
     "case_disposition",
     "case_lane",
+    "case_lane_reason",
     "comment_count",
     "comments",
     "entity",

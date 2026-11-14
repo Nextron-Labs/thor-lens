@@ -49,6 +49,7 @@ type Client struct {
 	requestCounter   atomic.Uint64
 	annotationMu     sync.RWMutex
 	annotation       AnnotationProvenance
+	runToken         string
 	caseActivationMu sync.RWMutex
 	caseActivationID string
 	initialBinding   chan struct{}
@@ -102,6 +103,15 @@ func NormalizeURL(serverURL string) (string, error) {
 func (c *Client) SetAnnotationProvenance(provenance AnnotationProvenance) {
 	c.annotationMu.Lock()
 	c.annotation = provenance
+	c.annotationMu.Unlock()
+}
+
+// SetRunToken sets the token of the run's registration, which every later
+// call sends in the run-token header: the server attributes annotations to a
+// run only when the call carries its token.
+func (c *Client) SetRunToken(token string) {
+	c.annotationMu.Lock()
+	c.runToken = token
 	c.annotationMu.Unlock()
 }
 
@@ -211,6 +221,12 @@ func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]
 	httpReq.Header.Set("Accept", "application/json")
 	if activationID := c.boundCaseActivationID(); activationID != "" {
 		httpReq.Header.Set(mcpprotocol.CaseActivationIDHeader, activationID)
+	}
+	c.annotationMu.RLock()
+	runToken := c.runToken
+	c.annotationMu.RUnlock()
+	if runToken != "" {
+		httpReq.Header.Set(mcpprotocol.AgentRunTokenHeader, runToken)
 	}
 
 	resp, err := c.httpClient.Do(httpReq)

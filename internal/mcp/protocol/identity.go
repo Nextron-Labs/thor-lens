@@ -17,6 +17,10 @@ const (
 	// case activation that produced its first result. It is optional so generic
 	// MCP clients remain fully compatible.
 	CaseActivationIDHeader = "Thor-Lens-Case-Activation-ID"
+	// AgentRunTokenHeader carries the secret token of a registered agent run.
+	// The annotation write tools accept run provenance only from a request
+	// that carries the token of that run while it runs.
+	AgentRunTokenHeader = "Thor-Lens-Run-Token"
 )
 
 // NewCaseActivationID returns an opaque identity for one activation of a case.

@@ -44,6 +44,11 @@ receiver binding. Opening another case makes the same configured route serve
 the new case, so clients should verify the case identity returned by THOR Lens
 rather than assuming a stable dataset from the URL alone.
 
+Closing the case cuts off an MCP request that is still waiting for its client
+two seconds later, such as one whose body never finished arriving or whose
+answer the client does not read. Earlier versions kept the close waiting for as
+long as such a client stayed connected.
+
 Every tool result includes an opaque activation identity in
 `_meta.thor_lens_case_activation_id`. It changes whenever a case is
 closed and opened again, even if the same case is reopened. THOR Lens'
@@ -359,9 +364,9 @@ asking:
 | Class | Tools | `readOnlyHint` | `destructiveHint` | `idempotentHint` | `openWorldHint` |
 |---|---|---|---|---|---|
 | Read | Every tool not listed below | `true` | `false` | `true` | `false` |
-| Annotate | `add_tag`, `bulk_add_tag`, `add_comment`, `set_bookmark`, `create_selection`, `add_to_selection`, `bulk_add_to_selection`, `apply_agent_annotation_bundle` | `false` | `false` | `false` | `false` |
+| Annotate | `add_tag`, `bulk_add_tag`, `add_comment`, `set_bookmark`, `create_selection`, `add_to_selection`, `bulk_add_to_selection`, `apply_agent_annotation_bundle`, `begin_agent_run` | `false` | `false` | `false` | `false` |
 | Hide | `add_exclusion_filter` | `false` | `true` | `true` | `false` |
-| Remove | `remove_tag`, `remove_bookmark`, `remove_from_selection`, `remove_exclusion_filter` | `false` | `true` | `true` | `false` |
+| Remove | `remove_tag`, `remove_bookmark`, `remove_from_selection`, `remove_exclusion_filter`, `end_agent_run` | `false` | `true` | `true` | `false` |
 
 No tool reaches beyond the open case, so none is open-world. Annotate tools
 add annotations and never delete one; `set_bookmark` and
@@ -1063,7 +1068,7 @@ Required arguments:
 | `event_id` | Child event being annotated. It must differ from the seed. |
 | `tags[]` | One or more agent tags. |
 | `comment` | Concise factual analyst-facing comment. |
-| `run_id`, `scenario_id` | Durable worker attribution. |
+| `run_id`, `scenario_id` | Durable worker attribution, for a registered run (see [Who may attribute annotations to a run](#who-may-attribute-annotations-to-a-run)). |
 | `seed_event_id`, `parent_event_id` | Root seed and immediate lineage parent. |
 | `relationship`, `relation_type` | Verified factual relationship and its machine-readable type. |
 | `evidence_event_ids[]` | Must include the child, seed, and parent IDs. All of them are checked with one query; the error for a malformed or unknown ID lists it under `invalid_ids` or `not_found_ids`. |
@@ -1077,6 +1082,15 @@ Optional arguments are `bookmark` and `bookmark_label`. Mutation-safe relation
 types are `direct_reference`, `same_object`, `same_source_log`,
 `shared_artifact_path`, `same_entity`, and `tool_artifact`. Temporal-only,
 generic, or unverified relationships are rejected.
+
+### Agent runs
+
+| Tool | Parameters | Result or effect |
+|---|---|---|
+| `begin_agent_run` | `scenario_id` | Registers a run of the scenario so that annotations can be attributed to it; answers `run_id`, `scenario_id`, `run_token`, and `token_header`. For agent harnesses that can set HTTP headers. |
+| `end_agent_run` | `run_id` | Ends the registration of a run that `begin_agent_run` registered; the request must carry the run's token. |
+
+See [Who may attribute annotations to a run](#who-may-attribute-annotations-to-a-run).
 
 ## Annotation provenance
 
@@ -1093,6 +1107,37 @@ If any provenance is supplied, both `run_id` and `scenario_id` are required.
 Individual mutations must not use `gate_version: score-shadow-v1`; that gate
 requires `apply_agent_annotation_bundle` so tag/comment/bookmark state cannot be
 partially written.
+
+### Who may attribute annotations to a run
+
+Provenance is accepted only for a run that the service registered and that is
+still running, from a request that carries the run's secret token in the
+`Thor-Lens-Run-Token` HTTP header, and only with the scenario the run was
+registered for. Any other provenance is a tool error that says why (the run is
+not registered, has ended or expired, the header is missing, the token or the
+scenario does not match) and suggests leaving `run_id` and `scenario_id` out;
+nothing is written. Writes without provenance work as before.
+
+- Runs started from Agent Management are registered while their worker runs;
+  their MCP client sends the header with every call.
+- Another client, such as `thorlens-agents`, registers a run with
+  `begin_agent_run {scenario_id}`. It answers `run_id` (chosen by the service,
+  `mcp-run-…`), `scenario_id`, `run_token` and `token_header`. The client sends
+  the token in that header with every later call, passes `run_id` and
+  `scenario_id` with each annotation, and calls `end_agent_run {run_id}`, with
+  the header, when the run ends.
+- A registration that `end_agent_run` never ends expires 30 minutes after the
+  last call that carried its token.
+- Registrations live in the service's memory. Closing or switching the case,
+  or restarting the service, ends all of them; the next attributed write of
+  such a run is refused. Undoing a registered run of another client ends its
+  registration first.
+- MCP over stdio has no headers and no registry, so it accepts no run
+  provenance.
+
+Earlier versions accepted any `run_id`: an invented or replayed run was shown
+as the author of the annotation, no undo ever removed it, and a claim under
+another run's ID kept that run's tags in place when it was undone.
 
 The fields are trimmed and bounded, in bytes of UTF-8, for these tools and the
 bundle alike:

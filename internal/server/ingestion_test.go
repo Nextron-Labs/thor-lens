@@ -517,7 +517,7 @@ func TestSuperviseServersCancelsCaseRuntimeBeforeHTTPShutdown(t *testing.T) {
 	if activeRuntime != runtime {
 		t.Fatal("request cancellation unexpectedly deactivated the case runtime")
 	}
-	if _, _, acquired := runtime.acquireRequest(httptest.NewRequest(http.MethodGet, "/api/meta", nil)); acquired {
+	if _, _, acquired := runtime.acquireRequest(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/meta", nil)); acquired {
 		t.Fatal("case runtime still admitted requests after shutdown began")
 	}
 }
@@ -534,7 +534,7 @@ func TestDeactivateCaseCancelsQueryBlockingReceiverPublication(t *testing.T) {
 		t.Fatal("receiver case did not activate a query runtime")
 	}
 
-	request, releaseRequest, acquired := runtime.acquireRequest(httptest.NewRequest(http.MethodGet, "/api/events", nil))
+	request, releaseRequest, acquired := runtime.acquireRequest(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/events", nil))
 	if !acquired {
 		t.Fatal("failed to acquire synthetic query request")
 	}

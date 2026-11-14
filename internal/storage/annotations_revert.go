@@ -36,6 +36,17 @@ type AgentAnnotationRevertResult struct {
 // The revert is all or nothing: on error nothing changed and the result is
 // zero.
 func (s *AnnotationsStore) RevertAgentAnnotations(runID string) (AgentAnnotationRevertResult, error) {
+	return s.revertAgentAnnotations(runID, true)
+}
+
+// PreviewAgentAnnotationRevert returns what RevertAgentAnnotations would do
+// now and changes nothing: it runs the same steps in a transaction that it
+// rolls back.
+func (s *AnnotationsStore) PreviewAgentAnnotationRevert(runID string) (AgentAnnotationRevertResult, error) {
+	return s.revertAgentAnnotations(runID, false)
+}
+
+func (s *AnnotationsStore) revertAgentAnnotations(runID string, commit bool) (AgentAnnotationRevertResult, error) {
 	runID = strings.TrimSpace(runID)
 	if runID == "" {
 		return AgentAnnotationRevertResult{}, fmt.Errorf("run_id is required")
@@ -60,6 +71,9 @@ func (s *AnnotationsStore) RevertAgentAnnotations(runID string) (AgentAnnotation
 			return AgentAnnotationRevertResult{}, err
 		}
 		handled = append(handled, ids...)
+	}
+	if !commit {
+		return result, nil
 	}
 	if _, err := execForProvenanceRecords(tx, `
 		UPDATE annotation_provenance SET reverted_at = ?
