@@ -322,6 +322,11 @@ func serveHistogram[T any](
 		writeJSON(w, []T{})
 		return
 	}
+	// Without a min_date the histogram leaves out the rows dated before
+	// 2000-01-01, mostly epoch and other sentinel stamps, as it always did.
+	if filter.MinDate == "" {
+		filter.MinDate = storage.DefaultMinDate
+	}
 
 	buckets, err := query(r.Context(), bucket, filter)
 	if err != nil {
@@ -993,7 +998,7 @@ func (h *APIHandler) HandleSetConfig(w http.ResponseWriter, r *http.Request) {
 		writeBodyError(w, err, "Invalid request body")
 		return
 	}
-	if err := validateUIConfig(cfg, time.Now()); err != nil {
+	if err := config.ValidateUIConfig(cfg, time.Now()); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}

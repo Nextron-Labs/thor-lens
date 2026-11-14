@@ -37,9 +37,9 @@ type bucketToolResponse struct {
 
 // TestBucketTotalsReconcileWithExcludedCounts checks that every row the
 // bucket tools leave out is accounted for: bucket rows plus the excluded
-// untimed and pre-minimum-date rows equal what get_filtered_counts counts for
-// the same range. Without the excluded counts an agent cannot tell that a
-// histogram omits the 1985 rows that timeline triage looks for.
+// untimed rows equal what get_filtered_counts counts for the same range. The
+// buckets hold the 1985 rows that timeline triage looks for; they used to
+// leave out every row dated before 2000-01-01 and count it apart.
 func TestBucketTotalsReconcileWithExcludedCounts(t *testing.T) {
 	handler := newContractHandlerFromContent(t, strings.Join(rowBasisAuditLines, "\n")+"\n", "")
 	const wideFrom, wideTo = "1900-01-01T00:00:00Z", "2100-01-01T00:00:00Z"
@@ -53,15 +53,14 @@ func TestBucketTotalsReconcileWithExcludedCounts(t *testing.T) {
 		wantUntimed int64
 		wantBefore  int64
 	}{
-		{"get_time_buckets", map[string]any{"bucket": "day"}, "", 2, 2},
-		{"get_time_buckets", map[string]any{"bucket": "day", "object_type": "file"}, "file", 1, 1},
-		{"get_buckets_by_type", map[string]any{"bucket": "day"}, "", 2, 2},
-		{"get_buckets_by_score", map[string]any{"bucket": "day"}, "", 2, 2},
+		{"get_time_buckets", map[string]any{"bucket": "day"}, "", 2, 0},
+		{"get_time_buckets", map[string]any{"bucket": "day", "object_type": "file"}, "file", 1, 0},
+		{"get_buckets_by_type", map[string]any{"bucket": "day"}, "", 2, 0},
+		{"get_buckets_by_score", map[string]any{"bucket": "day"}, "", 2, 0},
 		// An explicit range already leaves untimed rows out of get_filtered_counts.
-		{"get_time_buckets", map[string]any{"bucket": "year", "from": wideFrom, "to": wideTo}, "", 0, 2},
-		{"get_buckets_by_type", map[string]any{"bucket": "year", "from": wideFrom, "to": wideTo}, "", 0, 2},
-		{"get_buckets_by_score", map[string]any{"bucket": "year", "from": wideFrom, "to": wideTo}, "", 0, 2},
-		// A range that starts after the minimum date has nothing before it.
+		{"get_time_buckets", map[string]any{"bucket": "year", "from": wideFrom, "to": wideTo}, "", 0, 0},
+		{"get_buckets_by_type", map[string]any{"bucket": "year", "from": wideFrom, "to": wideTo}, "", 0, 0},
+		{"get_buckets_by_score", map[string]any{"bucket": "year", "from": wideFrom, "to": wideTo}, "", 0, 0},
 		{"get_time_buckets", map[string]any{"bucket": "day", "from": "2026-01-01T00:00:00Z", "to": "2026-12-31T00:00:00Z"}, "", 0, 0},
 	}
 	for _, test := range tests {
@@ -106,7 +105,7 @@ func TestBucketTotalsReconcileWithExcludedCounts(t *testing.T) {
 				t.Fatalf("%s %v has no excluded counts: its buckets hold %d of the %d %s that get_filtered_counts counts",
 					test.tool, test.args, bucketRows, wantRows, response.CountBasis)
 			}
-			want := bucketToolExcluded{UntimedRows: test.wantUntimed, BeforeMinDateRows: test.wantBefore, MinDate: "2000-01-01T00:00:00Z"}
+			want := bucketToolExcluded{UntimedRows: test.wantUntimed, BeforeMinDateRows: test.wantBefore}
 			if *response.Excluded != want {
 				t.Errorf("excluded = %+v, want %+v", *response.Excluded, want)
 			}

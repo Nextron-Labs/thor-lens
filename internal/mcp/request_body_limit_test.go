@@ -23,9 +23,10 @@ func paddedPing(t *testing.T, id, size int) string {
 	return strings.Replace(string(empty), `"pad":""`, `"pad":"`+strings.Repeat("p", size-len(empty))+`"`, 1)
 }
 
-// postBody POSTs body as application/json. With chunked set, the request
-// has no Content-Length, so only reading the body shows its size.
-func postBody(t *testing.T, target, body string, chunked bool) (int, string) {
+// postBody POSTs body as application/json, in session unless it is empty.
+// With chunked set, the request has no Content-Length, so only reading the
+// body shows its size.
+func postBody(t *testing.T, target, session, body string, chunked bool) (int, string) {
 	t.Helper()
 	var reader io.Reader = strings.NewReader(body)
 	if chunked {
@@ -37,6 +38,9 @@ func postBody(t *testing.T, target, body string, chunked bool) (int, string) {
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json, text/event-stream")
+	if session != "" {
+		request.Header.Set(sessionHeader, session)
+	}
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatalf("POST %s: %v", target, err)
@@ -60,18 +64,19 @@ func TestMCPRequestBodiesAreCappedAtOneMiB(t *testing.T) {
 	sse := newSSETestServer(t, handler)
 	stream := openSSEStream(t, t.Context(), sse.url+"/mcp/sse")
 	message := stream.messageEndpoint(t).String()
+	session := initializeSession(t, streamable.URL+"/mcp")
 
 	for _, transport := range []struct {
-		name, target string
-		served       int
-		answer       func(t *testing.T, id int, body string)
+		name, target, session string
+		served                int
+		answer                func(t *testing.T, id int, body string)
 	}{
-		{"POST /mcp", streamable.URL + "/mcp", http.StatusOK, func(t *testing.T, id int, body string) {
+		{"POST /mcp", streamable.URL + "/mcp", session, http.StatusOK, func(t *testing.T, id int, body string) {
 			if !strings.Contains(body, `"result":{}`) {
 				t.Errorf("POST /mcp ping %d answered %.200q, want an empty result", id, body)
 			}
 		}},
-		{"POST /mcp/message", message, http.StatusAccepted, func(t *testing.T, id int, _ string) {
+		{"POST /mcp/message", message, "", http.StatusAccepted, func(t *testing.T, id int, _ string) {
 			if event := stream.next(t); !strings.Contains(event.data, `"result":{}`) {
 				t.Errorf("POST /mcp/message ping %d answered %+v on the stream, want an empty result", id, event)
 			}
@@ -82,13 +87,13 @@ func TestMCPRequestBodiesAreCappedAtOneMiB(t *testing.T) {
 			if chunked {
 				call += " without Content-Length"
 			}
-			if status, body := postBody(t, transport.target, paddedPing(t, 1, limit), chunked); status != transport.served {
+			if status, body := postBody(t, transport.target, transport.session, paddedPing(t, 1, limit), chunked); status != transport.served {
 				t.Errorf("%s of exactly 1 MiB = %d %.200q, want %d", call, status, body, transport.served)
 			} else {
 				transport.answer(t, 1, body)
 			}
 			for _, size := range []int{limit + 1, 4 * limit} {
-				status, body := postBody(t, transport.target, paddedPing(t, 2, size), chunked)
+				status, body := postBody(t, transport.target, transport.session, paddedPing(t, 2, size), chunked)
 				var refusal struct {
 					Error struct {
 						Message string `json:"message"`
@@ -103,7 +108,7 @@ func TestMCPRequestBodiesAreCappedAtOneMiB(t *testing.T) {
 	}
 	// The refused messages never reached the server: the next event on the
 	// stream answers the next accepted request.
-	if status, body := postBody(t, message, `{"jsonrpc":"2.0","id":3,"method":"ping"}`, false); status != http.StatusAccepted {
+	if status, body := postBody(t, message, "", `{"jsonrpc":"2.0","id":3,"method":"ping"}`, false); status != http.StatusAccepted {
 		t.Fatalf("POST /mcp/message = %d %q, want 202", status, body)
 	}
 	if event := stream.next(t); !strings.Contains(event.data, `"id":3`) {

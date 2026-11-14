@@ -40,8 +40,8 @@ var (
 	// Nanosecond timestamps use a signed 64-bit Unix-nanosecond value. Map
 	// legacy invalid/out-of-range values to a stable, representable sentinel so
 	// they cannot wrap into an apparently valid date.
-	parquetNanosecondSentinel = time.Date(1677, 9, 22, 0, 0, 0, 0, time.UTC)
-	parquetNanosecondMax      = time.Date(2262, 4, 11, 23, 47, 16, 0, time.UTC)
+	parquetNanosecondSentinel = timeline.EarliestStorableTime
+	parquetNanosecondMax      = timeline.LatestStorableTime
 )
 
 // ParquetWriter writes timeline events to partitioned Parquet files

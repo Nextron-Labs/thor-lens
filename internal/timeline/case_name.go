@@ -1,10 +1,15 @@
 package timeline
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
 )
+
+// errWindowsFolderCharacter refuses a case name with a character that Windows
+// does not allow in folder names.
+var errWindowsFolderCharacter = errors.New(`case name must not contain any of < > : " | ? * (Windows does not allow them in folder names)`)
 
 // ValidateCaseName checks that name can name a case directory directly below
 // a cases directory. Every case name must pass it, also the name of an
@@ -22,6 +27,11 @@ func ValidateCaseName(name string) error {
 	}
 	if name == "." || name == ".." || strings.HasPrefix(name, ".") {
 		return fmt.Errorf("case name must not be a relative or hidden path")
+	}
+	// On Windows a letter and a colon at the start, as in "a:b", name a drive.
+	// The colon is what no folder name may have, not a path separator.
+	if filepath.VolumeName(name) != "" && !strings.ContainsAny(name, `/\`) {
+		return errWindowsFolderCharacter
 	}
 	if filepath.IsAbs(name) || filepath.Clean(name) != filepath.Base(name) || strings.ContainsAny(name, `/\\`) {
 		return fmt.Errorf("case name must not contain path separators")
@@ -56,7 +66,7 @@ func ValidateNewCaseName(name string) error {
 		return err
 	}
 	if strings.ContainsAny(name, `<>:"|?*`) {
-		return fmt.Errorf(`case name must not contain any of < > : " | ? * (Windows does not allow them in folder names)`)
+		return errWindowsFolderCharacter
 	}
 	// The query engine reads a case's evidence through a file pattern, in
 	// which [ and ] enclose a set of characters. The engine escapes them, but

@@ -6994,6 +6994,10 @@
     "tool": "list_tags",
     "arguments": {},
     "output": {
+      "count": 4,
+      "has_more": false,
+      "limit": 100,
+      "offset": 0,
       "tags": [
         {
           "tag": "ioc",
@@ -7012,6 +7016,7 @@
           "count": 1
         }
       ],
+      "total": 4,
       "total_tags": 4
     }
   },
@@ -7025,7 +7030,11 @@
         "0000000000002000",
         "000000000000200b",
         "0000000000002014"
-      ]
+      ],
+      "has_more": false,
+      "limit": 100,
+      "offset": 0,
+      "total": 3
     }
   },
   {

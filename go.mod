@@ -2,6 +2,8 @@ module github.com/NextronSystems/thor-lens
 
 go 1.26.0
 
+toolchain go1.26.11
+
 require (
 	github.com/apache/arrow/go/v15 v15.0.2
 	github.com/klauspost/compress v1.20.4
