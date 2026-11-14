@@ -253,8 +253,20 @@ func TestCaseLaneTotalsAndPagesAgreeForHundredsOfEventsPerLane(t *testing.T) {
 	for _, id := range chunk(0) {
 		wantIDs[caseLaneActionable][id] = true
 	}
-	for _, id := range chunk(1) {
-		wantIDs[caseLaneAICleared][id] = true
+	// A benign verdict clears only an event scored below THOR's Warning band;
+	// the others wait in Needs review.
+	benign, err := handler.query.GetEvents(storage.EventsFilter{EventIDs: chunk(1), Limit: perLane})
+	if err != nil || len(benign.Events) != perLane {
+		t.Fatalf("load benign lane events: %d events, err=%v", len(benign.Events), err)
+	}
+	for _, event := range benign.Events {
+		if event.Score >= 60 {
+			wantIDs[caseLaneNeedsReview][event.EventID] = true
+			wantTotals[caseLaneNeedsReview]++
+			wantTotals[caseLaneAICleared]--
+		} else {
+			wantIDs[caseLaneAICleared][event.EventID] = true
+		}
 	}
 	for _, id := range chunk(2) {
 		wantIDs[caseLaneActionable][id] = true
