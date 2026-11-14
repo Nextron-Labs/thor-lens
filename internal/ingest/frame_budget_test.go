@@ -200,6 +200,15 @@ func requireFramesWithinTheFrameBudget(t *testing.T, recordBytes int, partial []
 // them must still be received: partly received frames must not wait on each
 // other for budget.
 func TestConcurrentLargeRecordsAreAllReceived(t *testing.T) {
+	for name, frame := range map[string]func(string) string{
+		"newline": func(record string) string { return record + "\n" },
+		"octet":   func(record string) string { return fmt.Sprintf("%d %s", len(record), record) },
+	} {
+		t.Run(name, func(t *testing.T) { requireConcurrentLargeRecordsReceived(t, frame) })
+	}
+}
+
+func requireConcurrentLargeRecordsReceived(t *testing.T, frame func(string) string) {
 	const recordBytes = 64 << 10
 	const senders = 6
 	receiver, cancel, serveDone := startTestReceiver(t, Config{
@@ -214,7 +223,7 @@ func TestConcurrentLargeRecordsAreAllReceived(t *testing.T) {
 		defer connection.Close()
 		connections = append(connections, connection)
 		fields := `{"x":"` + strings.Repeat("a", recordBytes-512) + `"}`
-		records = append(records, v3Record("THOR assessment", "Info", "Files", "HOST", fmt.Sprintf("scan-%d", index), "large", fields)+"\n")
+		records = append(records, frame(v3Record("THOR assessment", "Info", "Files", "HOST", fmt.Sprintf("scan-%d", index), "large", fields)))
 	}
 	// Every sender first sends half of its record, so all frames are partly
 	// received at the same time, and then the rest.

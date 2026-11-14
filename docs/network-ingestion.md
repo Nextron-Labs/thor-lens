@@ -142,7 +142,9 @@ are still arriving share 32 MiB (eight records). These limits have no option,
 except that an `--ingest-max-connections` value below eight lowers the eight
 frames and records to that value. A frame takes its
 share as its bytes arrive, so a sender that stops in the middle of a frame holds
-only what it has sent and does not delay other senders. An oversized frame is
+only what it has sent and does not delay other senders. This holds for an RFC
+6587 octet-counted frame as well: the length it declares reserves nothing
+until those bytes arrive. An oversized frame is
 skipped without being buffered, up to its RFC 6587 length or the next newline,
 and the connection continues with the next frame. An oversized frame, or one
 that the sender leaves incomplete, is counted as rejected evidence, changes
