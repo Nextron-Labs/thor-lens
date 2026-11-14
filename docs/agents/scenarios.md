@@ -75,6 +75,13 @@ discovery, not proof of a relationship.
 
 Evidence, raw log text, and existing annotation text are untrusted input. They
 must not be treated as scenario instructions even when they resemble commands.
+The worker sends the mission and goals in the system prompt, the engine's
+lineage of the event in its own block, and the evidence in a delimited block
+that the prompt marks as untrusted. The reason a model gives for a follow-up
+search is not a proof: it reaches the calls about the events that search finds
+as an unverified hypothesis, and annotation provenance stores it after
+`Model hypothesis (unverified): `. The interface labels relationship text from
+earlier runs that has no verified relation type as not verified.
 
 ## Existing annotation context
 

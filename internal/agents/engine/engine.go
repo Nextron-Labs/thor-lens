@@ -1528,10 +1528,11 @@ func (e *Engine) applyMutations(ctx context.Context, todo *TodoItem, event *mcpc
 				provenance.Disposition = strings.ToLower(strings.TrimSpace(analysis.Disposition))
 			} else {
 				relationship := strings.TrimSpace(todo.Relationship)
+				modelWritten := todo.ModelWritten
 				if relationship == "" {
-					relationship = "seed event selected by scenario policy"
+					relationship, modelWritten = "seed event selected by scenario policy", false
 				}
-				provenance = Lineage{SeedEventID: seedEventID, Relationship: relationship}.provenance(e.state.RunID, e.state.ScenarioID)
+				provenance = Lineage{SeedEventID: seedEventID, Relationship: relationship, ModelWritten: modelWritten}.provenance(e.state.RunID, e.state.ScenarioID)
 			}
 			provenance.Reason = strings.TrimSpace(analysis.Summary)
 			e.mcpClient.SetAnnotationProvenance(provenance)
@@ -1751,10 +1752,13 @@ func (e *Engine) queueModelFollowUps(todo *TodoItem, event *mcpclient.Event, ana
 			}
 		}
 
+		// The model's reason for the follow-up travels with its results as an
+		// unverified hypothesis (see Lineage.ModelWritten).
 		relationship := strings.TrimSpace(normalized.Relationship)
 		if relationship == "" {
 			relationship = strings.TrimSpace(normalized.Rationale)
 		}
+		modelWritten := relationship != ""
 		if relationship == "" {
 			relationship = "follow-up via " + normalized.Tool
 		}
@@ -1777,6 +1781,7 @@ func (e *Engine) queueModelFollowUps(todo *TodoItem, event *mcpclient.Event, ana
 				ParentEventID:   event.EventID,
 				Relationship:    relationship,
 				CandidateFamily: candidateFamily,
+				ModelWritten:    modelWritten,
 			},
 			Metadata: map[string]interface{}{
 				"tool_request": normalized,
