@@ -1014,7 +1014,7 @@ The local HTTP API has these route groups; the web UI uses most of them:
 | Case and counts | `GET /api/meta`, `/api/time-kinds`, `/api/hostname-counts`, `/api/filtered-counts` |
 | Buckets | `GET /api/buckets`, `/api/buckets-by-type`, `/api/buckets-by-score` |
 | Events | `GET /api/events`, `GET /api/event/{id}`, `GET /api/reference-targets`, and lane-aware `GET /api/case-events` (`actionable`, `needs_review`, `ai_cleared`, or `dismissed`; annotation `types` include `assessment`; `run_id` keeps one agent run's events) |
-| Tags and comments | `GET/POST /api/event/{id}/tags`, `DELETE /api/event/{id}/tags/{tag}`, `GET/POST /api/event/{id}/comments`, `GET/DELETE /api/tags` |
+| Tags and comments | `GET/POST /api/event/{id}/tags`, `DELETE /api/event/{id}/tags/{tag}`, `GET/POST /api/event/{id}/comments`, `DELETE /api/event/{id}/comments/{commentId}`, `POST /api/event/{id}/comments/{commentId}/restore`, `GET/DELETE /api/tags` |
 | Bookmarks | `PUT/DELETE /api/event/{id}/bookmark` |
 | Case disposition | `PUT/DELETE /api/event/{id}/case-disposition` (an analyst's verdict; see below) |
 | Selections | `GET/POST /api/selections`, `GET/POST /api/selections/{id}/events`, `DELETE /api/selections/{id}/events/{eventId}` |
@@ -1082,6 +1082,18 @@ case requests that are still running. Such a request answers `503` with
 `{"error": "the case was closed while the request ran"}`; earlier versions
 answered the event list, the counts, the histograms, Case View, event details,
 Operations, run outcomes and the case export with `200` and an empty body.
+
+`DELETE /api/event/{id}/comments/{commentId}` deletes a comment: it stays in
+`annotations.sqlite` with the time of the deletion, and the event details,
+the comment counts and filters, Case View, both case exports and the MCP tools
+leave it out. `POST /api/event/{id}/comments/{commentId}/restore` brings it
+back; it is the web interface's **Undo**. Both answer `{"status": "ok"}`, also
+when the comment already was deleted or live, and `404` for a comment the
+event does not have. The analyst's comments can be deleted, and so can an AI
+comment that no run wrote (an MCP `add_comment` without run provenance). An
+AI comment that a run wrote answers `409` and names the run: undoing that
+run's changes on the Agents page withdraws it. Earlier versions could not
+delete a comment at all.
 
 `PUT /api/event/{id}/case-disposition` records an analyst's verdict on an
 event. `{"disposition": "confirmed", "reason": "malicious"}` (or

@@ -462,10 +462,27 @@ open, including one for which THOR reported completion. **Delete scan** first
 previews the exact number of affected events and then requires a separate
 confirmation; the deletion cannot be undone.
 Deletion remains unavailable while a sender connection is associated with that
-scan. It is also blocked when an event from the scan is referenced by analyst
-annotations, selections, dispositions, structured AI assessments or their
-evidence references, provenance, or an AI investigation trace, or while an AI
-run is active for the case.
+scan, or while an AI run is active for the case. It is also blocked while
+saved work that still stands refers to an event from the scan, and the refusal
+names each kind with the number of the scan's events it refers to and how to
+release it:
+
+| Kind | Released by |
+|---|---|
+| Comments: the analyst's, and AI comments that no run wrote | Deleting them in the event's Comments tab |
+| Analyst tags and bookmarks | Removing them in the event's details |
+| Saved selections | Removing the events from the selection |
+| An analyst verdict (dismissed or confirmed) | Restoring the event to the case or withdrawing the confirmation |
+| AI run results: AI tags and bookmarks, comments a run wrote, assessments and their evidence, the seed, parent and evidence events of their provenance, and the investigation trace of the run | Undoing the run's changes on the Agents page |
+
+History blocks nothing: deleted comments, the `Human decision:` comments that
+record a verdict, a withdrawn verdict, a reverted or dry-run assessment, the
+provenance of an undone run and the trace of an undone or dry run. Earlier
+versions counted all of it, so one comment, or one past AI run, kept a scan
+from ever being deleted. That history stays in the case after the deletion,
+with the IDs of events that no longer exist: no view of the evidence shows it,
+the agent run history still lists it, and a deleted comment of the scan can
+no longer be restored.
 
 On confirmation, Lens rebuilds the queryable case atomically from the remaining
 receive spools. Other scans can continue to receive records during that work.
