@@ -39,6 +39,7 @@ web/                   React frontend
 ```bash
 make build
 make build-agents
+make check-licenses
 go test ./internal/...
 
 cd web
@@ -56,6 +57,11 @@ not change in place. The frontend build in `internal/server/static/dist/` is
 ignored by Git and never committed; a binary built without it (`go build`,
 `make build-backend` on a fresh clone) serves the committed placeholder page
 in `internal/server/static/placeholder/` and logs a warning.
+
+`make build-release` builds what the Release workflow builds for this
+platform (archive, SBOM, notices, `SHA256SUMS`) into the ignored `dist/`.
+Windows and macOS build and test only in `.github/workflows/platforms.yml`, on
+master, tags and nightly; see the README's Releases section.
 
 ## Running the application
 
