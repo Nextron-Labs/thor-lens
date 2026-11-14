@@ -19,7 +19,7 @@ import {
   IconFolderOpen,
   IconRefresh,
 } from '@tabler/icons-react';
-import type { RefObject } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import type { IngestScanSummary, NetworkIngestSnapshot } from '../api/types';
 import {
   formatAbsoluteTime,
@@ -44,7 +44,8 @@ const RECEIVED_SCAN_COLUMNS = [
 ] as const;
 
 // The Receiver panel's received case: its live or final status, figures,
-// received scans and case controls.
+// received scans and case controls. Its actions are one group: opening the
+// case, the seal, and the receiver actions the panel passes in `actions`.
 export function ReceivedCaseCard({
   view,
   snapshot,
@@ -59,6 +60,7 @@ export function ReceivedCaseCard({
   requestFinalize,
   requestScanRemoval,
   triggerRefresh,
+  actions,
 }: {
   view: ReceiverView;
   snapshot: NetworkIngestSnapshot;
@@ -74,6 +76,8 @@ export function ReceivedCaseCard({
   requestFinalize: () => void;
   requestScanRemoval: (scan: IngestScanSummary) => Promise<void>;
   triggerRefresh: () => void;
+  // Further receiver actions, shown after the seal.
+  actions?: ReactNode;
 }) {
   const {
     statusOutOfDate,
@@ -255,6 +259,7 @@ export function ReceivedCaseCard({
                   </span>
                 </Tooltip>
               ) : null}
+              {actions}
             </Group>
           </Stack>
         </Group>
