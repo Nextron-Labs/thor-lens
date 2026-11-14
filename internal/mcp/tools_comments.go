@@ -69,7 +69,7 @@ func (h *Handler) handleAddComment(ctx context.Context, request mcp.CallToolRequ
 		return errResult, nil
 	}
 
-	provenance, hasProvenance, provenanceError := parseAnnotationProvenance(request)
+	provenance, hasProvenance, provenanceError := h.parseAnnotationProvenance(request)
 	if provenanceError != nil {
 		return provenanceError, nil
 	}

@@ -359,7 +359,8 @@ func TestRevertAgentRunAnnotationsAnswers(t *testing.T) {
 	}
 	revert := func(runID string) *httptest.ResponseRecorder { return revertWith(handler, runID) }
 
-	requireAgentAnswer(t, "unknown run", revert("run-unknown"), http.StatusNotFound, `{"error":"run not found: run-unknown"}`)
+	requireAgentAnswer(t, "unknown run", revert("run-unknown"), http.StatusNotFound,
+		`{"error":"no run record and no changes in the case for agent run run-unknown"}`)
 	for _, runID := range []string{"run-pending", "run-running"} {
 		requireAgentAnswer(t, runID, revert(runID), http.StatusConflict,
 			`{"error":"stop the agent run before undoing its annotations"}`)

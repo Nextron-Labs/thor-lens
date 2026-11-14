@@ -810,7 +810,8 @@ Agents support:
 - Configurable LLM timeouts, transient retries, structured-output repair retries, and output limits.
 - Dry-run mode for read-only investigation.
 - Web UI monitoring with completed, partial, failed, and cancelled run outcomes, progress, persistent investigation traces, steps, and stats.
-- Agent annotation provenance and safe rollback of changes made by a completed run.
+- Agent annotation provenance and safe rollback of the changes of a run,
+  also of a `thorlens-agents` run, another MCP client's run, or a deleted run.
 - Canonical `malicious`, `suspicious`, `benign`, and `unknown` verdicts with
   confidence, summary, evidence references, provider/model/run/schema version,
   and timestamp.
@@ -1198,6 +1199,23 @@ answers `404` for a run that does not exist. `GET /api/case-events` and
 `GET /api/case-events/export` take `run_id` to keep the events that run
 assessed outside a dry run or still annotates; the lane totals, pages, and
 exports then count those events only, and an unknown run selects none.
+
+`POST /api/agents/runs/{id}/revert-annotations` also undoes a run that has no
+run record: a run of `thorlens-agents` or another MCP client, or a deleted run.
+Such a run qualifies by its changes in the case alone, it answers `404` only
+when the run has neither a record nor a change left, and undoing a registered
+run of another client ends its registration first. Earlier versions answered
+`404` for every run without a record. The undo withdraws the run's tags,
+comments, and bookmarks (keeping those another run still claims) and its AI
+assessments, which keep their rows for audit; it is final. `GET
+/api/agents/runs/{id}/revert-preview` answers what the undo would do now, with
+the same `result` fields as the undo (`assessments_reverted` included), and
+`lane_exits`, the number of the run's events that would leave each Case lane
+(`actionable`, `needs_review`, `ai_cleared`, `dismissed`) once its assessments
+are withdrawn; it changes nothing and answers as the undo would refuse. `GET
+/api/agents/annotation-runs` lists the runs without a record that still have
+changes in the case, each with its `run_id`, `scenario_id`, and the number of
+`tags`, `comments`, `bookmarks`, and `assessments` an undo would withdraw.
 
 Earlier versions also routed `POST /api/agents/runs/all`, which started
 nothing and always answered `501`. The route is gone, so such a request now

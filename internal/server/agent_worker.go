@@ -28,6 +28,7 @@ type AgentWorker struct {
 	dryRun           bool
 	limits           status.AgentRunLimits
 	mcpServerURL     string
+	runToken         string // proves the run's registration to MCP
 	assessmentStore  *storage.AnnotationsStore
 	lifecycleMu      sync.RWMutex
 	engine           *engine.Engine
@@ -213,6 +214,7 @@ func (w *AgentWorker) runWithEngine(ctx context.Context) (string, string, error)
 
 	cfg := agentruntime.BuildEngineConfig(w.config, provider, w.engineLimits(), agentruntime.EngineOptions{
 		MCPServerURL:       w.mcpServerURL,
+		RunToken:           w.runToken,
 		DryRun:             w.dryRun,
 		AssessmentRecorder: assessmentRecorder,
 	})

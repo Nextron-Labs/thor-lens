@@ -60,7 +60,7 @@ func (h *Handler) handleApplyAgentAnnotationBundle(ctx context.Context, request 
 		return errResult, nil
 	}
 
-	provenance, hasProvenance, provenanceError := parseAnnotationProvenance(request)
+	provenance, hasProvenance, provenanceError := h.parseAnnotationProvenance(request)
 	if provenanceError != nil {
 		return provenanceError, nil
 	}

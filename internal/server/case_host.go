@@ -289,6 +289,8 @@ func (h *caseHost) handleMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	runtime.activeMCPRequests.Add(1)
 	h.runtimeMu.RUnlock()
+	// A call with a run's token keeps the run's registration alive.
+	runtime.agentRuns.touch(strings.TrimSpace(r.Header.Get(mcpprotocol.AgentRunTokenHeader)))
 	defer func() {
 		runtime.activeMCPRequests.Add(-1)
 		release()

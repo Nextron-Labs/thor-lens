@@ -337,8 +337,13 @@ MCP `remove_tag` or `remove_bookmark` tool, is no longer attributed to any run,
 so undoing a run never brings it back. Deleting run history does not
 automatically remove its annotations; use **Undo run changes** first when both
 should be cleaned up. Both actions ask for confirmation in a dialog, which also
-shows a failure; after an undo it lists how many annotations were removed,
-restored, and preserved.
+shows a failure. Before an undo the dialog lists, kind by kind, what it will
+withdraw (tags, comments, bookmarks, and AI assessments) and how many of the
+run's events leave each Case lane, and says that the undo is final; afterwards
+it lists what was withdrawn. Runs that have changes in the case but no run
+record (runs of the standalone CLI or another MCP client, and deleted runs)
+are listed under **Runs found only in annotations** in the **All** tab, and
+can be undone there.
 
 ### Standalone CLI
 
@@ -357,6 +362,24 @@ Start the main server first, then run the optional CLI:
 `--max-actions` overrides the scenario's total annotation-action limit for that
 run. Provider selection and the run limits are the same as for a run started
 from Agent Management.
+
+A run that may change annotations first registers with the server
+(`begin_agent_run`), which gives it its run ID (`mcp-run-…`) and a secret token
+that its MCP calls carry; the server attributes annotations only to a
+registered run (see
+[Who may attribute annotations to a run](../MCP.md#who-may-attribute-annotations-to-a-run)).
+The run ends its registration when it ends. A run whose process dies without
+that expires 30 minutes after its last call, and a server restart or case
+switch ends it at once, after which the run's annotations are refused. A dry
+run changes nothing, does not register, and keeps a local `cli-run-…` ID. The
+run's changes can be undone from Agent Management (**Runs found only in
+annotations**).
+
+Ctrl-C or `SIGTERM` stops a run: the CLI cancels it, ends its registration,
+prints the summary as **Investigation Interrupted**, and exits with `130`
+(`SIGINT`) or `143` (`SIGTERM`). A second Ctrl-C or `SIGTERM` exits at once.
+Earlier versions ended at once on the first signal and left the run without a
+summary.
 
 The CLI reaches the case only through MCP, and MCP deliberately offers no way to
 write structured assessments, so a CLI run stores none and says so before it
