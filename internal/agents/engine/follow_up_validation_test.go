@@ -80,7 +80,8 @@ func newToolReplyServer(t *testing.T, text string) (*httptest.Server, func() []s
 	var tools []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
-			ID     int64 `json:"id"`
+			ID     int64  `json:"id"`
+			Method string `json:"method"`
 			Params struct {
 				Name string `json:"name"`
 			} `json:"params"`
@@ -89,9 +90,11 @@ func newToolReplyServer(t *testing.T, text string) (*httptest.Server, func() []s
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		mu.Lock()
-		tools = append(tools, request.Params.Name)
-		mu.Unlock()
+		if request.Method == "tools/call" { // not the client's initialize handshake
+			mu.Lock()
+			tools = append(tools, request.Params.Name)
+			mu.Unlock()
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"jsonrpc": "2.0",

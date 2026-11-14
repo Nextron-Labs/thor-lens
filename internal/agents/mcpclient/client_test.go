@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1089,7 +1090,16 @@ func newMCPResultTestServer(t *testing.T, handle func(req toolCallRequest) ToolC
 			t.Fatalf("decode request: %v", err)
 		}
 		req.Header = r.Header.Clone()
-		if req.Method != "tools/call" {
+		switch req.Method {
+		case "initialize":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(jsonRPCResponse{JSONRPC: "2.0", ID: req.ID, Result: json.RawMessage(`{}`)})
+			return
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+			return
+		case "tools/call":
+		default:
 			t.Fatalf("method = %q, want tools/call", req.Method)
 		}
 
@@ -1211,8 +1221,9 @@ func TestNewClientReachesTheMCPEndpointFromEveryDocumentedURLForm(t *testing.T) 
 			if info.CaseName != "lens-case" {
 				t.Fatalf("case name = %q, want lens-case", info.CaseName)
 			}
-			if got := requestPaths(); len(got) != 1 || got[0] != "/mcp" {
-				t.Fatalf("request paths = %v, want [/mcp]", got)
+			// initialize, notifications/initialized and the tool call.
+			if got := requestPaths(); !slices.Equal(got, []string{"/mcp", "/mcp", "/mcp"}) {
+				t.Fatalf("request paths = %v, want three requests to /mcp", got)
 			}
 		})
 	}

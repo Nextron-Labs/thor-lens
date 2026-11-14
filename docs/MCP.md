@@ -41,8 +41,11 @@ built-in AI runs. For a receiver-managed
 service, this pauses automatic binding for the rest of the process: open a case
 manually to restore MCP access, or restart the service to restore automatic
 receiver binding. Opening another case makes the same configured route serve
-the new case, so clients should verify the case identity returned by THOR Lens
-rather than assuming a stable dataset from the URL alone.
+the new case, but not to an existing session: a Streamable HTTP session ends
+with the case activation that opened it, and its next request answers `404`
+(see [Streamable HTTP](#streamable-http)). A client that then starts a new
+session reads the case open now, so it should check the case identity that
+`get_case_info` returns rather than assume a stable dataset from the URL alone.
 
 Every tool result includes an opaque activation identity in
 `_meta.thor_lens_case_activation_id`. It changes whenever a case is
@@ -104,10 +107,35 @@ the shared listener; `--mcp-port 0` disables MCP while leaving the web
 application running. Built-in agent runs work through MCP, so that server
 refuses to start them (HTTP 503).
 
-The endpoint is stateless: every `POST /mcp` carries its own request and gets
-its answer. `GET /mcp` opens an event stream on which THOR Lens sends nothing,
-and `DELETE /mcp` answers 200 without ending anything, because there is no
-session.
+Each session belongs to one case activation. The answer to `initialize`
+carries a session ID in the `Mcp-Session-Id` header, and every later
+`POST /mcp`, `GET /mcp` and `DELETE /mcp` must send it back:
+
+| Request | Answer |
+|---|---|
+| `initialize` | A new session, whose ID is in `Mcp-Session-Id`. |
+| Another request without `Mcp-Session-Id` | `400` with a JSON-RPC error. |
+| A request in a session of this activation | Served. `GET /mcp` opens an event stream on which THOR Lens sends nothing. `DELETE /mcp` ends the session. |
+| A request in any other session | `404` with a JSON-RPC error. |
+
+A session ends when its case is closed, switched or reopened, when the client
+deletes it, and when the service restarts. Its next request then answers
+`404`, also while no case is open, and the MCP specification tells the client
+to send a new `initialize`. A request without a session still answers `503`
+(`no case is active`) while no case is open, and so does `initialize`. A
+client that tried before a receiver-only service opened its case is not
+refused for good: once the case is open, a new `initialize` works. Each case
+activation keeps its 1,024 most recent sessions; an older one answers `404`
+like an ended one.
+
+So a client cannot carry on silently in another case after the analyst
+switches cases: its old session is refused, and the new one starts with the
+server instructions and `get_case_info`. THOR Lens' built-in client opens one
+session for its run and stops with `MCP active case changed or closed` at the
+`404` instead of opening another, so a run that spans a switch never writes
+into the other case. The `Thor-Lens-Case-Activation-ID` pin still works within
+a session. Earlier versions were stateless: they issued no session ID, and a
+client kept working, unaware, in whichever case was open.
 
 The endpoint, on the web port or a separate `--mcp-port` alike, answers only
 requests whose `Host` is `127.0.0.1`, `localhost` or `[::1]`, on any port, so
@@ -247,6 +275,13 @@ Without the flag all three answer `404` with a JSON error that names
 `Access-Control-Allow-Origin` header. Earlier versions served these routes by
 default, and the stream answered `Access-Control-Allow-Origin: *`, so a page
 on any origin could read it.
+
+An SSE session already ends with its case: closing or switching the case
+ends the event stream, and the next case's transport does not know the old
+`sessionId`, so a message for it answers `400` with the JSON-RPC error
+`Invalid session ID`. The client reconnects to `GET /mcp/sse` for a new
+session. `POST /mcp/sse` is served by the Streamable HTTP transport, sessions
+included.
 
 The stream's first event, `endpoint`, names the message endpoint by its path,
 `/mcp/message?sessionId=<id>`. A client resolves it against the URL it

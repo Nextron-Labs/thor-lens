@@ -201,3 +201,18 @@ func TestBuiltInMCPClientUsesOneSessionAndStopsAtACaseSwitch(t *testing.T) {
 		t.Fatalf("the client opened a new session %q after the switch, want it to stop", last)
 	}
 }
+
+// A handler keeps its maxOpenSessions most recent sessions; the oldest is
+// forgotten first and then answers 404 like an ended session.
+func TestOpenSessionsAreBounded(t *testing.T) {
+	var sessions mcpSessions
+	first := sessions.start()
+	second := sessions.start()
+	for range maxOpenSessions - 1 {
+		sessions.start()
+	}
+	if sessions.known(first) || !sessions.known(second) || len(sessions.open) != maxOpenSessions {
+		t.Fatalf("after %d sessions: first known %t, second known %t, %d open; want only the oldest forgotten",
+			maxOpenSessions+1, sessions.known(first), sessions.known(second), len(sessions.open))
+	}
+}

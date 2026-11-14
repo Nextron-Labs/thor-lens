@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	mcpprotocol "github.com/NextronSystems/thor-lens/internal/mcp/protocol"
+	"github.com/NextronSystems/thor-lens/internal/version"
 	"github.com/rs/zerolog/log"
 )
 
@@ -53,6 +54,12 @@ type Client struct {
 	caseActivationID string
 	initialBinding   chan struct{}
 	initialBindOnce  sync.Once
+	// sessionMu guards the Streamable HTTP session that the first call opens.
+	// sessionID stays empty when the server issues none, as earlier THOR Lens
+	// servers did.
+	sessionMu     sync.Mutex
+	sessionOpened bool
+	sessionID     string
 }
 
 // NewClient creates a new MCP client for the server at serverURL, normalized as
@@ -179,6 +186,10 @@ func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]
 		return nil, err
 	}
 	defer releaseInitialBinding()
+	session, err := c.openSession(ctx)
+	if err != nil {
+		return nil, err
+	}
 
 	// Build JSON-RPC 2.0 request
 	req := jsonRPCRequest{
@@ -202,51 +213,25 @@ func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]
 		Str("request", snippet(body, maxLoggedBodyBytes)).
 		Msg("MCP CallTool request")
 
-	httpReq, err := http.NewRequestWithContext(ctx, "POST", c.baseURL, bytes.NewReader(body))
+	status, _, respBody, err := c.post(ctx, body, session)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "application/json")
-	if activationID := c.boundCaseActivationID(); activationID != "" {
-		httpReq.Header.Set(mcpprotocol.CaseActivationIDHeader, activationID)
-	}
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		log.Error().Err(err).Str("url", c.baseURL).Msg("MCP request failed")
-		return nil, fmt.Errorf("failed to send request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, int64(c.maxResponseBytes)+1))
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-	if len(respBody) > c.maxResponseBytes {
-		return nil, fmt.Errorf("MCP response body (status %d) is larger than %d MiB: %s…",
-			resp.StatusCode, c.maxResponseBytes>>20, prefix(respBody, maxErrorBodyBytes))
+		return nil, err
 	}
 
 	log.Trace().
-		Int("status", resp.StatusCode).
+		Int("status", status).
 		Str("response", snippet(respBody, maxLoggedBodyBytes)).
 		Msg("MCP CallTool response")
 
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("MCP error (status %d): %s", resp.StatusCode, snippet(respBody, maxErrorBodyBytes))
+	// The server ended the session: the case it was opened on was closed or
+	// replaced. A new session would read and annotate whichever case is open
+	// now, so the call fails like a changed activation.
+	if status == http.StatusNotFound && session != "" {
+		return nil, fmt.Errorf("MCP active case changed or closed, which ended the session; reconnect before retrying")
 	}
-
-	// Parse JSON-RPC response
-	var rpcResp jsonRPCResponse
-	if err := json.Unmarshal(respBody, &rpcResp); err != nil {
-		return nil, fmt.Errorf("failed to parse JSON-RPC response: %w (body: %s)", err, snippet(respBody, maxErrorBodyBytes))
-	}
-
-	// Check for JSON-RPC error
-	if rpcResp.Error != nil {
-		return nil, fmt.Errorf("JSON-RPC error %d: %s", rpcResp.Error.Code, rpcResp.Error.Message)
+	rpcResp, err := decodeRPCResponse(status, respBody)
+	if err != nil {
+		return nil, err
 	}
 
 	// Parse the tool result from the Result field
@@ -285,6 +270,105 @@ func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]
 
 	// Return raw result if we can't parse it
 	return rpcResp.Result, nil
+}
+
+// mcpProtocolVersion is the MCP revision the client asks for in initialize.
+const mcpProtocolVersion = "2025-06-18"
+
+// openSession sends initialize and notifications/initialized once, before the
+// first tool call, and returns the session ID the server issued, empty when it
+// issued none. The session lasts as long as the case activation the server
+// has open; the client never opens a second one.
+func (c *Client) openSession(ctx context.Context) (string, error) {
+	c.sessionMu.Lock()
+	defer c.sessionMu.Unlock()
+	if c.sessionOpened {
+		return c.sessionID, nil
+	}
+	initialize, err := json.Marshal(jsonRPCRequest{
+		JSONRPC: "2.0",
+		ID:      c.requestCounter.Add(1),
+		Method:  "initialize",
+		Params: map[string]any{
+			"protocolVersion": mcpProtocolVersion,
+			"capabilities":    map[string]any{},
+			"clientInfo":      map[string]any{"name": "thor-lens-agents", "version": version.Version},
+		},
+	})
+	if err != nil {
+		return "", fmt.Errorf("failed to marshal request: %w", err)
+	}
+	status, header, respBody, err := c.post(ctx, initialize, "")
+	if err != nil {
+		return "", err
+	}
+	if _, err := decodeRPCResponse(status, respBody); err != nil {
+		return "", err
+	}
+	session := header.Get(mcpprotocol.SessionIDHeader)
+	initialized, _ := json.Marshal(map[string]string{"jsonrpc": "2.0", "method": "notifications/initialized"})
+	status, _, respBody, err = c.post(ctx, initialized, session)
+	if err != nil {
+		return "", err
+	}
+	if status/100 != 2 {
+		return "", fmt.Errorf("MCP error (status %d): %s", status, snippet(respBody, maxErrorBodyBytes))
+	}
+	c.sessionOpened, c.sessionID = true, session
+	return session, nil
+}
+
+// post sends one JSON-RPC message in session, or without a session header when
+// it is empty, and returns the answer's status, header and body, which it
+// reads up to maxResponseBytes.
+func (c *Client) post(ctx context.Context, body []byte, session string) (int, http.Header, []byte, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, "POST", c.baseURL, bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, nil, fmt.Errorf("failed to create request: %w", err)
+	}
+
+	httpReq.Header.Set("Content-Type", "application/json")
+	// The client reads only JSON answers; THOR Lens sends no event stream.
+	httpReq.Header.Set("Accept", "application/json")
+	if session != "" {
+		httpReq.Header.Set(mcpprotocol.SessionIDHeader, session)
+	}
+	if activationID := c.boundCaseActivationID(); activationID != "" {
+		httpReq.Header.Set(mcpprotocol.CaseActivationIDHeader, activationID)
+	}
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		log.Error().Err(err).Str("url", c.baseURL).Msg("MCP request failed")
+		return 0, nil, nil, fmt.Errorf("failed to send request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, int64(c.maxResponseBytes)+1))
+	if err != nil {
+		return 0, nil, nil, fmt.Errorf("failed to read response: %w", err)
+	}
+	if len(respBody) > c.maxResponseBytes {
+		return 0, nil, nil, fmt.Errorf("MCP response body (status %d) is larger than %d MiB: %s…",
+			resp.StatusCode, c.maxResponseBytes>>20, prefix(respBody, maxErrorBodyBytes))
+	}
+	return resp.StatusCode, resp.Header, respBody, nil
+}
+
+// decodeRPCResponse reads the JSON-RPC answer to a request: status must be
+// 200 and the body a response without an error.
+func decodeRPCResponse(status int, respBody []byte) (*jsonRPCResponse, error) {
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("MCP error (status %d): %s", status, snippet(respBody, maxErrorBodyBytes))
+	}
+	var rpcResp jsonRPCResponse
+	if err := json.Unmarshal(respBody, &rpcResp); err != nil {
+		return nil, fmt.Errorf("failed to parse JSON-RPC response: %w (body: %s)", err, snippet(respBody, maxErrorBodyBytes))
+	}
+	if rpcResp.Error != nil {
+		return nil, fmt.Errorf("JSON-RPC error %d: %s", rpcResp.Error.Code, rpcResp.Error.Message)
+	}
+	return &rpcResp, nil
 }
 
 // toolResultError is a tool result that the server marked as an error. Its

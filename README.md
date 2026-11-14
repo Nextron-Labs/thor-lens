@@ -956,9 +956,14 @@ HTTP transport routes:
 
 | Route | Description |
 |-------|-------------|
-| `POST /mcp` | Send MCP JSON-RPC messages. The body may take at most 1 MiB; a larger one answers `413`. |
-| `GET /mcp` | Open an event stream; THOR Lens sends no notifications on it. |
-| `DELETE /mcp` | Accepted; the transport is stateless, so there is no session to end. |
+| `POST /mcp` | Send MCP JSON-RPC messages. The body may take at most 1 MiB; a larger one answers `413`. `initialize` opens a session and returns its ID in `Mcp-Session-Id`; every later request sends it back, or answers `400`. |
+| `GET /mcp` | Open an event stream in a session; THOR Lens sends no notifications on it. |
+| `DELETE /mcp` | End the session. |
+
+A session ends when its case is closed, switched or reopened, and its next
+request answers `404`; the client then sends a new `initialize`. Earlier
+versions issued no session, so a client kept working in whichever case was
+open. See [Streamable HTTP](docs/MCP.md#streamable-http).
 | `GET /mcp/sse` | Establish a legacy SSE connection. Only with `--mcp-legacy-sse`; otherwise `404`. |
 | `POST /mcp/message?sessionId=...` | Send messages for SSE clients; the body must be `application/json` (otherwise `415`) and at most 1 MiB (otherwise `413`). Only with `--mcp-legacy-sse`; otherwise `404`. |
 

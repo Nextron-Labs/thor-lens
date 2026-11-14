@@ -17,6 +17,11 @@ const (
 	// case activation that produced its first result. It is optional so generic
 	// MCP clients remain fully compatible.
 	CaseActivationIDHeader = "Thor-Lens-Case-Activation-ID"
+
+	// SessionIDHeader is the Streamable HTTP session header of the MCP
+	// specification. THOR Lens answers initialize with a session ID that lasts
+	// as long as the case activation, and answers 404 for it afterwards.
+	SessionIDHeader = "Mcp-Session-Id"
 )
 
 // NewCaseActivationID returns an opaque identity for one activation of a case.
