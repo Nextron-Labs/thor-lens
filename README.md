@@ -309,6 +309,13 @@ its first and last 1 KiB, with an `oversize_line` import diagnostic that gives t
 line's length. Format detection skips such a line. The other lines keep their
 line numbers and event IDs.
 
+A record yields one timeline row per time it names, and every row carries the
+whole raw record. A record that names more than 64 times keeps the rows of its
+first 64, in time order, and gets a `row_limit` import diagnostic that says how
+many rows it had and how many were dropped; its `raw_record` still holds every
+time. Real THOR logs have at most 8 rows per record. Network-received cases
+apply the same limit.
+
 The importer writes events to Parquet one month at a time, in row groups of at
 most 10,000 rows or about 64 MiB of text, whichever comes first. When the months
 it has not written yet hold about 256 MiB together, it writes the largest of
