@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NextronSystems/thor-lens/internal/ingest"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 	"github.com/rs/zerolog/log"
 )
@@ -59,7 +60,15 @@ func (h *caseHost) handleListCases(w http.ResponseWriter, r *http.Request) {
 
 type removeCaseResponse struct {
 	RemovedCase string `json:"removed_case"`
+	// RemovedReceiveSession is set when the case was received over the
+	// network and the raw records its receive session kept went with it.
+	RemovedReceiveSession bool `json:"removed_receive_session,omitempty"`
 }
+
+// receiveSessionInTombstone is where case removal moves the receive session of
+// a received case: into the quarantined case, so that one tree removal deletes
+// both, and a removal that stops leaves one tombstone (see sweepStaleStaging).
+const receiveSessionInTombstone = ".receive-session"
 
 func (h *caseHost) handleRemoveCase(w http.ResponseWriter, r *http.Request) {
 	if !requireSetupRequest(w, r) {
@@ -140,18 +149,61 @@ func (h *caseHost) handleRemoveCase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Another service on this cases directory may have the case, or the
+	// receive session of a received case, open. Neither lock is taken: a
+	// refused removal must not change the case's last opened time.
+	caseDir := filepath.Join(h.casesDir, name)
+	if caseOpenElsewhere(caseDir) {
+		writeError(w, http.StatusConflict, (&caseOpenElsewhereError{name: name}).Error())
+		return
+	}
+	session := h.receiveSessionOf(root, name)
+	if session != "" && receiveSessionInUse(filepath.Join(h.casesDir, session)) {
+		writeError(w, http.StatusConflict, receiveSessionInUseMessage(name))
+		return
+	}
+
 	tombstone, changed, err := quarantineCaseForRemoval(root, name, info)
 	if err != nil {
 		log.Error().Err(err).Str("case", name).Str("tombstone", tombstone).Msg("Could not prepare exact case for removal")
-		if changed {
+		switch {
+		case changed:
 			writeError(w, http.StatusInternalServerError, "case changed during removal and could not be restored automatically")
-		} else {
+		case caseOpenElsewhere(caseDir):
+			// Windows refuses to move a folder with an open file in it.
+			writeError(w, http.StatusConflict, (&caseOpenElsewhereError{name: name}).Error())
+		default:
 			writeError(w, http.StatusInternalServerError, "could not prepare case removal")
 		}
 		return
 	}
 	if changed {
 		writeError(w, http.StatusConflict, "case changed while removal was being prepared; no case data was deleted")
+		return
+	}
+	if session != "" {
+		err := root.Rename(session, filepath.Join(tombstone, receiveSessionInTombstone))
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			session = ""
+		case err != nil:
+			status, message := http.StatusInternalServerError, "could not prepare case removal"
+			if receiveSessionInUse(filepath.Join(h.casesDir, session)) {
+				status, message = http.StatusConflict, receiveSessionInUseMessage(name)
+			}
+			log.Error().Err(err).Str("case", name).Msg("Could not take the receive session of a case for removal")
+			abandonCaseRemoval(w, root, tombstone, name, "", status, message)
+			return
+		}
+	}
+	// A service that opened the case or its session after the checks above
+	// holds its lock in the quarantine now.
+	if caseOpenElsewhere(filepath.Join(h.casesDir, tombstone)) {
+		abandonCaseRemoval(w, root, tombstone, name, session, http.StatusConflict, (&caseOpenElsewhereError{name: name}).Error())
+		return
+	}
+	if session != "" && receiveSessionInUse(filepath.Join(h.casesDir, tombstone, receiveSessionInTombstone)) {
+		abandonCaseRemoval(w, root, tombstone, name, session, http.StatusConflict, receiveSessionInUseMessage(name))
 		return
 	}
 	h.invalidateCaseRemovalTokens(name)
@@ -161,8 +213,70 @@ func (h *caseHost) handleRemoveCase(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "case was removed from the case list, but some files could not be deleted; manual cleanup may be required")
 		return
 	}
-	log.Info().Str("case", name).Msg("Case removed")
-	writeJSON(w, removeCaseResponse{RemovedCase: name})
+	log.Info().Str("case", name).Bool("receive_session", session != "").Msg("Case removed")
+	writeJSON(w, removeCaseResponse{RemovedCase: name, RemovedReceiveSession: session != ""})
+}
+
+// receiveSessionOf returns the receive session of the received case name, as
+// a path relative to root, or "" when there is none: the case records no
+// receive session, or .incoming holds no session of that name, or the one
+// there recorded another session ID and is not the case's.
+func (h *caseHost) receiveSessionOf(root *os.Root, name string) string {
+	data, err := root.ReadFile(filepath.Join(name, "meta.json"))
+	var meta timeline.CaseMeta
+	if err != nil || json.Unmarshal(data, &meta) != nil || meta.Ingestion == nil ||
+		strings.TrimSpace(meta.Ingestion.SessionID) == "" {
+		return ""
+	}
+	session := filepath.Join(".incoming", name)
+	for _, directory := range []string{".incoming", session} {
+		info, err := root.Lstat(directory)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return ""
+		}
+	}
+	identity, err := ingest.ReadSessionIdentity(filepath.Join(h.casesDir, session), name)
+	if err != nil || identity.SessionID != meta.Ingestion.SessionID {
+		log.Warn().Err(err).Str("case", name).
+			Msg("Keeping a receive session of the case's name that is not the case's own")
+		return ""
+	}
+	return session
+}
+
+// receiveSessionInUse reports whether a receiver has the receive session in
+// sessionDir open. As caseOpenElsewhere does, it lets a lock that cannot be
+// read pass, and logs that.
+func receiveSessionInUse(sessionDir string) bool {
+	held, err := ingest.SessionLockHeld(sessionDir)
+	if err != nil {
+		log.Warn().Err(err).Str("session", sessionDir).
+			Msg("Could not read the receive session lock; a receiver that uses it is not detected")
+		return false
+	}
+	return held
+}
+
+func receiveSessionInUseMessage(name string) string {
+	return fmt.Sprintf("the network receiver of another THOR Lens process is using the receive session of case %s; stop that receiver first", name)
+}
+
+// abandonCaseRemoval moves the quarantined case, and its receive session when
+// session names where it came from, back and answers status and message.
+func abandonCaseRemoval(w http.ResponseWriter, root *os.Root, tombstone, name, session string, status int, message string) {
+	var err error
+	if session != "" {
+		err = restoreQuarantinedCase(root, filepath.Join(tombstone, receiveSessionInTombstone), session)
+	}
+	if err == nil {
+		err = restoreQuarantinedCase(root, tombstone, name)
+	}
+	if err != nil {
+		log.Error().Err(err).Str("case", name).Str("tombstone", tombstone).Msg("Could not restore a case whose removal was abandoned")
+		writeError(w, http.StatusInternalServerError, "case changed during removal and could not be restored automatically")
+		return
+	}
+	writeError(w, status, message)
 }
 
 // quarantineCaseForRemoval atomically captures the directory entry that was
