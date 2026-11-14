@@ -826,7 +826,7 @@ func (h *APIHandler) changeComment(w http.ResponseWriter, r *http.Request, failu
 		writeError(w, http.StatusBadRequest, "invalid comment ID")
 		return
 	}
-	if !h.requireEvent(w, eventID) {
+	if !h.requireEvent(w, r, eventID) {
 		return
 	}
 	_, err = change(eventID, commentID)
