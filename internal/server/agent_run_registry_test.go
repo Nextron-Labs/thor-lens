@@ -71,8 +71,8 @@ func TestRevertPreviewListAndRevocationOfAnExternalRun(t *testing.T) {
 		t.Fatalf("add_tag = %+v", result)
 	}
 	if _, _, err := host.runtime.annotations.UpsertAIAssessmentWithOutcome(storage.AIAssessment{
-		EventID: eventID, RunID: registration.RunID, ScenarioID: "triage", Verdict: storage.AIAssessmentVerdictBenign,
-		Confidence: 0.9, Summary: "benign", SchemaVersion: 1,
+		EventID: eventID, RunID: registration.RunID, ScenarioID: "triage", Verdict: storage.AIAssessmentVerdictMalicious,
+		Confidence: 0.9, Summary: "malicious", SchemaVersion: 1,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -102,8 +102,10 @@ func TestRevertPreviewListAndRevocationOfAnExternalRun(t *testing.T) {
 		LaneExits map[string]int                      `json:"lane_exits"`
 	}
 	get("/api/agents/runs/"+registration.RunID+"/revert-preview", &preview)
-	if preview.Result.TagsRemoved != 1 || preview.Result.AssessmentsReverted != 1 || len(preview.LaneExits) != 1 || preview.LaneExits[caseLaneAICleared] != 1 {
-		t.Fatalf("preview = %+v, want 1 tag, 1 assessment and 1 event leaving AI-cleared", preview)
+	if preview.Result.TagsRemoved != 1 || preview.Result.AssessmentsReverted != 1 || len(preview.LaneExits) != 1 || preview.LaneExits[caseLaneActionable] != 1 {
+		// The event scores 80: a benign verdict would leave it in Needs review
+		// before and after the undo, so a harmful one shows the lane it leaves.
+		t.Fatalf("preview = %+v, want 1 tag, 1 assessment and 1 event leaving Actionable", preview)
 	}
 	if tags := eventTagValues(t, service, eventID); len(tags) != 1 {
 		t.Fatalf("event tags after the preview = %v, want the run's tag", tags)

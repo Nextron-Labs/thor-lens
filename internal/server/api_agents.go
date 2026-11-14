@@ -423,9 +423,17 @@ func (h *APIHandler) revertLaneExits(runID string) (map[string]int, error) {
 		return nil, err
 	}
 	human := stringSet(humanEventIDs)
+	// A benign verdict clears only an event scored below the Warning band, so
+	// the lanes before and after the undo need the events' scores, as the Case
+	// view's do.
+	scores, err := h.query.EventScoresContext(context.Background(), eventIDs)
+	if err != nil {
+		return nil, fmt.Errorf("load scores of the run's events: %w", err)
+	}
 	for _, eventID := range eventIDs {
-		lane := classifyCaseLane(dispositions[eventID], hasStringSetValue(human, eventID), before[eventID])
-		if classifyCaseLane(dispositions[eventID], hasStringSetValue(human, eventID), after[eventID]) != lane {
+		isHuman := hasStringSetValue(human, eventID)
+		lane, _ := classifyCaseLane(dispositions[eventID], isHuman, before[eventID], scores[eventID])
+		if afterLane, _ := classifyCaseLane(dispositions[eventID], isHuman, after[eventID], scores[eventID]); afterLane != lane {
 			exits[lane]++
 		}
 	}
