@@ -853,7 +853,7 @@ func (r *Receiver) updateScanLocked(key, hostname, scanID string, envelope recor
 			errorAt = receivedAt
 			scan.LastErrorTimeBasis = ScanTimeBasisReceiverReceipt
 		}
-		scan.LastErrorMessage = strings.TrimSpace(envelope.Message)
+		scan.LastErrorMessage = truncateText(strings.TrimSpace(envelope.Message), maxErrorMessageBytes)
 		scan.LastErrorAt = timePointer(errorAt)
 	}
 	finishObserved, _, finishObservedAt, finishEndTime := exactFinishEvidence(envelope)

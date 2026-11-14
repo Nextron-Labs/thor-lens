@@ -219,6 +219,18 @@ func normalizeManifestAdditions(state *manifest) bool {
 			scan.ScanRef = stableScanRef(state.SessionID, key)
 			changed = true
 		}
+		// What a receiver before the bounds kept of sender-chosen levels and
+		// error text.
+		for _, counts := range []*map[string]int64{&scan.Assessments, &scan.Messages, &scan.ReportedAssessments, &scan.ReportedMessages} {
+			if folded, refolded := foldedCounts(*counts); refolded {
+				*counts = folded
+				changed = true
+			}
+		}
+		if message := truncateText(scan.LastErrorMessage, maxErrorMessageBytes); message != scan.LastErrorMessage {
+			scan.LastErrorMessage = message
+			changed = true
+		}
 	}
 	for key, removed := range state.RemovedScans {
 		if removed == nil {
