@@ -40,9 +40,6 @@ func (e *Engine) scoreShadowAnnotationBundleAllowed(
 	}
 	severity := strings.ToLower(strings.TrimSpace(analysis.Severity))
 	disposition := strings.ToLower(strings.TrimSpace(analysis.Disposition))
-	if e.scoreShadowAnalysisConcludesRoutine(todo, event, analysis, actionPlan) {
-		return scoreShadowAnnotationBundle{}, false, "Analysis or action plan affirmatively concludes the activity is benign, routine, expected, or a false positive"
-	}
 	if strings.TrimSpace(todo.CandidateFamily) == "" {
 		return scoreShadowAnnotationBundle{}, false, "Score-shadow child has no deterministic candidate family"
 	}

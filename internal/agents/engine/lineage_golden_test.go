@@ -398,8 +398,8 @@ func TestModelFollowUpLineageGolden(t *testing.T) {
 	}
 
 	assertLineageGolden(t, got, []string{
-		`{"id":"","type":"query","description":"Execute find_related_events follow-up: Trace exact references","priority":-107,"depth":2,"source":"follow-up:child","seed_event_id":"seed","parent_event_id":"child","relationship":"reference chain","candidate_family":"payload","metadata":{"tool_request":{"tool":"find_related_events","arguments":{"event_id":"child","limit":50,"max_score":20},"rationale":"Trace exact references","relationship":"reference chain"}},"created_at":"0001-01-01T00:00:00Z"}`,
-		`{"id":"","type":"query","description":"Execute find_related_events follow-up: Trace exact references","priority":-107,"depth":2,"source":"follow-up:child","seed_event_id":"seed","parent_event_id":"child","relationship":"reference chain","metadata":{"tool_request":{"tool":"find_related_events","arguments":{"event_id":"child","limit":50,"max_score":20},"rationale":"Trace exact references","relationship":"reference chain"}},"created_at":"0001-01-01T00:00:00Z"}`,
+		`{"id":"","type":"query","description":"Execute find_related_events follow-up: Trace exact references","priority":-107,"depth":2,"source":"follow-up:child","seed_event_id":"seed","parent_event_id":"child","relationship":"reference chain","candidate_family":"payload","model_written":true,"metadata":{"tool_request":{"tool":"find_related_events","arguments":{"event_id":"child","limit":50,"max_score":20},"rationale":"Trace exact references","relationship":"reference chain"}},"created_at":"0001-01-01T00:00:00Z"}`,
+		`{"id":"","type":"query","description":"Execute find_related_events follow-up: Trace exact references","priority":-107,"depth":2,"source":"follow-up:child","seed_event_id":"seed","parent_event_id":"child","relationship":"reference chain","model_written":true,"metadata":{"tool_request":{"tool":"find_related_events","arguments":{"event_id":"child","limit":50,"max_score":20},"rationale":"Trace exact references","relationship":"reference chain"}},"created_at":"0001-01-01T00:00:00Z"}`,
 	})
 }
 

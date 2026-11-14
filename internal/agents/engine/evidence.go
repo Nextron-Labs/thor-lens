@@ -942,6 +942,7 @@ func redactEventDataWith(data *llm.EventData, redactor *hostnameRedactor) {
 	if data.Investigation != nil {
 		data.Investigation.Mission = redactor.redactString(data.Investigation.Mission)
 		data.Investigation.Relationship = redactor.redactString(data.Investigation.Relationship)
+		data.Investigation.ModelHypothesis = redactor.redactString(data.Investigation.ModelHypothesis)
 		for index := range data.Investigation.Goals {
 			goal := &data.Investigation.Goals[index]
 			goal.Description = redactor.redactString(goal.Description)

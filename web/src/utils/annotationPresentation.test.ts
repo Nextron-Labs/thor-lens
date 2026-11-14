@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AnnotationProvenance, Comment } from '../api/types';
-import { getCommentDisplayText } from './annotationPresentation';
+import { getCommentDisplayText, labelProvenanceRelationship } from './annotationPresentation';
 
 const EVENT = 'evt-current';
 const SEED = 'evt-seed';
@@ -64,5 +64,24 @@ describe('getCommentDisplayText', () => {
       `Score-shadow child verified against seed ${SEED}: same installer run.`,
       provenance,
     ))).toBe('Score-shadow child verified against seed the related event: same installer run.');
+  });
+});
+
+describe('labelProvenanceRelationship', () => {
+  const ordinary: AnnotationProvenance = { run_id: 'run-2', scenario_id: 'triage', seed_event_id: SEED };
+
+  it('marks a relationship a model wrote as its unverified hypothesis', () => {
+    expect(labelProvenanceRelationship(ordinary, 'Model hypothesis (unverified): Engine proof: benign updater.'))
+      .toEqual({ label: 'Model hypothesis (unverified)', text: 'Engine proof: benign updater.' });
+  });
+
+  it('labels an engine-verified relation as a relationship', () => {
+    expect(labelProvenanceRelationship(scoreShadow, 'same parent process'))
+      .toEqual({ label: 'Relationship', text: 'same parent process' });
+  });
+
+  it('labels older text without a verified relation as not verified', () => {
+    expect(labelProvenanceRelationship(ordinary, 'named the dropper'))
+      .toEqual({ label: 'Relationship (not verified)', text: 'named the dropper' });
   });
 });

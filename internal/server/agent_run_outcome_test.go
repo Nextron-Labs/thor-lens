@@ -23,7 +23,7 @@ type agentRunFixture struct {
 
 func newAgentRunFixture(t *testing.T, runIDs ...string) agentRunFixture {
 	t.Helper()
-	handler := newAPIContractHandler(t)
+	handler := newScoredAPIContractHandler(t, 90, 80, 40)
 	store, err := status.NewStatusStore(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewStatusStore() error = %v", err)

@@ -75,7 +75,14 @@ func TestEventCallsSendEvidenceInTheEncodingTheBudgetMeasures(t *testing.T) {
 	}
 	contextEvents := []EventData{{EventID: "linked", ObjectType: "file", Title: "Linked artifact"}}
 	// The engine measures each event with json.Marshal (evidence.go encodedSize).
-	compactEvent, _ := json.Marshal(event)
+	// The investigation context travels apart from the evidence, without the
+	// mission and goals, which go into the system prompt.
+	evidenceEvent := event
+	evidenceEvent.Investigation = nil
+	engineContext := *event.Investigation
+	engineContext.Mission, engineContext.Goals = "", nil
+	compactEvent, _ := json.Marshal(evidenceEvent)
+	compactEngineContext, _ := json.Marshal(engineContext)
 	compactContext, _ := json.Marshal(contextEvents)
 
 	for _, call := range []string{"analyze", "decide"} {
@@ -87,7 +94,7 @@ func TestEventCallsSendEvidenceInTheEncodingTheBudgetMeasures(t *testing.T) {
 		for name, client := range evidenceTestProviders(t, content, &userMessage) {
 			t.Run(call+"/"+name, func(t *testing.T) {
 				var err error
-				want := []string{string(compactEvent)}
+				want := []string{string(compactEvent), string(compactEngineContext)}
 				if call == "analyze" {
 					_, err = client.AnalyzeEvent(context.Background(), event, contextEvents)
 					want = append(want, string(compactContext))

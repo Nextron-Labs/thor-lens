@@ -110,10 +110,12 @@ func (c *providerClient) ChatStructured(ctx context.Context, systemPrompt, userM
 
 // ParseMission extracts goals and initial todos from a mission description.
 func (c *providerClient) ParseMission(ctx context.Context, mission string) (*MissionPlan, error) {
-	userMessage := fmt.Sprintf("Mission:\n%s", mission)
+	// The mission is the scenario's instruction, so it travels in the system prompt.
+	systemPrompt := ParseMissionSystemPrompt + scenarioInstructions(mission, nil)
+	userMessage := "Create the investigation plan for the scenario mission in the system prompt."
 
 	var plan MissionPlan
-	_, err := c.ChatStructured(ctx, ParseMissionSystemPrompt, userMessage, &plan)
+	_, err := c.ChatStructured(ctx, systemPrompt, userMessage, &plan)
 	if err != nil {
 		return nil, err
 	}
@@ -123,15 +125,14 @@ func (c *providerClient) ParseMission(ctx context.Context, mission string) (*Mis
 
 // AnalyzeEvent analyzes an event with its surrounding context.
 func (c *providerClient) AnalyzeEvent(ctx context.Context, event EventData, context []EventData) (*Analysis, error) {
-	// Compact JSON is the encoding the engine measures against the evidence budget.
-	eventJSON, _ := json.Marshal(event)
 	contextJSON, _ := json.Marshal(context)
-
-	userMessage := fmt.Sprintf("Event to analyze:\n%s\n\nSurrounding context (%d events):\n%s",
-		string(eventJSON), len(context), string(contextJSON))
+	systemPrompt, userMessage := eventPrompt(AnalyzeEventSystemPrompt, "Event to analyze", event, nil, evidenceItem{
+		label:   fmt.Sprintf("Surrounding context (%d events)", len(context)),
+		encoded: contextJSON,
+	})
 
 	var analysis Analysis
-	_, err := c.ChatStructured(ctx, AnalyzeEventSystemPrompt, userMessage, &analysis)
+	_, err := c.ChatStructured(ctx, systemPrompt, userMessage, &analysis)
 	if err != nil {
 		return nil, err
 	}
@@ -141,15 +142,14 @@ func (c *providerClient) AnalyzeEvent(ctx context.Context, event EventData, cont
 
 // DecideActions determines what actions to take based on analysis.
 func (c *providerClient) DecideActions(ctx context.Context, event EventData, analysis *Analysis, goals []GoalData) (*ActionPlan, error) {
-	eventJSON, _ := json.Marshal(event)
 	analysisJSON, _ := json.MarshalIndent(analysis, "", "  ")
-	goalsJSON, _ := json.MarshalIndent(goals, "", "  ")
-
-	userMessage := fmt.Sprintf("Analyzed event:\n%s\n\nAnalysis:\n%s\n\nInvestigation goals:\n%s",
-		string(eventJSON), string(analysisJSON), string(goalsJSON))
+	systemPrompt, userMessage := eventPrompt(DecideActionsSystemPrompt, "Analyzed event", event, goals, evidenceItem{
+		label:   "Analysis",
+		encoded: analysisJSON,
+	})
 
 	var plan ActionPlan
-	_, err := c.ChatStructured(ctx, DecideActionsSystemPrompt, userMessage, &plan)
+	_, err := c.ChatStructured(ctx, systemPrompt, userMessage, &plan)
 	if err != nil {
 		return nil, err
 	}

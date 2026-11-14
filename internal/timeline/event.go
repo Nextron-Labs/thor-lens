@@ -33,6 +33,11 @@ const (
 	// TimeBasisNone marks records that have no timestamp suitable for timeline
 	// positioning. They may still have an ObservedAt scan timestamp.
 	TimeBasisNone = "none"
+
+	// WarningScore is the lowest score of THOR's Warning band; Alert and
+	// Warning events score at least this much. The web interface defines the
+	// same bands in web/src/utils/thorScore.ts.
+	WarningScore = 60
 )
 
 // UntimedTimestamp returns the sentinel timestamp used for untimed records.

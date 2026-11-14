@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/storage"
+	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
 
 const (
@@ -22,6 +23,11 @@ const (
 	caseLaneAICleared   = "ai_cleared"
 	caseLaneDismissed   = "dismissed"
 	caseLaneOpen        = "open"
+
+	// caseLaneReasonBenignHighScore is why Needs review holds an event whose
+	// deciding AI verdict is benign: the event scores in THOR's Warning band
+	// or higher, where only an analyst clears it.
+	caseLaneReasonBenignHighScore = "benign_high_score"
 
 	aiClearingConfidence = 0.7
 )
@@ -42,6 +48,7 @@ type caseEventsMembership struct {
 	Dispositions     map[string]*storage.CaseDisposition
 	Assessments      map[string][]storage.AIAssessment
 	Lanes            map[string]string
+	LaneReasons      map[string]string
 	LaneCandidateIDs map[string][]string
 }
 
@@ -256,6 +263,16 @@ func (h *APIHandler) selectCaseEvents(selection caseEventsSelection) (*caseEvent
 	if err != nil {
 		return nil, fmt.Errorf("load effective AI assessments: %w", err)
 	}
+	// A benign verdict clears only an event scored below THOR's Warning band,
+	// so the lanes need the score of every assessed candidate.
+	assessedIDs := make([]string, 0, len(assessments))
+	for eventID := range assessments {
+		assessedIDs = append(assessedIDs, eventID)
+	}
+	scores, err := h.query.EventScoresContext(context.Background(), assessedIDs)
+	if err != nil {
+		return nil, fmt.Errorf("load assessed case event scores: %w", err)
+	}
 	dispositions, err := h.annotations.GetCaseDispositions()
 	if err != nil {
 		return nil, fmt.Errorf("load case event dispositions: %w", err)
@@ -276,6 +293,7 @@ func (h *APIHandler) selectCaseEvents(selection caseEventsSelection) (*caseEvent
 
 	eventIDs := make([]string, 0, len(eventIDSet))
 	lanes := make(map[string]string, len(eventIDSet))
+	laneReasons := make(map[string]string)
 	laneCandidateIDs := map[string][]string{
 		caseLaneActionable:  {},
 		caseLaneNeedsReview: {},
@@ -284,12 +302,18 @@ func (h *APIHandler) selectCaseEvents(selection caseEventsSelection) (*caseEvent
 	}
 	selectedLane := selection.selectedLane()
 	for eventID := range eventIDSet {
-		lane := classifyCaseLane(
+		// An event the timeline no longer has scores 0 here; it is neither
+		// listed nor counted.
+		lane, reason := classifyCaseLane(
 			dispositions[eventID],
 			hasStringSetValue(humanEventIDSet, eventID),
 			assessments[eventID],
+			scores[eventID],
 		)
 		lanes[eventID] = lane
+		if reason != "" {
+			laneReasons[eventID] = reason
+		}
 		laneCandidateIDs[lane] = append(laneCandidateIDs[lane], eventID)
 		if lane == selectedLane || (selectedLane == caseLaneOpen &&
 			(lane == caseLaneActionable || lane == caseLaneNeedsReview)) {
@@ -301,6 +325,7 @@ func (h *APIHandler) selectCaseEvents(selection caseEventsSelection) (*caseEvent
 		Dispositions:     dispositions,
 		Assessments:      assessments,
 		Lanes:            lanes,
+		LaneReasons:      laneReasons,
 		LaneCandidateIDs: laneCandidateIDs,
 	}, nil
 }
@@ -349,66 +374,66 @@ func hasStringSetValue(values map[string]struct{}, value string) bool {
 	return exists
 }
 
+// classifyCaseLane places an event in a Case lane from the analyst's
+// decision and annotations, its effective AI assessments and its THOR score.
+// It also returns the reason when the lane holds the event for more than its
+// verdicts.
 func classifyCaseLane(
 	disposition *storage.CaseDisposition,
 	hasHumanAnnotation bool,
 	assessments []storage.AIAssessment,
-) string {
+	score float64,
+) (lane, reason string) {
 	if disposition != nil && disposition.Status == storage.CaseDispositionDismissed {
-		return caseLaneDismissed
+		return caseLaneDismissed, ""
 	}
 	if disposition != nil && disposition.Status == storage.CaseDispositionConfirmed {
-		return caseLaneActionable
+		return caseLaneActionable, ""
 	}
 	if hasHumanAnnotation {
-		return caseLaneActionable
+		return caseLaneActionable, ""
 	}
 	if len(assessments) == 0 {
-		return caseLaneNeedsReview
+		return caseLaneNeedsReview, ""
 	}
 
-	// Confidence is the cross-scenario precedence signal. Keep every effective
-	// assessment for the audit trail, but only the most confident conclusion(s)
-	// determine the lane. Lower-confidence disagreement must not strand a
-	// decisive conclusion in Needs review.
-	highestConfidence := -1.0
-	leaders := make([]storage.AIAssessment, 0, len(assessments))
-	for _, assessment := range assessments {
-		switch {
-		case assessment.Confidence > highestConfidence:
-			highestConfidence = assessment.Confidence
-			leaders = leaders[:0]
-			leaders = append(leaders, assessment)
-		case assessment.Confidence == highestConfidence:
-			leaders = append(leaders, assessment)
-		}
-	}
-	if highestConfidence < aiClearingConfidence || len(leaders) == 0 {
-		return caseLaneNeedsReview
-	}
-
+	// A harmful verdict outweighs every other verdict, however confident:
+	// the most confident harmful assessment alone decides.
 	hasHarmful := false
-	hasBenign := false
-	for _, assessment := range leaders {
+	harmfulConfidence := 0.0
+	highestConfidence := 0.0
+	for _, assessment := range assessments {
 		switch assessment.Verdict {
 		case storage.AIAssessmentVerdictMalicious, storage.AIAssessmentVerdictSuspicious:
 			hasHarmful = true
-		case storage.AIAssessmentVerdictBenign:
-			hasBenign = true
-		default:
-			return caseLaneNeedsReview
+			harmfulConfidence = max(harmfulConfidence, assessment.Confidence)
 		}
-	}
-	if hasHarmful && hasBenign {
-		return caseLaneNeedsReview
+		highestConfidence = max(highestConfidence, assessment.Confidence)
 	}
 	if hasHarmful {
-		return caseLaneActionable
+		if harmfulConfidence >= aiClearingConfidence {
+			return caseLaneActionable, ""
+		}
+		return caseLaneNeedsReview, ""
 	}
-	if hasBenign {
-		return caseLaneAICleared
+
+	// Otherwise the most confident conclusion decides, and lower-confidence
+	// disagreement does not strand it in Needs review. It clears the event
+	// only when it is decisive and every equally confident one is benign.
+	if highestConfidence < aiClearingConfidence {
+		return caseLaneNeedsReview, ""
 	}
-	return caseLaneNeedsReview
+	for _, assessment := range assessments {
+		if assessment.Confidence == highestConfidence && assessment.Verdict != storage.AIAssessmentVerdictBenign {
+			return caseLaneNeedsReview, ""
+		}
+	}
+	// From THOR's Warning band up, a benign verdict is the model's opinion
+	// and the event waits for the analyst.
+	if score >= timeline.WarningScore {
+		return caseLaneNeedsReview, caseLaneReasonBenignHighScore
+	}
+	return caseLaneAICleared, ""
 }
 
 // countExistingCaseLaneTotals counts the candidate events of each lane that
@@ -519,6 +544,7 @@ func attachCaseMembershipSnapshot(result *storage.EventsResult, membership *case
 	for index := range result.Events {
 		eventID := result.Events[index].EventID
 		result.Events[index].CaseLane = membership.Lanes[eventID]
+		result.Events[index].CaseLaneReason = membership.LaneReasons[eventID]
 		if assessments := membership.Assessments[eventID]; len(assessments) > 0 {
 			result.Events[index].AIAssessments = append([]storage.AIAssessment(nil), assessments...)
 		}

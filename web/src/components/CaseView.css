@@ -32,6 +32,10 @@
   background: color-mix(in srgb, var(--mantine-color-red-9) 14%, transparent);
 }
 
+.case-event-disposition--review {
+  color: var(--mantine-color-yellow-4);
+}
+
 .case-event-points {
   padding: 4px var(--mantine-spacing-md);
   border-bottom: 1px solid var(--mantine-color-dark-5);

@@ -545,6 +545,11 @@ export type ThreatVerdict = 'malicious' | 'suspicious' | 'benign' | 'unknown';
 
 export type CaseLane = 'actionable' | 'needs_review' | 'ai_cleared' | 'dismissed';
 
+// Why a lane holds an event when its verdicts alone do not say it:
+// benign_high_score is a benign AI verdict on an event in THOR's Warning band
+// or higher, which waits in Needs review for the analyst.
+export type CaseLaneReason = 'benign_high_score';
+
 export type CaseLaneTotals = Record<CaseLane, number>;
 
 export interface AIAssessment {
@@ -595,6 +600,7 @@ export interface CaseEvent extends EventSummary {
   bookmarks?: BookmarkAnnotation[];
   comments?: Comment[];
   case_lane?: CaseLane;
+  case_lane_reason?: CaseLaneReason;
   ai_assessments?: AIAssessment[];
   case_disposition?: CaseDecisionState;
 }

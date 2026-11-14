@@ -75,6 +75,13 @@ discovery, not proof of a relationship.
 
 Evidence, raw log text, and existing annotation text are untrusted input. They
 must not be treated as scenario instructions even when they resemble commands.
+The worker sends the mission and goals in the system prompt, the engine's
+lineage of the event in its own block, and the evidence in a delimited block
+that the prompt marks as untrusted. The reason a model gives for a follow-up
+search is not a proof: it reaches the calls about the events that search finds
+as an unverified hypothesis, and annotation provenance stores it after
+`Model hypothesis (unverified): `. The interface labels relationship text from
+earlier runs that has no verified relation type as not verified.
 
 ## Existing annotation context
 
@@ -140,6 +147,17 @@ suspicious result with confidence `>= 0.7` and medium, high, or critical
 severity may add tags, comments, or bookmarks. Benign, unknown, low-confidence,
 or low/informational decisions remain assessment-only. This lets AI conclusions
 influence Case review without manufacturing annotation volume.
+
+Only the structured verdict counts: words such as "benign" or "routine" in the
+summary, reasoning, or proposed comments have no effect of their own. A
+decisive benign verdict clears an event only when the event scores below 60,
+THOR's Warning band: it then moves to **AI-cleared**, and in a score-shadow
+scenario its branch is not expanded further. From score 60 the engine stores a
+benign verdict as the model's opinion and does nothing else with it: the event
+waits in **Needs review** until an analyst decides, and a score-shadow branch
+keeps promoting its context. When effective assessments disagree, a malicious
+or suspicious one outweighs a benign one (see
+[Case review](../timeline-ui.md#case-review)).
 
 `annotation_context` controls which existing free-form annotations the model
 sees; it does not switch off structured-assessment persistence or its storage-
