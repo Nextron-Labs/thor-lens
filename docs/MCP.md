@@ -41,8 +41,11 @@ built-in AI runs. For a receiver-managed
 service, this pauses automatic binding for the rest of the process: open a case
 manually to restore MCP access, or restart the service to restore automatic
 receiver binding. Opening another case makes the same configured route serve
-the new case, so clients should verify the case identity returned by THOR Lens
-rather than assuming a stable dataset from the URL alone.
+the new case, but not to an existing session: a Streamable HTTP session ends
+with the case activation that opened it, and its next request answers `404`
+(see [Streamable HTTP](#streamable-http)). A client that then starts a new
+session reads the case open now, so it should check the case identity that
+`get_case_info` returns rather than assume a stable dataset from the URL alone.
 
 Closing the case cuts off an MCP request that is still waiting for its client
 two seconds later, such as one whose body never finished arriving or whose
@@ -109,10 +112,35 @@ the shared listener; `--mcp-port 0` disables MCP while leaving the web
 application running. Built-in agent runs work through MCP, so that server
 refuses to start them (HTTP 503).
 
-The endpoint is stateless: every `POST /mcp` carries its own request and gets
-its answer. `GET /mcp` opens an event stream on which THOR Lens sends nothing,
-and `DELETE /mcp` answers 200 without ending anything, because there is no
-session.
+Each session belongs to one case activation. The answer to `initialize`
+carries a session ID in the `Mcp-Session-Id` header, and every later
+`POST /mcp`, `GET /mcp` and `DELETE /mcp` must send it back:
+
+| Request | Answer |
+|---|---|
+| `initialize` | A new session, whose ID is in `Mcp-Session-Id`. |
+| Another request without `Mcp-Session-Id` | `400` with a JSON-RPC error. |
+| A request in a session of this activation | Served. `GET /mcp` opens an event stream on which THOR Lens sends nothing. `DELETE /mcp` ends the session. |
+| A request in any other session | `404` with a JSON-RPC error. |
+
+A session ends when its case is closed, switched or reopened, when the client
+deletes it, and when the service restarts. Its next request then answers
+`404`, also while no case is open, and the MCP specification tells the client
+to send a new `initialize`. A request without a session still answers `503`
+(`no case is active`) while no case is open, and so does `initialize`. A
+client that tried before a receiver-only service opened its case is not
+refused for good: once the case is open, a new `initialize` works. Each case
+activation keeps its 1,024 most recent sessions; an older one answers `404`
+like an ended one.
+
+So a client cannot carry on silently in another case after the analyst
+switches cases: its old session is refused, and the new one starts with the
+server instructions and `get_case_info`. THOR Lens' built-in client opens one
+session for its run and stops with `MCP active case changed or closed` at the
+`404` instead of opening another, so a run that spans a switch never writes
+into the other case. The `Thor-Lens-Case-Activation-ID` pin still works within
+a session. Earlier versions were stateless: they issued no session ID, and a
+client kept working, unaware, in whichever case was open.
 
 The endpoint, on the web port or a separate `--mcp-port` alike, answers only
 requests whose `Host` is `127.0.0.1`, `localhost` or `[::1]`, on any port, so
@@ -253,6 +281,13 @@ Without the flag all three answer `404` with a JSON error that names
 default, and the stream answered `Access-Control-Allow-Origin: *`, so a page
 on any origin could read it.
 
+An SSE session already ends with its case: closing or switching the case
+ends the event stream, and the next case's transport does not know the old
+`sessionId`, so a message for it answers `400` with the JSON-RPC error
+`Invalid session ID`. The client reconnects to `GET /mcp/sse` for a new
+session. `POST /mcp/sse` is served by the Streamable HTTP transport, sessions
+included.
+
 The stream's first event, `endpoint`, names the message endpoint by its path,
 `/mcp/message?sessionId=<id>`. A client resolves it against the URL it
 connected to, as the MCP SDKs do, so it keeps that URL's host and port, also
@@ -304,7 +339,9 @@ Example client configuration:
   timeline stores; a value outside it, or a `from` or `to` in another form, is
   a tool error that names the argument. Earlier versions passed such a value
   to the query, which failed with the database's conversion error or, when
-  no stored month matched, returned nothing.
+  no stored month matched, returned nothing. A `from` after its `to` is the
+  tool error `from must be before or equal to to`, as in the web API; earlier
+  versions answered such a range with no rows.
 - Event IDs are 16-character lowercase hexadecimal strings. Always use an
   exact ID returned by a query tool.
 - Score filters are inclusive and use the range `0..100`.
@@ -326,6 +363,13 @@ Example client configuration:
   `get_log_line_neighborhood` return a neighborhood of a pivot, which has no
   pages: their `has_more` says that events were left out; narrow the window or
   raise `limit`.
+- `list_tags`, `list_selections`, `get_selection_events`, and `list_bookmarks`
+  page the same way, with `limit` (default 100, maximum 500) and `offset`,
+  and report `count` (this page), `total` (the whole list), `offset`, `limit`,
+  `has_more`, and `next_offset`. A call without them gets the first 100
+  entries and `has_more: true` when there are more. Earlier versions returned
+  the whole list at once and, past 256 KiB, only the oversized-result error:
+  a selection of about 14,000 events could not be read.
 - Untimed evidence uses `time_kind: UNTIMED` and `ts_precision: none`. Use
   `include_untimed: true` when a range-filtered search must retain it.
 - Standard JSON log v3 keeps the THOR logging timestamp in `observed_at`; it is
@@ -515,10 +559,10 @@ event is not cut.
 
 | Tool | Parameters | Result |
 |---|---|---|
-| `get_case_info` | none | Case/population overview with the primary source file and the source-file list, source format, observed hostnames, import/tool metadata, time range, row counts, object-type counts, skipped files, import diagnostics, current data version, population context including observed/tracked scans, live state, and denominator availability, and `list_bounds` for the lists below. |
-| `get_object_type_counts` | `{respect_exclusions}` | Event counts grouped by `object_type` as the `object_type` filter of `search_events` matches it, ignoring case and the blanks around it; each type is named by its most common spelling. The highest count first and equal counts by name. |
-| `get_time_kind_counts` | `{respect_exclusions}` | Event counts grouped by `time_kind`, the highest count first and equal counts by name. |
-| `get_hostname_counts` | `{respect_exclusions}` | Event counts grouped by hostname as stored, the spelling the `hostname` filter of `search_events` matches; rows with an empty hostname count as `(unknown)`. |
+| `get_case_info` | none | Case/population overview with the primary source file and the source-file list, source format, observed hostnames, import/tool metadata, the data's time range (`min_ts`, `max_ts`), the analyst's Timeline window (`analyst_window`, see [Counting window](#counting-window)), row counts, object-type counts, skipped files, import diagnostics, current data version, population context including observed/tracked scans, live state, and denominator availability, and `list_bounds` for the lists below. |
+| `get_object_type_counts` | `{respect_exclusions, window}` | Event counts grouped by `object_type` as the `object_type` filter of `search_events` matches it, ignoring case and the blanks around it; each type is named by its most common spelling. The highest count first and equal counts by name. |
+| `get_time_kind_counts` | `{respect_exclusions, window}` | Event counts grouped by `time_kind`, the highest count first and equal counts by name. |
+| `get_hostname_counts` | `{respect_exclusions, window}` | Event counts grouped by hostname as stored, the spelling the `hostname` filter of `search_events` matches; rows with an empty hostname count as `(unknown)`. |
 | `get_schema` | none | The normalized timeline columns plus supported exact population-analysis dimensions and safe scalar `object.<path>` syntax. |
 | `get_top_entities` | `{object_type, min_score, limit, respect_exclusions}` | Frequent non-empty entities, optionally filtered by type and score: the highest count first, then the highest score, and equal ones by entity and object type. Default limit: 25; maximum: 200. |
 
@@ -588,10 +632,10 @@ the blanks around them. Take the spelling for `search_events` from
 
 | Tool | Parameters | Result |
 |---|---|---|
-| `get_time_buckets` | `{bucket, from, to, object_type, respect_exclusions}` | Event counts by time bucket. |
-| `get_buckets_by_type` | `{bucket, from, to, respect_exclusions}` | Time buckets broken down by object type. |
-| `get_buckets_by_score` | `{bucket, from, to, respect_exclusions}` | Count, sum, and maximum score by time bucket. |
-| `get_filtered_counts` | `{from, to, respect_exclusions}` | Object-type and time-kind counts for the range. |
+| `get_time_buckets` | `{bucket, from, to, object_type, respect_exclusions, window}` | Event counts by time bucket. |
+| `get_buckets_by_type` | `{bucket, from, to, respect_exclusions, window}` | Time buckets broken down by object type. |
+| `get_buckets_by_score` | `{bucket, from, to, respect_exclusions, window}` | Count, sum, and maximum score by time bucket. |
+| `get_filtered_counts` | `{from, to, respect_exclusions, window}` | Object-type and time-kind counts for the range. |
 
 Supported MCP bucket sizes are `minute`, `hour`, `day`, `week`, `month`, and
 `year`, the same as the web API; the default is `hour`. Other values are
@@ -611,28 +655,68 @@ must be used before drawing a prevalence or absence conclusion;
 `hostname_counts` and bucket counts alone are not host-prevalence
 denominators.
 
+### Counting window
+
+The analyst's Timeline settings set a date window: a minimum date
+(`timeline_min_date`, `2000-01-01` by default) and a maximum of today plus
+`timeline_future_days` (7 by default). The web UI's default view lists, counts
+and draws the untimed rows and the rows dated inside it; a search, a tag or
+annotation filter and some other filters drop the window. `get_case_info`
+reports it in `analyst_window`:
+
+```json
+"analyst_window": {"min_date": "2000-01-01T00:00:00Z", "max_date": "2026-11-21T09:30:00Z", "future_days": 7, "note": "..."}
+```
+
+`max_date` is computed at the call, to the second; an empty date is no bound,
+and `future_days` is `-1` when there is no maximum. `min_ts` and `max_ts` bound
+the data.
+
+`get_object_type_counts`, `get_time_kind_counts`, `get_hostname_counts`,
+`get_filtered_counts`, and the three bucket tools take `window`:
+
+- `all` (the default) counts every row, whatever its date.
+- `analyst` counts the rows dated inside `analyst_window` and the untimed
+  rows the web UI keeps with it, and the bucket tools place the rows dated
+  inside it.
+
+With `window: "analyst"` and the saved exclusion filters applied, the counts
+equal what the web UI's default view shows: `get_filtered_counts` its sidebar
+counts, and `get_buckets_by_type` its histogram. The default stays `all` so that
+an agent sees the old, timestomped and far-future rows that a window hides;
+compare with the web UI only through `window: "analyst"`. Earlier versions had
+no `window`, and their counts always differed from the web UI's by the rows
+outside the analyst's window.
+
 ### Rows outside the time buckets
 
 `get_time_buckets`, `get_buckets_by_type`, and `get_buckets_by_score` place
-only timed rows dated on or after `2000-01-01T00:00:00Z`. Each result counts
-what it leaves out in `excluded`:
+only timed rows, and only those inside the window. Each result counts what it
+leaves out in `excluded`:
 
 ```json
-"excluded": {"untimed_rows": 12815, "before_min_date_rows": 237857, "min_date": "2000-01-01T00:00:00Z"}
+"excluded": {"untimed_rows": 12815, "before_min_date_rows": 1718, "after_max_date_rows": 88, "min_date": "2000-01-01T00:00:00Z", "max_date": "2026-11-21T09:30:00Z"}
 ```
 
 - `untimed_rows`: rows without timeline time (`time_kind: UNTIMED` or
   `ts_precision: none`). A `from` or `to` already limits the scope to timed
   rows, so the count is 0 then.
-- `before_min_date_rows`: timed rows dated before `min_date`. Besides epoch
-  and other sentinel stamps, these include genuinely old or timestomped files;
-  `search_events` with a range before `min_date` lists them.
-- `min_date`: the lower bound of the buckets.
+- `before_min_date_rows` and `after_max_date_rows`: timed rows dated before
+  `min_date` or after `max_date`. Besides epoch and other sentinel stamps,
+  these include genuinely old or timestomped files and far-future stamps.
+- `min_date` and `max_date`: the window of the buckets, empty with
+  `window: "all"`, which leaves both counts at 0.
 
-The bucket rows plus both counts equal the rows `get_filtered_counts` counts
-for the same `from` and `to`; for `get_time_buckets` with `object_type`, they
-equal that type's entry. Both sides apply the same saved exclusion filters, so
-`excluded` counts only rows that the filters leave visible.
+The bucket rows plus the three counts equal the rows `get_filtered_counts`
+counts for the same `from` and `to` with `window: "all"`; for
+`get_time_buckets` with `object_type`, they equal that type's entry. Both
+sides apply the same saved exclusion filters, so `excluded` counts only rows
+that the filters leave visible. With `window: "analyst"`, `get_filtered_counts`
+counts the bucket rows and the untimed rows the way the web UI does, which
+leaves out the untimed rows stored with a date (`time_basis: none`), so it can
+count fewer than the bucket rows plus `untimed_rows`. Earlier versions had no
+`window`: their buckets always left out the rows dated before `2000-01-01` and
+counted them in `before_min_date_rows`, and had no maximum.
 
 ### Multi-host population analysis
 
@@ -752,8 +836,9 @@ disabled, and the warning explains that absence conclusions are unavailable.
 time kind. `high_score_count` is the number of those rows with a score of 50 or
 more; `high_score_events` lists the ten highest of them. `peak_activity` is the
 hour with the most rows, with its row `count` and its maximum and summed score;
-ties go to the higher maximum score, then to the earlier hour. Like the time
-buckets, `peak_activity` considers only rows dated from `2000-01-01` on.
+ties go to the higher maximum score, then to the earlier hour. It considers
+every row in the range; earlier versions, like the time buckets, left out the
+rows dated before `2000-01-01`.
 
 The three activity tools page like `search_events`, in timeline order, but
 report no total and no data or exclusion version. Earlier versions took no
@@ -808,8 +893,8 @@ The scope is applied before counting neighbors or applying the result limit.
 
 | Tool | Parameters | Result or effect |
 |---|---|---|
-| `list_tags` | none | All tag names, each with the number of events that carry it, the highest count first and equal counts by name. A tag that an older version stored with blanks around it counts under its name without them, as `get_events_by_tags` finds it. Its description asks agents to reuse a listed tag for the same finding. |
-| `get_event_tags` | `event_id` | Tags and their human/agent category and provenance. |
+| `list_tags` | `{limit, offset}` | A page of the tag names, each with the number of events that carry it, the highest count first and equal counts by name; `total_tags` is the number of tags. A tag that an older version stored with blanks around it counts under its name without them, as `get_events_by_tags` finds it. Its description asks agents to reuse a listed tag for the same finding. |
+| `get_event_tags` | `event_id` | Tags and their human/agent category and provenance. An `event_id` that names no event of the case is a tool error that names it (`Event '<id>' not found. ...`); earlier versions answered an empty tag list. |
 | `add_tag` | `event_id, tag`, `{category}` | Adds an agent tag in its [canonical form](#canonical-tags). `category` accepts only `agent`, the default. The reply's `added` and `status` (`applied` or `unchanged`) say whether the event already carried the agent tag. |
 | `remove_tag` | `event_id, tag` | Removes the agent-category copy of the tag and ends the run attribution recorded for it; see [Remove results](#remove-results). |
 | `bulk_add_tag` | `event_ids[], tag`, `{category}` | Adds one agent tag to up to 100 events and reports the outcome of each ID; see [Bulk write results](#bulk-write-results). `category` accepts only `agent`. |
@@ -926,7 +1011,7 @@ stayed.
 
 | Tool | Parameters | Result or effect |
 |---|---|---|
-| `list_bookmarks` | none | Bookmarked event IDs. |
+| `list_bookmarks` | `{limit, offset}` | A page of the bookmarked event IDs, in event ID order. |
 | `set_bookmark` | `event_id`, `{label}` | Adds the agent bookmark, or replaces its label. The label is stored, but no MCP tool returns it. |
 | `remove_bookmark` | `event_id` | Removes the agent-category bookmark, leaving any analyst bookmark intact, and ends the run attribution recorded for it; see [Remove results](#remove-results). |
 
@@ -946,9 +1031,9 @@ Earlier versions answered every call with "Event ... bookmarked".
 
 | Tool | Parameters | Result or effect |
 |---|---|---|
-| `list_selections` | none | Named selections and their IDs. |
+| `list_selections` | `{limit, offset}` | A page of the named selections and their IDs, newest first. |
 | `create_selection` | `name` | Creates a uniquely named selection. A name that is taken (compared after trimming, case-sensitively) is a tool error that carries the existing selection's `selection_id` and `name`; nothing is created. Earlier versions returned the database's `UNIQUE constraint failed` message instead. |
-| `get_selection_events` | `selection_id` | Event IDs in a selection. |
+| `get_selection_events` | `selection_id`, `{limit, offset}` | A page of the event IDs in a selection, in event ID order. |
 | `add_to_selection` | `selection_id, event_id` | Adds one event. The reply's `added` and `status` (`applied` or `unchanged`) say whether it was already a member. |
 | `remove_from_selection` | `selection_id, event_id` | Removes one event; see [Remove results](#remove-results). |
 | `bulk_add_to_selection` | `selection_id, event_ids[]` | Adds up to 100 events and reports the outcome of each ID; see [Bulk write results](#bulk-write-results). |
@@ -1012,7 +1097,8 @@ the evidence and the numbers the analyst sees:
 Every tool with `respect_exclusions` returns `exclusions_applied`: `true` when
 at least one saved filter was applied, `false` when none is saved or the call
 passed `respect_exclusions: false`. With the filters applied, the counts
-equal what the web UI shows for the same scope, for example
+equal what the web UI shows for the same scope and `window: "analyst"`
+(see [Counting window](#counting-window)), for example
 `get_filtered_counts` and the sidebar counts, or `get_buckets_by_type` and the
 histogram. `respect_exclusions: false` returns and counts the hidden events
 too. `get_case_info`, `list_scans`, and `get_schema` describe the import and

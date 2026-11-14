@@ -36,12 +36,24 @@ func newSignalLens(t *testing.T, stallEnd bool) *signalLens {
 	stop := make(chan struct{})
 	lens.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var call struct {
+			Method string `json:"method"`
 			Params struct {
 				Name string `json:"name"`
 			} `json:"params"`
 		}
 		body, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(body, &call)
+		// The client opens a Streamable HTTP session before its first call.
+		switch call.Method {
+		case "initialize":
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Mcp-Session-Id", "signal-session")
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"signal-lens","version":"1"}}}`))
+			return
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
 		text := ""
 		switch call.Params.Name {
 		case "begin_agent_run":

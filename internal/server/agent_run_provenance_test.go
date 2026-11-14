@@ -75,6 +75,24 @@ type provenanceToolResult struct {
 // callProvenanceTool calls an MCP tool over HTTP, with token in the run-token
 // header when it is set. A JSON-RPC error, such as an unknown tool, is a tool
 // error with the error's message.
+// openProvenanceSession starts a Streamable HTTP session, as every MCP client
+// must before its first call, and returns its ID.
+func openProvenanceSession(t *testing.T, service *httptest.Server) string {
+	t.Helper()
+	response, err := http.Post(service.URL+"/mcp", "application/json", strings.NewReader(
+		`{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"provenance-test","version":"1"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	session := response.Header.Get("Mcp-Session-Id")
+	if response.StatusCode != http.StatusOK || session == "" {
+		raw, _ := io.ReadAll(response.Body)
+		t.Fatalf("initialize = %d %s, want a session", response.StatusCode, raw)
+	}
+	return session
+}
+
 func callProvenanceTool(t *testing.T, service *httptest.Server, token, tool string, arguments map[string]any) provenanceToolResult {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{
@@ -90,6 +108,7 @@ func callProvenanceTool(t *testing.T, service *httptest.Server, token, tool stri
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Mcp-Session-Id", openProvenanceSession(t, service))
 	if token != "" {
 		request.Header.Set(runTokenHeader, token)
 	}
