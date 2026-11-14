@@ -85,7 +85,7 @@ func (h *Handler) handleAddExclusionFilter(ctx context.Context, request mcp.Call
 	if filterType != "entity" && filterType != "path" {
 		filterType = "entity"
 	}
-	provenance, hasProvenance, errResult := parseAnnotationProvenance(request)
+	provenance, hasProvenance, errResult := h.parseAnnotationProvenance(request)
 	if errResult != nil {
 		return errResult, nil
 	}
