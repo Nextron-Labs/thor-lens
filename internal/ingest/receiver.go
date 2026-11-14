@@ -912,7 +912,7 @@ func (r *Receiver) recordSource(connection net.Conn, key, hostname, scanID strin
 		source = sourceForIdentity(key, hostname, scanID, ambiguous)
 		if r.spoolOwnerLocked(key, source.RelativePath) != "" {
 			// processFrameFrom keeps the record as a receiver diagnostic.
-			return nil, nil
+			return nil, nil, ""
 		}
 		r.newSources[key] = source
 	}
