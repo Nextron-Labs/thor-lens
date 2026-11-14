@@ -7,7 +7,7 @@ import (
 
 // A filter saved in the web UI is the analyst's: it records origin analyst
 // and client web, and an MCP client cannot remove it. A filter saved over MCP
-// records origin agent and its run. /api/app-state, which every open tab
+// records origin agent. /api/app-state, which every open tab
 // polls, carries a version of the saved set that changes with every add and
 // removal, from either side.
 func TestExclusionFilterOriginsAcrossTheWebUIAndMCP(t *testing.T) {
@@ -63,14 +63,13 @@ func TestExclusionFilterOriginsAcrossTheWebUIAndMCP(t *testing.T) {
 	var added struct {
 		ID int64 `json:"id"`
 	}
-	callMCPTool(t, client, "add_exclusion_filter", map[string]any{
-		"pattern": "evil.exe -run", "confirm": true, "run_id": "run-1", "scenario_id": "scenario-1",
-	}, &added)
+	// The MCP tests cover the run provenance a filter records.
+	callMCPTool(t, client, "add_exclusion_filter", map[string]any{"pattern": "evil.exe -run", "confirm": true}, &added)
 	afterAdd := version()
 	if afterAdd == initial {
 		t.Fatalf("exclusion_filters_version stayed %q after an MCP client added a filter", afterAdd)
 	}
-	requireFilter("evil.exe -run", map[string]any{"origin": "agent", "run_id": "run-1", "scenario_id": "scenario-1"})
+	requireFilter("evil.exe -run", map[string]any{"origin": "agent"})
 
 	var removed map[string]any
 	callMCPTool(t, client, "remove_exclusion_filter", map[string]any{"id": added.ID}, &removed)
