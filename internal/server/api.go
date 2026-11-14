@@ -1013,7 +1013,8 @@ func (h *APIHandler) HandleGetExclusionFilters(w http.ResponseWriter, r *http.Re
 	writeJSON(w, filters)
 }
 
-// HandleAddExclusionFilter adds a new exclusion filter
+// HandleAddExclusionFilter adds a new exclusion filter as the analyst's
+// (origin analyst, client web).
 func (h *APIHandler) HandleAddExclusionFilter(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Pattern    string `json:"pattern"`

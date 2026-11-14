@@ -77,7 +77,8 @@ func TestExclusionFilterOriginsAcrossTheWebUIAndMCP(t *testing.T) {
 	if removed["removed"] != true {
 		t.Fatalf("remove_exclusion_filter of the agent's filter = %v", removed)
 	}
-	if afterRemove := version(); afterRemove == afterAdd || afterRemove == initial {
-		t.Fatalf("exclusion_filters_version = %q after the removal, want one that differs from %q and %q", afterRemove, initial, afterAdd)
+	// The version names the saved set: the same set has the same version.
+	if afterRemove := version(); afterRemove == afterAdd || afterRemove != initial {
+		t.Fatalf("exclusion_filters_version = %q after the removal, want %q again, not %q", afterRemove, initial, afterAdd)
 	}
 }
