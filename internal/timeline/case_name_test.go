@@ -68,8 +68,9 @@ func TestValidateNewCaseName(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		// There "a:b" is the file b on drive A:, so no case directory can
 		// have that name.
-		if err := ValidateCaseName("a:b"); err == nil {
-			t.Error(`ValidateCaseName("a:b") = nil, want an error: on Windows the name is a path on drive A:`)
+		const colon = `case name must not contain any of < > : " | ? * (Windows does not allow them in folder names)`
+		if err := ValidateCaseName("a:b"); err == nil || err.Error() != colon {
+			t.Errorf(`ValidateCaseName("a:b") = %v, want the error for a colon: on Windows the name is a path on drive A:`, err)
 		}
 	} else {
 		existing = append(existing, "a:b")
