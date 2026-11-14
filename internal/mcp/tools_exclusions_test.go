@@ -83,7 +83,8 @@ func TestAddExclusionFilterReportsTheRowsItHides(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.pattern, func(t *testing.T) {
-			result := dispatchTool(t, handler, "add_exclusion_filter", map[string]any{"pattern": test.pattern})
+			// System32 hides a score-90 row, which needs confirm.
+			result := dispatchTool(t, handler, "add_exclusion_filter", map[string]any{"pattern": test.pattern, "confirm": true})
 			if result.IsError || result.RPCError != "" {
 				t.Fatalf("add_exclusion_filter failed: %#v", result)
 			}

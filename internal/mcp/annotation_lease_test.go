@@ -44,7 +44,7 @@ func annotationOnlyToolCalls(t *testing.T, handler *Handler) []toolCall {
 	if err != nil {
 		t.Fatal(err)
 	}
-	filterID, _, err := handler.annotations.AddExclusionFilter("*.probe", "entity")
+	filterID, _, err := handler.annotations.AddExclusionFilterWithOrigin("*.probe", "entity", agentExclusionOrigin)
 	if err != nil {
 		t.Fatal(err)
 	}

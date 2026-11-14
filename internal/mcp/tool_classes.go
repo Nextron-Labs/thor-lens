@@ -11,12 +11,17 @@ const (
 	// readClass tools change nothing.
 	readClass toolClass = iota + 1
 	// annotateClass tools add annotations (tags, comments, bookmarks,
-	// selections, exclusion filters) and never delete one; set_bookmark and the
-	// bundle replace the label of the agent's own bookmark on the event.
+	// selections) and never delete one; set_bookmark and the bundle replace
+	// the label of the agent's own bookmark on the event.
 	annotateClass
-	// removeClass tools delete an annotation; repeating a call changes nothing
-	// more.
+	// removeClass tools delete an annotation or an exclusion filter; repeating
+	// a call changes nothing more.
 	removeClass
+	// hideClass tools save an exclusion filter. Nothing is deleted, but the
+	// hidden evidence leaves every view of the analyst and of later agent
+	// runs, so they are destructive; saving the same pattern again changes
+	// nothing more.
+	hideClass
 )
 
 // toolClassByName classifies every published tool. registerTool publishes the
@@ -60,7 +65,7 @@ var toolClassByName = map[string]toolClass{
 	"summarize_time_range":      readClass,
 
 	"add_comment":                   annotateClass,
-	"add_exclusion_filter":          annotateClass,
+	"add_exclusion_filter":          hideClass,
 	"add_tag":                       annotateClass,
 	"add_to_selection":              annotateClass,
 	"apply_agent_annotation_bundle": annotateClass,
@@ -92,7 +97,7 @@ func applyToolClass(tool *mcpgo.Tool) {
 		return
 	}
 	tool.Annotations.ReadOnlyHint = mcpgo.ToBoolPtr(class == readClass)
-	tool.Annotations.DestructiveHint = mcpgo.ToBoolPtr(class == removeClass)
+	tool.Annotations.DestructiveHint = mcpgo.ToBoolPtr(class == removeClass || class == hideClass)
 	tool.Annotations.IdempotentHint = mcpgo.ToBoolPtr(class != annotateClass)
 	tool.Annotations.OpenWorldHint = mcpgo.ToBoolPtr(false)
 	if class != readClass {

@@ -9,8 +9,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/NextronSystems/thor-lens/internal/storage"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 )
+
+// agentExclusionOrigin saves a filter as an MCP client does, so that
+// remove_exclusion_filter may remove it.
+var agentExclusionOrigin = storage.ExclusionFilterOrigin{Origin: storage.ExclusionOriginAgent}
 
 // listedExclusionFilters returns the saved filters by pattern, as
 // list_exclusion_filters lists them.

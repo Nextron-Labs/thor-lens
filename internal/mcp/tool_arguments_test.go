@@ -156,7 +156,7 @@ func TestToolArgumentEnumsAreCaseInsensitive(t *testing.T) {
 	if and := decodeJSONObject(t, dispatchTool(t, fixture.handler, "get_events_by_tags", map[string]any{"tags": []any{"a", "b"}, "logic": "AND", "respect_exclusions": false}).Text); and["logic"] != "and" || and["count"] != 1.0 {
 		t.Errorf("get_events_by_tags logic=AND ran as logic=%v with %v events, want and with 1", and["logic"], and["count"])
 	}
-	added := dispatchTool(t, fixture.handler, "add_exclusion_filter", map[string]any{"pattern": "Temp", "filter_type": "Path"})
+	added := dispatchTool(t, fixture.handler, "add_exclusion_filter", map[string]any{"pattern": "Temp", "filter_type": "Path", "confirm": true})
 	if added.IsError || decodeJSONObject(t, added.Text)["filter_type"] != "path" {
 		t.Errorf("add_exclusion_filter filter_type=Path = %s, want a path filter", added.Text)
 	}
