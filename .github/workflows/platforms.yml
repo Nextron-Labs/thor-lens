@@ -4,7 +4,8 @@ name: Platforms
 # They run on pushes to master, on version tags and every night, not on every
 # pull request: on a private repository a Windows minute costs two and a macOS
 # minute ten Linux minutes. A pull request that changes this workflow or the Go
-# dependencies runs them too, so that they are proven before they merge.
+# dependencies runs them too, so that they are proven before they merge. The
+# parsers are fuzzed every night and on request only (the fuzz job).
 on:
   push:
     branches: [master]
@@ -144,3 +145,80 @@ jobs:
       - name: Audit production web packages
         run: npm audit --omit=dev
         working-directory: web
+
+  fuzz:
+    name: Fuzz the parsers
+    # Nightly and on request only, never for a push or a pull request. go test
+    # runs the seeds of these targets everywhere else.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+
+    steps:
+      # The nightly run skips fuzzing when the newest successful nightly run
+      # has already fuzzed the commit that master is at. It does not use the
+      # check of the changes job: that compares with runs of any event, and
+      # the run of each push to master tests the commit without fuzzing it.
+      - name: Compare master with the last fuzzed commit
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=true
+          if [[ "${GITHUB_EVENT_NAME}" == schedule ]]; then
+            fuzzed="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/platforms.yml/runs?branch=master&event=schedule&status=success&per_page=1" \
+              --jq '.workflow_runs[0].head_sha // ""')"
+            if [[ "${fuzzed}" == "${GITHUB_SHA}" ]]; then
+              echo "A successful nightly run has already fuzzed ${GITHUB_SHA}; skipping."
+              run=false
+            fi
+          fi
+          echo "run=${run}" >>"${GITHUB_OUTPUT}"
+
+      - name: Check out repository
+        if: steps.check.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        if: steps.check.outputs.run == 'true'
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      # The receiver's framing and record parse and the normaliser of imports
+      # and received records, 14 minutes in all. A target that fails writes
+      # the input to testdata/fuzz in its package; the others still run.
+      - name: Fuzz the receiver and the normaliser
+        if: steps.check.outputs.run == 'true'
+        run: |
+          failed=0
+          while read -r package target minutes; do
+            echo "::group::${target} for ${minutes} minutes"
+            if ! go test "./${package}" -run '^$' -fuzz "^${target}$" -fuzztime "${minutes}m" </dev/null; then
+              echo "::error::${target} failed"
+              failed=1
+            fi
+            echo "::endgroup::"
+          done <<'TARGETS'
+          internal/importer FuzzParseLine 5
+          internal/ingest FuzzReceiveRecord 3
+          internal/ingest FuzzParseRecordMatchesReference 2
+          internal/ingest FuzzExtractJSONPayloadDoesNotPanic 2
+          internal/ingest FuzzReadFrame 2
+          TARGETS
+          exit "${failed}"
+
+      - name: Keep the failing inputs
+        if: failure() && steps.check.outputs.run == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-failures
+          path: internal/*/testdata/fuzz/
+          if-no-files-found: ignore
+          retention-days: 14
