@@ -1,11 +1,15 @@
 package ingest
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // sourceLimitRefusals reads the count of connections refused for the
@@ -111,6 +115,88 @@ func TestSourceLimitRefusalsAreLoggedOnceAMinutePerAddress(t *testing.T) {
 	if warnings := strings.Count(output, "its source address already holds the connections one source may hold"); warnings != 1 ||
 		!strings.Contains(output, `"source":"127.0.0.1"`) || !strings.Contains(output, `"max_connections_per_source":1`) {
 		t.Fatalf("%d warnings for 3 refused connections from 127.0.0.1, want 1 naming the address and the limit:\n%s", warnings, output)
+	}
+}
+
+// A seal is refused while a sender is connected, and the refusal says which
+// connections have carried nothing for IdleConnectionAge and the hosts whose
+// scans they carried. StopReceipt closes the listener and every connection
+// without sealing; the session can be sealed then, and the connections it
+// ended are neither transport errors nor rejected frames.
+func TestStopReceiptEndsIdleConnectionsThatKeepTheSealRefused(t *testing.T) {
+	logs := captureLogs(t)
+	receiver, cancel, serveDone := startTestReceiver(t, Config{
+		CasesDir: t.TempDir(), CaseName: "stop-receiving", ListenAddress: "127.0.0.1:0",
+		IdleConnectionAge: time.Hour,
+		Finalize:          func(context.Context, FinalizeRequest) error { return nil },
+	})
+	defer func() { cancel(); receiver.Close() }()
+	finished := dialReceiver(t, receiver)
+	defer finished.Close()
+	fmt.Fprint(finished, strings.Join(completeScan("HOST-A", "scan-a"), "\n")+"\n")
+	waitSnapshot(t, receiver, func(snapshot Snapshot) bool { return snapshot.Records == 5 })
+	// The sender of the finished scan has sent nothing for two hours: once
+	// its last frame has ended, its end moves back.
+	var finishedState *connectionState
+	for finishedState == nil || finishedState.inFrame.Load() {
+		receiver.connectionsMu.Lock()
+		for _, state := range receiver.connections {
+			finishedState = state
+		}
+		receiver.connectionsMu.Unlock()
+		time.Sleep(5 * time.Millisecond)
+	}
+	finishedState.lastFrame.Store(time.Now().Add(-2 * time.Hour).UnixNano())
+	partial := dialReceiver(t, receiver)
+	defer partial.Close()
+	record := v3Record("THOR assessment", "Info", "Files", "HOST-B", "scan-b", "one", `{}`)
+	fmt.Fprint(partial, record[:len(record)/2])
+	snapshot := waitSnapshot(t, receiver, func(snapshot Snapshot) bool { return snapshot.ActiveConnections == 2 })
+	if snapshot.IdleConnections != 1 || snapshot.ReceiptStopped {
+		t.Fatalf("before stopping: idle connections=%d receipt stopped=%t, want 1 and false", snapshot.IdleConnections, snapshot.ReceiptStopped)
+	}
+
+	err := receiver.Finalize(context.Background(), false)
+	var refusal *ActiveConnectionsError
+	if !errors.Is(err, ErrActiveConnections) || !errors.As(err, &refusal) || refusal.Connections != 2 ||
+		refusal.Idle != 1 || refusal.IdleAge != time.Hour || !slices.Equal(refusal.IdleHosts, []string{"HOST-A"}) {
+		t.Fatalf("seal with an idle and a sending connection = %#v (%v), want 2 connections, 1 idle for an hour on HOST-A", refusal, err)
+	}
+
+	if err := receiver.StopReceipt(); err != nil {
+		t.Fatalf("StopReceipt: %v", err)
+	}
+	select {
+	case err := <-serveDone:
+		if err != nil {
+			t.Fatalf("Serve after StopReceipt = %v, want nil", err)
+		}
+	case <-time.After(testWaitTimeout):
+		t.Fatal("Serve did not return after StopReceipt")
+	}
+	requireClosedByReceiver(t, finished)
+	requireClosedByReceiver(t, partial)
+	snapshot = receiver.Snapshot()
+	if snapshot.ActiveConnections != 0 || snapshot.Transport != TransportClosed || !snapshot.ReceiptStopped ||
+		snapshot.Lifecycle != LifecycleOpen || snapshot.TransportErrors != 0 || snapshot.Rejected != 0 || snapshot.Health != HealthHealthy {
+		t.Fatalf("after StopReceipt: %#v, want no connections, transport closed, receipt stopped, open, no transport errors or rejected frames and healthy", snapshot)
+	}
+	if again, err := net.DialTimeout("tcp", snapshot.ListenAddress, time.Second); err == nil {
+		_ = again.Close()
+		t.Fatal("a sender connected after StopReceipt")
+	}
+	if err := receiver.StopReceipt(); err != nil {
+		t.Fatalf("StopReceipt again: %v", err)
+	}
+	if !strings.Contains(logs.String(), `"connections":2,"discarded_frames":1`) {
+		t.Errorf("stop log does not count 2 connections and 1 discarded frame:\n%s", logs.String())
+	}
+
+	if err := receiver.Finalize(context.Background(), false); err != nil {
+		t.Fatalf("seal after StopReceipt: %v", err)
+	}
+	if snapshot := receiver.Snapshot(); snapshot.Lifecycle != LifecyclePublished || snapshot.ReceiptStopped {
+		t.Fatalf("after the seal: lifecycle=%s receipt stopped=%t, want %s and false", snapshot.Lifecycle, snapshot.ReceiptStopped, LifecyclePublished)
 	}
 }
 

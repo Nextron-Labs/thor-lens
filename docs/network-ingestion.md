@@ -335,7 +335,7 @@ can be read, is renamed to `<spool>.cut-<id>` next to the spools and counted as
 a diagnostic; the scan's next record starts a new spool. The receiver sends no
 acknowledgement, so a sender never resends records that a crash lost.
 
-Stopping the service, or a receive failure, ends the connections of senders
+Stopping the service, **Stop receiving**, or a receive failure, ends the connections of senders
 that are still connected. These are not counted as transport errors, and a
 frame that Lens was still reading on one of them is discarded rather than kept
 as a rejected frame, so it neither changes receiver health nor blocks a clean
@@ -431,9 +431,8 @@ committed records, and seals the existing case metadata. It does not re-import
 or replace the case, and an already open timeline does not need to be reopened.
 Sealing is refused with `409 Conflict` while any THOR sender is connected, and
 the setup page keeps its seal button disabled until the last connection ends.
-Lens does not close a connection because it is idle, so a sender or Syslog
-relay that keeps its connection open must be stopped before the case can be
-sealed. Once Lens accepts a seal request, the seal runs to completion even if the
+Lens does not close a connection because it is idle; to seal while a sender or
+Syslog relay keeps its connection open, stop receiving first (see below). Once Lens accepts a seal request, the seal runs to completion even if the
 browser tab is closed or reloaded; it is bounded at 30 minutes. Stopping the
 service does not cancel a running seal either: the stop waits for it, unlike a
 browser import, which it cancels. A seal that fails is shown as **Sealing
@@ -444,6 +443,24 @@ changes nothing; the session can be sealed after the next start. So is a seal
 while a browser upload or import is running: receipt goes on, no scan is
 removed, and the seal can be tried again once the import has ended. While a
 seal runs, browser uploads and opening, closing or deleting a case wait for it.
+
+A connection is idle once it has carried no frame for a minute: no record is
+being read on it, and the last one ended a minute ago or longer. A THOR scan
+that has finished but keeps its connection, or a Syslog relay, is idle; so can
+be a running scan whose modules are quiet. `idle_connections` in
+`GET /api/ingest` counts the idle connections, and a seal refused because of
+connected senders says how many are idle and names the hosts whose scans they
+carried. **Stop receiving** on the **Network receiver** tab
+(`POST /api/ingest/stop`) asks for confirmation, then closes the listener and
+every sender connection without sealing, and the case can be sealed next. A
+record that a sender was still sending is discarded, as when the service stops,
+and records it had not sent yet are not received; the service log has one
+warning with the number of `connections` closed and `discarded_frames`.
+Receiving cannot be resumed in the same process: `GET /api/ingest` reports
+`receipt_stopped: true` and `accepting: false`, and the next start of THOR Lens
+receives into the same session again unless it has been sealed. After Stop
+receiving, and after a seal, Lens no longer listens, so a THOR sender that
+reconnects has its connection refused and what it sends then is not received.
 
 ### Received scan management
 
@@ -581,6 +598,9 @@ The browser uses these loopback-only control-plane endpoints:
   received records after its preview, even while the removal is checking the
   token, is not removed: the request answers `412 Precondition Failed`, and a
   new preview is needed.
+- `POST /api/ingest/stop` stops receiving without sealing: it closes the
+  listener and every sender connection and returns the status, as
+  `GET /api/ingest` does. A receiver that is not receiving is left as it is.
 
 The mutation endpoints use the same setup-mutation protection as browser case
 operations. These endpoints are a local control plane; THOR sends evidence to

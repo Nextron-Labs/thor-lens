@@ -485,11 +485,12 @@ func superviseServers(ctx context.Context, web boundHTTPServer, ingestion *inges
 			// clean stop (or the equivalent lifecycle sentinel) is therefore
 			// expected once the lifecycle is no longer open and must not tear
 			// down the browser/API server that is serving the finalize request.
+			// Stop receiving ends Serve while the session stays open.
 			ingestionResults = nil
 			snapshot := ingestion.receiver.Snapshot()
 			expectedStop := result.err == nil || errors.Is(result.err, ingest.ErrClosed) ||
 				errors.Is(result.err, ingest.ErrAlreadyFinalized) || errors.Is(result.err, ingest.ErrFinalizing)
-			if expectedStop && (ctx.Err() != nil || snapshot.Lifecycle != ingest.LifecycleOpen) {
+			if expectedStop && (ctx.Err() != nil || snapshot.Lifecycle != ingest.LifecycleOpen || snapshot.ReceiptStopped) {
 				continue
 			}
 			primary = &result

@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -76,5 +77,83 @@ func TestStopReceivingDropsConnectionsSoTheCaseCanBeSealed(t *testing.T) {
 	}
 	if snapshot := stack.receiver.Snapshot(); snapshot.Lifecycle != ingest.LifecyclePublished || snapshot.TransportErrors != 0 {
 		t.Fatalf("after the seal: lifecycle=%s transport errors=%d, want %s and none", snapshot.Lifecycle, snapshot.TransportErrors, ingest.LifecyclePublished)
+	}
+}
+
+// Stop receiving ends the receiver's Serve while its session stays open. The
+// supervisor must not take that for a failed receiver and stop the service.
+func TestSuperviseServersKeepsServingAfterStopReceiving(t *testing.T) {
+	casesDir := filepath.Join(t.TempDir(), "cases")
+	host, err := newCaseHost(Config{
+		CasesDir: casesDir, IngestCase: "stop-supervised", IngestLogTimezone: "UTC",
+		MCPPort: 0, ScenarioDir: filepath.Join(t.TempDir(), "scenarios"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+	receiver, err := ingest.Open(ingest.Config{
+		CasesDir: casesDir, CaseName: "stop-supervised", ListenAddress: "127.0.0.1:0", Finalize: host.finalizeReceivedCase,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := newIngestionService(host, receiver, "stop-supervised", receiver.Snapshot().ListenAddress, "", "tcp")
+	if err != nil {
+		_ = receiver.Close()
+		t.Fatal(err)
+	}
+	host.ingestion = service
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- superviseServers(ctx, newBoundTestServer(t, http.NewServeMux()), service, nil, nil) }()
+	// Serve is running once a sender is taken.
+	sender, err := net.DialTimeout("tcp", receiver.Snapshot().ListenAddress, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sender.Close()
+	waitForCondition(t, "the receiver to take the sender", func() bool { return receiver.Snapshot().ActiveConnections == 1 })
+
+	if err := receiver.StopReceipt(); err != nil {
+		t.Fatalf("StopReceipt: %v", err)
+	}
+	select {
+	case err := <-result:
+		t.Fatalf("the supervisor stopped the service after stop receiving: %v", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	cancel()
+	if err := <-result; err != nil {
+		t.Fatalf("superviseServers() shutdown error = %v", err)
+	}
+}
+
+func TestActiveConnectionsMessageNamesIdleSenders(t *testing.T) {
+	for _, test := range []struct {
+		err  error
+		want string
+	}{
+		{
+			err:  ingest.ErrActiveConnections,
+			want: "one or more THOR senders are still connected; wait for them to disconnect, or stop receiving to close their connections, and retry",
+		},
+		{
+			err:  &ingest.ActiveConnectionsError{Connections: 2, IdleAge: time.Minute},
+			want: "2 THOR senders are still connected; wait for them to disconnect, or stop receiving to close their connections, and retry",
+		},
+		{
+			err:  &ingest.ActiveConnectionsError{Connections: 1, Idle: 1, IdleAge: time.Minute, IdleHosts: []string{"HOST-A"}},
+			want: "1 THOR sender is still connected but sent nothing for at least a minute (HOST-A); stop receiving to close its connection, then seal",
+		},
+		{
+			err:  &ingest.ActiveConnectionsError{Connections: 3, Idle: 2, IdleAge: 5 * time.Minute, IdleHosts: []string{"HOST-A", "HOST-B"}},
+			want: "3 THOR senders are still connected, 2 of them without sending anything for at least 5 minutes (HOST-A, HOST-B); wait for the others to disconnect, or stop receiving to close every connection, and retry",
+		},
+	} {
+		if got := activeConnectionsMessage(test.err); got != test.want {
+			t.Errorf("activeConnectionsMessage(%v) = %q, want %q", test.err, got, test.want)
+		}
 	}
 }

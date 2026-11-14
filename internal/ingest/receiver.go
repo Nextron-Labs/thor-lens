@@ -38,6 +38,8 @@ type Receiver struct {
 	listenAddress string
 	closed        bool
 	serving       bool
+	// receiptStopped is set by StopReceipt.
+	receiptStopped bool
 	// receiptPauses counts the PauseReceipt calls not yet resumed, and
 	// receiptResumed is closed once the last of them resumes.
 	receiptPauses  int
@@ -110,6 +112,11 @@ type Receiver struct {
 type connectionState struct {
 	scanKeys map[string]struct{}
 	source   string
+	// inFrame is set while a frame is read or processed, and lastFrame holds
+	// when the connection was taken or its latest frame began or ended, in
+	// Unix nanoseconds (see idle).
+	inFrame   atomic.Bool
+	lastFrame atomic.Int64
 }
 
 // Open validates the listener safety policy, recovers durable state, takes an
@@ -370,6 +377,11 @@ func validateConfig(cfg Config) (Config, []netip.Prefix, error) {
 	} else if cfg.FrameTimeout < 0 {
 		return Config{}, nil, fmt.Errorf("frame completion timeout must not be negative")
 	}
+	if cfg.IdleConnectionAge == 0 {
+		cfg.IdleConnectionAge = defaultIdleConnectionAge
+	} else if cfg.IdleConnectionAge < 0 {
+		return Config{}, nil, fmt.Errorf("idle connection age must not be negative")
+	}
 	host, _, err := net.SplitHostPort(cfg.ListenAddress)
 	if err != nil {
 		return Config{}, nil, fmt.Errorf("invalid listen address: %w", err)
@@ -593,7 +605,7 @@ func (r *Receiver) addConnection(connection net.Conn) (bool, <-chan struct{}) {
 	}()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closed || r.state.Lifecycle != LifecycleOpen {
+	if r.closed || r.receiptStopped || r.state.Lifecycle != LifecycleOpen {
 		return false, nil
 	}
 	if r.receiptPauses > 0 {
@@ -614,7 +626,9 @@ func (r *Receiver) addConnection(connection net.Conn) (bool, <-chan struct{}) {
 	}
 	r.state.ConnectionsAccepted++
 	r.markDirtyLocked(nil)
-	r.connections[connection] = &connectionState{scanKeys: make(map[string]struct{}), source: source}
+	state := &connectionState{scanKeys: make(map[string]struct{}), source: source}
+	state.lastFrame.Store(time.Now().UnixNano())
+	r.connections[connection] = state
 	r.sourceConnections[source]++
 	r.connectionsWG.Add(1)
 	r.connectionsMu.Unlock()
@@ -641,8 +655,11 @@ func (r *Receiver) handleConnection(connection net.Conn) {
 			return
 		}
 	}
+	r.connectionsMu.Lock()
+	state := r.connections[connection]
+	r.connectionsMu.Unlock()
 	reader := bufio.NewReaderSize(connection, 4<<10)
-	for r.receiveFrame(connection, reader) {
+	for r.receiveFrame(connection, state, reader) {
 	}
 }
 
@@ -650,7 +667,8 @@ func (r *Receiver) handleConnection(connection net.Conn) {
 // connection can carry another. The frame buffer is charged to the frame budget
 // as it grows, and the frame permit is taken only once the frame is complete,
 // so a sender that stalls mid-frame holds no permit and only the bytes it sent.
-func (r *Receiver) receiveFrame(connection net.Conn, reader *bufio.Reader) bool {
+// state is the connection's, for its idle time.
+func (r *Receiver) receiveFrame(connection net.Conn, state *connectionState, reader *bufio.Reader) bool {
 	// A quiet THOR module is not transport failure: wait for the next frame
 	// without a deadline.
 	_ = connection.SetReadDeadline(time.Time{})
@@ -660,6 +678,8 @@ func (r *Receiver) receiveFrame(connection net.Conn, reader *bufio.Reader) bool 
 		}
 		return false
 	}
+	state.beginFrame()
+	defer state.endFrame()
 	charge := frameCharge{budget: r.frameBudget, cancel: r.shutdown}
 	defer charge.release()
 	var deadline time.Time
@@ -1004,9 +1024,10 @@ func (r *Receiver) recordTransportError() {
 	r.transportErrors.Add(1)
 }
 
-// stopping reports whether Close or a receive failure is stopping the
-// receiver. Both close r.shutdown before they close the connections, so a
-// connection error seen afterwards is the receiver's own doing.
+// stopping reports whether Close, a receive failure or StopReceipt is
+// stopping the receiver. Each closes r.shutdown before it closes the
+// connections, so a connection error seen afterwards is the receiver's own
+// doing.
 func (r *Receiver) stopping() bool {
 	select {
 	case <-r.shutdown:
