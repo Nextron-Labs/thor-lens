@@ -27,9 +27,9 @@ const maxFinalizeCleanupScans = 256
 const liveProjectionPollInterval = 250 * time.Millisecond
 
 // The projection loop coalesces what the receiver commits. Every projection
-// step writes and syncs one Parquet file per month its records touch while it
-// holds the query lock, and every query reads every file, so a step per tick
-// turned a trickle of records into thousands of small files. A tick leaves
+// step writes and syncs one Parquet file per month its records touch and
+// publishes them under the query lock, and every query reads every file, so
+// a step per tick turned a trickle of records into thousands of small files. A tick leaves
 // committed records for a later tick until they amount to
 // liveProjectionBacklogBytes or liveProjectionBacklogDelay has passed since a
 // tick first left them: records become queryable up to that delay later. The
@@ -329,18 +329,19 @@ func (s *ingestionService) projectDueLocked(ctx context.Context, now time.Time) 
 		return nil
 	}
 	s.heldSince = time.Time{}
+	return s.applyCheckpointLocked(ctx, liveCheckpoint, checkpointID)
+}
+
+// applyCheckpointLocked projects checkpoint, one batch at a time, until the
+// projection has caught up with it. Call only under projectionMu.
+func (s *ingestionService) applyCheckpointLocked(ctx context.Context, checkpoint importer.LiveCheckpoint, checkpointID string) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		var next importer.LiveSnapshot
-		applyErr := s.publishRecovering(func() error {
-			var innerErr error
-			next, innerErr = s.live.Apply(ctx, liveCheckpoint)
-			return innerErr
-		})
-		if applyErr != nil {
-			return applyErr
+		next, err := s.applyStagedLocked(ctx, checkpoint)
+		if err != nil {
+			return err
 		}
 		s.statusMu.Lock()
 		s.liveSnapshot = next
@@ -355,6 +356,50 @@ func (s *ingestionService) projectDueLocked(ctx context.Context, now time.Time) 
 			return nil
 		}
 	}
+}
+
+// applyStagedLocked is one projection step. It stages the batch without the
+// query gate: it parses, encodes, writes, syncs and hashes the batch while
+// API and MCP queries go on (importer.LiveStage), and takes the gate only to
+// publish the staged batch, which is a rename and the state swap.
+//
+// projectionMu, held from the stage to the commit, keeps a scan removal and
+// a seal from changing the case in between; they wait for the step, as they
+// waited for a whole Apply before. A close that cancels ctx while the batch
+// is staged publishes nothing: the staged batch is discarded, and the next
+// start stages it again from the receiver's spools. Call only under
+// projectionMu.
+func (s *ingestionService) applyStagedLocked(ctx context.Context, checkpoint importer.LiveCheckpoint) (importer.LiveSnapshot, error) {
+	stage, err := s.live.Stage(ctx, checkpoint)
+	if err != nil {
+		if s.live.Failed() {
+			// An earlier publication failed and left the live case to be
+			// recovered from disk before it stages anything.
+			return importer.LiveSnapshot{}, s.publishRecovering(func() error { return err })
+		}
+		if ctx.Err() == nil {
+			s.setProjectionFailure()
+		}
+		return importer.LiveSnapshot{}, err
+	}
+	defer func() {
+		if err := stage.Discard(); err != nil {
+			log.Warn().Err(err).Str("case", s.caseName).Msg("A staged live batch could not be removed; it is removed when the case is opened again")
+		}
+	}()
+	if !stage.Publishes() {
+		return stage.Commit()
+	}
+	var next importer.LiveSnapshot
+	err = s.publishRecovering(func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var commitErr error
+		next, commitErr = stage.Commit()
+		return commitErr
+	})
+	return next, err
 }
 
 // checkpointUnchangedLocked reports whether the projection is still current
@@ -530,12 +575,21 @@ func (s *ingestionService) publish(update func() error) error {
 // adoption" rather than "nothing changed". Returning nil to commitCaseData
 // after recovery makes an active query engine advance its generation; the
 // original error is still returned to the projection loop for retry/reporting.
+// An update cancelled before it changed anything, such as a staged batch
+// that a close cancelled while it waited for the gate, keeps the generation
+// and needs no recovery: its context error leaves the live case usable
+// (importer.LiveCase.Failed).
 func (s *ingestionService) publishRecovering(update func() error) error {
 	var updateErr error
+	cancelled := false
 	commitErr := s.publish(func() error {
 		updateErr = update()
 		if updateErr == nil {
 			return nil
+		}
+		if (errors.Is(updateErr, context.Canceled) || errors.Is(updateErr, context.DeadlineExceeded)) && !s.live.Failed() {
+			cancelled = true
+			return updateErr
 		}
 		if recoveryErr := s.recoverProjectionAfterFailureLocked(); recoveryErr != nil {
 			updateErr = errors.Join(updateErr, recoveryErr)
@@ -545,6 +599,9 @@ func (s *ingestionService) publishRecovering(update func() error) error {
 		// recovery itself could not finish; a later retry remains fail-closed.
 		return nil
 	})
+	if cancelled {
+		return updateErr
+	}
 	if commitErr != nil {
 		if updateErr != nil {
 			return errors.Join(updateErr, commitErr)
@@ -857,6 +914,13 @@ func (s *ingestionService) finalizeLive(ctx context.Context, request ingest.Fina
 	if err := s.ensureLiveProjectionLocked(); err != nil {
 		s.setProjectionFailure()
 		return err
+	}
+	// Project the records left first, staging each batch without the query
+	// gate, so that Finalize only seals the metadata under it.
+	if s.live.Lifecycle() != string(ingest.LifecyclePublished) {
+		if err := s.applyCheckpointLocked(ctx, checkpoint, checkpointID); err != nil {
+			return err
+		}
 	}
 	var result *importer.Result
 	err = s.publishRecovering(func() error {

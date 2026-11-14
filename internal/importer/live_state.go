@@ -250,6 +250,9 @@ func (l *LiveCase) recoverExistingState() (bool, error) {
 	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return false, ErrLiveCaseConflict
 	}
+	if err := discardLiveBatchStages(l.cfg.CaseDir); err != nil {
+		return false, err
+	}
 	rebuildPending, err := recoverInterruptedLiveRebuild(l.cfg.CaseDir, l.cfg.SessionID, l.cfg.CaseName)
 	if err != nil {
 		return false, err
