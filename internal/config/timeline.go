@@ -76,3 +76,14 @@ func RepairUIConfig(cfg UIConfig, now time.Time) UIConfig {
 	}
 	return cfg
 }
+
+// TimelineWindow returns the date window the web UI applies to its default
+// view for cfg at now: timeline_min_date, and now plus timeline_future_days to
+// the second. Either is empty when cfg sets none. The UI adds the days in the
+// browser's clock and time zone.
+func (cfg UIConfig) TimelineWindow(now time.Time) (minDate, maxDate string) {
+	if cfg.TimelineFutureDays >= 0 {
+		maxDate = now.UTC().AddDate(0, 0, cfg.TimelineFutureDays).Format(time.RFC3339)
+	}
+	return cfg.TimelineMinDate, maxDate
+}

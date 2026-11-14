@@ -109,7 +109,8 @@ type EntityCount struct {
 	LastSeen   string  `json:"last_seen"`
 }
 
-// DefaultMinDate is the default minimum date for timeline filtering (excludes invalid timestamps)
+// DefaultMinDate is the lower bound of the web UI's histograms when a request
+// sends no min_date. The bucket queries apply only the bounds of their filter.
 const DefaultMinDate = "2000-01-01T00:00:00Z"
 
 const timedEventsPredicate = "NOT (COALESCE(time_kind, '') = 'UNTIMED' OR COALESCE(ts_precision, '') = 'none')"
@@ -469,7 +470,13 @@ func (e *DuckDBEngine) GetTopEntitiesContext(ctx context.Context, objectType str
 // is cancelled. It groups the types as the object type filter compares them
 // (see objectTypeCountsSQL).
 func (e *DuckDBEngine) GetObjectTypeCountsContext(ctx context.Context, exclusionPatterns []string) (map[string]int64, error) {
-	where, args, _ := appendExclusionFilter("WHERE TRUE", nil, 1, exclusionPatterns)
+	return e.GetObjectTypeCountsInWindowContext(ctx, "", "", exclusionPatterns)
+}
+
+// GetObjectTypeCountsInWindowContext is GetObjectTypeCountsContext in the
+// date window from minDate to maxDate (see countScope).
+func (e *DuckDBEngine) GetObjectTypeCountsInWindowContext(ctx context.Context, minDate, maxDate string, exclusionPatterns []string) (map[string]int64, error) {
+	where, args := countScope("WHERE TRUE", minDate, maxDate, exclusionPatterns)
 	rows, err := e.db.QueryContext(ctx, objectTypeCountsSQL("events", where)+`
 		ORDER BY count DESC
 	`, args...)
@@ -495,10 +502,16 @@ func (e *DuckDBEngine) GetObjectTypeCountsContext(ctx context.Context, exclusion
 // that match one of exclusionPatterns, and stops when its request context is
 // cancelled.
 func (e *DuckDBEngine) GetTimeKindCountsContext(ctx context.Context, exclusionPatterns []string) (map[string]int64, error) {
-	query, args, _ := appendExclusionFilter(`
+	return e.GetTimeKindCountsInWindowContext(ctx, "", "", exclusionPatterns)
+}
+
+// GetTimeKindCountsInWindowContext is GetTimeKindCountsContext in the date
+// window from minDate to maxDate (see countScope).
+func (e *DuckDBEngine) GetTimeKindCountsInWindowContext(ctx context.Context, minDate, maxDate string, exclusionPatterns []string) (map[string]int64, error) {
+	query, args := countScope(`
 		SELECT COALESCE(time_kind, '') as time_kind, COUNT(*) as count
 		FROM events
-		WHERE TRUE`, nil, 1, exclusionPatterns)
+		WHERE TRUE`, minDate, maxDate, exclusionPatterns)
 	rows, err := e.db.QueryContext(ctx, query+`
 		GROUP BY time_kind
 		ORDER BY count DESC
@@ -532,6 +545,16 @@ type FilteredCountsResult struct {
 	RecordKinds map[string]int64 `json:"record_kinds"`
 	Hostnames   map[string]int64 `json:"hostnames"`
 	ScanStates  map[string]int64 `json:"scan_states"`
+}
+
+// countScope appends to query, which ends in a WHERE clause, the scope of a
+// count over the whole case: every untimed row and the timed rows dated from
+// minDate to maxDate, each open when empty, that none of exclusionPatterns
+// hides. The web UI's facet counts have this scope without a time range.
+func countScope(query, minDate, maxDate string, exclusionPatterns []string) (string, []interface{}) {
+	query, args, argNum := appendConfiguredTimeBounds(query, nil, 1, minDate, maxDate, true)
+	query, args, _ = appendExclusionFilter(query, args, argNum, exclusionPatterns)
+	return query, args
 }
 
 func appendConfiguredTimeBounds(query string, args []interface{}, argNum int, minDate, maxDate string, includeUntimed bool) (string, []interface{}, int) {
@@ -786,7 +809,8 @@ func (e *DuckDBEngine) GetBuckets(from, to, bucket, objectType, minDate string) 
 
 // GetBucketsWithFilterContext returns timeline counts for the same event
 // filter context used by the list view. Untimed evidence is always excluded
-// because it has no meaningful histogram position.
+// because it has no meaningful histogram position. f.MinDate and f.MaxDate
+// bound the timed rows; an empty bound is open.
 func (e *DuckDBEngine) GetBucketsWithFilterContext(ctx context.Context, bucket string, f EventsFilter) ([]Bucket, error) {
 	query := `
 		SELECT date_trunc($1, CAST(ts AS TIMESTAMP)) as bucket,
@@ -799,9 +823,6 @@ func (e *DuckDBEngine) GetBucketsWithFilterContext(ctx context.Context, bucket s
 	argNum := 2
 
 	query += " AND " + timedEventsPredicate
-	if f.MinDate == "" {
-		f.MinDate = DefaultMinDate
-	}
 	query, args, argNum = appendConfiguredTimeBounds(query, args, argNum, f.MinDate, f.MaxDate, false)
 	query, args, argNum = appendExplicitTimeBounds(query, args, argNum, f.From, f.To, false)
 	query, args, argNum = appendNonTemporalEventFilters(query, args, argNum, f)
@@ -866,11 +887,6 @@ func (e *DuckDBEngine) GetBucketsByTypeWithFilterContext(ctx context.Context, bu
 	argNum := 2
 
 	query += " AND " + timedEventsPredicate
-
-	// Apply minimum date filter (excludes invalid/empty timestamps)
-	if f.MinDate == "" {
-		f.MinDate = DefaultMinDate
-	}
 	query, args, argNum = appendConfiguredTimeBounds(query, args, argNum, f.MinDate, f.MaxDate, false)
 	query, args, argNum = appendExplicitTimeBounds(query, args, argNum, f.From, f.To, false)
 	query, args, argNum = appendNonTemporalEventFilters(query, args, argNum, f)
@@ -1984,10 +2000,16 @@ func storedHostnameFilterValue(hostname string) string {
 // keys a count by the stored hostname, which the hostname filter compares
 // exactly, and an empty one by "(unknown)".
 func (e *DuckDBEngine) GetHostnameCountsContext(ctx context.Context, exclusionPatterns []string) (map[string]int64, error) {
-	query, args, _ := appendExclusionFilter(`
+	return e.GetHostnameCountsInWindowContext(ctx, "", "", exclusionPatterns)
+}
+
+// GetHostnameCountsInWindowContext is GetHostnameCountsContext in the date
+// window from minDate to maxDate (see countScope).
+func (e *DuckDBEngine) GetHostnameCountsInWindowContext(ctx context.Context, minDate, maxDate string, exclusionPatterns []string) (map[string]int64, error) {
+	query, args := countScope(`
 		SELECT hostname, COUNT(*) as count
 		FROM events
-		WHERE TRUE`, nil, 1, exclusionPatterns)
+		WHERE TRUE`, minDate, maxDate, exclusionPatterns)
 	rows, err := e.db.QueryContext(ctx, query+`
 		GROUP BY hostname
 		ORDER BY count DESC
@@ -2063,11 +2085,6 @@ func (e *DuckDBEngine) GetBucketsByScoreWithFilterContext(ctx context.Context, b
 	argNum := 2
 
 	query += " AND " + timedEventsPredicate
-
-	// Apply minimum date filter
-	if f.MinDate == "" {
-		f.MinDate = DefaultMinDate
-	}
 	query, args, argNum = appendConfiguredTimeBounds(query, args, argNum, f.MinDate, f.MaxDate, false)
 	query, args, argNum = appendExplicitTimeBounds(query, args, argNum, f.From, f.To, false)
 	query, args, argNum = appendNonTemporalEventFilters(query, args, argNum, f)

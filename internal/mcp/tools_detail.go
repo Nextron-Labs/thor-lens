@@ -47,6 +47,7 @@ type CaseInfoResponse struct {
 	DataVersion                   uint64                  `json:"data_version"`
 	PopulationContext             populationContext       `json:"population_context"`
 	ListBounds                    caseInfoListBounds      `json:"list_bounds"`
+	AnalystWindow                 analystWindowInfo       `json:"analyst_window"`
 }
 
 // get_case_info is the first call of an investigation, so it stays small in
@@ -78,19 +79,21 @@ type caseInfoListCount struct {
 func (h *Handler) registerCaseInfoTools() {
 	// get_case_info - Get case metadata
 	h.addTool(mcp.NewTool("get_case_info",
-		mcp.WithDescription("Get the case/population overview: source files and format, observed hostnames, import and timeline counts, scan lifecycle/completeness context, and the current data version."),
+		mcp.WithDescription("Get the case/population overview: source files and format, observed hostnames, import and timeline counts, the data's time range (min_ts, max_ts) and the analyst's Timeline window (analyst_window), scan lifecycle/completeness context, and the current data version."),
 	), h.handleGetCaseInfo)
 
 	// get_object_type_counts - Get event counts by object type
 	h.addTool(mcp.NewTool("get_object_type_counts",
 		mcp.WithDescription("Get timeline-row counts grouped by object type, with population_context explaining incomplete scans and denominator eligibility."),
 		respectExclusionsArgument(),
+		countWindowArgument(),
 	), h.handleGetObjectTypeCounts)
 
 	// get_time_kind_counts - Get event counts by time_kind
 	h.addTool(mcp.NewTool("get_time_kind_counts",
 		mcp.WithDescription("Get timeline-row counts grouped by time_kind, with population_context explaining incomplete scans and denominator eligibility."),
 		respectExclusionsArgument(),
+		countWindowArgument(),
 	), h.handleGetTimeKindCounts)
 }
 
@@ -137,6 +140,7 @@ func (h *Handler) buildCaseInfo(ctx context.Context) (CaseInfoResponse, error) {
 		Ingestion:                     timeline.CloneIngestionMeta(meta.Ingestion),
 		DataVersion:                   snapshot.generation,
 		PopulationContext:             h.populationContext(ctx),
+		AnalystWindow:                 h.analystWindow(time.Now()),
 	}
 	info.ListBounds = boundCaseInfoLists(&info)
 	return info, nil
@@ -191,7 +195,11 @@ func (h *Handler) handleGetObjectTypeCounts(ctx context.Context, request mcp.Cal
 	if errResult != nil {
 		return errResult, nil
 	}
-	counts, err := h.query.GetObjectTypeCountsContext(ctx, patterns)
+	minDate, maxDate, errResult := h.countWindow(request)
+	if errResult != nil {
+		return errResult, nil
+	}
+	counts, err := h.query.GetObjectTypeCountsInWindowContext(ctx, minDate, maxDate, patterns)
 	if err != nil {
 		return toolError("Failed to get object type counts", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -222,7 +230,11 @@ func (h *Handler) handleGetTimeKindCounts(ctx context.Context, request mcp.CallT
 	if errResult != nil {
 		return errResult, nil
 	}
-	counts, err := h.query.GetTimeKindCountsContext(ctx, patterns)
+	minDate, maxDate, errResult := h.countWindow(request)
+	if errResult != nil {
+		return errResult, nil
+	}
+	counts, err := h.query.GetTimeKindCountsInWindowContext(ctx, minDate, maxDate, patterns)
 	if err != nil {
 		return toolError("Failed to get time kind counts", map[string]interface{}{"details": err.Error()}), nil
 	}
@@ -251,30 +263,33 @@ func (h *Handler) handleGetTimeKindCounts(ctx context.Context, request mcp.CallT
 func (h *Handler) registerAggregationTools() {
 	// get_time_buckets - Time-bucketed event counts
 	h.addTool(mcp.NewTool("get_time_buckets",
-		mcp.WithDescription("Get timeline-row counts bucketed by time, with population_context warning about incomplete scans. excluded counts the untimed rows and rows dated before 2000-01-01 that no bucket holds."),
+		mcp.WithDescription("Get timeline-row counts bucketed by time, with population_context warning about incomplete scans. "+bucketExclusionsDescription),
 		timeBucketArgument(),
 		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601)")),
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
 		mcp.WithString("object_type", mcp.Description("Filter by object type")),
 		respectExclusionsArgument(),
+		countWindowArgument(),
 	), h.handleGetTimeBuckets)
 
 	// get_buckets_by_type - Time buckets with per-type breakdown
 	h.addTool(mcp.NewTool("get_buckets_by_type",
-		mcp.WithDescription("Get time-bucketed timeline-row counts grouped by object type, with population_context warning about incomplete scans. excluded counts the untimed rows and rows dated before 2000-01-01 that no bucket holds."),
+		mcp.WithDescription("Get time-bucketed timeline-row counts grouped by object type, with population_context warning about incomplete scans. "+bucketExclusionsDescription),
 		timeBucketArgument(),
 		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601)")),
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
 		respectExclusionsArgument(),
+		countWindowArgument(),
 	), h.handleGetBucketsByType)
 
 	// get_buckets_by_score - Time buckets with score aggregations
 	h.addTool(mcp.NewTool("get_buckets_by_score",
-		mcp.WithDescription("Get time-bucketed score aggregations, with population_context warning about incomplete scans. excluded counts the untimed rows and rows dated before 2000-01-01 that no bucket holds."),
+		mcp.WithDescription("Get time-bucketed score aggregations, with population_context warning about incomplete scans. "+bucketExclusionsDescription),
 		timeBucketArgument(),
 		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601)")),
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
 		respectExclusionsArgument(),
+		countWindowArgument(),
 	), h.handleGetBucketsByScore)
 
 	// get_filtered_counts - Object type and time kind counts for a time range
@@ -283,8 +298,13 @@ func (h *Handler) registerAggregationTools() {
 		mcp.WithString("from", mcp.Description("Start timestamp (ISO 8601)")),
 		mcp.WithString("to", mcp.Description("End timestamp (ISO 8601)")),
 		respectExclusionsArgument(),
+		countWindowArgument(),
 	), h.handleGetFilteredCounts)
 }
+
+// bucketExclusionsDescription describes the excluded counts of the bucket
+// tools.
+const bucketExclusionsDescription = "excluded counts the untimed rows, which no bucket holds, and the rows dated outside the window."
 
 // timeBucketArgument declares the bucket sizes the web API accepts as well.
 // Any other value would reach DuckDB's date_trunc, which knows more units.
@@ -306,7 +326,12 @@ func (h *Handler) handleGetTimeBuckets(ctx context.Context, request mcp.CallTool
 		return errResult, nil
 	}
 
-	filter := storage.EventsFilter{From: from, To: to, ObjectType: objectType, ExclusionPatterns: patterns}
+	minDate, maxDate, errResult := h.countWindow(request)
+	if errResult != nil {
+		return errResult, nil
+	}
+
+	filter := storage.EventsFilter{From: from, To: to, MinDate: minDate, MaxDate: maxDate, ObjectType: objectType, ExclusionPatterns: patterns}
 	buckets, err := h.query.GetBucketsWithFilterContext(ctx, bucket, filter)
 	if err != nil {
 		return toolError("Failed to get time buckets", map[string]interface{}{"details": err.Error()}), nil
@@ -339,7 +364,12 @@ func (h *Handler) handleGetBucketsByType(ctx context.Context, request mcp.CallTo
 		return errResult, nil
 	}
 
-	filter := storage.EventsFilter{From: from, To: to, ExclusionPatterns: patterns}
+	minDate, maxDate, errResult := h.countWindow(request)
+	if errResult != nil {
+		return errResult, nil
+	}
+
+	filter := storage.EventsFilter{From: from, To: to, MinDate: minDate, MaxDate: maxDate, ExclusionPatterns: patterns}
 	buckets, err := h.query.GetBucketsByTypeWithFilterContext(ctx, bucket, filter)
 	if err != nil {
 		return toolError("Failed to get buckets by type", map[string]interface{}{"details": err.Error()}), nil
@@ -372,7 +402,12 @@ func (h *Handler) handleGetBucketsByScore(ctx context.Context, request mcp.CallT
 		return errResult, nil
 	}
 
-	filter := storage.EventsFilter{From: from, To: to, ExclusionPatterns: patterns}
+	minDate, maxDate, errResult := h.countWindow(request)
+	if errResult != nil {
+		return errResult, nil
+	}
+
+	filter := storage.EventsFilter{From: from, To: to, MinDate: minDate, MaxDate: maxDate, ExclusionPatterns: patterns}
 	buckets, err := h.query.GetBucketsByScoreWithFilterContext(ctx, bucket, filter)
 	if err != nil {
 		return toolError("Failed to get buckets by score", map[string]interface{}{"details": err.Error()}), nil
@@ -394,8 +429,8 @@ func (h *Handler) handleGetBucketsByScore(ctx context.Context, request mcp.CallT
 }
 
 // bucketExclusions counts the rows a bucket tool leaves out for filter:
-// untimed rows and rows dated before the storage minimum date. With them the
-// bucket totals reconcile with get_filtered_counts for the same range.
+// untimed rows, and the rows dated outside its window. Bucket totals plus the
+// untimed rows equal get_filtered_counts for the same range and window.
 func (h *Handler) bucketExclusions(ctx context.Context, filter storage.EventsFilter) (*storage.BucketExclusions, *mcp.CallToolResult) {
 	excluded, err := h.query.CountBucketExclusionsContext(ctx, filter)
 	if err != nil {
@@ -415,7 +450,16 @@ func (h *Handler) handleGetFilteredCounts(ctx context.Context, request mcp.CallT
 		return errResult, nil
 	}
 
-	result, err := h.query.GetFilteredCountsWithFilterContext(ctx, storage.EventsFilter{From: from, To: to, ExclusionPatterns: patterns})
+	minDate, maxDate, errResult := h.countWindow(request)
+	if errResult != nil {
+		return errResult, nil
+	}
+
+	// Like the web UI's facet counts, a window keeps the untimed rows unless
+	// a range leaves them out.
+	result, err := h.query.GetFilteredCountsWithFilterContext(ctx, storage.EventsFilter{
+		From: from, To: to, MinDate: minDate, MaxDate: maxDate, IncludeUntimed: from == "" && to == "", ExclusionPatterns: patterns,
+	})
 	if err != nil {
 		return toolError("Failed to get filtered counts", map[string]interface{}{"details": err.Error()}), nil
 	}

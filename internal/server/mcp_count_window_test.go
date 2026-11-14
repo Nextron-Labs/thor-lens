@@ -131,4 +131,17 @@ func TestMCPCountsEqualTheWebAPIsForTheAnalystWindow(t *testing.T) {
 	if len(webBuckets) != 2 || !reflect.DeepEqual(webBuckets, agentBuckets.Buckets) {
 		t.Fatalf("get_buckets_by_type window analyst = %+v, want the web histogram's %+v", agentBuckets.Buckets, webBuckets)
 	}
+
+	// Without a min_date the web histogram still starts at 2000-01-01; the
+	// bucket tools' default window holds the 1985 row too.
+	var webYears []bucket
+	var agentYears struct {
+		Buckets []bucket `json:"buckets"`
+	}
+	getWeb("/api/buckets-by-type", url.Values{"bucket": {"year"}}, &webYears)
+	callTool("get_buckets_by_type", map[string]any{"bucket": "year"}, &agentYears)
+	if len(webYears) != 2 || webYears[0].Bucket != "2026-01-01T00:00:00Z" ||
+		len(agentYears.Buckets) != 3 || agentYears.Buckets[0].Bucket != "1985-01-01T00:00:00Z" {
+		t.Fatalf("year buckets: web %+v, MCP %+v; want the web's from 2026 and the MCP's from 1985", webYears, agentYears.Buckets)
+	}
 }
