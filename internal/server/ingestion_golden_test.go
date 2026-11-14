@@ -133,6 +133,17 @@ const goldenIngestionState = `{
 		"listen_address": "127.0.0.1:9443",
 		"active_connections": 15,
 		"error": "a sender sent an oversized frame",
+		"limits": {
+			"max_scans": 18,
+			"max_scans_per_connection": 19,
+			"max_diagnostic_bytes": 20,
+			"max_session_bytes": 22,
+			"min_free_bytes": 23,
+			"refused_records": 24,
+			"unstored_diagnostics": 25,
+			"paused": true,
+			"pause_reason": "the disk of the cases directory is full"
+		},
 		"case_available": true,
 		"data_revision": 16,
 		"materialized_records": 17,
@@ -295,6 +306,10 @@ func goldenIngestionSnapshot() ingest.Snapshot {
 		},
 		Transport: ingest.TransportReceiving, ListenAddress: "127.0.0.1:9443", ActiveConnections: 15,
 		Error: "a sender sent an oversized frame", AutoManaged: true, Resumed: true,
+		Limits: ingest.Limits{
+			MaxScans: 18, MaxScansPerConnection: 19, MaxDiagnosticBytes: 20, MaxSessionBytes: 22, MinFreeBytes: 23,
+			RefusedRecords: 24, UnstoredDiagnostics: 25, Paused: true, PauseReason: "the disk of the cases directory is full",
+		},
 	}
 }
 
