@@ -258,7 +258,7 @@ func (h *caseHost) handleCaseAPI(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "the current case changed; return to Operations and reopen the intended case")
 		return
 	}
-	request, release, acquired := runtime.acquireRequest(r)
+	request, release, acquired := runtime.acquireRequest(w, r)
 	h.runtimeMu.RUnlock()
 	if !acquired {
 		writeError(w, http.StatusConflict, "no case is active")
@@ -281,7 +281,7 @@ func (h *caseHost) handleMCP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "MCP is disabled")
 		return
 	}
-	request, release, acquired := runtime.acquireRequest(r)
+	request, release, acquired := runtime.acquireRequest(w, r)
 	if !acquired {
 		h.runtimeMu.RUnlock()
 		writeError(w, http.StatusServiceUnavailable, "no case is active")

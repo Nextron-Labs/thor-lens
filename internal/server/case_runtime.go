@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/filelock"
 	"github.com/NextronSystems/thor-lens/internal/mcp"
@@ -129,12 +130,26 @@ func (r *caseRuntime) loadMeta(generation uint64) (*timeline.CaseMeta, error) {
 // closes while the request runs. requestCancelled answers it with 503.
 var errCaseClosed = errors.New("the case was closed while the request ran")
 
+// caseCloseGrace is how long a closing case lets its requests finish before it
+// cuts their connections. The close cancels them first: a query stops at once,
+// and what is left is receiving a request body or sending an answer that is
+// already complete. Over loopback that takes milliseconds even for megabytes,
+// so a request that still runs after caseCloseGrace waits for a client that
+// stopped sending or reading, such as a stalled browser tab or a paused MCP
+// client, and would otherwise hold Close and Switch case for as long as that
+// client stays connected. Two seconds is also the grace a stopping service
+// gives its browser imports (importShutdownGrace).
+const caseCloseGrace = 2 * time.Second
+
 // acquireRequest keeps the runtime resources alive for the complete request
 // while allowing caseHost to release its global runtime lock before invoking a
 // handler. The returned request is cancelled when the runtime is closed, which
 // lets persistent transports such as MCP SSE stop promptly during a case
-// switch.
-func (r *caseRuntime) acquireRequest(request *http.Request) (*http.Request, func(), bool) {
+// switch. A request that still runs caseCloseGrace after the close has the
+// read and write deadlines of its connection set to now: the read or write it
+// is blocked in fails, the handler returns, and the server drops the
+// connection. w is the request's ResponseWriter.
+func (r *caseRuntime) acquireRequest(w http.ResponseWriter, request *http.Request) (*http.Request, func(), bool) {
 	if r == nil {
 		return nil, nil, false
 	}
@@ -148,10 +163,34 @@ func (r *caseRuntime) acquireRequest(request *http.Request) (*http.Request, func
 		return nil, nil, false
 	}
 
+	controller := http.NewResponseController(w)
+	// cutMu orders the cut against release: a connection is never cut after
+	// its request returned, when it may already serve the next request.
+	var cutMu sync.Mutex
+	var returned bool
+	var cutTimer *time.Timer
+	cut := func() {
+		cutMu.Lock()
+		defer cutMu.Unlock()
+		if !returned {
+			// A ResponseWriter without deadlines (httptest's) cannot be cut.
+			now := time.Now()
+			_ = controller.SetReadDeadline(now)
+			_ = controller.SetWriteDeadline(now)
+		}
+	}
+
 	// The close cancels with errCaseClosed as the cause, which a handler tells
 	// apart from a client that went away.
 	requestCtx, cancelRequest := context.WithCancelCause(request.Context())
-	stopCancellation := context.AfterFunc(r.lifecycleCtx, func() { cancelRequest(errCaseClosed) })
+	stopCancellation := context.AfterFunc(r.lifecycleCtx, func() {
+		cancelRequest(errCaseClosed)
+		cutMu.Lock()
+		if !returned {
+			cutTimer = time.AfterFunc(caseCloseGrace, cut)
+		}
+		cutMu.Unlock()
+	})
 	r.activeRequests.Add(1)
 	r.lifecycleMu.Unlock()
 
@@ -159,6 +198,12 @@ func (r *caseRuntime) acquireRequest(request *http.Request) (*http.Request, func
 	release := func() {
 		releaseOnce.Do(func() {
 			stopCancellation()
+			cutMu.Lock()
+			returned = true
+			if cutTimer != nil {
+				cutTimer.Stop()
+			}
+			cutMu.Unlock()
 			cancelRequest(nil)
 			r.activeRequests.Done()
 		})
