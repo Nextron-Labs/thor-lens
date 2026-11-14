@@ -490,6 +490,43 @@ func (s *AnnotationsStore) GetCaseDisposition(eventID string) (*CaseDisposition,
 	return disposition, err
 }
 
+// GetCaseDispositionsBatch returns what GetCaseDisposition returns for each
+// requested event that has a recorded disposition, keyed by event ID; an event
+// without one has no entry.
+func (s *AnnotationsStore) GetCaseDispositionsBatch(eventIDs []string) (map[string]*CaseDisposition, error) {
+	unique := make([]string, 0, len(eventIDs))
+	seen := make(map[string]struct{}, len(eventIDs))
+	for _, eventID := range eventIDs {
+		if _, duplicate := seen[eventID]; !duplicate && eventID != "" {
+			seen[eventID] = struct{}{}
+			unique = append(unique, eventID)
+		}
+	}
+	dispositions := make(map[string]*CaseDisposition)
+	err := forEachChunk(unique, func(chunk []string) error {
+		placeholders, args := annotationIDArgs(chunk)
+		rows, err := s.db.Query(`
+			SELECT event_id, status, reason, note, category, created_at, updated_at, preserve_tag_on_restore
+			FROM case_dispositions WHERE event_id IN (`+placeholders+`)`, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			disposition, err := scanCaseDisposition(rows)
+			if err != nil {
+				return err
+			}
+			dispositions[disposition.EventID] = disposition
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return dispositions, nil
+}
+
 // GetCaseDispositions returns one consistent snapshot of every recorded
 // disposition: the events an analyst currently dismisses or confirms, and as
 // active those whose decision was withdrawn. Callers can use the same map for
