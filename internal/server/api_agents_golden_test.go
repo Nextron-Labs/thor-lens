@@ -487,11 +487,16 @@ func TestScenarioListAnswerGolden(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("list %s: status = %d body=%s", dir, response.Code, response.Body.String())
 		}
-		escaped, err := json.Marshal(filepath.ToSlash(dir))
-		if err != nil {
-			t.Fatal(err)
+		// The answer holds dir as a JSON string, which on Windows has \\ for
+		// each separator; the golden writes / after <dir>.
+		body := response.Body.String()
+		for _, replace := range [][2]string{{dir + string(filepath.Separator), "<dir>/"}, {dir, "<dir>"}} {
+			escaped, err := json.Marshal(replace[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			body = strings.ReplaceAll(body, strings.Trim(string(escaped), `"`), replace[1])
 		}
-		body := strings.ReplaceAll(response.Body.String(), strings.Trim(string(escaped), `"`), "<dir>")
 		return strings.TrimSuffix(body, "\n")
 	}
 	if got, want := list(resolvedDir), compactGolden(t, goldenScenarioList); got != want {

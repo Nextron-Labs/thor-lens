@@ -9,7 +9,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/NextronSystems/thor-lens/internal/storage"
@@ -22,6 +24,15 @@ import (
 
 // closedStoreText is what the driver says about a store that has been closed.
 const closedStoreText = "database is closed"
+
+// missingPathText is part of what the system says about a file or folder
+// that does not exist: Windows names the file or the path.
+func missingPathText() string {
+	if runtime.GOOS == "windows" {
+		return "The system cannot find the"
+	}
+	return "no such file"
+}
 
 // internalErrorRoute is one request that fails on the server side. {event} in
 // the target or body stands for an event of the case, and want is the whole
@@ -226,11 +237,14 @@ func TestInternalErrorsOfTheCaseAPI(t *testing.T) {
 		{
 			name: "UI configuration",
 			fail: func(t *testing.T, handler *APIHandler) {
+				// Windows deletes no file that a store holds open.
+				closeQuery(t, handler)
+				closeAnnotations(t, handler)
 				if err := os.RemoveAll(handler.caseDir); err != nil {
 					t.Fatal(err)
 				}
 			},
-			logged: "no such file",
+			logged: missingPathText(),
 			requests: []internalErrorRoute{
 				{method: http.MethodPost, target: "/api/config", body: `{}`, want: "Failed to save UI configuration: a file or folder is missing"},
 			},
@@ -273,9 +287,15 @@ func TestInternalErrorsOfTheAgentAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Run("scenario files", func(t *testing.T) {
+		// Windows refuses to replace a folder with a file as access denied,
+		// which the answer names.
+		saveFailed := "Failed to save scenario"
+		if runtime.GOOS == "windows" {
+			saveFailed += ": permission denied"
+		}
 		requireInternalErrors(t, routes, "", "folder.yaml", []internalErrorRoute{
 			{method: http.MethodGet, target: "/api/agents/scenarios/content?path=folder.yaml", want: "Failed to read scenario"},
-			{method: http.MethodPut, target: "/api/agents/scenarios/content?path=folder.yaml", body: string(content), want: "Failed to save scenario"},
+			{method: http.MethodPut, target: "/api/agents/scenarios/content?path=folder.yaml", body: string(content), want: saveFailed},
 		})
 	})
 
@@ -285,8 +305,10 @@ func TestInternalErrorsOfTheAgentAPI(t *testing.T) {
 		if err := os.WriteFile("config", nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
+		// ENOTDIR is "not a directory", on Windows "The system cannot find
+		// the path specified."
 		requireInternalErrors(t, routes, "", "config", []internalErrorRoute{
-			{method: http.MethodPost, target: "/api/agents/config", body: `{}`, want: "Failed to save agent configuration: failed to create config directory: mkdir config: not a directory"},
+			{method: http.MethodPost, target: "/api/agents/config", body: `{}`, want: "Failed to save agent configuration: failed to create config directory: mkdir config: " + syscall.ENOTDIR.Error()},
 		})
 		if err := os.Remove("config"); err != nil {
 			t.Fatal(err)
@@ -387,7 +409,7 @@ func TestInternalErrorsOfTheCaseRoutes(t *testing.T) {
 		if err := os.RemoveAll(casesDir); err != nil {
 			t.Fatal(err)
 		}
-		requireInternalErrors(t, routes, "", "no such file", []internalErrorRoute{
+		requireInternalErrors(t, routes, "", missingPathText(), []internalErrorRoute{
 			{method: http.MethodGet, target: "/api/cases", want: "could not open cases directory: a file or folder is missing"},
 		})
 		// A file where the cases directory belongs fails the check of a case
