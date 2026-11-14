@@ -604,8 +604,9 @@ silently displaces another open case, whether it was selected with `--case` or o
 in the UI before the first batch arrived. Operations shows both the receiver
 destination and the case MCP is actually serving.
 
-Finalization stops receipt, catches up any remaining committed records, and
-seals the existing case without re-importing it. Partial finalization must be
+Finalization stops receipt, catches up any remaining committed records,
+compacts the Parquet files that many small batches left, and seals the existing
+case; its events and their IDs stay the same. Partial finalization must be
 requested explicitly. The pre-seal review groups attempts by host, identifies
 failed attempts that have a successful same-host retry, and can permanently
 delete selected safe candidates atomically before sealing. A retained failed attempt is reported
@@ -1599,6 +1600,17 @@ service or a `thorlens import` may be using the same cases directory. To free th
 space sooner, stop every THOR Lens process that uses the cases directory and
 delete them. Do not delete `.replaced-<name>-<UTC time>` directories this way:
 they are cases kept by `import --replace`.
+
+### Newly received records are not ready for analysis
+
+The **Network receiver** tab shows this, and `GET /api/ingest` reports
+`projection_status: "retrying"`, when Lens cannot add received records to the
+case, for example because the disk is full or the case directory is not
+writable. The records stay in the receive session. Lens retries after 250
+milliseconds, then waits twice as long after each failure, up to 30 seconds;
+`projection_failures` counts the failures and `projection_retry_at` gives the
+next attempt. The service log names the cause. Once it is fixed, the next retry
+catches up, within 30 seconds; queries keep working meanwhile.
 
 ### MCP client cannot connect
 
