@@ -1,0 +1,146 @@
+name: Platforms
+
+# The Windows and macOS builds and tests with cgo, and the vulnerability scans.
+# They run on pushes to master, on version tags and every night, not on every
+# pull request: on a private repository a Windows minute costs two and a macOS
+# minute ten Linux minutes. A pull request that changes this workflow or the Go
+# dependencies runs them too, so that they are proven before they merge.
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/platforms.yml
+      - go.mod
+      - go.sum
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platforms-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: Check for untested commits
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+
+    steps:
+      # The nightly run skips the Windows and macOS jobs when the newest
+      # successful run of this workflow on master, nightly or not, has
+      # already tested the commit that master is at.
+      - name: Compare master with the last successful run
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=true
+          if [[ "${GITHUB_EVENT_NAME}" == schedule ]]; then
+            tested="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/platforms.yml/runs?branch=master&status=success&per_page=1" \
+              --jq '.workflow_runs[0].head_sha // ""')"
+            if [[ "${tested}" == "${GITHUB_SHA}" ]]; then
+              echo "A successful run has already tested ${GITHUB_SHA}; skipping the Windows and macOS jobs."
+              run=false
+            fi
+          fi
+          echo "run=${run}" >>"${GITHUB_OUTPUT}"
+
+  go:
+    name: Go tests with cgo (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-15]
+    env:
+      CGO_ENABLED: "1"
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      # Check files out with the line endings they were committed with, as on
+      # Linux; some tests read repository files.
+      - name: Keep committed line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      # DuckDB and SQLite need a C compiler. The Windows image has MinGW-w64
+      # gcc on the PATH, from the same image family that built go-duckdb's
+      # libduckdb.a for windows_amd64; macOS has Xcode's clang.
+      - name: Show the C compiler
+        run: |
+          command -v gcc
+          gcc --version
+
+      - name: Vet Go packages
+        run: go vet ./...
+
+      - name: Build THOR Lens with cgo
+        run: |
+          go build -o "${RUNNER_TEMP}/thorlens-build" ./cmd/thorlens
+          go build -o "${RUNNER_TEMP}/thorlens-agents-build" ./cmd/thorlens-agents
+
+      # go test reports each package that builds, so the packages without cgo
+      # still run when a cgo package does not compile.
+      - name: Run Go tests
+        if: ${{ !cancelled() }}
+        run: go test ./...
+
+  scan:
+    name: Vulnerability scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      # Fails on an advisory that the code can reach, in a module or in the
+      # standard library of the toolchain that go.mod pins. Advisories in
+      # modules whose affected code is not called are only listed.
+      - name: Scan Go code with govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+
+      # Fails on any advisory in a package that the web interface ships;
+      # development-only packages are not audited.
+      - name: Audit production web packages
+        run: npm audit --omit=dev
+        working-directory: web

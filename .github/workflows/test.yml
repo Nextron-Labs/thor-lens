@@ -15,6 +15,9 @@ concurrency:
   group: tests-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Windows and macOS run in platforms.yml: on master, tags and nightly, not on
+# every pull request, because their runner minutes cost two and ten times as
+# much.
 jobs:
   go-tests:
     name: Go tests
@@ -45,51 +48,6 @@ jobs:
 
       - name: Run Go tests with the race detector
         run: go test -race ./...
-
-  # The packages below hold the platform-specific file handling (the receiver
-  # spools and manifest, the session lock) or need no C compiler. The others
-  # link DuckDB and SQLite through cgo and run on Linux only.
-  go-tests-portability:
-    name: Go tests (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
-    env:
-      CGO_ENABLED: "0"
-      PORTABLE_PACKAGES: >-
-        ./internal/ingest/... ./internal/filelock/... ./internal/timeline/...
-        ./internal/types/... ./internal/version/... ./internal/config/...
-        ./internal/agents/config/... ./internal/agents/engine/...
-        ./internal/agents/llm/... ./internal/agents/mcpclient/...
-        ./internal/agents/runtime/... ./internal/agents/scenario/...
-        ./internal/mcp/protocol/...
-
-    steps:
-      # Check files out with the line endings they were committed with, as on
-      # Linux; some tests read repository files.
-      - name: Keep committed line endings
-        if: runner.os == 'Windows'
-        run: git config --global core.autocrlf false
-
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: go.sum
-
-      - name: Vet Go packages
-        shell: bash
-        run: go vet ${PORTABLE_PACKAGES}
-
-      - name: Run Go tests
-        shell: bash
-        run: go test ${PORTABLE_PACKAGES}
 
   frontend-lint:
     name: Frontend lint
