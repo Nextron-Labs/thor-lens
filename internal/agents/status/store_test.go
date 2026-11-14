@@ -139,7 +139,7 @@ func TestReferencedEventIDsIncludesDistinctInvestigationTraceEvents(t *testing.T
 		t.Fatal(err)
 	}
 	defer store.Close()
-	if err := store.CreateRun("run-references", "scenario", "scenario.yaml", true); err != nil {
+	if err := store.CreateRun("run-references", "scenario", "scenario.yaml", false); err != nil {
 		t.Fatal(err)
 	}
 	for sequence, eventID := range []string{"event-b", "event-a", "event-b", ""} {
@@ -157,6 +157,43 @@ func TestReferencedEventIDsIncludesDistinctInvestigationTraceEvents(t *testing.T
 	}
 	if len(got) != 2 || got[0] != "event-a" || got[1] != "event-b" {
 		t.Fatalf("ReferencedEventIDs() = %#v", got)
+	}
+}
+
+// The trace of a run whose changes were undone, and of a dry run, which
+// changed nothing, is history: its events keep no scan from being removed.
+func TestReferencedEventIDsLeaveOutUndoneAndDryRunTraces(t *testing.T) {
+	store, err := NewStatusStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	for _, run := range []struct {
+		id, eventID string
+		dryRun      bool
+	}{
+		{"run-live", "event-live", false},
+		{"run-undone", "event-undone", false},
+		{"run-dry", "event-dry", true},
+	} {
+		if err := store.CreateRun(run.id, "scenario", "scenario.yaml", run.dryRun); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.AppendInvestigationTrace(run.id, InvestigationTraceEntry{
+			Sequence: 1, Timestamp: time.Now().UTC(), Phase: "test", Summary: "reference", EventID: run.eventID,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.MarkRunAnnotationsReverted("run-undone", "completed"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.ReferencedEventIDs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != "event-live" {
+		t.Fatalf("ReferencedEventIDs() = %#v, want only the trace of the run that was not undone", got)
 	}
 }
 

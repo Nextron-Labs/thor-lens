@@ -389,7 +389,11 @@ Detail tabs wrap onto further rows, so all of them stay on screen, and are:
   (see [Case review](#case-review)); hidden when the event has none;
 - **Comments**: attributed analyst/AI comments, Markdown rendering, provenance,
   and new analyst comments. A Markdown image is not loaded: it shows as
-  `[image: <alt text>]`, with its address on hover;
+  `[image: <alt text>]`, with its address on hover. The trash button on an
+  analyst comment, or on an AI comment that no run wrote, deletes it from
+  every view, count and export, with an Undo notice; a failed deletion shows
+  its reason below the comment box. An AI run's comment has no such button:
+  undoing the run's changes on the Agents page withdraws it;
 - **Subject**: structured `raw_object` data;
 - **Reasons**: detection reasons from `raw_reasons`;
 - **Refs**: structured references and navigable targets from `raw_references`;

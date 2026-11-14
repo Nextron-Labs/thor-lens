@@ -39,12 +39,22 @@ func TestScanEventReferenceStatsUsesCompositeIdentity(t *testing.T) {
 	defer engine.Close()
 	stats, err := engine.ScanEventReferenceStatsContext(context.Background(), ScanIdentity{
 		Hostname: " host-A ", ScanID: "shared",
-	}, []string{"host-a-two", "host-b", "host-a-two", "missing"})
+	}, EventReferences{
+		ReferenceComments:     {"host-a-two", "host-b", "host-a-two", "missing"},
+		ReferenceAgentResults: {"host-a-two"},
+		ReferenceSelections:   {"host-b"},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if stats.Events != 2 || stats.ReferencedEventIDs != 1 {
 		t.Fatalf("stats = %#v, want 2 events and 1 referenced event", stats)
+	}
+	// Each kind counts the scan's events it refers to; a kind that refers to
+	// none of them is left out.
+	if len(stats.ReferencesByKind) != 2 || stats.ReferencesByKind[ReferenceComments] != 1 ||
+		stats.ReferencesByKind[ReferenceAgentResults] != 1 {
+		t.Fatalf("references by kind = %#v, want one event each for comments and agent results", stats.ReferencesByKind)
 	}
 }
 
@@ -81,7 +91,7 @@ func TestScanEventReferenceStatsTrimsWhitespaceLikeTheScanKey(t *testing.T) {
 	defer engine.Close()
 	stats, err := engine.ScanEventReferenceStatsContext(context.Background(), ScanIdentity{
 		Hostname: "host-a", ScanID: "scan-a",
-	}, []string{"line-separator", "inner"})
+	}, EventReferences{ReferenceComments: {"line-separator", "inner"}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -227,15 +227,19 @@ func (s *StatusStore) Close() error {
 	return s.db.Close()
 }
 
-// ReferencedEventIDs returns evidence IDs retained in completed or active
-// investigation traces. Evidence-set mutations use this to avoid leaving an
-// AI assessment history pointing at an event that no longer exists.
+// ReferencedEventIDs returns the evidence IDs in the investigation traces of
+// the runs whose results still stand: runs that changed the case (not dry
+// runs) and whose changes were not undone. Evidence-set mutations use this to
+// avoid leaving a current AI result's investigation pointing at an event that
+// no longer exists. The trace of an undone run or a dry run is history.
 func (s *StatusStore) ReferencedEventIDs() ([]string, error) {
 	rows, err := s.db.Query(`
-		SELECT DISTINCT event_id
-		FROM agent_investigation_trace
-		WHERE event_id IS NOT NULL AND TRIM(event_id) <> ''
-		ORDER BY event_id
+		SELECT DISTINCT t.event_id
+		FROM agent_investigation_trace t
+		JOIN agent_runs r ON r.run_id = t.run_id
+		WHERE t.event_id IS NOT NULL AND TRIM(t.event_id) <> ''
+		  AND NOT COALESCE(r.dry_run, 0) AND r.annotation_revert_status = ''
+		ORDER BY t.event_id
 	`)
 	if err != nil {
 		return nil, err

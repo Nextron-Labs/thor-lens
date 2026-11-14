@@ -428,7 +428,9 @@ func TestAIAssessmentWriteAfterRevertRecordsANewConclusion(t *testing.T) {
 	}
 }
 
-func TestReferencedEventIDsIncludesAIAssessmentAndEvidenceHistory(t *testing.T) {
+// A reverted assessment is history: neither its event nor its evidence keeps
+// a scan from being removed.
+func TestReferencedEventIDsLeaveOutRevertedAIAssessmentAndEvidence(t *testing.T) {
 	store, err := NewAnnotationsStore(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewAnnotationsStore() error = %v", err)
@@ -448,8 +450,7 @@ func TestReferencedEventIDsIncludesAIAssessmentAndEvidenceHistory(t *testing.T) 
 	if err != nil {
 		t.Fatalf("ReferencedEventIDs() error = %v", err)
 	}
-	want := []string{"event-1", "evidence-1", "evidence-2"}
-	if !reflect.DeepEqual(references, want) {
-		t.Fatalf("references = %#v, want assessment history references %#v", references, want)
+	if len(references) != 0 {
+		t.Fatalf("references = %#v, want none for a reverted assessment", references)
 	}
 }

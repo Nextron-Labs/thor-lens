@@ -902,7 +902,7 @@ The scope is applied before counting neighbors or applying the result limit.
 | `add_tag` | `event_id, tag`, `{category}` | Adds an agent tag in its [canonical form](#canonical-tags). `category` accepts only `agent`, the default. The reply's `added` and `status` (`applied` or `unchanged`) say whether the event already carried the agent tag. |
 | `remove_tag` | `event_id, tag` | Removes the agent-category copy of the tag and ends the run attribution recorded for it; see [Remove results](#remove-results). |
 | `bulk_add_tag` | `event_ids[], tag`, `{category}` | Adds one agent tag to up to 100 events and reports the outcome of each ID; see [Bulk write results](#bulk-write-results). `category` accepts only `agent`. |
-| `get_event_comments` | `event_id` | Comments with category and provenance. |
+| `get_event_comments` | `event_id` | The live comments, with category and provenance; a deleted comment is left out. |
 | `add_comment` | `event_id, comment` | Adds an agent comment; the reply's `comment_added` and `status` say whether it did. With run provenance, see [One comment per run and event](#one-comment-per-run-and-event). |
 
 MCP tags are always agent tags. `add_tag` and `bulk_add_tag` keep the
@@ -921,6 +921,17 @@ A repeated `add_tag` is not an error: it answers `success: true`,
 not added again. With run provenance the call still records the run's
 attribution for the tag. Earlier versions answered every call with
 "Tag ... added".
+
+An analyst can delete a comment in the web interface, and Undo restores it.
+A deleted comment is left out of `get_event_comments`, `get_event`, the
+comment counts, the commented-by filters and `get_annotation_provenance` with
+`current_only`, as it is out of the web interface and the case exports. The
+analyst deletes their own comments and agent comments that no run wrote,
+which `add_comment` without run provenance writes. An agent comment that a
+run wrote is withdrawn by undoing that run's changes. MCP has no tool that
+deletes a comment: an agent corrects its finding with the next run, and a
+tool that removes comments would be one that event text could ask a client to
+call.
 
 #### Canonical tags
 

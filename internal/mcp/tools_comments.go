@@ -13,7 +13,7 @@ import (
 func (h *Handler) registerCommentTools() {
 	// get_event_comments - Get comments for an event
 	h.addAnnotationTool(mcp.NewTool("get_event_comments",
-		mcp.WithDescription("Get all comments for a specific event. Comments are analyst notes and observations."),
+		mcp.WithDescription("Get all comments for a specific event. Comments are analyst notes and observations. A comment the analyst deleted is left out."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("The event ID")),
 	), h.handleGetEventComments)
 

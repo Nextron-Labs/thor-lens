@@ -1465,14 +1465,107 @@ func (s *AnnotationsStore) DeleteAllTagsWithCategory(category string) error {
 
 // Comment operations
 
-// GetComments returns the comments of an event as
+// GetComments returns the live comments of an event as
 // GetEventAnnotationsFullBatch does.
 func (s *AnnotationsStore) GetComments(eventID string) ([]Comment, error) {
 	annotations := map[string]*EventAnnotations{eventID: {}}
-	if err := readComments(s.db, []string{eventID}, annotations); err != nil {
+	if err := readComments(s.db, []string{eventID}, s.liveComment("+c."), annotations); err != nil {
 		return nil, err
 	}
 	return annotations[eventID].Comments, nil
+}
+
+// liveComment is the SQL condition that holds for a comment that was not
+// deleted; prefix qualifies the column ("c." or ""). Every read of comments
+// checks it. A read of given events passes "+c.": the unary + keeps SQLite
+// from searching idx_comments_live, led by deleted_at, which visits every
+// live comment, instead of idx_comments_event_id. A read-only database older
+// than schema version 3 has no deleted_at, and every comment in it is live.
+func (s *AnnotationsStore) liveComment(prefix string) string {
+	if !s.schemaAtLeast(3) {
+		return "1"
+	}
+	return prefix + "deleted_at IS NULL"
+}
+
+// ErrCommentNotFound reports that the event has no comment with that ID,
+// deleted or not.
+var ErrCommentNotFound = errors.New("comment not found")
+
+// AgentCommentRunError refuses the deletion of an agent comment that a run
+// wrote: undoing that run's changes withdraws it.
+type AgentCommentRunError struct {
+	ID         int64
+	RunID      string
+	ScenarioID string
+}
+
+func (e *AgentCommentRunError) Error() string {
+	return fmt.Sprintf("comment %d was written by AI run %s (scenario %s); undo that run's changes to withdraw it", e.ID, e.RunID, e.ScenarioID)
+}
+
+// DeleteComment soft-deletes the comment id of the event: it keeps its row
+// with the time of the deletion, every read leaves it out, and RestoreComment
+// brings it back. It reports false when the comment was already deleted, and
+// ErrCommentNotFound when the event has no such comment.
+//
+// The analyst's comments can be deleted, and so can an agent comment that no
+// run claims: one written without run provenance, or before provenance was
+// recorded, which no undo can withdraw. An agent comment that a run claims
+// stays, with an *AgentCommentRunError: undoing the run withdraws it.
+func (s *AnnotationsStore) DeleteComment(eventID string, id int64) (bool, error) {
+	var deleted bool
+	err := s.withWrite(func(tx *sql.Tx) error {
+		var category string
+		var deletedAt, runID, scenarioID sql.NullString
+		err := tx.QueryRow(`
+			SELECT c.category, c.deleted_at, p.run_id, p.scenario_id
+			FROM comments c`+latestProvenanceJoin(`latest.annotation_type = 'comment'
+			  AND latest.annotation_row_id = c.id`)+`
+			WHERE c.id = ? AND c.event_id = ?`, id, eventID,
+		).Scan(&category, &deletedAt, &runID, &scenarioID)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return ErrCommentNotFound
+		case err != nil:
+			return err
+		case deletedAt.Valid:
+			return nil
+		case category == AnnotationCategoryAgent && runID.Valid:
+			return &AgentCommentRunError{ID: id, RunID: runID.String, ScenarioID: scenarioID.String}
+		}
+		if _, err := tx.Exec(
+			"UPDATE comments SET deleted_at = ? WHERE id = ?", time.Now().UTC().Format(time.RFC3339), id,
+		); err != nil {
+			return err
+		}
+		deleted = true
+		return nil
+	})
+	return deleted, err
+}
+
+// RestoreComment brings back the comment id of the event that DeleteComment
+// deleted. It reports false when the comment is live, and ErrCommentNotFound
+// when the event has no such comment.
+func (s *AnnotationsStore) RestoreComment(eventID string, id int64) (bool, error) {
+	var restored bool
+	err := s.withWrite(func(tx *sql.Tx) error {
+		var deletedAt sql.NullString
+		err := tx.QueryRow("SELECT deleted_at FROM comments WHERE id = ? AND event_id = ?", id, eventID).Scan(&deletedAt)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return ErrCommentNotFound
+		case err != nil || !deletedAt.Valid:
+			return err
+		}
+		if _, err := tx.Exec("UPDATE comments SET deleted_at = NULL WHERE id = ?", id); err != nil {
+			return err
+		}
+		restored = true
+		return nil
+	})
+	return restored, err
 }
 
 // AddComment adds a comment to an event
@@ -1916,6 +2009,7 @@ func (s *AnnotationsStore) loadAnnotations(eventIDs []string, load annotationLoa
 	if load.comments {
 		readCommentsOrCount = readComments
 	}
+	live := s.liveComment("+c.")
 	err := s.readSnapshot(func(q annotationQuerier) error {
 		return forEachChunk(unique, func(chunk []string) error {
 			if err := readTags(q, chunk, load.details, result); err != nil {
@@ -1924,7 +2018,7 @@ func (s *AnnotationsStore) loadAnnotations(eventIDs []string, load annotationLoa
 			if err := readBookmarks(q, chunk, load.details, result); err != nil {
 				return err
 			}
-			return readCommentsOrCount(q, chunk, result)
+			return readCommentsOrCount(q, chunk, live, result)
 		})
 	})
 	if err != nil {
@@ -2131,23 +2225,23 @@ func readBookmarks(q annotationQuerier, eventIDs []string, details bool, annotat
 	return rows.Err()
 }
 
-// commentsQuery selects the comments of the events listed by placeholders with
-// the latest attribution of each agent comment that was not reverted, in the
-// order they were written.
-func commentsQuery(placeholders string) string {
+// commentsQuery selects the comments of the events listed by placeholders
+// that meet live (see liveComment) with the latest attribution of each agent
+// comment that was not reverted, in the order they were written.
+func commentsQuery(placeholders, live string) string {
 	return `
 		SELECT c.id, c.event_id, c.comment, c.category, c.created_at, ` + latestProvenanceColumns + `
 		FROM comments c` + latestProvenanceJoin(`latest.annotation_type = 'comment'
 			  AND latest.annotation_row_id = c.id`) + `
-		WHERE c.event_id IN (` + placeholders + `)
+		WHERE c.event_id IN (` + placeholders + `) AND ` + live + `
 		ORDER BY c.created_at, c.id`
 }
 
-// readComments appends the comments of the events to their annotations and
-// counts them.
-func readComments(q annotationQuerier, eventIDs []string, annotations map[string]*EventAnnotations) error {
+// readComments appends the comments of the events that meet live (see
+// liveComment) to their annotations and counts them.
+func readComments(q annotationQuerier, eventIDs []string, live string, annotations map[string]*EventAnnotations) error {
 	placeholders, args := annotationIDArgs(eventIDs)
-	rows, err := q.QueryContext(context.Background(), commentsQuery(placeholders), args...)
+	rows, err := q.QueryContext(context.Background(), commentsQuery(placeholders, live), args...)
 	if err != nil {
 		return err
 	}
@@ -2173,11 +2267,17 @@ func readComments(q annotationQuerier, eventIDs []string, annotations map[string
 	return rows.Err()
 }
 
-// readCommentCounts sets the comment count of the events.
-func readCommentCounts(q annotationQuerier, eventIDs []string, annotations map[string]*EventAnnotations) error {
+// commentCountsQuery counts the comments of the events listed by placeholders
+// that meet live (see liveComment).
+func commentCountsQuery(placeholders, live string) string {
+	return "SELECT c.event_id, COUNT(*) FROM comments c WHERE c.event_id IN (" + placeholders + ") AND " + live + " GROUP BY c.event_id"
+}
+
+// readCommentCounts sets the count of the comments of the events that meet
+// live (see liveComment).
+func readCommentCounts(q annotationQuerier, eventIDs []string, live string, annotations map[string]*EventAnnotations) error {
 	placeholders, args := annotationIDArgs(eventIDs)
-	rows, err := q.QueryContext(context.Background(),
-		"SELECT event_id, COUNT(*) FROM comments WHERE event_id IN ("+placeholders+") GROUP BY event_id", args...)
+	rows, err := q.QueryContext(context.Background(), commentCountsQuery(placeholders, live), args...)
 	if err != nil {
 		return err
 	}
@@ -2388,11 +2488,14 @@ var caseDecisionComment = fmt.Sprintf(
 )
 
 // getEventIDsByAnnotationCategories returns the IDs of the events with an
-// annotation in table of either category. A non-empty except is an SQL
-// condition on the rows to leave out.
+// annotation in table of either category, among the live comments for table
+// comments. A non-empty except is an SQL condition on the rows to leave out.
 func (s *AnnotationsStore) getEventIDsByAnnotationCategories(table string, categories []string, except string) ([]string, error) {
 	query := "SELECT DISTINCT event_id FROM " + table
 	var conditions []string
+	if table == "comments" {
+		conditions = append(conditions, s.liveComment(""))
+	}
 	if except != "" {
 		conditions = append(conditions, "NOT ("+except+")")
 	}
@@ -2440,26 +2543,31 @@ func (s *AnnotationsStore) GetTaggedEventIDsByCategories(categories []string) ([
 	return s.getEventIDsByAnnotationCategories("tags", categories, "")
 }
 
-// GetCommentedEventIDs returns all event IDs that have at least one comment.
+// GetCommentedEventIDs returns all event IDs that have at least one live
+// comment.
 func (s *AnnotationsStore) GetCommentedEventIDs() ([]string, error) {
 	return s.GetCommentedEventIDsByCategories(nil)
 }
 
-// GetCommentedEventIDsByCategories returns commented event IDs matching either category.
+// GetCommentedEventIDsByCategories returns the IDs of the events with a live
+// comment of either category.
 func (s *AnnotationsStore) GetCommentedEventIDsByCategories(categories []string) ([]string, error) {
 	return s.getEventIDsByAnnotationCategories("comments", categories, "")
 }
 
-// GetNotedEventIDsByCategories returns the event IDs with a comment of either
-// category other than a human comment that records a case decision: one that
-// starts with caseDecisionCommentPrefix on an event with a disposition.
+// GetNotedEventIDsByCategories returns the event IDs with a live comment of
+// either category other than a human comment that records a case decision:
+// one that starts with caseDecisionCommentPrefix on an event with a
+// disposition.
 func (s *AnnotationsStore) GetNotedEventIDsByCategories(categories []string) ([]string, error) {
 	return s.getEventIDsByAnnotationCategories("comments", categories, caseDecisionComment)
 }
 
-// currentProvenance holds for a provenance record p that was not reverted and
-// whose annotation is still on its event.
-const currentProvenance = `p.reverted_at IS NULL AND (
+// currentProvenance is the SQL condition that holds for a provenance record
+// p that was not reverted and whose annotation is still on its event; a
+// deleted comment is not.
+func (s *AnnotationsStore) currentProvenance() string {
+	return `p.reverted_at IS NULL AND (
 	(p.annotation_type = 'tag' AND EXISTS (
 		SELECT 1 FROM tags t
 		WHERE t.event_id = p.event_id AND t.tag = p.value AND t.category = p.category
@@ -2467,7 +2575,7 @@ const currentProvenance = `p.reverted_at IS NULL AND (
 	(p.annotation_type = 'comment' AND EXISTS (
 		SELECT 1 FROM comments c
 		WHERE c.id = p.annotation_row_id AND c.event_id = p.event_id
-		  AND c.comment = p.value AND c.category = p.category
+		  AND c.comment = p.value AND c.category = p.category AND ` + s.liveComment("c.") + `
 	)) OR
 	(p.annotation_type = 'bookmark' AND EXISTS (
 		SELECT 1 FROM bookmarks b
@@ -2475,6 +2583,7 @@ const currentProvenance = `p.reverted_at IS NULL AND (
 		  AND COALESCE(b.label, '') = p.value
 	))
 )`
+}
 
 // GetAnnotationProvenance returns append-only agent attribution records. This
 // is the authoritative read path when multiple runs or scenarios annotate the
@@ -2517,7 +2626,7 @@ func (s *AnnotationsStore) GetAnnotationProvenance(filter AnnotationProvenanceFi
 		args = append(args, filter.AfterID)
 	}
 	if filter.CurrentOnly {
-		conditions = append(conditions, currentProvenance)
+		conditions = append(conditions, s.currentProvenance())
 	}
 	if len(conditions) > 0 {
 		query += " WHERE " + strings.Join(conditions, " AND ")

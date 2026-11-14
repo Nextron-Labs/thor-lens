@@ -1297,13 +1297,13 @@ describe('NetworkIngestPanel scan removal', () => {
     {
       name: 'a scan the server refuses to remove',
       preview: { removable: false, blocking_reason: 'The scan is still referenced.', annotation_references: 2 },
-      shown: 'The scan is still referenced.2 analyst annotations refer to events from this scan.',
+      shown: 'The scan is still referenced.',
       role: 'status',
     },
     {
       name: 'a refusal without a reason',
       preview: { removable: false, annotation_references: 1 },
-      shown: 'This scan cannot be deleted.1 analyst annotation refers to events from this scan.',
+      shown: 'This scan cannot be deleted.',
       role: 'status',
     },
     {

@@ -203,6 +203,7 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     addExclusionFilter,
     removeExclusionFilter,
     setHumanBookmark,
+    setEventCommentCount,
     toggleBookmark,
   } = useAnnotationActions({
     refreshTags,
@@ -336,5 +337,6 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     clearAllTags,
     toggleBookmark,
     setHumanBookmark,
+    setEventCommentCount,
   };
 }

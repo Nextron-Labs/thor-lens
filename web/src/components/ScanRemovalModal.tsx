@@ -90,14 +90,9 @@ export function ScanRemovalModal({ removal }: { removal: ScanRemoval }) {
           </Group>
         ) : removalPreview?.removable === false ? (
           <RoleAlert color="orange" icon={<IconAlertTriangle size={17} />} role="status">
+            {/* A refusal for saved work names each kind, its count and how
+                to release it. */}
             {removalPreview.blocking_reason || 'This scan cannot be deleted.'}
-            {(removalPreview.annotation_references ?? 0) > 0 ? (
-              <Text size="xs" mt={5}>
-                {formatCount(removalPreview.annotation_references)} analyst{' '}
-                {removalPreview.annotation_references === 1 ? 'annotation refers' : 'annotations refer'}{' '}
-                to events from this scan.
-              </Text>
-            ) : null}
           </RoleAlert>
         ) : removalPreview?.removable === true ? (
           <>

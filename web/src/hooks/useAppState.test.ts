@@ -1845,6 +1845,7 @@ describe('useAppState requests', () => {
         'selectedEvent',
         'setBrushSelection',
         'setBucketSizeOverride',
+        'setEventCommentCount',
         'setFilters',
         'setForceIncludeOutliers',
         'setHistogramFitEnabled',

@@ -28,7 +28,7 @@ import { PageShell, type UndoNotice } from './components/PageShell';
 import { ServiceOperationsView } from './components/ServiceOperationsView';
 import { ViewRouter, WhileShown } from './components/ViewRouter';
 import * as api from './api/client';
-import type { AgentRun, CaseDecision, EventDetail, EventSummary, MCPInfo, ServerAppState } from './api/types';
+import type { AgentRun, CaseDecision, Comment, EventDetail, EventSummary, MCPInfo, ServerAppState } from './api/types';
 import {
   DEFAULT_FILTERS,
   DEFAULT_SORT_MODE,
@@ -303,6 +303,7 @@ function App({
     configuredMaxDate,
     clearAllTags,
     noteAnnotationsChanged,
+    setEventCommentCount,
   } = useAppState({ caseName: activeCaseName, timelineActive: timelineShown });
   const exclusionHiddenRows = useExclusionHiddenRows(exclusionFilters, meta?.timeline_rows, timelineShown);
 
@@ -545,9 +546,12 @@ function App({
   // not reported as a failed write, which an analyst would then repeat.
   const refreshAnnotatedEvent = useCallback(async (eventId: string) => {
     try {
-      showEventDetail(await refreshInspectedEvent(eventId));
+      const detail = await refreshInspectedEvent(eventId);
+      showEventDetail(detail);
+      return detail;
     } catch (error) {
       console.error('Failed to reload the evidence details after an annotation change:', error);
+      return undefined;
     }
   }, [refreshInspectedEvent, showEventDetail]);
 
@@ -599,15 +603,33 @@ function App({
     });
   }, [addTagToEvent, inspectedEvent?.event_id, refreshAnnotatedEvent, removeTagFromEvent, showUndo]);
 
+  // A comment write reloads the event's details, whose comments the Comments
+  // tab counts, and gives the event's row the same count.
+  const refreshCommentedEvent = useCallback(async (eventId: string) => {
+    noteAnnotationsChanged();
+    const detail = await refreshAnnotatedEvent(eventId);
+    if (detail) setEventCommentCount(eventId, detail.comments?.length ?? 0);
+    setCaseRefreshVersion((version) => version + 1);
+  }, [noteAnnotationsChanged, refreshAnnotatedEvent, setEventCommentCount]);
+
   const handleAddInspectedComment = useCallback(async (comment: string) => {
     const eventId = inspectedEvent?.event_id;
     const normalizedComment = comment.trim();
     if (!eventId || !normalizedComment) return;
     await api.addComment(eventId, normalizedComment);
-    noteAnnotationsChanged();
-    await refreshAnnotatedEvent(eventId);
-    setCaseRefreshVersion((version) => version + 1);
-  }, [inspectedEvent?.event_id, noteAnnotationsChanged, refreshAnnotatedEvent]);
+    await refreshCommentedEvent(eventId);
+  }, [inspectedEvent?.event_id, refreshCommentedEvent]);
+
+  // A deletion the server refuses throws to the details, which show why.
+  const handleDeleteInspectedComment = useCallback(async (comment: Comment) => {
+    const eventId = comment.event_id;
+    await api.deleteComment(eventId, comment.id);
+    await refreshCommentedEvent(eventId);
+    showUndo('Comment deleted', async () => {
+      await api.restoreComment(eventId, comment.id);
+      await refreshCommentedEvent(eventId);
+    });
+  }, [refreshCommentedEvent, showUndo]);
 
   // The details' bookmark button, b while they are open, and the event
   // menu's Bookmark toggle the analyst bookmark of the event they show; Undo
@@ -1386,6 +1408,7 @@ function App({
       onAddTag={handleAddInspectedTag}
       onRemoveTag={handleRemoveInspectedTag}
       onAddComment={handleAddInspectedComment}
+      onDeleteComment={handleDeleteInspectedComment}
       onToggleBookmark={() => void handleToggleInspectedBookmark()}
       onSetCaseDisposition={handleSetInspectedCaseDisposition}
       onShowRelatedLocation={(value) => {

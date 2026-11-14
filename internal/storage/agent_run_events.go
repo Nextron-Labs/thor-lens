@@ -56,7 +56,7 @@ func (s *AnnotationsStore) GetAgentRunEvents(runID string) (AgentRunEvents, erro
 	annotated, err := queryStrings(s.db, `
 		SELECT DISTINCT p.event_id
 		FROM annotation_provenance p
-		WHERE p.run_id = ? AND `+currentProvenance+`
+		WHERE p.run_id = ? AND `+s.currentProvenance()+`
 		ORDER BY p.event_id`, runID)
 	if err != nil {
 		return AgentRunEvents{}, fmt.Errorf("load agent run annotations: %w", err)
