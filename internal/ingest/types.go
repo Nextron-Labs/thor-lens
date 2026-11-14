@@ -65,7 +65,26 @@ type Config struct {
 	MaxInFlightFrames int
 	HandshakeTimeout  time.Duration
 	FrameTimeout      time.Duration
-	Finalize          FinalizeFunc
+	// MaxScans bounds the scans one session identifies, and
+	// MaxScansPerConnection the scans one connection carries; zero means the
+	// default. A record of a scan past either limit is refused: it is kept as
+	// a receiver diagnostic and counted in Limits.RefusedRecords.
+	MaxScans              int
+	MaxScansPerConnection int
+	// MaxDiagnosticBytes bounds the diagnostic spool; zero means the default.
+	// A rejected frame past it is counted, in Limits.UnstoredDiagnostics too,
+	// but not kept.
+	MaxDiagnosticBytes int64
+	// MaxSessionBytes bounds the bytes the session stores, and MinFreeBytes
+	// is the free space receipt leaves on the volume of the cases directory;
+	// zero turns either off. Past either, receipt pauses: every sender waits
+	// before its next frame until there is room again.
+	MaxSessionBytes int64
+	MinFreeBytes    int64
+	// FreeSpace returns the bytes that the volume holding path has free for
+	// the receiver; nil asks the operating system.
+	FreeSpace func(path string) (uint64, error)
+	Finalize  FinalizeFunc
 }
 
 // LifecycleState is persisted in the receiver manifest.
@@ -201,12 +220,32 @@ type Summary struct {
 	Scans   []ScanSummary   `json:"scans,omitzero"`
 }
 
+// Limits reports the receiver's limits on what senders store, and what they
+// held back. A maximum of zero is off.
+type Limits struct {
+	MaxScans              int   `json:"max_scans"`
+	MaxScansPerConnection int   `json:"max_scans_per_connection"`
+	MaxDiagnosticBytes    int64 `json:"max_diagnostic_bytes"`
+	MaxSessionBytes       int64 `json:"max_session_bytes"`
+	MinFreeBytes          int64 `json:"min_free_bytes"`
+	// RefusedRecords counts the records refused because their scan was past
+	// a scan limit; each is a rejected frame too.
+	RefusedRecords int64 `json:"refused_records"`
+	// UnstoredDiagnostics counts the rejected frames that were counted but
+	// not kept: the diagnostics had reached their limit, or the disk was full.
+	UnstoredDiagnostics int64 `json:"unstored_diagnostics"`
+	// Paused is set while receipt waits for space; PauseReason says for what.
+	Paused      bool   `json:"paused"`
+	PauseReason string `json:"pause_reason,omitempty"`
+}
+
 type Snapshot struct {
 	Summary
 	Transport         TransportState `json:"transport"`
 	ListenAddress     string         `json:"listen_address,omitempty"`
 	ActiveConnections int            `json:"active_connections"`
 	Error             string         `json:"error,omitempty"`
+	Limits            Limits         `json:"limits"`
 	// AutoManaged identifies a receiver session allocated by the server's
 	// automatic case-name workflow. Resumed is true only when that durable
 	// session existed before this receiver process opened it.
