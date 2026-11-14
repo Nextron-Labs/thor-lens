@@ -395,6 +395,13 @@ func (l *LiveCase) appendLiveDiagnostics(batch storage.LiveBatch) error {
 	path := filepath.Join(l.cfg.CaseDir, importDiagnosticReportName)
 	before, err := os.Lstat(path)
 	exists := err == nil
+	if exists {
+		// On Windows os.Lstat keeps only the path and reads the file's
+		// identity when os.SameFile first compares the result, which below
+		// would be after the open: by then the path can name another file.
+		// Read it now.
+		_ = os.SameFile(before, before)
+	}
 	current := int64(0)
 	if exists {
 		current = before.Size()
