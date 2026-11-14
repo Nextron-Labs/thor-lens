@@ -184,6 +184,8 @@ func WriteLiveBatch(eventsDir, stagingDir, batchID string, metadata json.RawMess
 
 // ListLiveBatches discovers complete, atomically committed batch directories.
 // Incomplete staging directories are outside the events tree and ignored.
+// Hidden entries, such as the .DS_Store that Finder leaves, are skipped: no
+// batch ID starts with a dot. Any other entry that is not a batch fails.
 func ListLiveBatches(eventsDir string) ([]LiveBatch, error) {
 	batchesDir := filepath.Join(eventsDir, "batches")
 	entries, err := os.ReadDir(batchesDir)
@@ -195,6 +197,9 @@ func ListLiveBatches(eventsDir string) ([]LiveBatch, error) {
 	}
 	result := make([]LiveBatch, 0, len(entries))
 	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
 		if !entry.IsDir() || validateLiveBatchID(entry.Name()) != nil {
 			return nil, fmt.Errorf("live parquet batch directory is invalid")
 		}
