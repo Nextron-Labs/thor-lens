@@ -786,8 +786,9 @@ the commit that master is at.
   and SQLite's blessing.
 - `go.mod` pins the Go toolchain; `actions/setup-go` installs that version in
   every job. Every action is pinned by commit SHA.
-- Dependabot (`.github/dependabot.yml`) proposes grouped monthly updates of the
-  Go modules, the npm packages and the actions.
+- Dependabot (`.github/dependabot.yml`) proposes grouped monthly minor and
+  patch updates of the Go modules, the npm packages and the actions. Major
+  versions are upgraded as planned work.
 - [SECURITY.md](SECURITY.md) names the supported versions and how to verify a
   release.
 

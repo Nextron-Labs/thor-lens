@@ -1,7 +1,11 @@
 # Monthly, grouped version updates: each pull request costs CI minutes, so
-# each ecosystem opens at most one or two at a time. Releases must be two weeks
-# old before they are proposed. Security updates are separate: they follow the
-# repository's Dependabot security-update setting and are not delayed.
+# each ecosystem opens at most one or two at a time. Releases must be two
+# weeks old before they are proposed. Only minor and patch versions are
+# proposed: a major version changes APIs (mcp-go, React, Mantine, TypeScript,
+# actions), so it is planned work, not a monthly bump, and one in a group
+# would hold back every other update of that group. Security updates are
+# separate: they follow the repository's Dependabot security-update setting
+# and are not delayed.
 version: 2
 updates:
   - package-ecosystem: gomod
@@ -10,6 +14,9 @@ updates:
       interval: monthly
     cooldown:
       default-days: 14
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     open-pull-requests-limit: 1
     groups:
       go-modules:
@@ -21,6 +28,9 @@ updates:
       interval: monthly
     cooldown:
       default-days: 14
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     open-pull-requests-limit: 2
     groups:
       web-production:
@@ -34,6 +44,9 @@ updates:
       interval: monthly
     cooldown:
       default-days: 14
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     open-pull-requests-limit: 1
     groups:
       github-actions:
