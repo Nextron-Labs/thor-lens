@@ -141,12 +141,26 @@ func TestSpoolsNamedByAnOlderReceiverAreKept(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	data, err := os.ReadFile(filepath.Join(sessionDir, manifestFileName))
+	// The committed state lists scan-a's source; the scan log holds it since
+	// manifest version 2, so rename it through the committed state.
+	state, err := readCommittedManifest(sessionDir, cfg.CaseName)
 	if err != nil {
 		t.Fatal(err)
 	}
-	data = bytes.ReplaceAll(data, []byte(filepath.Base(spoolA)), []byte(legacyA))
-	if err := os.WriteFile(filepath.Join(sessionDir, manifestFileName), data, 0o600); err != nil {
+	renamed := 0
+	for _, source := range state.Sources {
+		if filepath.Base(source.RelativePath) == filepath.Base(spoolA) {
+			source.RelativePath = filepath.Join("sources", legacyA)
+			if source.Name == filepath.Base(spoolA) {
+				source.Name = legacyA
+			}
+			renamed++
+		}
+	}
+	if renamed != 1 {
+		t.Fatalf("committed sources naming %s = %d, want 1", filepath.Base(spoolA), renamed)
+	}
+	if err := saveManifest(sessionDir, state); err != nil {
 		t.Fatal(err)
 	}
 
