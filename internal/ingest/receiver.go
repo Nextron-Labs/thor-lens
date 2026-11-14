@@ -684,7 +684,7 @@ func (r *Receiver) receiveFrame(connection net.Conn, reader *bufio.Reader) bool 
 // held from the write to the count, keeps the records of one source in the
 // order of its spool.
 func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
-	payload, envelope, err := parseRecord(frame)
+	payload, envelope, err := recordParser(frame)
 	if err != nil {
 		r.recordDiagnosticFrame(frame, err.Error())
 		return

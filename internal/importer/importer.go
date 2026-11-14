@@ -448,7 +448,7 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 		go func() {
 			defer wg.Done()
 			for work := range lineChan {
-				resultChan <- run.parseLine(file, work)
+				resultChan <- fileLineParser(run, file, work)
 			}
 		}()
 	}
