@@ -141,6 +141,17 @@ severity may add tags, comments, or bookmarks. Benign, unknown, low-confidence,
 or low/informational decisions remain assessment-only. This lets AI conclusions
 influence Case review without manufacturing annotation volume.
 
+Only the structured verdict counts: words such as "benign" or "routine" in the
+summary, reasoning, or proposed comments have no effect of their own. A
+decisive benign verdict clears an event only when the event scores below 60,
+THOR's Warning band: it then moves to **AI-cleared**, and in a score-shadow
+scenario its branch is not expanded further. From score 60 the engine stores a
+benign verdict as the model's opinion and does nothing else with it: the event
+waits in **Needs review** until an analyst decides, and a score-shadow branch
+keeps promoting its context. When effective assessments disagree, a malicious
+or suspicious one outweighs a benign one (see
+[Case review](../timeline-ui.md#case-review)).
+
 `annotation_context` controls which existing free-form annotations the model
 sees; it does not switch off structured-assessment persistence or its storage-
 level deduplication rules.
