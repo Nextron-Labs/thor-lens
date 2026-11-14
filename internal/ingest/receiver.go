@@ -42,6 +42,12 @@ type Receiver struct {
 	// receiptResumed is closed once the last of them resumes.
 	receiptPauses  int
 	receiptResumed chan struct{}
+	// spacePause is set while receipt waits for room (see waitForSpace), and
+	// is closed when it resumes; spaceReason says for what. diskFull is set
+	// after a write found the disk full.
+	spacePause  chan struct{}
+	spaceReason string
+	diskFull    bool
 
 	connectionsMu sync.Mutex
 	connections   map[net.Conn]*connectionState
@@ -640,6 +646,9 @@ func (r *Receiver) receiveFrame(connection net.Conn, reader *bufio.Reader) bool 
 		}
 		return false
 	}
+	if !r.waitForSpace() {
+		return false
+	}
 	charge := frameCharge{budget: r.frameBudget, cancel: r.shutdown}
 	defer charge.release()
 	var deadline time.Time
@@ -722,6 +731,16 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 	written, appendErr := r.appendSpool(source.RelativePath, source.Bytes, payload)
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if errors.Is(appendErr, errNoSpace) && r.state.Lifecycle == LifecycleOpen && r.noSpaceLocked() {
+		// The spool is as it was. The record is counted as a rejected frame
+		// that could not be kept; the next frames wait until there is room.
+		r.state.Rejected++
+		r.state.Diagnostics++
+		r.state.UnstoredDiagnostics++
+		r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+		r.markDirtyLocked(nil)
+		return
+	}
 	if appendErr != nil {
 		r.failLocked("could not persist received THOR record", appendErr)
 		return
@@ -754,6 +773,7 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 	} else {
 		r.updateScanLocked(key, hostname, scanID, envelope, now)
 	}
+	r.checkSessionBytesLocked()
 	if r.markDirtyLocked(source) {
 		checkpoint = r.checkpointRequestLocked("could not checkpoint received THOR record")
 	} else if finishObserved, _, _, _ := exactFinishEvidence(envelope); finishObserved {
@@ -974,14 +994,15 @@ func (r *Receiver) recordDiagnosticFrame(frame []byte, reason string) {
 		oldBytes = r.state.Diagnostic.Bytes
 	}
 	err := r.appendDiagnostic(frame, reason)
-	unstored := errors.Is(err, errDiagnosticsFull)
+	unstored := errors.Is(err, errDiagnosticsFull) || (errors.Is(err, errNoSpace) && r.noSpaceLocked())
 	if err != nil && !unstored {
 		r.failLocked("could not persist receiver diagnostic", err)
 		return
 	}
 	stored := r.state.Diagnostic
 	if unstored {
-		// Past the diagnostics limit a frame is counted as before, not kept.
+		// Past the diagnostics limit, or on a full disk, a frame is counted
+		// as before but not kept.
 		r.state.UnstoredDiagnostics++
 		stored = nil
 	}

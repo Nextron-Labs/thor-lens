@@ -135,6 +135,51 @@ func TestReceiptPausesBelowTheLowWaterMarkAndResumes(t *testing.T) {
 	}
 }
 
+// A spool write that finds the disk full pauses receipt as well, until the
+// volume has room for the frames that may be in progress. A receiver that
+// cannot read the free space cannot tell when that is, and stops receipt as
+// for any other write failure instead.
+func TestFullDiskPausesReceiptUntilThereIsRoom(t *testing.T) {
+	var free atomic.Uint64
+	receiver, err := Open(Config{
+		CasesDir: t.TempDir(), CaseName: "disk-full", ListenAddress: "127.0.0.1:0",
+		FreeSpace: func(string) (uint64, error) { return free.Load(), nil },
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer receiver.Close()
+	receiver.stopFlushLoop()
+	receiver.mu.Lock()
+	paused := receiver.noSpaceLocked()
+	receiver.mu.Unlock()
+	if limits := receiver.Snapshot().Limits; !paused || !limits.Paused || !strings.Contains(limits.PauseReason, "full") {
+		t.Fatalf("after a full disk: paused=%t limits=%+v, want receipt paused for the full disk", paused, limits)
+	}
+	free.Store(1 << 20)
+	receiver.checkSpace()
+	if limits := receiver.Snapshot().Limits; !limits.Paused {
+		t.Errorf("with 1 MiB free: limits=%+v, want receipt still paused", limits)
+	}
+	free.Store(1 << 40)
+	receiver.checkSpace()
+	if limits := receiver.Snapshot().Limits; limits.Paused || limits.PauseReason != "" {
+		t.Errorf("with room again: limits=%+v, want receipt resumed", limits)
+	}
+
+	unread, err := Open(Config{CasesDir: t.TempDir(), CaseName: "disk-full", ListenAddress: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer unread.Close()
+	unread.mu.Lock()
+	paused = unread.noSpaceLocked()
+	unread.mu.Unlock()
+	if paused || unread.Snapshot().Limits.Paused {
+		t.Errorf("without FreeSpace a full disk paused receipt, want the caller to stop it")
+	}
+}
+
 // At the session's byte limit receipt pauses as well. Removing a scan makes
 // room, and receipt resumes by itself.
 func TestReceiptPausesAtTheSessionLimitAndResumesWhenAScanIsRemoved(t *testing.T) {

@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+
+	"github.com/rs/zerolog/log"
 )
 
 // defaultMaxDiagnosticBytes bounds the diagnostic spool: room for a dozen
@@ -13,6 +15,10 @@ const defaultMaxDiagnosticBytes = 64 << 20
 // errDiagnosticsFull is appendDiagnostic's answer to a frame that would take
 // the diagnostic spool past its limit.
 var errDiagnosticsFull = errors.New("receiver diagnostics reached their limit")
+
+// errNoSpace marks a spool append that failed because the disk is full and
+// left the spool as it was, so that receipt can continue once there is room.
+var errNoSpace = errors.New("the disk is full")
 
 // validateLimits applies the defaults of the limits on what senders store
 // and checks their ranges.
@@ -35,6 +41,12 @@ func validateLimits(cfg *Config) error {
 	if cfg.MaxScansPerConnection < 1 || cfg.MaxScansPerConnection > cfg.MaxScans {
 		return fmt.Errorf("maximum scans per connection must be between 1 and the maximum scans (%d)", cfg.MaxScans)
 	}
+	if cfg.MaxSessionBytes < 0 || cfg.MinFreeBytes < 0 {
+		return fmt.Errorf("the session byte limit and the free space to leave must not be negative")
+	}
+	if cfg.MinFreeBytes > 0 && cfg.FreeSpace == nil {
+		return fmt.Errorf("the free space to leave needs a way to read the free space")
+	}
 	return nil
 }
 
@@ -43,8 +55,122 @@ func (r *Receiver) limitsLocked() Limits {
 	return Limits{
 		MaxScans: r.cfg.MaxScans, MaxScansPerConnection: r.cfg.MaxScansPerConnection,
 		MaxDiagnosticBytes: r.cfg.MaxDiagnosticBytes,
-		RefusedRecords:     r.state.RefusedRecords, UnstoredDiagnostics: r.state.UnstoredDiagnostics,
+		MaxSessionBytes:    r.cfg.MaxSessionBytes, MinFreeBytes: r.cfg.MinFreeBytes,
+		RefusedRecords: r.state.RefusedRecords, UnstoredDiagnostics: r.state.UnstoredDiagnostics,
+		Paused: r.spacePause != nil, PauseReason: r.spaceReason,
 	}
+}
+
+// Receipt pauses while the session holds its byte limit, while the volume of
+// the session has less than the free space to leave, or after a write found
+// the disk full. A paused receiver holds every frame: a sender's connection
+// stays open and its next frame waits, unread, until there is room again, so
+// that nothing a sender sends is lost to the pause. checkSpace, which the
+// flush loop runs at every tick, resumes receipt once there is.
+
+// waitForSpace returns once receipt is not paused, or false when the receiver
+// stops first. A connection's handler calls it before it reads a frame.
+func (r *Receiver) waitForSpace() bool {
+	for {
+		r.mu.RLock()
+		paused := r.spacePause
+		r.mu.RUnlock()
+		if paused == nil {
+			return true
+		}
+		select {
+		case <-paused:
+		case <-r.shutdown:
+			r.recordInterruptedConnection(false)
+			return false
+		}
+	}
+}
+
+// checkSpace pauses or resumes receipt for space, from the session's bytes and
+// the free space of its volume.
+func (r *Receiver) checkSpace() {
+	r.mu.RLock()
+	need := r.cfg.MinFreeBytes
+	if r.diskFull {
+		// Room for the frames that may be in progress at once.
+		need = max(need, int64(r.cfg.MaxInFlightFrames)*int64(r.cfg.MaxRecordBytes))
+	}
+	idle := need == 0 && r.cfg.MaxSessionBytes == 0 && r.spacePause == nil
+	r.mu.RUnlock()
+	if idle {
+		return
+	}
+	checkFree := need > 0 && r.cfg.FreeSpace != nil
+	var free uint64
+	var freeErr error
+	if checkFree {
+		free, freeErr = r.cfg.FreeSpace(r.sessionDir)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.state.Lifecycle != LifecycleOpen {
+		return
+	}
+	switch {
+	case r.cfg.MaxSessionBytes > 0 && r.state.Bytes >= r.cfg.MaxSessionBytes:
+		r.pauseForSpaceLocked(sessionLimitReason(r.cfg.MaxSessionBytes))
+	case checkFree && freeErr != nil:
+		// Without the free space the pause is kept, or not started.
+		log.Debug().Err(freeErr).Str("case", r.cfg.CaseName).Msg("Network ingestion could not read the free disk space")
+	case checkFree && free < uint64(need):
+		reason := fmt.Sprintf("less than %d bytes are free on the disk of the cases directory", need)
+		if r.diskFull {
+			reason = "the disk of the cases directory is full"
+		}
+		r.pauseForSpaceLocked(reason)
+	default:
+		r.resumeForSpaceLocked()
+	}
+}
+
+func sessionLimitReason(limit int64) string {
+	return fmt.Sprintf("the session reached its limit of %d stored bytes", limit)
+}
+
+// checkSessionBytesLocked pauses receipt once a record took the session to its
+// byte limit, before its sender's next frame.
+func (r *Receiver) checkSessionBytesLocked() {
+	if r.cfg.MaxSessionBytes > 0 && r.state.Bytes >= r.cfg.MaxSessionBytes {
+		r.pauseForSpaceLocked(sessionLimitReason(r.cfg.MaxSessionBytes))
+	}
+}
+
+// noSpaceLocked pauses receipt after a write found the disk full, and reports
+// whether checkSpace can tell when there is room again. Without FreeSpace it
+// cannot, and the caller stops receipt as for any other write failure.
+func (r *Receiver) noSpaceLocked() bool {
+	if r.cfg.FreeSpace == nil {
+		return false
+	}
+	r.diskFull = true
+	r.pauseForSpaceLocked("the disk of the cases directory is full")
+	return true
+}
+
+func (r *Receiver) pauseForSpaceLocked(reason string) {
+	if r.spacePause == nil {
+		r.spacePause = make(chan struct{})
+		log.Warn().Str("case", r.cfg.CaseName).Str("reason", reason).
+			Msg("Network ingestion paused receipt; senders wait until there is room again")
+	}
+	r.spaceReason = reason
+}
+
+func (r *Receiver) resumeForSpaceLocked() {
+	r.diskFull = false
+	if r.spacePause == nil {
+		return
+	}
+	close(r.spacePause)
+	r.spacePause = nil
+	r.spaceReason = ""
+	log.Info().Str("case", r.cfg.CaseName).Msg("Network ingestion resumed receipt")
 }
 
 // scanLimitRefusalLocked returns why a record of the scan key on connection

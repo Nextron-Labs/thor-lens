@@ -654,6 +654,7 @@ func (r *Receiver) flushLoop() {
 	for {
 		select {
 		case <-ticker.C:
+			r.checkSpace()
 			r.processMu.RLock()
 			r.mu.RLock()
 			request := r.checkpointRequestLocked("could not checkpoint received THOR records")
@@ -1292,6 +1293,9 @@ func (r *Receiver) appendSpool(relative string, committed int64, line []byte) (i
 	}
 	file, err := openAppendNoFollow(path, 0o600)
 	if err != nil {
+		if IsDiskFull(err) {
+			return 0, fmt.Errorf("open source spool: %w: %w", errNoSpace, err)
+		}
 		return 0, fmt.Errorf("open source spool: %w", err)
 	}
 	if !existed {
@@ -1313,6 +1317,9 @@ func (r *Receiver) appendSpool(relative string, committed int64, line []byte) (i
 		}
 		if rollbackErr != nil {
 			return 0, fmt.Errorf("source spool write and rollback failed: %w", errors.Join(writeErr, closeErr, rollbackErr))
+		}
+		if IsDiskFull(writeErr) || IsDiskFull(closeErr) {
+			return 0, fmt.Errorf("write source spool: %w: %w", errNoSpace, errors.Join(writeErr, closeErr))
 		}
 		if writeErr != nil {
 			return 0, fmt.Errorf("write source spool: %w", writeErr)
