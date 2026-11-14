@@ -224,6 +224,10 @@ func parseCaseRemovalPrecondition(value string) (string, bool) {
 }
 
 func (h *caseHost) issueCaseRemovalToken(name string, info os.FileInfo) (string, error) {
+	// On Windows os.Stat and os.Lstat keep only the path and read the file's
+	// identity when os.SameFile first compares the result: by then the path
+	// can name a case that replaced the listed one. Read it now.
+	_ = os.SameFile(info, info)
 	token, err := newImportJobID()
 	if err != nil {
 		return "", err
