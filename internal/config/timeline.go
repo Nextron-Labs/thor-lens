@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/NextronSystems/thor-lens/internal/storage"
+	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
 
 // NoTimelineMaximum is the timeline_future_days of a config without a maximum
@@ -15,7 +15,7 @@ const NoTimelineMaximum = -1
 // timeline can apply. One day is left over for the browser, which adds the
 // days in its own time zone and clock.
 func MaxTimelineFutureDays(now time.Time) int {
-	_, latest := storage.StorableTimeRange()
+	_, latest := timeline.StorableTimeRange()
 	return int(latest.Sub(now)/(24*time.Hour)) - 1
 }
 
@@ -27,7 +27,7 @@ func ValidateUIConfig(cfg UIConfig, now time.Time) error {
 	now = now.UTC()
 	var minDate time.Time
 	if cfg.TimelineMinDate != "" {
-		parsed, err := storage.ParseQueryTimeBound("timeline_min_date", cfg.TimelineMinDate)
+		parsed, err := timeline.ParseQueryTimeBound("timeline_min_date", cfg.TimelineMinDate)
 		if err != nil {
 			return err
 		}
@@ -54,9 +54,9 @@ func ValidateUIConfig(cfg UIConfig, now time.Time) error {
 // the default.
 func RepairUIConfig(cfg UIConfig, now time.Time) UIConfig {
 	defaults := DefaultUIConfig()
-	earliest, latest := storage.StorableTimeRange()
+	earliest, latest := timeline.StorableTimeRange()
 	if cfg.TimelineMinDate != "" {
-		parsed, err := storage.ParseQueryTime("timeline_min_date", cfg.TimelineMinDate)
+		parsed, err := timeline.ParseQueryTime("timeline_min_date", cfg.TimelineMinDate)
 		switch {
 		case err != nil:
 			cfg.TimelineMinDate = defaults.TimelineMinDate
