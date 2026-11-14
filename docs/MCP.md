@@ -359,16 +359,20 @@ asking:
 | Class | Tools | `readOnlyHint` | `destructiveHint` | `idempotentHint` | `openWorldHint` |
 |---|---|---|---|---|---|
 | Read | Every tool not listed below | `true` | `false` | `true` | `false` |
-| Annotate | `add_tag`, `bulk_add_tag`, `add_comment`, `set_bookmark`, `create_selection`, `add_to_selection`, `bulk_add_to_selection`, `add_exclusion_filter`, `apply_agent_annotation_bundle` | `false` | `false` | `false` | `false` |
+| Annotate | `add_tag`, `bulk_add_tag`, `add_comment`, `set_bookmark`, `create_selection`, `add_to_selection`, `bulk_add_to_selection`, `apply_agent_annotation_bundle` | `false` | `false` | `false` | `false` |
+| Hide | `add_exclusion_filter` | `false` | `true` | `true` | `false` |
 | Remove | `remove_tag`, `remove_bookmark`, `remove_from_selection`, `remove_exclusion_filter` | `false` | `true` | `true` | `false` |
 
 No tool reaches beyond the open case, so none is open-world. Annotate tools
 add annotations and never delete one; `set_bookmark` and
 `apply_agent_annotation_bundle` replace the label of the agent's own bookmark
 on the event. They are not marked idempotent because a second `add_comment`
-without run provenance adds a second comment. Earlier versions published
-mcp-go's defaults (not read-only, destructive, open-world) for every tool
-except the four population tools.
+without run provenance adds a second comment. `add_exclusion_filter` deletes
+nothing, but the rows it hides leave every view of the analyst and of later
+agent runs, so it is marked destructive; saving the same pattern again changes
+nothing more. Earlier versions published mcp-go's defaults (not read-only,
+destructive, open-world) for every tool except the four population tools, and
+then classed `add_exclusion_filter` as an annotate tool.
 
 ### Tool arguments
 
@@ -913,7 +917,9 @@ was refused.
 
 An unknown `selection_id` is a tool error. The event ID is not checked, so a
 selection member that an earlier version stored under a malformed ID can still
-be removed. Earlier versions answered `success: true` with a "removed" message
+be removed. `remove_exclusion_filter` of a filter the analyst saved, or of one
+whose origin is `unknown`, is a tool error too; see
+[Exclusion filters](#exclusion-filters). Earlier versions answered `success: true` with a "removed" message
 in every case, also for a tag that only an analyst added and that therefore
 stayed.
 
@@ -957,9 +963,9 @@ and answered an unknown `selection_id` with an empty or successful result.
 
 | Tool | Parameters | Result or effect |
 |---|---|---|
-| `list_exclusion_filters` | none | Saved patterns and IDs. |
-| `add_exclusion_filter` | `pattern`, `{filter_type}` | Saves a filter and reports how many timeline rows it hides. A pattern that is already saved is left unchanged; the reply then carries its `id` and `created: false`. |
-| `remove_exclusion_filter` | `id` | Removes a saved filter; see [Remove results](#remove-results). |
+| `list_exclusion_filters` | none | Saved patterns, IDs, and who saved each (see below). |
+| `add_exclusion_filter` | `pattern`, `{filter_type, confirm}` and the [provenance arguments](#annotation-provenance) | Saves a filter and reports how many timeline rows it hides. A pattern that hides a row with score 60 or more, or more than 1,000 rows, needs `confirm: true`. A pattern that is already saved is left unchanged; the reply then carries its `id` and `created: false`. |
+| `remove_exclusion_filter` | `id` | Removes a filter an agent saved; see [Remove results](#remove-results). A filter the analyst saved, or one whose origin is `unknown`, is a tool error. |
 
 A pattern hides every event whose entity, title, or raw object JSON contains
 it as a case-insensitive substring. In the raw object it also matches as JSON
@@ -975,7 +981,8 @@ only the noise.
 
 `filter_type` (`entity`, the default, or `path`) is stored with the filter and
 returned by `list_exclusion_filters`, but no query reads it: both types match
-the same way.
+the same way. In the web UI it records whether the pattern came from an
+event's entity or from its folder.
 
 The `add_exclusion_filter` reply previews the effect:
 
@@ -987,7 +994,31 @@ The `add_exclusion_filter` reply previews the effect:
 | `count_basis` | `timeline_rows`. |
 
 The count runs before the filter is saved; if it fails, nothing is saved. If
-the filter hides more than intended, remove it with the returned `id`.
+the pattern hides a row with score 60 or more (the Warning band and above), or
+more than 1,000 rows, the filter is saved only when the call passes
+`confirm: true`. Without it the call is a tool error that saves nothing and
+carries the fields above with `confirm_required: true`, `confirm_reasons`, and
+an `error` that says how to confirm. Below both limits a pattern is saved at
+once. If the filter hides more than intended, remove it with the returned
+`id`. Earlier versions saved every pattern at once and published the tool as
+not destructive.
+
+Every filter records who saved it, and `list_exclusion_filters` and the web
+API return it:
+
+| Field | Meaning |
+|---|---|
+| `origin` | `analyst` for a filter saved in the web UI, `agent` for one saved over MCP, `unknown` for one saved before THOR Lens recorded this. An `unknown` filter counts as the analyst's. |
+| `client` | `web` for the web UI. Over MCP, the `clientInfo.name` the client sent in `initialize`, without control characters and cut to 128 bytes, when the transport keeps the session that remembers it: stdio and the legacy SSE transport do; stateless Streamable HTTP does not, so the field is then left out. |
+| `run_id`, `scenario_id` | The run provenance the `add_exclusion_filter` call gave, if any. The other provenance arguments are accepted but not stored on a filter. |
+
+The web UI shows these under each saved exclusion and marks an agent's.
+`remove_exclusion_filter` removes only a filter whose origin is `agent`; for
+the analyst's or an `unknown` one it answers a tool error with the filter's
+`id` and `origin` that asks the analyst to remove it in the web UI, and the
+filter stays. Undoing an agent run withdraws the filters saved with its
+`run_id`. Earlier versions recorded no origin, so a filter an agent saved
+looked like the analyst's, and `remove_exclusion_filter` removed any filter.
 
 Saved filters apply to the web UI event list, facet counts, and histograms,
 and to the MCP read tools that list or count timeline rows, so an agent sees

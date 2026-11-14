@@ -1194,6 +1194,20 @@ Adding a tag or an exclusion filter that already exists changes nothing. `POST
 /api/exclusion-filters` answers with the saved filter's `id` and `"created": false`;
 a client must not undo such an add by removing that tag or filter.
 
+Every exclusion filter says who saved it. `GET /api/exclusion-filters` lists
+`origin` (`analyst` for a filter saved through `POST /api/exclusion-filters`,
+`agent` for one saved over MCP, `unknown` for one saved before this was
+recorded, which counts as the analyst's), `client` (`web`, or the name the MCP
+client gave), and the `run_id` and `scenario_id` an agent gave. The web API
+can still remove any filter; MCP clients can remove only an agent's. Undoing an
+agent run withdraws the filters it saved and reports them as
+`exclusion_filters_removed`. While a case is active, `GET /api/app-state`
+carries `exclusion_filters_version`, which changes whenever a filter is added
+or removed, so an open tab reloads the list when it changes. Opening a case
+upgrades its `annotations.sqlite` to schema version 3; an earlier THOR Lens
+build then refuses the case (`annotations.sqlite has schema version 3, but this
+THOR Lens build supports versions 0 to 2`) instead of writing to it.
+
 `POST /api/event/{id}/tags` stores a tag without the blanks around it.
 `DELETE /api/event/{id}/tags/{tag}` and the `tag` and `tags` filters of the
 event lists compare tags the same way, the stored ones included: deleting
