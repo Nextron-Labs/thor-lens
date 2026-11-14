@@ -12,7 +12,7 @@ all: build
 # that names it, and the commit, such as 0.7-4f3d2e6. The binaries get it with
 # -X; build-release builds it into the web UI as well. Other builds show the
 # release line in the web UI. Override it for a release:
-# make build-release THORLENS_VERSION=0.8.0
+# make build-release THORLENS_VERSION=0.7.0
 THORLENS_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null)
 THORLENS_VERSION ?= $(shell cat internal/version/VERSION)$(if $(THORLENS_COMMIT),-$(THORLENS_COMMIT))
 GO_LDFLAGS = -X github.com/NextronSystems/thor-lens/internal/version.Version=$(THORLENS_VERSION)
@@ -63,11 +63,14 @@ build-agents:
 	go build -ldflags "$(GO_LDFLAGS)" -o thorlens-agents ./cmd/thorlens-agents
 	@echo "   Output: thorlens-agents"
 
-# Build with the same THORLENS_VERSION in the web UI and the binary
+# Build a release for this machine's OS and architecture into dist/, as the
+# release workflow does on each runner: an archive with both binaries,
+# LICENSE, README.md, scenarios/ and THIRD_PARTY_NOTICES.txt, its CycloneDX
+# SBOM and SHA256SUMS, with THORLENS_VERSION in the web UI and the binaries.
+# Nothing is signed: Nextron signs releases outside this repository.
 build-release: export THORLENS_VERSION := $(THORLENS_VERSION)
-build-release: build-frontend
-	@echo "🔨 Building release binary $(THORLENS_VERSION)..."
-	go build -ldflags "$(GO_LDFLAGS)" -o thorlens ./cmd/thorlens
+build-release:
+	./.github/scripts/build-release.sh
 
 # Write the third-party notices for this machine's binaries to dist/; the web
 # packages' licence texts need `npm ci` in web/ first.
@@ -84,6 +87,7 @@ check-licenses:
 clean:
 	@echo "🧹 Cleaning build artifacts..."
 	rm -f thorlens thorlens-agents
+	rm -rf dist
 	rm -rf web/dist
 	rm -rf internal/server/static/dist
 	rm -rf web/node_modules/.vite
@@ -154,7 +158,7 @@ help:
 	@echo "  build-frontend Build the React frontend for embedding"
 	@echo "  build-backend  Build Go backend with the last web UI build"
 	@echo "  build-agents   Build agents binary (thorlens-agents)"
-	@echo "  build-release  Build with one version in the UI and binary (THORLENS_VERSION)"
+	@echo "  build-release  Build a release archive, SBOM and SHA256SUMS in dist/ (THORLENS_VERSION)"
 	@echo "  notices        Write the third-party notices to dist/THIRD_PARTY_NOTICES.txt"
 	@echo "  check-licenses Check third-party licences against the allowlist"
 	@echo "  rebuild        Quick rebuild after changes"
