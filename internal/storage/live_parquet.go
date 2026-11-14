@@ -279,6 +279,17 @@ func writeStagedLiveSegment(stageDir, batchID, month string, events []timeline.E
 	writerProps := parquet.NewWriterProperties(
 		parquet.WithCompression(compress.Codecs.Snappy),
 		parquet.WithVersion(parquet.V2_6),
+		// The writer keeps a copy of the smallest and the largest value of
+		// each column of each row group until the file is closed, also those
+		// over 4 KiB that it leaves out of the footer. For string columns
+		// that is up to two values of every row group, as much memory as the
+		// row groups for rows of a few megabytes. Only the time and integer
+		// columns, of fixed size, keep statistics.
+		parquet.WithStats(false),
+		parquet.WithStatsFor("ts", true),
+		parquet.WithStatsFor("observed_at", true),
+		parquet.WithStatsFor("score", true),
+		parquet.WithStatsFor("source_line", true),
 	)
 	arrowProps := pqarrow.NewArrowWriterProperties(pqarrow.WithStoreSchema())
 	// Arrow closes an io.WriteCloser after writing the footer. Keep ownership of
