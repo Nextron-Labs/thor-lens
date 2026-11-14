@@ -413,6 +413,13 @@ func (h *caseHost) handleActivateCase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	info, err := os.Lstat(caseDir)
+	if os.IsNotExist(err) {
+		// Windows also reports a missing path when a file stands where the
+		// cases directory belongs; other systems say "not a directory".
+		if casesInfo, casesErr := os.Stat(h.casesDir); casesErr == nil && !casesInfo.IsDir() {
+			err = fmt.Errorf("lstat %s: %s is not a directory", caseDir, h.casesDir)
+		}
+	}
 	if err != nil {
 		if os.IsNotExist(err) {
 			writeError(w, http.StatusNotFound, "case not found")
