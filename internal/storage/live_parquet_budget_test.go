@@ -80,3 +80,49 @@ func TestWriteLiveBatchWritesRowGroupsOfBoundedBytesAndRows(t *testing.T) {
 		t.Fatalf("January reads back %d rows in written order and %d with their raw object, want %d", ordered, intact, wide)
 	}
 }
+
+// The Parquet writer keeps a copy of the smallest and the largest value of
+// each column of each row group until it closes the file, also those of more
+// than 4 KiB that it then leaves out. For string columns of a few megabytes
+// per row that held more memory than the row groups, and grew with them.
+// Live segments therefore keep statistics only for the time and integer
+// columns, whose values have a fixed size and whose ranges queries use.
+func TestLiveSegmentsKeepStatisticsOnlyForTimeAndIntegerColumns(t *testing.T) {
+	caseDir := t.TempDir()
+	eventsDir := filepath.Join(caseDir, "events")
+	event := testLiveEvent("event-one", time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC))
+	observed := event.Ts.Add(time.Hour)
+	event.ObservedAt, event.Score, event.SourceLine = &observed, 50, 7
+	event.RawRecord, event.Hostname, event.Module = `{"raw":true}`, "HOST1", "Files"
+	if _, err := WriteLiveBatch(eventsDir, filepath.Join(caseDir, ".live", "staging"), "batch-0001", json.RawMessage(`{"revision":1}`), []timeline.Event{event}, nil); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("duckdb", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT path_in_schema, stats_min_value IS NOT NULL OR stats_max_value IS NOT NULL FROM parquet_metadata(?) ORDER BY column_id`,
+		filepath.Join(eventsDir, "batches", "batch-0001", "month=2026-08-01", "part-0000.parquet"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var withStats []string
+	for rows.Next() {
+		var column string
+		var stats bool
+		if err := rows.Scan(&column, &stats); err != nil {
+			t.Fatal(err)
+		}
+		if stats {
+			withStats = append(withStats, column)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"ts", "score", "observed_at", "source_line"}; fmt.Sprint(withStats) != fmt.Sprint(want) {
+		t.Fatalf("columns with statistics = %v, want %v", withStats, want)
+	}
+}
