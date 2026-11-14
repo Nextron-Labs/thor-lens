@@ -119,7 +119,7 @@ func TestCaseVerdictConfirmMovesNeedsReviewEventToActionable(t *testing.T) {
 
 // A human verdict outranks every AI result, as a dismissal does.
 func TestCaseVerdictConfirmOutranksBenignAssessment(t *testing.T) {
-	handler := newAPIContractHandler(t)
+	handler := newScoredAPIContractHandler(t, 40)
 	eventID := firstCaseLaneFixtureEventID(t, handler)
 	upsertCaseLaneAssessment(t, handler, storage.AIAssessment{
 		EventID: eventID, RunID: "run-benign", ScenarioID: "scenario-benign",
@@ -131,10 +131,11 @@ func TestCaseVerdictConfirmOutranksBenignAssessment(t *testing.T) {
 	setCaseVerdict(t, handler, eventID, `{"disposition":"confirmed","reason":"suspicious"}`)
 	requireCaseLaneTotals(t, handler, "after confirming", map[string]int{caseLaneActionable: 1})
 
-	lane := classifyCaseLane(
+	lane, _ := classifyCaseLane(
 		&storage.CaseDisposition{EventID: eventID, Status: "confirmed", Reason: "suspicious"},
 		false,
 		[]storage.AIAssessment{{Verdict: storage.AIAssessmentVerdictBenign, Confidence: 0.99}},
+		40,
 	)
 	if lane != caseLaneActionable {
 		t.Fatalf("classifyCaseLane(confirmed, benign 0.99) = %q, want %q", lane, caseLaneActionable)
