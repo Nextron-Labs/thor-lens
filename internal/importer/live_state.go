@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NextronSystems/thor-lens/internal/fileretry"
 	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 	"github.com/NextronSystems/thor-lens/internal/version"
@@ -520,7 +521,8 @@ func materializeLiveDiagnostics(caseDir string, batches []storage.LiveBatch) err
 	if err := temp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(temp.Name(), filepath.Join(caseDir, importDiagnosticReportName)); err != nil {
+	// The server may be reading the report: on Windows the rename waits for it.
+	if err := fileretry.Rename(temp.Name(), filepath.Join(caseDir, importDiagnosticReportName)); err != nil {
 		return err
 	}
 	removeTemp = false
@@ -617,7 +619,8 @@ func writeAtomicJSON(path string, value any, mode os.FileMode) error {
 	if err := temp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(temp.Name(), path); err != nil {
+	// The server may be reading the file: on Windows the rename waits for it.
+	if err := fileretry.Rename(temp.Name(), path); err != nil {
 		return err
 	}
 	removeTemp = false
