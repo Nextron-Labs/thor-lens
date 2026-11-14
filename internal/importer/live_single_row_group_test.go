@@ -142,3 +142,19 @@ func TestLiveCaseWrittenBeforeRowGroupsRecoversAndContinues(t *testing.T) {
 		})
 	}
 }
+
+// A hidden file that Finder or Explorer leaves next to the batch
+// directories does not stop the case from opening.
+func TestLiveCaseOpensWithAHiddenFileAmongItsBatches(t *testing.T) {
+	_, config := copySingleRowGroupCase(t)
+	if err := os.WriteFile(filepath.Join(config.CaseDir, "events", "batches", ".DS_Store"), []byte("finder"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	live, err := OpenLive(config)
+	if err != nil {
+		t.Fatalf("OpenLive() error = %v", err)
+	}
+	if snapshot := live.Snapshot(); snapshot.Revision != 2 || snapshot.Result.TimelineRows != 7 {
+		t.Fatalf("recovered snapshot = %#v", snapshot)
+	}
+}
