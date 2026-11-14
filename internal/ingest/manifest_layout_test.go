@@ -43,6 +43,62 @@ func TestCheckpointBytesDoNotGrowWithOldScans(t *testing.T) {
 	}
 }
 
+// Once the scan log has grown to twice its last compaction and the slack, the
+// next checkpoint writes every identity to a new log. The old log is removed
+// once a manifest that names the new one is in place, and the session reads
+// and reopens the same state.
+func TestScanLogCompactionReplacesTheLog(t *testing.T) {
+	cfg := Config{CasesDir: t.TempDir(), CaseName: "compaction", ListenAddress: "127.0.0.1:0"}
+	receiver, err := Open(cfg)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	receiver.stopFlushLoop()
+	for _, hostname := range []string{"HOST-A", "HOST-B"} {
+		receiver.processFrame([]byte(v3Record("THOR message", "Info", "Startup", hostname, "scan", "started", `{}`)))
+	}
+	receiver.mu.Lock()
+	err = receiver.flushLocked()
+	old := *receiver.state.ScanLog
+	// The log as long as a compaction allows: the next change compacts it.
+	receiver.state.ScanLog.Bytes = 2*old.Base + scanLogSlack
+	receiver.mu.Unlock()
+	if err != nil {
+		t.Fatalf("checkpoint: %v", err)
+	}
+
+	receiver.processFrame([]byte(v3Record("THOR assessment", "Notice", "Files", "HOST-A", "scan", "found", `{}`)))
+	receiver.mu.Lock()
+	err = receiver.flushLocked()
+	compacted := *receiver.state.ScanLog
+	receiver.mu.Unlock()
+	if err != nil {
+		t.Fatalf("checkpoint that compacts: %v", err)
+	}
+	if compacted.File == old.File || compacted.Bytes != compacted.Base {
+		t.Fatalf("scan log after compaction = %+v, before %+v; want a new log holding its first write only", compacted, old)
+	}
+	if _, err := os.Lstat(filepath.Join(receiver.sessionDir, old.File)); !os.IsNotExist(err) {
+		t.Errorf("the replaced scan log is still there: %v", err)
+	}
+	checkpoint, err := receiver.CommittedCheckpoint()
+	if err != nil || checkpoint.Summary.Records != 3 || len(checkpoint.Summary.Scans) != 2 {
+		t.Fatalf("committed checkpoint after compaction: %d records, %d scans, %v; want 3 and 2",
+			checkpoint.Summary.Records, len(checkpoint.Summary.Scans), err)
+	}
+	if err := receiver.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	reopened, err := Open(cfg)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer reopened.Close()
+	if snapshot := reopened.Snapshot(); snapshot.Records != 3 || len(snapshot.Scans) != 2 || snapshot.Health != HealthHealthy {
+		t.Errorf("reopened: %d records, %d scans, health %s; want 3, 2, healthy", snapshot.Records, len(snapshot.Scans), snapshot.Health)
+	}
+}
+
 // sessionStateFiles returns the size of each file in a session directory
 // that holds receiver state: everything but the lock, the spools and the
 // diagnostics.
