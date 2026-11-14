@@ -629,7 +629,7 @@ func liveFileIdentities(t *testing.T, paths ...string) []os.FileInfo {
 	t.Helper()
 	identities := make([]os.FileInfo, 0, len(paths))
 	for _, path := range paths {
-		info, err := os.Stat(path)
+		info, err := statIdentity(t, path)
 		if err != nil {
 			t.Fatal(err)
 		}

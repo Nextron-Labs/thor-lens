@@ -205,10 +205,23 @@ func keptCaseDirs(t *testing.T, parent, caseName string) []string {
 	return kept
 }
 
+// statIdentity stats path for a later os.SameFile and keeps the identity of
+// the file that path names now. On Windows os.Stat keeps only the path and
+// reads the identity when os.SameFile first compares the result, which would
+// compare whatever the path names by then.
+func statIdentity(t *testing.T, path string) (os.FileInfo, error) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err == nil {
+		_ = os.SameFile(info, info)
+	}
+	return info, err
+}
+
 func TestRunReplaceKeepsPreviousCaseDirectory(t *testing.T) {
 	fx := newReplaceFixture(t)
 	before := snapshotTree(t, fx.caseDir)
-	beforeInfo, err := os.Stat(fx.caseDir)
+	beforeInfo, err := statIdentity(t, fx.caseDir)
 	if err != nil {
 		t.Fatalf("stat previous case: %v", err)
 	}
@@ -287,7 +300,7 @@ func TestRunReplaceKeepsEveryPreviousCase(t *testing.T) {
 func TestRunReplaceLeavesPreviousCaseUntouchedWhenImportFails(t *testing.T) {
 	fx := newReplaceFixture(t)
 	before := snapshotTree(t, fx.caseDir)
-	beforeInfo, err := os.Stat(fx.caseDir)
+	beforeInfo, err := statIdentity(t, fx.caseDir)
 	if err != nil {
 		t.Fatalf("stat previous case: %v", err)
 	}
@@ -310,7 +323,7 @@ func TestRunReplaceLeavesPreviousCaseUntouchedWhenImportFails(t *testing.T) {
 func TestRunReplaceRestoresPreviousCaseWhenPublishFails(t *testing.T) {
 	fx := newReplaceFixture(t)
 	before := snapshotTree(t, fx.caseDir)
-	beforeInfo, err := os.Stat(fx.caseDir)
+	beforeInfo, err := statIdentity(t, fx.caseDir)
 	if err != nil {
 		t.Fatalf("stat previous case: %v", err)
 	}
