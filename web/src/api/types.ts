@@ -175,6 +175,21 @@ export interface NetworkIngestSnapshot {
   case_available?: boolean;
   projection_status?: LiveProjectionStatus;
   projection_error?: string;
+  limits?: IngestReceiverLimits;
+}
+
+// The receiver's limits on what senders store, and what they held back. A
+// maximum of 0 is off. While paused, senders wait before their next frame.
+export interface IngestReceiverLimits {
+  max_scans?: number;
+  max_scans_per_connection?: number;
+  max_diagnostic_bytes?: number;
+  max_session_bytes?: number;
+  min_free_bytes?: number;
+  refused_records?: number;
+  unstored_diagnostics?: number;
+  paused?: boolean;
+  pause_reason?: string;
 }
 
 export interface NetworkIngestResponse {

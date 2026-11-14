@@ -166,6 +166,17 @@
     "timeline_timed_rows",
     "total_bytes"
   ],
+  "IngestReceiverLimits": [
+    "max_diagnostic_bytes",
+    "max_scans",
+    "max_scans_per_connection",
+    "max_session_bytes",
+    "min_free_bytes",
+    "pause_reason",
+    "paused",
+    "refused_records",
+    "unstored_diagnostics"
+  ],
   "IngestScanSummary": [
     "active_connections",
     "assessments",
@@ -254,6 +265,7 @@
     "identified_scans",
     "last_received_at",
     "lifecycle",
+    "limits",
     "listen_address",
     "materialized_records",
     "population_eligible_scans",
