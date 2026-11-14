@@ -671,8 +671,9 @@ the data.
 `get_filtered_counts`, and the three bucket tools take `window`:
 
 - `all` (the default) counts every row, whatever its date.
-- `analyst` counts the untimed rows and the rows dated inside
-  `analyst_window`, and the bucket tools place the rows dated inside it.
+- `analyst` counts the rows dated inside `analyst_window` and the untimed
+  rows the web UI keeps with it, and the bucket tools place the rows dated
+  inside it.
 
 With `window: "analyst"` and the saved exclusion filters applied, the counts
 equal what the web UI's default view shows: `get_filtered_counts` its sidebar
@@ -701,14 +702,16 @@ leaves out in `excluded`:
 - `min_date` and `max_date`: the window of the buckets, empty with
   `window: "all"`, which leaves both counts at 0.
 
-The bucket rows plus `untimed_rows` equal the rows `get_filtered_counts`
-counts for the same `from`, `to`, and `window`; for `get_time_buckets` with
-`object_type`, they equal that type's entry. With `window: "analyst"`, adding
-`before_min_date_rows` and `after_max_date_rows` gives the count for
-`window: "all"`. Both sides apply the same saved exclusion filters, so
-`excluded` counts only rows that the filters leave visible. Earlier versions
-had no `window`: their buckets always left out the rows dated before
-`2000-01-01` and counted them in `before_min_date_rows`, and had no maximum.
+The bucket rows plus the three counts equal the rows `get_filtered_counts`
+counts for the same `from` and `to` with `window: "all"`; for
+`get_time_buckets` with `object_type`, they equal that type's entry. Both
+sides apply the same saved exclusion filters, so `excluded` counts only rows
+that the filters leave visible. With `window: "analyst"`, `get_filtered_counts`
+counts the bucket rows and the untimed rows the way the web UI does, which
+leaves out the untimed rows stored with a date (`time_basis: none`), so it can
+count fewer than the bucket rows plus `untimed_rows`. Earlier versions had no
+`window`: their buckets always left out the rows dated before `2000-01-01` and
+counted them in `before_min_date_rows`, and had no maximum.
 
 ### Multi-host population analysis
 

@@ -429,8 +429,8 @@ func (h *Handler) handleGetBucketsByScore(ctx context.Context, request mcp.CallT
 }
 
 // bucketExclusions counts the rows a bucket tool leaves out for filter:
-// untimed rows, and the rows dated outside its window. Bucket totals plus the
-// untimed rows equal get_filtered_counts for the same range and window.
+// untimed rows, and the rows dated outside its window. Bucket totals plus
+// these counts equal get_filtered_counts for the same range with window all.
 func (h *Handler) bucketExclusions(ctx context.Context, filter storage.EventsFilter) (*storage.BucketExclusions, *mcp.CallToolResult) {
 	excluded, err := h.query.CountBucketExclusionsContext(ctx, filter)
 	if err != nil {

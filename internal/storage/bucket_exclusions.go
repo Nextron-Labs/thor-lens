@@ -4,9 +4,9 @@ import "context"
 
 // BucketExclusions counts the rows in a filter's scope that the time-bucket
 // queries (GetBucketsWithFilterContext and its by-type and by-score variants)
-// leave out. Bucket rows plus UntimedRows equal what
-// GetFilteredCountsWithFilterContext counts for the same filter, with
-// IncludeUntimed set when it has no From or To.
+// leave out. Bucket rows plus all three counts equal what
+// GetFilteredCountsWithFilterContext counts for the same filter without
+// MinDate and MaxDate, with IncludeUntimed set when it has no From or To.
 type BucketExclusions struct {
 	// UntimedRows have no position on the timeline. An explicit From or To
 	// already leaves them out of the scope, so they are counted only without
