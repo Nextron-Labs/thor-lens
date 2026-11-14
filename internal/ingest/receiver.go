@@ -696,6 +696,11 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 	key, hostname, scanID, ambiguous := canonicalIdentity(envelope.Meta.Hostname, envelope.Meta.ScanID)
 	source, appendLock := r.recordSource(connection, key, hostname, scanID, ambiguous)
 	if source == nil {
+		if r.spoolNameTaken(key, hostname, scanID, ambiguous) {
+			// Appending it to the other scan's spool would give projection
+			// two sources of one name, and it would stop.
+			r.recordDiagnosticFrame(frame, "record refused: another scan's spool already has the name of this scan's spool")
+		}
 		return
 	}
 	appendLock.Lock()
@@ -789,6 +794,10 @@ func (r *Receiver) recordSource(connection net.Conn, key, hostname, scanID strin
 			return nil, nil
 		}
 		source = sourceForIdentity(key, hostname, scanID, ambiguous)
+		if r.spoolOwnerLocked(key, source.RelativePath) != "" {
+			// processFrameFrom keeps the record as a receiver diagnostic.
+			return nil, nil
+		}
 		r.newSources[key] = source
 	}
 	appendLock = r.appendLocks[key]
