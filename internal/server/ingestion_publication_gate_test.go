@@ -414,3 +414,77 @@ func TestSealCompactsTheSmallBatchesOfALiveCase(t *testing.T) {
 		t.Fatalf("reopened sealed case lifecycle = %q, want published", lifecycle)
 	}
 }
+
+// A projection that a failed publication left failed is recovered from the
+// case on disk, and the recovery reads and hashes the case without the query
+// gate: a case that does not verify fails its recovery while a query holds
+// its lease, instead of waiting for the lease first. Once the case verifies
+// again, the recovery takes the gate only to write what it derived.
+func TestFailedProjectionVerifiesTheCaseWithoutTheQueryGate(t *testing.T) {
+	stack, runtime := openActiveReceiverStack(t)
+	caseDir := stack.service.caseDir
+	stack.receiveScans(t, 1, 1)
+	checkpoint, err := stack.receiver.CommittedCheckpoint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := stack.service.live
+	stage, err := live.Stage(context.Background(), liveCheckpointFromReceiver(checkpoint, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Lose the staged batch, so that its commit fails and leaves the live
+	// case failed.
+	stages, err := filepath.Glob(filepath.Join(caseDir, ".live", "batch-stage-*"))
+	if err != nil || len(stages) != 1 {
+		t.Fatalf("stages = %v, %v", stages, err)
+	}
+	if err := os.RemoveAll(filepath.Join(stages[0], "events")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stage.Commit(); err == nil || !live.Failed() {
+		t.Fatalf("commit of a lost batch = %v, failed %v", err, live.Failed())
+	}
+	// Damage a published segment, so that the case does not verify.
+	segments, err := filepath.Glob(filepath.Join(caseDir, "events", "batches", "*", "*", "*.parquet"))
+	if err != nil || len(segments) == 0 {
+		t.Fatalf("segments = %v, %v", segments, err)
+	}
+	original, err := os.ReadFile(segments[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(segments[0], append(append([]byte(nil), original...), 0), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	lease, err := runtime.query.AcquireQueryGeneration(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	done := make(chan error, 1)
+	go func() { done <- stack.service.projectCommitted(context.Background()) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("the projection recovered a case that does not verify")
+		}
+	case <-time.After(stageWait):
+		lease.Release()
+		<-done
+		t.Fatalf("the failed projection waited %s for a query's lease to verify the case", stageWait)
+	}
+	lease.Release()
+
+	if err := os.WriteFile(segments[0], original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := stack.service.projectCommitted(context.Background()); err != nil {
+		t.Fatalf("project after the case verifies again: %v", err)
+	}
+	requireLiveCaseHoldsCommittedRecords(t, stack.receiver, caseDir)
+	if stack.service.live == live || stack.service.live.Failed() {
+		t.Fatal("the failed live case was not replaced by a recovered one")
+	}
+}

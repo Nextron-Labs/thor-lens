@@ -175,6 +175,10 @@ export interface NetworkIngestSnapshot {
   case_available?: boolean;
   projection_status?: LiveProjectionStatus;
   projection_error?: string;
+  // While preparing received records fails: the failures in a row, and when
+  // the next retry is due (each retry waits twice as long, at most 30 s).
+  projection_failures?: number;
+  projection_retry_at?: string;
 }
 
 export interface NetworkIngestResponse {

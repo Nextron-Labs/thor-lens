@@ -46,6 +46,27 @@ const (
 
 const liveProjectionRetryMessage = "THOR Lens could not prepare newly received records for analysis yet; it will retry automatically"
 
+// liveRetryMaxDelay caps how long a failing projection, and a failing
+// automatic activation of the receiver case, wait before they retry (see
+// liveRetryDelay).
+const liveRetryMaxDelay = 30 * time.Second
+
+// liveRetryDelay is how long a projection or an automatic receiver case
+// activation waits after its failures-th consecutive failure: one poll
+// interval after the first, twice the previous delay after each further one,
+// and at most liveRetryMaxDelay. A failing projection used to retry, and
+// re-verify the whole case, at every tick.
+func liveRetryDelay(failures int) time.Duration {
+	delay := liveProjectionPollInterval
+	for range failures - 1 {
+		if delay >= liveRetryMaxDelay {
+			break
+		}
+		delay *= 2
+	}
+	return min(delay, liveRetryMaxDelay)
+}
+
 var (
 	errIngestionSetupConflict = errors.New("case setup is busy")
 	errIngestionCaseExists    = errors.New("ingestion case already exists")
@@ -93,7 +114,12 @@ type ingestionService struct {
 	checkpointID     string
 	projectionStatus string
 	projectionError  string
-	mutationMu       sync.Mutex
+	// Guarded by statusMu: how many projection ticks failed in a row, when
+	// the next tick may retry, and the error of the last one.
+	projectionFailures int
+	projectionRetryAt  time.Time
+	projectionRetryErr error
+	mutationMu         sync.Mutex
 
 	// Guarded by projectionMu: a tick last found the projection current with
 	// checkpoint identity idleCheckpointID at receiver generation
@@ -124,6 +150,11 @@ type ingestionSnapshotDTO struct {
 	MaterializedRecords int64  `json:"materialized_records"`
 	ProjectionStatus    string `json:"projection_status,omitempty"`
 	ProjectionError     string `json:"projection_error,omitempty"`
+	// ProjectionFailures counts the projection ticks that failed in a row,
+	// and ProjectionRetryAt is when the projection retries; both are absent
+	// while it does not fail.
+	ProjectionFailures int        `json:"projection_failures,omitempty"`
+	ProjectionRetryAt  *time.Time `json:"projection_retry_at,omitempty"`
 }
 
 type ingestionServiceDTO struct {
@@ -270,7 +301,48 @@ func (s *ingestionService) projectDue(ctx context.Context, now time.Time) error 
 	// checkpoint from before it. CommittedCheckpoint takes no receiver lock.
 	s.projectionMu.Lock()
 	defer s.projectionMu.Unlock()
-	return s.projectDueLocked(ctx, now)
+	if err := s.projectionRetryPending(now); err != nil {
+		return err
+	}
+	err := s.projectDueLocked(ctx, now)
+	s.recordProjectionTick(now, err)
+	return err
+}
+
+// projectionRetryPending returns the error of the last failed tick while a
+// tick at now comes before the retry that failure scheduled. A zero now, a
+// projection that an operation asks for, never waits.
+func (s *ingestionService) projectionRetryPending(now time.Time) error {
+	if now.IsZero() {
+		return nil
+	}
+	s.statusMu.RLock()
+	defer s.statusMu.RUnlock()
+	if s.projectionFailures > 0 && now.Before(s.projectionRetryAt) {
+		return s.projectionRetryErr
+	}
+	return nil
+}
+
+// recordProjectionTick schedules the retry of a failed tick at now
+// (liveRetryDelay), and a successful tick resets the delay. A tick that a
+// close cancelled is neither.
+func (s *ingestionService) recordProjectionTick(now time.Time, err error) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return
+	}
+	s.statusMu.Lock()
+	defer s.statusMu.Unlock()
+	if err == nil {
+		s.projectionFailures, s.projectionRetryAt, s.projectionRetryErr = 0, time.Time{}, nil
+		return
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	s.projectionFailures++
+	s.projectionRetryAt = now.Add(liveRetryDelay(s.projectionFailures))
+	s.projectionRetryErr = err
 }
 
 // projectDueLocked is projectDue under projectionMu.
@@ -370,13 +442,15 @@ func (s *ingestionService) applyCheckpointLocked(ctx context.Context, checkpoint
 // start stages it again from the receiver's spools. Call only under
 // projectionMu.
 func (s *ingestionService) applyStagedLocked(ctx context.Context, checkpoint importer.LiveCheckpoint) (importer.LiveSnapshot, error) {
+	if s.live.Failed() {
+		// A publication failed, and so did the recovery that followed it.
+		s.setProjectionFailure()
+		if err := s.recoverProjectionLocked(); err != nil {
+			return importer.LiveSnapshot{}, err
+		}
+	}
 	stage, err := s.live.Stage(ctx, checkpoint)
 	if err != nil {
-		if s.live.Failed() {
-			// An earlier publication failed and left the live case to be
-			// recovered from disk before it stages anything.
-			return importer.LiveSnapshot{}, s.publishRecovering(func() error { return err })
-		}
 		if ctx.Err() == nil {
 			s.setProjectionFailure()
 		}
@@ -611,6 +685,40 @@ func (s *ingestionService) publishRecovering(update func() error) error {
 	return updateErr
 }
 
+// recoverProjectionLocked replaces a failed live projection with one
+// recovered from the case on disk, like recoverProjectionAfterFailureLocked,
+// but it reads and hashes every committed batch without the query gate
+// (importer.PrepareLiveRecovery) and takes the gate only to write the state
+// and case metadata that recovery derives. publishRecovering recovers a
+// failed publication in its own critical section instead, so that no query
+// sees what the failure left; this one recovers a projection whose earlier
+// recovery failed too, which every retry did under the gate before. Call
+// only under projectionMu, which keeps every other writer of the case out.
+func (s *ingestionService) recoverProjectionLocked() error {
+	recovery, err := importer.PrepareLiveRecovery(s.liveConfig)
+	if err != nil {
+		return err
+	}
+	var recovered *importer.LiveCase
+	var openErr error
+	// A failed Open may still have replaced the case metadata: advance the
+	// generation either way, as publishRecovering does.
+	if err := s.publish(func() error {
+		recovered, openErr = recovery.Open()
+		return nil
+	}); err != nil {
+		return errors.Join(openErr, err)
+	}
+	if openErr != nil {
+		return openErr
+	}
+	s.live = recovered
+	s.statusMu.Lock()
+	s.liveSnapshot = recovered.Snapshot()
+	s.statusMu.Unlock()
+	return nil
+}
+
 func (s *ingestionService) recoverProjectionAfterFailureLocked() error {
 	s.setProjectionFailure()
 	recovered, err := importer.OpenLive(s.liveConfig)
@@ -702,6 +810,12 @@ func (s *ingestionService) state() ingestionServiceDTO {
 	liveSnapshot := s.liveSnapshot
 	projectionStatus := s.projectionStatus
 	projectionError := s.projectionError
+	projectionFailures := s.projectionFailures
+	var projectionRetryAt *time.Time
+	if projectionFailures > 0 {
+		retryAt := s.projectionRetryAt.UTC()
+		projectionRetryAt = &retryAt
+	}
 	s.statusMu.RUnlock()
 	caseAvailable := liveSnapshot.Materialized
 	if !caseAvailable && snapshot.Lifecycle == ingest.LifecyclePublished {
@@ -734,6 +848,7 @@ func (s *ingestionService) state() ingestionServiceDTO {
 		Snapshot: snapshot, CaseAvailable: caseAvailable,
 		DataRevision: liveSnapshot.Revision, MaterializedRecords: liveSnapshot.ProjectedRecords,
 		ProjectionStatus: projectionStatus, ProjectionError: projectionError,
+		ProjectionFailures: projectionFailures, ProjectionRetryAt: projectionRetryAt,
 	}
 	return ingestionServiceDTO{
 		Enabled:            true,
