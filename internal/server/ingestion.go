@@ -29,7 +29,8 @@ const liveProjectionPollInterval = 250 * time.Millisecond
 // The projection loop coalesces what the receiver commits. Every projection
 // step writes and syncs one Parquet file per month its records touch and
 // publishes them under the query lock, and every query reads every file, so
-// a step per tick turned a trickle of records into thousands of small files. A tick leaves
+// a step per tick turned a trickle of records into thousands of small files
+// (a seal compacts them, see compactForSealLocked). A tick leaves
 // committed records for a later tick until they amount to
 // liveProjectionBacklogBytes or liveProjectionBacklogDelay has passed since a
 // tick first left them: records become queryable up to that delay later. The
@@ -1031,10 +1032,15 @@ func (s *ingestionService) finalizeLive(ctx context.Context, request ingest.Fina
 		return err
 	}
 	// Project the records left first, staging each batch without the query
-	// gate, so that Finalize only seals the metadata under it.
+	// gate, and compact the case, so that Finalize only seals the metadata
+	// under it.
 	if s.live.Lifecycle() != string(ingest.LifecyclePublished) {
 		if err := s.applyCheckpointLocked(ctx, checkpoint, checkpointID); err != nil {
 			return err
+		}
+		if err := s.compactForSealLocked(ctx, checkpoint); err != nil {
+			log.Warn().Err(err).Str("case", s.caseName).
+				Msg("The live case could not be compacted for its seal; it is sealed with the batches it has")
 		}
 	}
 	var result *importer.Result
@@ -1054,6 +1060,32 @@ func (s *ingestionService) finalizeLive(ctx context.Context, request ingest.Fina
 	s.projectionStatus = "complete"
 	s.projectionError = ""
 	s.statusMu.Unlock()
+	return nil
+}
+
+// compactForSealLocked replaces the many small batches of a long receipt
+// with as few as a fresh projection of the case writes, before the seal
+// publishes it (importer.LiveCompaction). The compaction is staged without
+// the query gate and takes the gate only to swap the batch trees. One that
+// cannot be staged leaves the case as it is, and the seal goes ahead; a swap
+// that fails is recovered like any failed publication (publishRecovering).
+// Call only under projectionMu.
+func (s *ingestionService) compactForSealLocked(ctx context.Context, checkpoint importer.LiveCheckpoint) error {
+	before := s.live.Snapshot().Revision
+	compaction, err := s.live.StageCompaction(ctx, checkpoint)
+	if err != nil || compaction == nil {
+		return err
+	}
+	defer func() { _ = compaction.Discard() }()
+	if err := s.publishRecovering(compaction.Commit); err != nil {
+		return err
+	}
+	snapshot := s.live.Snapshot()
+	s.statusMu.Lock()
+	s.liveSnapshot = snapshot
+	s.statusMu.Unlock()
+	log.Info().Str("case", s.caseName).Int64("batches_before", before).Int64("batches_after", snapshot.Revision).
+		Msg("Live case compacted for its seal")
 	return nil
 }
 
