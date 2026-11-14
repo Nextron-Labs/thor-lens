@@ -1,13 +1,28 @@
 package ingest
 
 import (
+	"errors"
 	"fmt"
 	"net"
 )
 
+// defaultMaxDiagnosticBytes bounds the diagnostic spool: room for a dozen
+// frames of the largest default size, or thousands of small ones.
+const defaultMaxDiagnosticBytes = 64 << 20
+
+// errDiagnosticsFull is appendDiagnostic's answer to a frame that would take
+// the diagnostic spool past its limit.
+var errDiagnosticsFull = errors.New("receiver diagnostics reached their limit")
+
 // validateLimits applies the defaults of the limits on what senders store
 // and checks their ranges.
 func validateLimits(cfg *Config) error {
+	if cfg.MaxDiagnosticBytes == 0 {
+		cfg.MaxDiagnosticBytes = defaultMaxDiagnosticBytes
+	}
+	if cfg.MaxDiagnosticBytes < 0 {
+		return fmt.Errorf("maximum diagnostic bytes must not be negative")
+	}
 	if cfg.MaxScans == 0 {
 		cfg.MaxScans = defaultMaxScans
 	}
@@ -27,7 +42,8 @@ func validateLimits(cfg *Config) error {
 func (r *Receiver) limitsLocked() Limits {
 	return Limits{
 		MaxScans: r.cfg.MaxScans, MaxScansPerConnection: r.cfg.MaxScansPerConnection,
-		RefusedRecords: r.state.RefusedRecords,
+		MaxDiagnosticBytes: r.cfg.MaxDiagnosticBytes,
+		RefusedRecords:     r.state.RefusedRecords, UnstoredDiagnostics: r.state.UnstoredDiagnostics,
 	}
 }
 

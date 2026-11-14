@@ -60,6 +60,7 @@ type manifest struct {
 	AllowPartial        bool                            `json:"allow_partial"`
 	Error               string                          `json:"error,omitempty"`
 	RefusedRecords      int64                           `json:"refused_records,omitempty"`
+	UnstoredDiagnostics int64                           `json:"unstored_diagnostics,omitempty"`
 	ScanLog             *manifestScanLog                `json:"scan_log,omitempty"`
 	Sources             map[string]*manifestSource      `json:"sources,omitempty"`
 	Scans               map[string]*manifestScan        `json:"scans,omitempty"`
@@ -1361,6 +1362,9 @@ func (r *Receiver) appendDiagnostic(frame []byte, reason string) error {
 	}
 	if bytes.Contains(encoded, []byte{'\n'}) {
 		return fmt.Errorf("receiver diagnostic is not newline safe")
+	}
+	if r.state.Diagnostic.Bytes+int64(len(encoded))+1 > r.cfg.MaxDiagnosticBytes {
+		return errDiagnosticsFull
 	}
 	written, err := r.appendSpool(r.state.Diagnostic.RelativePath, r.state.Diagnostic.Bytes, encoded)
 	if err != nil {

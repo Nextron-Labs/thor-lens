@@ -973,9 +973,17 @@ func (r *Receiver) recordDiagnosticFrame(frame []byte, reason string) {
 	if r.state.Diagnostic != nil {
 		oldBytes = r.state.Diagnostic.Bytes
 	}
-	if err := r.appendDiagnostic(frame, reason); err != nil {
+	err := r.appendDiagnostic(frame, reason)
+	unstored := errors.Is(err, errDiagnosticsFull)
+	if err != nil && !unstored {
 		r.failLocked("could not persist receiver diagnostic", err)
 		return
+	}
+	stored := r.state.Diagnostic
+	if unstored {
+		// Past the diagnostics limit a frame is counted as before, not kept.
+		r.state.UnstoredDiagnostics++
+		stored = nil
 	}
 	r.state.Rejected++
 	r.state.Diagnostics++
@@ -986,7 +994,7 @@ func (r *Receiver) recordDiagnosticFrame(frame []byte, reason string) {
 	}
 	r.state.LastReceivedAt = timePointer(now)
 	r.state.Health = maxHealth(r.state.Health, HealthDegraded)
-	if r.markDirtyLocked(r.state.Diagnostic) {
+	if r.markDirtyLocked(stored) {
 		checkpoint = r.checkpointRequestLocked("could not checkpoint receiver diagnostic")
 	}
 }
