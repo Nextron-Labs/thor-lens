@@ -68,12 +68,13 @@ func listToolsOverRPC(t *testing.T, h *Handler) []listedTool {
 
 // toolClasses is the published catalogue. A read tool changes nothing; an
 // annotate tool adds or updates rows of the annotation store (tags, comments,
-// bookmarks, selections, exclusion filters); a remove tool deletes them.
+// bookmarks, selections); a hide tool saves an exclusion filter, which hides
+// evidence from every view; a remove tool deletes annotations or filters.
 // Renaming or removing a tool breaks clients and scenarios that call it by
 // name, so a change here must be deliberate.
 var toolClasses = map[string]string{
 	"add_comment":                   "annotate",
-	"add_exclusion_filter":          "annotate",
+	"add_exclusion_filter":          "hide",
 	"add_tag":                       "annotate",
 	"add_to_selection":              "annotate",
 	"apply_agent_annotation_bundle": "annotate",
@@ -196,11 +197,14 @@ func TestToolsListAnnotationsNeverUnderstateWrites(t *testing.T) {
 // for approval by these hints: a read tool changes nothing, an annotate tool
 // only adds or updates annotations, and a remove tool deletes them; repeating
 // a removal changes nothing more. An annotate tool is not idempotent because a
-// second add_comment without run provenance adds a second comment. No tool
+// second add_comment without run provenance adds a second comment. A hide tool
+// deletes nothing but takes evidence out of every view, so it is destructive
+// for the analyst; saving the same pattern again changes nothing more. No tool
 // reaches beyond the active case, so none is open-world.
 var classHints = map[string][4]bool{
 	"read":     {true, false, true, false},
 	"annotate": {false, false, false, false},
+	"hide":     {false, true, true, false},
 	"remove":   {false, true, true, false},
 }
 

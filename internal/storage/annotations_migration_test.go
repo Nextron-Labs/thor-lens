@@ -1356,6 +1356,7 @@ func TestReadOnlyVersion2AnnotationsDatabaseOpensWithoutVersion3Columns(t *testi
 	if patterns, err := store.GetExclusionPatterns(); err != nil || len(patterns) != 1 {
 		t.Fatalf("GetExclusionPatterns() = %v, %v; want the saved filter", patterns, err)
 	}
+	requireExclusionFiltersJSON(t, store, `{"filter_type":"entity","origin":"unknown","pattern":"noise"}`)
 	if err := store.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}
