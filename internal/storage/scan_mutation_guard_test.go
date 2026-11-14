@@ -39,7 +39,7 @@ func TestScanEventReferenceStatsUsesCompositeIdentity(t *testing.T) {
 	defer engine.Close()
 	stats, err := engine.ScanEventReferenceStatsContext(context.Background(), ScanIdentity{
 		Hostname: " host-A ", ScanID: "shared",
-	}, EventReferences{
+	}, "", EventReferences{
 		ReferenceComments:     {"host-a-two", "host-b", "host-a-two", "missing"},
 		ReferenceAgentResults: {"host-a-two"},
 		ReferenceSelections:   {"host-b"},
@@ -91,12 +91,55 @@ func TestScanEventReferenceStatsTrimsWhitespaceLikeTheScanKey(t *testing.T) {
 	defer engine.Close()
 	stats, err := engine.ScanEventReferenceStatsContext(context.Background(), ScanIdentity{
 		Hostname: "host-a", ScanID: "scan-a",
-	}, EventReferences{ReferenceComments: {"line-separator", "inner"}})
+	}, "", EventReferences{ReferenceComments: {"line-separator", "inner"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if stats.Events != 2 || stats.ReferencedEventIDs != 1 {
 		t.Fatalf("stats = %#v, want 2 events and 1 referenced event", stats)
+	}
+}
+
+// Removing a received scan removes every event read from its source file,
+// including the unparsed records that carry no scan identity, so the guard
+// counts the references to those too. Events of other source files are not
+// the scan's.
+func TestScanEventReferenceStatsCountsUnparsedEventsOfTheSourceFile(t *testing.T) {
+	caseDir := t.TempDir()
+	writer, err := NewParquetWriter(filepath.Join(caseDir, "events"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index, event := range []timeline.Event{
+		{EventID: "parsed", ObjectID: "a1", ObjectType: "log line", Hostname: "host-a", ScanID: "scan-a", SourceFile: "host-a_scan-a.jsonl"},
+		{EventID: "unparsed", ObjectID: "a2", ObjectType: "unparsed record", SourceFile: "host-a_scan-a.jsonl"},
+		{EventID: "other-file", ObjectID: "b1", ObjectType: "unparsed record", SourceFile: "host-b_scan-b.jsonl"},
+	} {
+		event.Ts = time.Date(2026, 8, 24, 12, 0, index, 0, time.UTC)
+		event.TsPrecision = "second"
+		event.TimeKind = "LOG_TIME"
+		event.RawObject = `{}`
+		if err := writer.Write(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	engine, err := NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	stats, err := engine.ScanEventReferenceStatsContext(context.Background(), ScanIdentity{
+		Hostname: "host-a", ScanID: "scan-a",
+	}, "host-a_scan-a.jsonl", EventReferences{ReferenceComments: {"unparsed", "other-file"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Events != 2 || stats.ReferencedEventIDs != 1 || stats.ReferencesByKind[ReferenceComments] != 1 {
+		t.Fatalf("stats = %#v, want 2 events and the comment on the unparsed one", stats)
 	}
 }
 

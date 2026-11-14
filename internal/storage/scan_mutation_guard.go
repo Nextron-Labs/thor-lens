@@ -26,6 +26,7 @@ type ScanEventReferenceStats struct {
 func (e *DuckDBEngine) ScanEventReferenceStatsContext(
 	ctx context.Context,
 	identity ScanIdentity,
+	sourceFile string,
 	references EventReferences,
 ) (ScanEventReferenceStats, error) {
 	lease, err := e.AcquireQueryGeneration(0)
@@ -33,7 +34,7 @@ func (e *DuckDBEngine) ScanEventReferenceStatsContext(
 		return ScanEventReferenceStats{}, err
 	}
 	defer lease.Release()
-	return e.ScanEventReferenceStatsWithLeaseContext(ctx, lease, identity, references)
+	return e.ScanEventReferenceStatsWithLeaseContext(ctx, lease, identity, sourceFile, references)
 }
 
 // ScanEventReferenceStatsWithLeaseContext reuses the caller's read or exclusive
@@ -42,6 +43,7 @@ func (e *DuckDBEngine) ScanEventReferenceStatsWithLeaseContext(
 	ctx context.Context,
 	lease *QueryGenerationLease,
 	identity ScanIdentity,
+	sourceFile string,
 	references EventReferences,
 ) (ScanEventReferenceStats, error) {
 	if lease == nil || lease.gate != &e.gate {
