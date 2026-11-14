@@ -205,6 +205,33 @@ describe('AgentRunCard undo', () => {
     return screen.getByRole('dialog', { name: 'Undo this run’s changes to the case?' });
   }
 
+  it('lists the exclusion filters an undo withdraws only when the run saved some', async () => {
+    answers.set('POST /api/agents/runs/run-1/revert-annotations', () => jsonAnswer({
+      status: 'completed',
+      result: {
+        run_id: 'run-1',
+        assessments_reverted: 0,
+        tags_removed: 1,
+        tags_preserved: 0,
+        comments_removed: 0,
+        bookmarks_removed: 0,
+        bookmarks_restored: 0,
+        bookmarks_preserved: 0,
+        exclusion_filters_removed: 2,
+        skipped: 0,
+      },
+    }));
+    const dialog = openUndoDialog(vi.fn());
+    await waitFor(() => expect(within(dialog).getByText('Case view: no event changes its lane.')).toBeTruthy());
+    expect(within(dialog).queryByText(/Exclusion filters/)).toBeNull();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Undo run changes' }));
+    const result = await screen.findByRole('dialog', { name: 'Run changes undone' });
+    expect(within(result).getAllByRole('listitem').map((item) => item.textContent)).toContain(
+      'Exclusion filters: 2 removed',
+    );
+  });
+
   it('asks in a dialog and shows the result there', async () => {
     answers.set('POST /api/agents/runs/run-1/revert-annotations', () => jsonAnswer({
       status: 'partial',

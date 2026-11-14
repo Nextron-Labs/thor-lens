@@ -138,15 +138,74 @@ type EventAnnotations struct {
 
 // ExclusionFilter represents a pattern to exclude from search results
 type ExclusionFilter struct {
-	ID         int64     `json:"id"`
-	Pattern    string    `json:"pattern"`
-	FilterType string    `json:"filter_type"` // "entity" or "path"
+	ID      int64  `json:"id"`
+	Pattern string `json:"pattern"`
+	// FilterType is "entity" or "path": whether the web UI took the pattern
+	// from an event's entity or from its folder. Both types match the same
+	// way.
+	FilterType string    `json:"filter_type"`
 	CreatedAt  time.Time `json:"created_at"`
+	// Origin is ExclusionOriginAnalyst, ExclusionOriginAgent, or
+	// ExclusionOriginUnknown for a filter saved before THOR Lens recorded
+	// who saved it, which counts as the analyst's.
+	Origin string `json:"origin"`
+	// Client is ExclusionClientWeb or the name the MCP client gave; it is
+	// empty when that is not known. RunID and ScenarioID are the run
+	// provenance an agent gave.
+	Client     string `json:"client,omitempty"`
+	RunID      string `json:"run_id,omitempty"`
+	ScenarioID string `json:"scenario_id,omitempty"`
+}
+
+// Who saved an exclusion filter, and where the analyst saved it.
+const (
+	ExclusionOriginAnalyst = "analyst"
+	ExclusionOriginAgent   = "agent"
+	ExclusionOriginUnknown = "unknown"
+	ExclusionClientWeb     = "web"
+)
+
+// ExclusionFilterOrigin records who saves an exclusion filter: Origin is
+// ExclusionOriginAnalyst or ExclusionOriginAgent, and only an agent gives a
+// run, with both RunID and ScenarioID.
+type ExclusionFilterOrigin struct {
+	Origin     string
+	Client     string
+	RunID      string
+	ScenarioID string
+}
+
+// ExclusionFilterOwnerError refuses an agent's removal of an exclusion filter
+// that the analyst saved, or whose origin was not recorded (Origin is then
+// ExclusionOriginUnknown).
+type ExclusionFilterOwnerError struct {
+	ID     int64
+	Origin string
+}
+
+func (e *ExclusionFilterOwnerError) Error() string {
+	if e.Origin == ExclusionOriginUnknown {
+		return fmt.Sprintf("exclusion filter %d counts as the analyst's: it was saved before THOR Lens recorded who saves a filter, so its origin was not recorded", e.ID)
+	}
+	return fmt.Sprintf("exclusion filter %d was saved by the analyst", e.ID)
 }
 
 // AnnotationsStore manages the SQLite sidecar for mutable annotations
 type AnnotationsStore struct {
 	db *sql.DB
+	// staleSchemaVersion is the schema version of a database on read-only
+	// storage that this build could not upgrade, and 0 when the database has
+	// this build's schema. A read that needs a column added after it checks
+	// schemaAtLeast.
+	staleSchemaVersion int
+}
+
+// schemaAtLeast reports whether the database has the schema of version, so
+// that a read may name the columns that version added. Only a database on
+// read-only storage can be older than this build (see
+// oldestReadableAnnotationVersion).
+func (s *AnnotationsStore) schemaAtLeast(version int) bool {
+	return s.staleSchemaVersion == 0 || s.staleSchemaVersion >= version
 }
 
 // sqliteDSN returns the go-sqlite3 DSN that opens the database file dbPath with
@@ -190,15 +249,23 @@ func NewAnnotationsStore(caseDir string) (*AnnotationsStore, error) {
 // change appends a migration; a migration that has shipped is never edited,
 // because analysts' databases already ran it.
 var annotationMigrations = []func(*sql.Tx) error{
-	migrateUnversionedAnnotations, // to version 1
-	migrateCaseVerdicts,           // to version 2
+	migrateUnversionedAnnotations,            // to version 1
+	migrateCaseVerdicts,                      // to version 2
+	migrateExclusionOriginAndCommentDeletion, // to version 3
 }
 
 // oldestReadableAnnotationVersion is the oldest schema version this build
 // reads when it cannot upgrade the database because the case is on read-only
 // storage. Version 2 only lets the disposition tables take the confirmed
 // status, which matters to writes alone, and SQLite refuses every write to
-// such a database anyway.
+// such a database anyway. Version 3 adds columns that reads name: the origin
+// of exclusion filters and the deletion time of comments. A read of them
+// checks schemaAtLeast(3) and, on an older database, reads every filter as
+// one whose origin was not recorded and every comment as live, which is all
+// such a database can hold.
+//
+// A build older than version 3 refuses a version 3 database
+// (annotationSchemaTooNewError) instead of writing to it.
 const oldestReadableAnnotationVersion = 1
 
 // migrate brings the database to the schema version of this build. Opening a
@@ -229,6 +296,9 @@ func (s *AnnotationsStore) migrate() error {
 			if err := annotationMigrations[version](tx); err != nil {
 				if isReadOnlyDatabase(err) && version >= oldestReadableAnnotationVersion {
 					_ = tx.Rollback()
+					// The migrations before this one ran without writing, so
+					// the database has the schema of this version.
+					s.staleSchemaVersion = version
 					log.Warn().Int("schema_version", version).
 						Msg("Opened a read-only annotations.sqlite without upgrading its schema; the next writable opening upgrades it")
 					return closeStaleAgentProvenance(s.db)
@@ -501,6 +571,40 @@ func migrateUnversionedAnnotations(tx *sql.Tx) error {
 		return err
 	}
 	return migrateAIAssessments(tx)
+}
+
+// migrateExclusionOriginAndCommentDeletion is migration 3.
+//
+// Exclusion filters record who saved them: origin is 'analyst' (the web UI)
+// or 'agent' (an MCP client), client is 'web' or the name the MCP client gave,
+// and run_id and scenario_id are the run provenance an agent gave. Filters
+// saved before this migration keep NULL there: their origin was not recorded,
+// and they count as the analyst's.
+//
+// Comments get deleted_at, the time a comment was soft-deleted, NULL while it
+// is live. idx_comments_live, led by deleted_at, covers the reads of the
+// commented events among the live comments, of every origin or of one, such
+// as the commented-by filter; a read by event keeps using
+// idx_comments_event_id.
+//
+// The columns are added only where missing, so the migration also completes
+// a database whose recorded version is older than its tables.
+func migrateExclusionOriginAndCommentDeletion(tx *sql.Tx) error {
+	for _, column := range []struct{ table, name, definition string }{
+		{"exclusion_filters", "origin", "TEXT CHECK(origin IN ('analyst', 'agent'))"},
+		{"exclusion_filters", "client", "TEXT"},
+		{"exclusion_filters", "run_id", "TEXT"},
+		{"exclusion_filters", "scenario_id", "TEXT"},
+		{"comments", "deleted_at", "TEXT"},
+	} {
+		if err := addColumnIfMissing(tx, column.table, column.name, column.definition); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec("CREATE INDEX IF NOT EXISTS idx_comments_live ON comments(deleted_at, category, event_id)"); err != nil {
+		return fmt.Errorf("create the live comment index: %w", err)
+	}
+	return nil
 }
 
 // addColumnIfMissing adds a column to a table that lacks it. SQLite has no ADD
@@ -2481,10 +2585,16 @@ func (s *AnnotationsStore) GetAnnotationProvenance(filter AnnotationProvenanceFi
 
 // Exclusion filter operations
 
-// GetExclusionFilters returns all exclusion filters
+// GetExclusionFilters returns all exclusion filters and who saved them. On a
+// read-only database older than schema version 3, every filter has an
+// unknown origin.
 func (s *AnnotationsStore) GetExclusionFilters() ([]ExclusionFilter, error) {
+	origin := "origin, client, run_id, scenario_id"
+	if !s.schemaAtLeast(3) {
+		origin = "NULL, NULL, NULL, NULL"
+	}
 	rows, err := s.db.Query(
-		"SELECT id, pattern, filter_type, created_at FROM exclusion_filters ORDER BY created_at DESC",
+		"SELECT id, pattern, filter_type, created_at, " + origin + " FROM exclusion_filters ORDER BY created_at DESC",
 	)
 	if err != nil {
 		return nil, err
@@ -2495,31 +2605,73 @@ func (s *AnnotationsStore) GetExclusionFilters() ([]ExclusionFilter, error) {
 	for rows.Next() {
 		var f ExclusionFilter
 		var createdAt string
-		if err := rows.Scan(&f.ID, &f.Pattern, &f.FilterType, &createdAt); err != nil {
+		var origin, client, runID, scenarioID sql.NullString
+		if err := rows.Scan(&f.ID, &f.Pattern, &f.FilterType, &createdAt, &origin, &client, &runID, &scenarioID); err != nil {
 			return nil, err
 		}
 		f.CreatedAt, err = parseSQLiteTimestamp(createdAt)
 		if err != nil {
 			return nil, fmt.Errorf("parse exclusion filter timestamp: %w", err)
 		}
+		f.Origin = ExclusionOriginUnknown
+		if origin.Valid {
+			f.Origin = origin.String
+		}
+		f.Client, f.RunID, f.ScenarioID = client.String, runID.String, scenarioID.String
 		filters = append(filters, f)
 	}
 	return filters, rows.Err()
 }
 
-// AddExclusionFilter adds a new exclusion filter pattern and returns its ID. A
-// pattern that is already saved is left unchanged and its existing ID returned;
-// the boolean reports whether this call created the filter.
+// ExclusionFiltersVersion identifies the set of saved exclusion filters, for
+// a client that polls whether to load them again: it changes whenever a
+// filter is added or removed, by this process or another one. It is the
+// number of filters and their highest ID. AUTOINCREMENT never reuses an ID,
+// so two different sets never share a version (removing the newest filter
+// again returns to the earlier set and its version), and a saved filter is
+// never changed in place.
+func (s *AnnotationsStore) ExclusionFiltersVersion() (string, error) {
+	var count, highestID int64
+	if err := s.db.QueryRow("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM exclusion_filters").Scan(&count, &highestID); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%d-%d", count, highestID), nil
+}
+
+// AddExclusionFilter saves an exclusion filter as the analyst's, from the web
+// UI, like AddExclusionFilterWithOrigin.
 func (s *AnnotationsStore) AddExclusionFilter(pattern, filterType string) (int64, bool, error) {
+	return s.AddExclusionFilterWithOrigin(pattern, filterType, ExclusionFilterOrigin{
+		Origin: ExclusionOriginAnalyst, Client: ExclusionClientWeb,
+	})
+}
+
+// AddExclusionFilterWithOrigin adds a new exclusion filter pattern, recording
+// who saved it, and returns its ID. A pattern that is already saved is left
+// unchanged, origin included, and its existing ID returned; the boolean
+// reports whether this call created the filter.
+func (s *AnnotationsStore) AddExclusionFilterWithOrigin(pattern, filterType string, origin ExclusionFilterOrigin) (int64, bool, error) {
+	origin.Client = strings.TrimSpace(origin.Client)
+	origin.RunID = strings.TrimSpace(origin.RunID)
+	origin.ScenarioID = strings.TrimSpace(origin.ScenarioID)
+	switch {
+	case origin.Origin != ExclusionOriginAnalyst && origin.Origin != ExclusionOriginAgent:
+		return 0, false, fmt.Errorf("exclusion filter origin must be %s or %s", ExclusionOriginAnalyst, ExclusionOriginAgent)
+	case (origin.RunID == "") != (origin.ScenarioID == ""):
+		return 0, false, fmt.Errorf("an exclusion filter's run provenance requires both run_id and scenario_id")
+	case origin.Origin == ExclusionOriginAnalyst && origin.RunID != "":
+		return 0, false, fmt.Errorf("an analyst's exclusion filter has no run provenance")
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, false, err
 	}
 	defer tx.Rollback()
 	result, err := tx.Exec(
-		`INSERT INTO exclusion_filters (pattern, filter_type) VALUES (?, ?)
+		`INSERT INTO exclusion_filters (pattern, filter_type, origin, client, run_id, scenario_id)
+		 VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''))
 		 ON CONFLICT(pattern) DO NOTHING`,
-		pattern, filterType,
+		pattern, filterType, origin.Origin, origin.Client, origin.RunID, origin.ScenarioID,
 	)
 	if err != nil {
 		return 0, false, err
@@ -2558,6 +2710,39 @@ func (s *AnnotationsStore) RemoveExclusionFilterIfPresent(id int64) (bool, error
 	}
 	deleted, err := result.RowsAffected()
 	return deleted > 0, err
+}
+
+// RemoveAgentExclusionFilterIfPresent removes the exclusion filter id if an
+// agent saved it, and reports whether it did; it returns false when no filter
+// has that ID. A filter that the analyst saved, or whose origin was not
+// recorded, stays, and the error is an *ExclusionFilterOwnerError.
+func (s *AnnotationsStore) RemoveAgentExclusionFilterIfPresent(id int64) (bool, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var origin sql.NullString
+	if err := tx.QueryRow("SELECT origin FROM exclusion_filters WHERE id = ?", id).Scan(&origin); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	if origin.String != ExclusionOriginAgent {
+		owner := &ExclusionFilterOwnerError{ID: id, Origin: ExclusionOriginUnknown}
+		if origin.Valid {
+			owner.Origin = origin.String
+		}
+		return false, owner
+	}
+	if _, err := tx.Exec("DELETE FROM exclusion_filters WHERE id = ?", id); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // GetExclusionPatterns returns just the patterns (for use in queries)

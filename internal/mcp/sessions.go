@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"io"
@@ -29,36 +30,44 @@ const SessionEndedMessage = "MCP session not found: a session ends when the case
 type mcpSessions struct {
 	mu   sync.Mutex
 	next uint64
-	open map[string]uint64 // session ID to its opening order
+	open map[string]mcpSession // by session ID
 }
 
-// start opens a session and returns its ID.
-func (s *mcpSessions) start() string {
+// mcpSession is one open session: its opening order and the client name its
+// initialize gave, which exclusion filters record.
+type mcpSession struct {
+	order  uint64
+	client string
+}
+
+// start opens a session for the named client and returns its ID.
+func (s *mcpSessions) start(client string) string {
 	id := rand.Text()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.open == nil {
-		s.open = make(map[string]uint64)
+		s.open = make(map[string]mcpSession)
 	}
 	if len(s.open) >= maxOpenSessions {
 		oldest, order := "", ^uint64(0)
 		for candidate, opened := range s.open {
-			if opened < order {
-				oldest, order = candidate, opened
+			if opened.order < order {
+				oldest, order = candidate, opened.order
 			}
 		}
 		delete(s.open, oldest)
 	}
 	s.next++
-	s.open[id] = s.next
+	s.open[id] = mcpSession{order: s.next, client: client}
 	return id
 }
 
-func (s *mcpSessions) known(id string) bool {
+// lookup returns the session's client name and whether the session is open.
+func (s *mcpSessions) lookup(id string) (client string, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, ok := s.open[id]
-	return ok
+	session, ok := s.open[id]
+	return session.client, ok
 }
 
 func (s *mcpSessions) end(id string) {
@@ -86,34 +95,61 @@ func (h *Handler) requireSession(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if r.Method == http.MethodPost && isInitializeRequest(r) {
-			w.Header().Set(mcpprotocol.SessionIDHeader, h.sessions.start())
-			next.ServeHTTP(w, r)
-			return
+		if r.Method == http.MethodPost {
+			if client, ok := initializeClientName(r); ok {
+				w.Header().Set(mcpprotocol.SessionIDHeader, h.sessions.start(client))
+				next.ServeHTTP(w, r)
+				return
+			}
 		}
 		id := r.Header.Get(mcpprotocol.SessionIDHeader)
-		switch {
-		case id == "":
+		if id == "" {
 			writeTransportError(w, http.StatusBadRequest, mcpprotocol.SessionIDHeader+" header is required: send initialize first and repeat the session ID it returns on every later request")
 			return
-		case !h.sessions.known(id):
+		}
+		client, ok := h.sessions.lookup(id)
+		if !ok {
 			writeTransportError(w, http.StatusNotFound, SessionEndedMessage)
 			return
 		}
 		if r.Method == http.MethodDelete {
 			h.sessions.end(id)
 		}
-		next.ServeHTTP(w, r)
+		// mcp-go is stateless here and knows no client of a later request;
+		// the tools read the session's client name from the context.
+		next.ServeHTTP(w, r.WithContext(withSessionClientName(r.Context(), client)))
 	})
 }
 
-// isInitializeRequest reports whether the body of r is an initialize request.
-// limitRequestBody has read the body into memory; it is put back for mcp-go.
-func isInitializeRequest(r *http.Request) bool {
+// initializeClientName reports whether the body of r is an initialize
+// request, and the client name it gives. limitRequestBody has read the body
+// into memory; it is put back for mcp-go.
+func initializeClientName(r *http.Request) (string, bool) {
 	body, err := io.ReadAll(r.Body)
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	var message struct {
 		Method string `json:"method"`
+		Params struct {
+			ClientInfo struct {
+				Name string `json:"name"`
+			} `json:"clientInfo"`
+		} `json:"params"`
 	}
-	return err == nil && json.Unmarshal(body, &message) == nil && message.Method == string(mcpgo.MethodInitialize)
+	if err != nil || json.Unmarshal(body, &message) != nil || message.Method != string(mcpgo.MethodInitialize) {
+		return "", false
+	}
+	return message.Params.ClientInfo.Name, true
+}
+
+type sessionClientNameKey struct{}
+
+func withSessionClientName(ctx context.Context, client string) context.Context {
+	return context.WithValue(ctx, sessionClientNameKey{}, client)
+}
+
+// sessionClientName is the client name of the Streamable HTTP session that a
+// tool call belongs to, or "" when it has none.
+func sessionClientName(ctx context.Context) string {
+	client, _ := ctx.Value(sessionClientNameKey{}).(string)
+	return client
 }

@@ -25,6 +25,10 @@ type serverAppState struct {
 	ActiveImport *importJobDTO       `json:"active_import,omitempty"`
 	Ingestion    ingestionServiceDTO `json:"ingestion"`
 	MCP          mcpSetupDTO         `json:"mcp"`
+	// ExclusionFiltersVersion changes whenever an exclusion filter of the
+	// active case is added or removed, from any tab or MCP client, so an open
+	// tab knows when to load the filters again.
+	ExclusionFiltersVersion string `json:"exclusion_filters_version,omitempty"`
 }
 
 // mcpSetupDTO exposes only safe service routing and activity metadata. It
@@ -110,6 +114,13 @@ func (h *caseHost) appStateWithLists(lists ingestionLists) serverAppState {
 		}
 		if runtime.agentService != nil {
 			state.MCP.ActiveAgentRuns = runtime.agentService.ActiveRunCount()
+		}
+		if runtime.annotations != nil {
+			// One aggregate over a table of a few rows. Without it the tab
+			// keeps the filters it has and asks again at the next poll.
+			if version, err := runtime.annotations.ExclusionFiltersVersion(); err == nil {
+				state.ExclusionFiltersVersion = version
+			}
 		}
 	}
 	state.MCP.BindingMode, state.MCP.StatusReason = mcpBindingState(h.serviceCaseView(runtime, closingRuntime))

@@ -32,6 +32,7 @@ import {
 import type { ExclusionFilter, MCPInfo, UIConfig } from '../api/types';
 import { SHORTCUTS, shortcutKeyLabel } from '../hooks/shortcuts';
 import { useDeleteHumanTags } from '../hooks/useDeleteHumanTags';
+import { exclusionOrigin } from '../utils/exclusionMatches';
 import { ConnectAIPanel } from './ConnectAIPanel';
 import { DeleteHumanTagsModal } from './DeleteHumanTagsModal';
 
@@ -52,7 +53,8 @@ function ExclusionFilterItem({
 }) {
   const [isExpanded, setIsExpanded] = useState(false);
   const needsTruncation = filter.pattern.length > 60;
-  
+  const origin = exclusionOrigin(filter);
+
   return (
     <Box
       p="xs"
@@ -95,8 +97,10 @@ function ExclusionFilterItem({
                 {filter.pattern}
               </Text>
             )}
-            <Text size="xs" c="dimmed">
-              {filter.filter_type === 'path' ? 'Path filter' : 'Entity filter'}
+            {/* Both filter types match the same way, so the line says who
+                saved the filter instead. */}
+            <Text size="xs" c={origin.agent ? 'forensicBlue.3' : 'dimmed'}>
+              {origin.label}
             </Text>
           </Box>
         </Group>

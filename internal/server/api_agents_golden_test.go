@@ -369,7 +369,7 @@ func TestRevertAgentRunAnnotationsAnswers(t *testing.T) {
 	requireAgentAnswer(t, "legacy run", revert("run-legacy"), http.StatusOK, `{
 		"result": {"run_id": "run-legacy", "assessments_reverted": 0, "tags_removed": 0, "tags_preserved": 0,
 			"comments_removed": 0, "bookmarks_removed": 0, "bookmarks_restored": 0, "bookmarks_preserved": 0,
-			"skipped": 4},
+			"skipped": 4, "exclusion_filters_removed": 0},
 		"status": "partial"
 	}`)
 	requireAgentAnswer(t, "legacy run, again", revert("run-legacy"), http.StatusConflict,
@@ -377,7 +377,7 @@ func TestRevertAgentRunAnnotationsAnswers(t *testing.T) {
 	requireAgentAnswer(t, "run without annotations", revert("run-clean"), http.StatusOK, `{
 		"result": {"run_id": "run-clean", "assessments_reverted": 0, "tags_removed": 0, "tags_preserved": 0,
 			"comments_removed": 0, "bookmarks_removed": 0, "bookmarks_restored": 0, "bookmarks_preserved": 0,
-			"skipped": 0},
+			"skipped": 0, "exclusion_filters_removed": 0},
 		"status": "completed"
 	}`)
 	for runID, want := range map[string]string{"run-legacy": "partial", "run-clean": "completed"} {

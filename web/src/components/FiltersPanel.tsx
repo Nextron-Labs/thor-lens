@@ -6,6 +6,7 @@ import type { Filters } from '../hooks/useAppState';
 import type { AnnotationCategory, ExclusionFilter, ScanState, TagOrigin } from '../api/types';
 import { getComparisonHostnameColor } from '../theme';
 import { NO_TIMELINE_TIME_KINDS } from '../utils/caseCoverage';
+import { exclusionOrigin } from '../utils/exclusionMatches';
 import { hasMeaningfulFacetValue } from '../utils/facets';
 import { formatMinScore, getThorScoreBand, scoreBandColor, THOR_SCORE_BANDS } from '../utils/thorScore';
 import { canonicalTimeKind, mergeTimeKindCounts, timeKindLabel, timeKindRawValues } from '../utils/timeKind';
@@ -326,6 +327,53 @@ const TAG_LIST_MAX_HEIGHT = 264;
 // cobaltstrike.
 function squashTag(text: string) {
   return text.toLowerCase().replace(/[\s_-]+/g, '');
+}
+
+// One saved exclusion: its pattern, who saved it, and its remove button. An
+// agent's has a blue edge and the robot, as AI annotations do.
+function ExclusionRow({ filter, onRemove }: { filter: ExclusionFilter; onRemove: (id: number) => void }) {
+  const origin = exclusionOrigin(filter);
+  return (
+    <Group
+      component="li"
+      gap="xs"
+      justify="space-between"
+      wrap="nowrap"
+      p={4}
+      style={{
+        background: 'var(--mantine-color-dark-6)',
+        borderRadius: 'var(--mantine-radius-xs)',
+        borderLeft: `2px solid ${origin.agent ? 'var(--mantine-color-forensicBlue-5)' : 'transparent'}`,
+      }}
+    >
+      <Box style={{ flex: 1, minWidth: 0 }}>
+        <Group gap={4} wrap="nowrap">
+          {origin.agent && (
+            <Box component="span" role="img" aria-label="Saved by an agent" style={{ display: 'inline-flex', flexShrink: 0 }}>
+              <IconRobot size={12} color="var(--mantine-color-forensicBlue-4)" />
+            </Box>
+          )}
+          <Text size="xs" ff="monospace" style={{ flex: 1 }} title={filter.pattern}>
+            {truncateMiddle(filter.pattern, 35)}
+          </Text>
+        </Group>
+        <Text size="xs" c={origin.agent ? 'forensicBlue.3' : 'dimmed'} style={{ overflowWrap: 'anywhere' }}>
+          {origin.label}
+        </Text>
+      </Box>
+      <Tooltip label="Remove">
+        <ActionIcon
+          variant="subtle"
+          color="red"
+          size="xs"
+          onClick={() => onRemove(filter.id)}
+          aria-label={`Remove exclusion ${filter.pattern}`}
+        >
+          <IconTrash size={12} />
+        </ActionIcon>
+      </Tooltip>
+    </Group>
+  );
 }
 
 // The person icon for a human, the robot for AI, as in Show Only.
@@ -1020,33 +1068,9 @@ export function FiltersPanel({
               count={exclusionFilters.length}
               countColor="forensicYellow"
             >
-              <Stack gap={4}>
+              <Stack gap={4} component="ul" m={0} p={0} style={{ listStyle: 'none' }}>
                 {exclusionFilters.map((filter) => (
-                  <Group
-                    key={filter.id}
-                    gap="xs"
-                    justify="space-between"
-                    p={4}
-                    style={{
-                      background: 'var(--mantine-color-dark-6)',
-                      borderRadius: 'var(--mantine-radius-xs)',
-                    }}
-                  >
-                    <Text size="xs" ff="monospace" style={{ flex: 1 }} title={filter.pattern}>
-                      {truncateMiddle(filter.pattern, 35)}
-                    </Text>
-                    <Tooltip label="Remove">
-                      <ActionIcon
-                        variant="subtle"
-                        color="red"
-                        size="xs"
-                        onClick={() => onRemoveExclusionFilter(filter.id)}
-                        aria-label={`Remove exclusion ${filter.pattern}`}
-                      >
-                        <IconTrash size={12} />
-                      </ActionIcon>
-                    </Tooltip>
-                  </Group>
+                  <ExclusionRow key={filter.id} filter={filter} onRemove={onRemoveExclusionFilter} />
                 ))}
               </Stack>
             </FacetSection>

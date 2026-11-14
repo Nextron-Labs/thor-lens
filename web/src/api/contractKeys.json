@@ -273,6 +273,7 @@
   "ServerAppState": [
     "active_case",
     "active_import",
+    "exclusion_filters_version",
     "ingestion",
     "mcp",
     "mode"

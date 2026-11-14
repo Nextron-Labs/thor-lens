@@ -33,7 +33,13 @@ type LiveCaseRefreshOptions = {
   & Pick<FacetCounts, 'metaRef' | 'knownTagCountsRef' | 'loadFilteredCounts' | 'refreshTags'>
   & Pick<
     CaseBootstrap,
-    'meta' | 'setMeta' | 'initialMetaSettled' | 'exclusionFilters' | 'liveDataRevisionRef' | 'liveMetaSignatureRef'
+    | 'meta'
+    | 'setMeta'
+    | 'initialMetaSettled'
+    | 'exclusionFilters'
+    | 'reloadExclusionFilters'
+    | 'liveDataRevisionRef'
+    | 'liveMetaSignatureRef'
   >
   & Pick<
     TimelineFilters,
@@ -70,6 +76,7 @@ export function useLiveCaseRefresh({
   setMeta,
   initialMetaSettled,
   exclusionFilters,
+  reloadExclusionFilters,
   liveDataRevisionRef,
   liveMetaSignatureRef,
   filters,
@@ -192,12 +199,17 @@ export function useLiveCaseRefresh({
     void loadEvents(listFilter);
   }, [debouncedSearch, filters.search, loadEvents, listFilter, setDebouncedSearch]);
 
+  // Refresh also loads the saved exclusion filters, which another tab or an
+  // MCP client may have changed; a changed list reloads the queries again.
   const refreshData = useCallback(async () => {
     const tasks: Promise<unknown>[] = [
       loadEvents(listFilter),
       loadFilteredCounts(countsFilter),
       loadHistogram(histogramQuery),
       refreshTags(),
+      reloadExclusionFilters().catch((error: unknown) => {
+        console.warn('Could not load the saved exclusion filters:', error);
+      }),
     ];
     if (selectedEvent) {
       tasks.push(loadEventDetail(selectedEvent.event_id));
@@ -211,6 +223,7 @@ export function useLiveCaseRefresh({
     loadFilteredCounts,
     loadHistogram,
     refreshTags,
+    reloadExclusionFilters,
     selectedEvent,
     loadEventDetail,
   ]);

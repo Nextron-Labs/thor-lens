@@ -88,7 +88,7 @@ func TestRemoveToolsReportNoOp(t *testing.T) {
 	removeTool(t, handler, "remove_from_selection", map[string]any{"selection_id": selectionID, "event_id": "totally-bogus-id"}, removedReply)
 
 	// Exclusion filters.
-	filterID, _, err := handler.annotations.AddExclusionFilter("noise", "entity")
+	filterID, _, err := handler.annotations.AddExclusionFilterWithOrigin("noise", "entity", agentExclusionOrigin)
 	if err != nil {
 		t.Fatal(err)
 	}

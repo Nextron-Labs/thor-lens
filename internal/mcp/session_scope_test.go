@@ -206,13 +206,20 @@ func TestBuiltInMCPClientUsesOneSessionAndStopsAtACaseSwitch(t *testing.T) {
 // forgotten first and then answers 404 like an ended session.
 func TestOpenSessionsAreBounded(t *testing.T) {
 	var sessions mcpSessions
-	first := sessions.start()
-	second := sessions.start()
-	for range maxOpenSessions - 1 {
-		sessions.start()
+	known := func(id string) bool {
+		_, ok := sessions.lookup(id)
+		return ok
 	}
-	if sessions.known(first) || !sessions.known(second) || len(sessions.open) != maxOpenSessions {
+	first := sessions.start("")
+	second := sessions.start("second-client")
+	for range maxOpenSessions - 1 {
+		sessions.start("")
+	}
+	if known(first) || !known(second) || len(sessions.open) != maxOpenSessions {
 		t.Fatalf("after %d sessions: first known %t, second known %t, %d open; want only the oldest forgotten",
-			maxOpenSessions+1, sessions.known(first), sessions.known(second), len(sessions.open))
+			maxOpenSessions+1, known(first), known(second), len(sessions.open))
+	}
+	if client, _ := sessions.lookup(second); client != "second-client" {
+		t.Fatalf("session client = %q, want the name its initialize gave", client)
 	}
 }

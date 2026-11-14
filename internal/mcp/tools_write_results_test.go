@@ -52,7 +52,7 @@ func newWriteFixture(t *testing.T) writeFixture {
 	if f.bulk, err = store.CreateSelection("bulk"); err != nil {
 		t.Fatal(err)
 	}
-	if f.filterID, _, err = store.AddExclusionFilter("stale-pattern", "entity"); err != nil {
+	if f.filterID, _, err = store.AddExclusionFilterWithOrigin("stale-pattern", "entity", agentExclusionOrigin); err != nil {
 		t.Fatal(err)
 	}
 	return f

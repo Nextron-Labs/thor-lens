@@ -1222,7 +1222,7 @@ describe('useAppState requests', () => {
   });
 
   describe('refreshes', () => {
-    it('refreshData reloads every query, the tags and the selected event', async () => {
+    it('refreshData reloads every query, the tags, the exclusion filters and the selected event', async () => {
       server.route('GET /api/events', () => page([event('e1')]));
       const { result } = await mount();
       await run(() => result.current.selectEvent(result.current.events[0]));
@@ -1234,6 +1234,7 @@ describe('useAppState requests', () => {
         counts(LIST_SCOPE),
         histogram(HISTOGRAM_SCOPE),
         TAGS,
+        get('/api/exclusion-filters'),
         detail('e1'),
       ]);
     });
@@ -1822,6 +1823,7 @@ describe('useAppState requests', () => {
         'loadingMore',
         'meta',
         'noteAnnotationsChanged',
+        'noteExclusionFiltersVersion',
         'objectTypeCounts',
         'objectTypeCountsReady',
         'observationTimeAvailable',

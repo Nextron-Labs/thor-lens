@@ -119,6 +119,10 @@ function RevertCounts({ counts }: { counts: AgentAnnotationRevertResult }) {
         [counts.bookmarks_preserved, 'kept (shared or newer)'],
       ])}</li>
       <li>{kindLine('AI assessments', [[counts.assessments_reverted, 'withdrawn']])}</li>
+      {/* Few runs save exclusion filters; the line shows only for one that did. */}
+      {(counts.exclusion_filters_removed ?? 0) > 0 ? (
+        <li>{kindLine('Exclusion filters', [[counts.exclusion_filters_removed ?? 0, 'removed']])}</li>
+      ) : null}
     </Box>
   );
 }

@@ -391,6 +391,9 @@ export interface ServerAppState {
   active_import?: ImportJob;
   ingestion?: NetworkIngestResponse;
   mcp?: MCPInfo;
+  // Changes whenever an exclusion filter of the active case is added or
+  // removed, here, in another tab or over MCP.
+  exclusion_filters_version?: string;
 }
 
 // UI configuration
@@ -671,12 +674,22 @@ export interface EventsFilter {
   offset?: number;
 }
 
-// Exclusion filter for hiding events
+// Exclusion filter for hiding events. Both filter types match the same way:
+// the type says whether the pattern came from an entity or its folder.
 export interface ExclusionFilter {
   id: number;
   pattern: string;
   filter_type: 'entity' | 'path';
   created_at: string;
+  // Who saved it: the analyst in the web UI, an agent over MCP, or unknown
+  // for a filter saved before THOR Lens recorded it (it counts as the
+  // analyst's).
+  origin?: 'analyst' | 'agent' | 'unknown';
+  // 'web', or the name the MCP client gave.
+  client?: string;
+  // The run provenance an agent gave.
+  run_id?: string;
+  scenario_id?: string;
 }
 
 // The timeline rows that an exclusion pattern, or the saved filters together,

@@ -352,6 +352,21 @@ right after the shortcut saves nothing; **Cancel**, `Esc`, or a click outside
 the dialog saves nothing. The confirm button names the rows it hides and is red
 when the highest hidden score is in the Warning band or above.
 
+The **Exclusions** section says under each pattern who saved it and when:
+**Added by analyst · web · …** for one saved in the web UI, **Added by agent ·
+claude-code · run 3f2a9c1b · …** for one an MCP client or an AI run saved
+(**client not named** when the client gave no name; the run only when it gave
+one), and **Origin not recorded · …** for one saved before THOR Lens recorded
+it, which counts as the analyst's. An agent's exclusion has a blue edge and the
+robot, as AI annotations do; the settings' exclusion list shows the same line.
+Exclusions saved in another tab or by an MCP client appear within 5 seconds:
+the tab already asks the server for its state every 5 seconds, and that answer
+names the version of the saved set, so a change loads the exclusions again and
+reruns the event list, histogram, and counts without an extra request.
+**Refresh** also loads them again. Undoing an AI run removes the exclusions it
+saved. Entity and path exclusions match the same way, entity, title, and raw
+record alike; the two actions differ only in the text they start from.
+
 The inspector can follow resolvable references into another event while keeping
 a bounded back stack. Use **Reveal in timeline** to reset incompatible filters,
 select the inspected event in the table, and retain a reference-target search

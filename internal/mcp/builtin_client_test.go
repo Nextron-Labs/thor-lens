@@ -44,7 +44,7 @@ func newArgumentFixture(t *testing.T) argumentFixture {
 			t.Fatal(err)
 		}
 	}
-	if added := dispatchTool(t, handler, "add_exclusion_filter", map[string]any{"pattern": "System32", "filter_type": "entity"}); added.IsError || added.RPCError != "" || added.Err != nil {
+	if added := dispatchTool(t, handler, "add_exclusion_filter", map[string]any{"pattern": "System32", "filter_type": "entity", "confirm": true}); added.IsError || added.RPCError != "" || added.Err != nil {
 		t.Fatalf("add_exclusion_filter = %+v", added)
 	}
 	return fixture

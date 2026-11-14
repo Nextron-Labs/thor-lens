@@ -40,7 +40,7 @@ type CaseBootstrapOptions = Pick<
 
 // Loads the case: its metadata, the Timeline settings, the saved exclusion
 // filters, the tag counts and the case-wide hostname counts. Saves the
-// Timeline settings.
+// Timeline settings, and loads the exclusion filters again when they change.
 export function useCaseBootstrap({
   metaRef,
   facetCountsAppliedRef,
@@ -117,6 +117,30 @@ export function useCaseBootstrap({
     return () => controller.abort();
   }, [bootstrapAttempt, facetCountsAppliedRef, knownTagCountsRef, metaRef, setAllTags, setTagOrigins, setHostnameCounts]);
 
+  // Loads the saved exclusion filters again. The state changes only when the
+  // list did, so an unchanged list reruns no Timeline query.
+  const reloadExclusionFilters = useCallback(async (signal?: AbortSignal) => {
+    const filters = (await api.getExclusionFilters(signal)) || [];
+    if (signal?.aborted) return;
+    setExclusionFilters((previous) => (JSON.stringify(previous) === JSON.stringify(filters) ? previous : filters));
+  }, []);
+
+  // The filter-set version the app state reports (polled every 5 s, see App)
+  // changes whenever a filter is added or removed, in this tab, another tab or
+  // over MCP. A version this tab has not seen loads the filters again; their
+  // change reloads the events, histogram and counts. The first version seen
+  // loads them too, in case they changed after the case load.
+  const exclusionFiltersVersionRef = useRef<string | undefined>(undefined);
+  const noteExclusionFiltersVersion = useCallback((version: string | undefined) => {
+    if (!version || version === exclusionFiltersVersionRef.current) return;
+    exclusionFiltersVersionRef.current = version;
+    reloadExclusionFilters().catch((error: unknown) => {
+      // The next poll tries again.
+      if (exclusionFiltersVersionRef.current === version) exclusionFiltersVersionRef.current = undefined;
+      console.warn('Could not load the saved exclusion filters:', error);
+    });
+  }, [reloadExclusionFilters]);
+
   // Loads the case again after a failure. The error clears while it loads.
   const retryBootstrap = useCallback(() => {
     setBootstrapError(null);
@@ -140,6 +164,8 @@ export function useCaseBootstrap({
     showSettings,
     setShowSettings,
     exclusionFilters,
+    reloadExclusionFilters,
+    noteExclusionFiltersVersion,
     // The annotation actions and the live refresh update these.
     setExclusionFilters,
     setMeta,
