@@ -788,7 +788,8 @@ the commit that master is at.
   every job. Every action is pinned by commit SHA.
 - Dependabot (`.github/dependabot.yml`) proposes grouped monthly updates of the
   Go modules, the npm packages and the actions.
-- [SECURITY.md](SECURITY.md) says how to report a vulnerability.
+- [SECURITY.md](SECURITY.md) names the supported versions and how to verify a
+  release.
 
 ## Case Layout
 
