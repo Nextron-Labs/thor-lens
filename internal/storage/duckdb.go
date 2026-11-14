@@ -58,6 +58,7 @@ type EventRow struct {
 	Comments           []Comment        `json:"comments,omitempty"`
 	CaseDisposition    *CaseDisposition `json:"case_disposition,omitempty"`
 	CaseLane           string           `json:"case_lane,omitempty"`
+	CaseLaneReason     string           `json:"case_lane_reason,omitempty"`
 	AIAssessments      []AIAssessment   `json:"ai_assessments,omitempty"`
 }
 

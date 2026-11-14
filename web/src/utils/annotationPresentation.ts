@@ -137,6 +137,24 @@ export function getProvenanceRelationshipText(
   return replaceKnownProvenanceTokens(relationship, provenance, currentEventId);
 }
 
+// The engine stores a relationship that a model wrote with this prefix
+// (modelHypothesisPrefix in internal/agents/engine/lineage.go).
+const MODEL_HYPOTHESIS_PREFIX = 'Model hypothesis (unverified): ';
+
+// How the audit trail labels the relationship text of a provenance: a model's
+// hypothesis, an engine-verified relation, or, without a relation type, a
+// relation the engine never verified. Older workers stored model-written text
+// without the prefix, so such text reads as not verified.
+export function labelProvenanceRelationship(
+  provenance: AnnotationProvenance,
+  text: string,
+): { label: string; text: string } {
+  if (text.startsWith(MODEL_HYPOTHESIS_PREFIX)) {
+    return { label: 'Model hypothesis (unverified)', text: text.slice(MODEL_HYPOTHESIS_PREFIX.length) };
+  }
+  return { label: provenance.relation_type ? 'Relationship' : 'Relationship (not verified)', text };
+}
+
 export function getCommentDisplayText(comment: Comment): string {
   let text = comment.comment.startsWith(AI_COMMENT_PREFIX)
     ? comment.comment.slice(AI_COMMENT_PREFIX.length).trimStart()
