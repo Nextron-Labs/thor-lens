@@ -793,6 +793,48 @@ func (h *APIHandler) HandleAddComment(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]string{"status": "ok"})
 }
 
+// HandleDeleteComment soft-deletes one comment of the event: every view and
+// export leaves it out, and HandleRestoreComment, the web UI's Undo, brings
+// it back. Deleting a deleted comment changes nothing. An agent comment that
+// a run wrote is refused: undoing the run withdraws it.
+func (h *APIHandler) HandleDeleteComment(w http.ResponseWriter, r *http.Request) {
+	h.changeComment(w, r, "Failed to delete comment", h.annotations.DeleteComment)
+}
+
+// HandleRestoreComment brings back a comment of the event that
+// HandleDeleteComment deleted. Restoring a live comment changes nothing.
+func (h *APIHandler) HandleRestoreComment(w http.ResponseWriter, r *http.Request) {
+	h.changeComment(w, r, "Failed to restore comment", h.annotations.RestoreComment)
+}
+
+// changeComment answers a deletion or restore of the comment the path names.
+func (h *APIHandler) changeComment(w http.ResponseWriter, r *http.Request, failure string, change func(eventID string, id int64) (bool, error)) {
+	eventID := r.PathValue("id")
+	commentID, err := strconv.ParseInt(r.PathValue("commentId"), 10, 64)
+	if err != nil || commentID <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid comment ID")
+		return
+	}
+	if !h.requireEvent(w, eventID) {
+		return
+	}
+	_, err = change(eventID, commentID)
+	var runComment *storage.AgentCommentRunError
+	switch {
+	case errors.As(err, &runComment):
+		writeError(w, http.StatusConflict, fmt.Sprintf(
+			"This AI comment was written by run %s (scenario %s). It is withdrawn by undoing that run's changes on the Agents page.",
+			runComment.RunID, runComment.ScenarioID,
+		))
+	case errors.Is(err, storage.ErrCommentNotFound):
+		writeError(w, http.StatusNotFound, "comment not found")
+	case err != nil:
+		writeInternalError(w, r, failure, err)
+	default:
+		writeJSON(w, map[string]string{"status": "ok"})
+	}
+}
+
 // Bookmark handlers
 func (h *APIHandler) HandleSetBookmark(w http.ResponseWriter, r *http.Request) {
 	eventID := r.PathValue("id")

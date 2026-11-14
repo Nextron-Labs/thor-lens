@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -120,30 +121,63 @@ func TestCommentProvenanceLookupsUseRowIndex(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			placeholders, args := annotationIDArgs(test.eventIDs)
-			rows, err := store.db.Query("EXPLAIN QUERY PLAN "+commentsQuery(placeholders), args...)
-			if err != nil {
-				t.Fatalf("EXPLAIN QUERY PLAN error = %v", err)
-			}
-			defer rows.Close()
-			var details, lookups []string
-			for rows.Next() {
-				var id, parent, unused int
-				var detail string
-				if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
-					t.Fatalf("scan plan row: %v", err)
-				}
-				details = append(details, detail)
+			details := commentQueryPlan(t, store, commentsQuery(placeholders, store.liveComment("+c.")), args)
+			var lookups []string
+			for _, detail := range details {
 				if strings.Contains(detail, "latest") {
 					lookups = append(lookups, detail)
 				}
 			}
-			if err := rows.Err(); err != nil {
-				t.Fatalf("read plan: %v", err)
-			}
 			if len(lookups) != 1 || !strings.Contains(lookups[0], "idx_annotation_provenance_row") {
 				t.Fatalf("provenance lookup plan = %q, want one search on idx_annotation_provenance_row (full plan %q)", lookups, details)
 			}
+			requireCommentSearchByEvent(t, details)
 		})
+	}
+}
+
+// The event list's comment counts, like the comments themselves, search the
+// comments of the page's events. idx_comments_live, led by deleted_at, would
+// visit every live comment of the case instead.
+func TestCommentCountsSearchTheEventIndex(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	placeholders, args := annotationIDArgs([]string{"event-1", "event-2"})
+	requireCommentSearchByEvent(t, commentQueryPlan(t, store, commentCountsQuery(placeholders, store.liveComment("+c.")), args))
+}
+
+func commentQueryPlan(t *testing.T, store *AnnotationsStore, query string, args []any) []string {
+	t.Helper()
+	rows, err := store.db.Query("EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		t.Fatalf("EXPLAIN QUERY PLAN error = %v", err)
+	}
+	defer rows.Close()
+	var details []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatalf("scan plan row: %v", err)
+		}
+		details = append(details, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read plan: %v", err)
+	}
+	return details
+}
+
+func requireCommentSearchByEvent(t *testing.T, details []string) {
+	t.Helper()
+	if !slices.ContainsFunc(details, func(detail string) bool {
+		return strings.HasPrefix(detail, "SEARCH c USING ") && strings.Contains(detail, "INDEX idx_comments_event_id (event_id=?)")
+	}) {
+		t.Fatalf("comments are not searched by event (plan %q)", details)
 	}
 }
 

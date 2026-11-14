@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -166,5 +167,69 @@ func TestReferencedEventIDsCountOnlyLiveReferences(t *testing.T) {
 	want := []string{"dismissed", "live-assessment", "live-comment", "live-evidence"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("ReferencedEventIDs() = %q, want %q", got, want)
+	}
+}
+
+// DeleteComment hides a comment and RestoreComment brings it back with its ID,
+// text and time. Repeating either changes nothing, a comment of another event
+// is not found, and an agent comment that a run claims stays.
+func TestDeleteAndRestoreComment(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	for _, write := range []func() error{
+		func() error { return store.AddComment("event-1", "analyst note") },
+		func() error {
+			return store.AddCommentWithCategory("event-1", "external client note", AnnotationCategoryAgent)
+		},
+		func() error {
+			return store.AddCommentWithProvenance("event-1", "[AI agent] run note", AnnotationProvenance{RunID: "run-7", ScenarioID: "triage"})
+		},
+	} {
+		if err := write(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, err := store.GetComments("event-1")
+	if err != nil || len(before) != 3 {
+		t.Fatalf("GetComments() = %#v, %v", before, err)
+	}
+	analyst, external, ofRun := before[0], before[1], before[2]
+
+	for _, step := range []struct {
+		name   string
+		change func(string, int64) (bool, error)
+		id     int64
+		want   bool
+	}{
+		{"delete the analyst comment", store.DeleteComment, analyst.ID, true},
+		{"delete it again", store.DeleteComment, analyst.ID, false},
+		{"delete the agent comment without a run", store.DeleteComment, external.ID, true},
+		{"restore the analyst comment", store.RestoreComment, analyst.ID, true},
+		{"restore it again", store.RestoreComment, analyst.ID, false},
+	} {
+		if changed, err := step.change("event-1", step.id); err != nil || changed != step.want {
+			t.Fatalf("%s = %v, %v; want %v", step.name, changed, err, step.want)
+		}
+	}
+	after, err := store.GetComments("event-1")
+	if err != nil || len(after) != 2 || after[0] != analyst || after[1].ID != ofRun.ID {
+		t.Fatalf("comments after the restore = %#v, %v; want the analyst's as before and the run's", after, err)
+	}
+
+	var runComment *AgentCommentRunError
+	if _, err := store.DeleteComment("event-1", ofRun.ID); !errors.As(err, &runComment) ||
+		runComment.RunID != "run-7" || runComment.ScenarioID != "triage" {
+		t.Fatalf("DeleteComment(run comment) error = %v, want an AgentCommentRunError naming run-7", err)
+	}
+	for name, change := range map[string]func(string, int64) (bool, error){
+		"DeleteComment": store.DeleteComment, "RestoreComment": store.RestoreComment,
+	} {
+		if _, err := change("event-2", analyst.ID); !errors.Is(err, ErrCommentNotFound) {
+			t.Fatalf("%s of another event's comment error = %v, want ErrCommentNotFound", name, err)
+		}
 	}
 }
