@@ -21,6 +21,9 @@ type AgentAnnotationRevertResult struct {
 	BookmarksRestored   int    `json:"bookmarks_restored"`
 	BookmarksPreserved  int    `json:"bookmarks_preserved"`
 	Skipped             int    `json:"skipped"`
+	// ExclusionFiltersRemoved counts the exclusion filters the run saved,
+	// which the revert withdrew.
+	ExclusionFiltersRemoved int `json:"exclusion_filters_removed"`
 }
 
 // RevertAgentAnnotations removes the current case annotations attributable to
@@ -49,7 +52,9 @@ func (s *AnnotationsStore) RevertAgentAnnotations(runID string) (AgentAnnotation
 	result := AgentAnnotationRevertResult{RunID: runID}
 	revertedAt := time.Now().UTC().Format(time.RFC3339)
 	var handled []int64
-	for _, step := range []agentRevertStep{revertRunTags, revertRunComments, revertRunBookmarks, revertRunAssessments} {
+	for _, step := range []agentRevertStep{
+		revertRunTags, revertRunComments, revertRunBookmarks, revertRunAssessments, revertRunExclusionFilters,
+	} {
 		ids, err := step(tx, runID, revertedAt, &result)
 		if err != nil {
 			return AgentAnnotationRevertResult{}, err
@@ -74,6 +79,22 @@ func (s *AnnotationsStore) RevertAgentAnnotations(runID string) (AgentAnnotation
 // with. RevertAgentAnnotations ends those records; a record a step leaves out
 // keeps the run's claim on its annotation.
 type agentRevertStep func(tx *sql.Tx, runID, revertedAt string, result *AgentAnnotationRevertResult) ([]int64, error)
+
+// revertRunExclusionFilters withdraws the exclusion filters the run saved. A
+// filter names its run itself and has no provenance records, so it returns
+// none.
+func revertRunExclusionFilters(tx *sql.Tx, runID, _ string, result *AgentAnnotationRevertResult) ([]int64, error) {
+	deleted, err := tx.Exec("DELETE FROM exclusion_filters WHERE origin = ? AND run_id = ?", ExclusionOriginAgent, runID)
+	if err != nil {
+		return nil, fmt.Errorf("withdraw the run's exclusion filters: %w", err)
+	}
+	removed, err := deleted.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	result.ExclusionFiltersRemoved = int(removed)
+	return nil, nil
+}
 
 // execForProvenanceRecords runs statement with args followed by the IDs of
 // the given provenance records as one JSON array, for json_each, so that one
