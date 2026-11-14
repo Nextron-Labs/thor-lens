@@ -1,0 +1,27 @@
+{
+  "network_received": true,
+  "transport": "",
+  "session_id": "session-single-row-group",
+  "sessions": 0,
+  "connections_accepted": 0,
+  "denied_connections": 0,
+  "transport_errors": 0,
+  "lifecycle": "open",
+  "health": "",
+  "completeness": "",
+  "coverage": "",
+  "records": 4,
+  "bytes": 985,
+  "rejected": 0,
+  "diagnostics": 0,
+  "identified_scans": 0,
+  "reported_complete_scans": 0,
+  "population_eligible_scans": 0,
+  "unidentified_records": 0,
+  "last_received_at": "2026-11-14T22:19:42.532759Z",
+  "finalization": {
+    "status": "open",
+    "finalized_at": "0001-01-01T00:00:00Z",
+    "allow_partial": false
+  }
+}
