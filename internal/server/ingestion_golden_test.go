@@ -133,6 +133,9 @@ const goldenIngestionState = `{
 		"listen_address": "127.0.0.1:9443",
 		"active_connections": 15,
 		"error": "a sender sent an oversized frame",
+		"source_limit_refusals": 18,
+		"idle_connections": 19,
+		"receipt_stopped": true,
 		"case_available": true,
 		"data_revision": 16,
 		"materialized_records": 17,
@@ -295,6 +298,7 @@ func goldenIngestionSnapshot() ingest.Snapshot {
 		},
 		Transport: ingest.TransportReceiving, ListenAddress: "127.0.0.1:9443", ActiveConnections: 15,
 		Error: "a sender sent an oversized frame", AutoManaged: true, Resumed: true,
+		SourceLimitRefusals: 18, IdleConnections: 19, ReceiptStopped: true,
 	}
 }
 
