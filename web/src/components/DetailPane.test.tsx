@@ -3,7 +3,7 @@ import { createRef, useCallback, useRef, useState } from 'react';
 import { MantineProvider, Slider } from '@mantine/core';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CaseDecision, CaseDecisionState, EventDetail, ReferenceTargetResponse } from '../api/types';
+import type { CaseDecision, CaseDecisionState, Comment, EventDetail, ReferenceTargetResponse } from '../api/types';
 import { DEFAULT_FILTERS } from '../hooks/useAppState';
 import { useKeyboard } from '../hooks/useKeyboard';
 import { theme } from '../theme';
@@ -99,6 +99,10 @@ let tags: Annotation[];
 let saveComment: (annotation: Annotation) => void | Promise<void>;
 let saveTag: (annotation: Annotation) => void | Promise<void>;
 let removeTag: (tag: string) => void | Promise<void>;
+// Answers a comment's Delete click; the pane gets it, stable like App's
+// handler, when the Inspector is deletable.
+let deleteComment: (comment: Comment) => void | Promise<void>;
+const onDeleteComment = (comment: Comment) => deleteComment(comment);
 // The case verdicts chosen in the inspector; null withdraws the current one.
 let decisions: Array<{ eventId: string; decision: CaseDecision | null }>;
 let saveDecision: (entry: { eventId: string; decision: CaseDecision | null }) => void | Promise<void>;
@@ -108,11 +112,13 @@ function Inspector({
   compact = false,
   initiallyOpen = true,
   tagInputRef: givenTagInputRef,
+  deletable = false,
 }: {
   root?: EventDetail;
   compact?: boolean;
   initiallyOpen?: boolean;
   tagInputRef?: React.RefObject<HTMLInputElement>;
+  deletable?: boolean;
 }) {
   const [stack, setStack] = useState<EventDetail[]>([root]);
   const [open, setOpen] = useState(initiallyOpen);
@@ -134,6 +140,7 @@ function Inspector({
       onAddTag={(tag) => saveTag({ eventId: event.event_id, text: tag })}
       onRemoveTag={(tag) => removeTag(tag)}
       onAddComment={(comment) => saveComment({ eventId: event.event_id, text: comment })}
+      onDeleteComment={deletable ? onDeleteComment : undefined}
       onToggleBookmark={() => {}}
       onSetCaseDisposition={(decision) => saveDecision({ eventId: event.event_id, decision })}
       onShowRelatedLocation={() => {}}
@@ -204,6 +211,7 @@ beforeEach(() => {
   saveComment = (annotation) => { comments.push(annotation); };
   saveTag = (annotation) => { tags.push(annotation); };
   removeTag = () => {};
+  deleteComment = () => {};
   decisions = [];
   saveDecision = (entry) => { decisions.push(entry); };
   // The only request the pane makes here resolves the loader's reference.
@@ -1626,6 +1634,73 @@ describe('DetailPane case verdict', () => {
     expect(verdictMenu()).toBeNull();
     expect(onCloseDetail).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(verdictButton());
+  });
+});
+
+describe('DetailPane comment deletion', () => {
+  const comment = (id: number, text: string, overrides: Partial<Comment> = {}): Comment => ({
+    id,
+    event_id: '00000000000000d4',
+    comment: text,
+    category: 'human',
+    created_at: '2024-03-05T07:08:09Z',
+    ...overrides,
+  });
+  const COMMENTED = detail('00000000000000d4', 'commented', {
+    comments: [
+      comment(1, 'Analyst note'),
+      comment(2, '[AI agent] Run note', { category: 'agent', provenance: { run_id: 'run-1', scenario_id: 'triage' } }),
+      comment(3, '[AI agent] Client note', { category: 'agent' }),
+    ],
+  });
+  const deleteButtons = () => screen.queryAllByRole('button', { name: /^Delete comment/ })
+    .map((button) => button.getAttribute('aria-label'));
+
+  // Undoing an AI run withdraws its comments; an AI comment that no run
+  // wrote has no such undo.
+  it('offers deletion of every comment but an AI run\'s', () => {
+    const deleted: number[] = [];
+    deleteComment = (target) => { deleted.push(target.id); };
+    renderInspector({ root: COMMENTED, deletable: true });
+    showTab(/Comments/);
+
+    expect(deleteButtons()).toEqual(['Delete comment #1', 'Delete comment #3']);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete comment #3' }));
+    expect(deleted).toEqual([3]);
+  });
+
+  it('offers no deletion without a handler', () => {
+    renderInspector({ root: COMMENTED });
+    showTab(/Comments/);
+
+    expect(deleteButtons()).toEqual([]);
+  });
+
+  it('says why a comment could not be deleted', async () => {
+    deleteComment = () => { throw new Error('comment not found'); };
+    renderInspector({ root: COMMENTED, deletable: true });
+    showTab(/Comments/);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete comment #1' }));
+
+    expect((await screen.findByRole('alert')).textContent).toBe('comment not found');
+  });
+
+  // The delete handler is stable, so the memoized cards keep their Markdown.
+  it('parses no comment again when the pane renders again', async () => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => {} }, configurable: true });
+    try {
+      renderInspector({ root: COMMENTED, deletable: true });
+      showTab(/Comments/);
+
+      // The Copy click renders the pane again to say "Copied".
+      const copying = await countRenderWorkAsync(() => act(async () => { fireEvent.click(copyButton()); }));
+
+      expect(copyButton().getAttribute('aria-label')).toBe('Copied evidence details');
+      expect(copying.markdown).toBe(0);
+    } finally {
+      delete (navigator as { clipboard?: unknown }).clipboard;
+    }
   });
 });
 

@@ -134,6 +134,14 @@ export function useAnnotationActions({
     }));
   }, [noteAnnotationsChanged, updateEvents]);
 
+  // The rows show how many comments an event has. A comment write sets the
+  // count from the event's reloaded details, so the row changes at once.
+  const setEventCommentCount = useCallback((eventId: string, count: number) => {
+    updateEvents((previousEvents) => previousEvents.map((event) => (
+      event.event_id === eventId ? { ...event, comment_count: count } : event
+    )));
+  }, [updateEvents]);
+
   const toggleBookmark = useCallback(async () => {
     if (!selectedEvent) return;
     const detailMatchesSelection = eventDetail?.event_id === selectedEvent.event_id;
@@ -156,6 +164,7 @@ export function useAnnotationActions({
     addExclusionFilter,
     removeExclusionFilter,
     setHumanBookmark,
+    setEventCommentCount,
     toggleBookmark,
   };
 }

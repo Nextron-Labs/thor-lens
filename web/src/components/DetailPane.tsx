@@ -31,6 +31,7 @@ import {
   IconExternalLink,
   IconTags,
   IconGavel,
+  IconTrash,
 } from '@tabler/icons-react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import type {
@@ -76,6 +77,9 @@ interface DetailPaneProps {
   onAddTag: (tag: string) => void | Promise<void>;
   onRemoveTag: (tag: string) => void | Promise<void>;
   onAddComment: (comment: string) => void | Promise<void>;
+  // Deletes a comment (App offers Undo). Without it the comments have no
+  // delete control.
+  onDeleteComment?: (comment: Comment) => void | Promise<void>;
   onToggleBookmark: () => void;
   // Records the analyst's case verdict, or withdraws it (null). Without it the
   // pane offers no Verdict menu.
@@ -113,6 +117,12 @@ const AI_COMMENT_PREFIX = '[AI agent] ';
 
 function isAIComment(comment: Comment): boolean {
   return comment.category === 'agent' || comment.comment.startsWith(AI_COMMENT_PREFIX);
+}
+
+// An AI run's comment is withdrawn by undoing the run; the analyst deletes
+// every other comment, also an AI comment that no run wrote.
+function canDeleteComment(comment: Comment): boolean {
+  return !(comment.category === 'agent' && comment.provenance);
 }
 
 // The Markdown element map of each comment author. It is built once: a map
@@ -219,6 +229,8 @@ interface CommentCardProps {
   comment: Comment;
   currentEventId: string;
   onSelectRelatedEvent: DetailPaneProps['onSelectRelatedEvent'];
+  // Absent for a comment the analyst cannot delete.
+  onDelete?: (comment: Comment) => void;
 }
 
 // Memoized: the pane renders again for a Copy click or a save, and parsing
@@ -227,6 +239,7 @@ const CommentCard = memo(function CommentCard({
   comment,
   currentEventId,
   onSelectRelatedEvent,
+  onDelete,
 }: CommentCardProps) {
   const presentation = getCommentPresentation(comment);
   return (
@@ -254,9 +267,23 @@ const CommentCard = memo(function CommentCard({
             #{comment.id}
           </Text>
         </Group>
-        <Text size="xs" c="dimmed">
-          {formatUtcDateTime(comment.created_at)}
-        </Text>
+        <Group gap={4} wrap="nowrap">
+          <Text size="xs" c="dimmed">
+            {formatUtcDateTime(comment.created_at)}
+          </Text>
+          {onDelete ? (
+            <ActionIcon
+              size="sm"
+              variant="subtle"
+              color="gray"
+              onClick={() => onDelete(comment)}
+              aria-label={`Delete comment #${comment.id}`}
+              title="Delete comment"
+            >
+              <IconTrash size={14} />
+            </ActionIcon>
+          ) : null}
+        </Group>
       </Group>
       <Box
         style={{
@@ -788,6 +815,7 @@ export function DetailPane({
   onAddTag,
   onRemoveTag,
   onAddComment,
+  onDeleteComment,
   onToggleBookmark,
   onSetCaseDisposition,
   onShowRelatedLocation,
@@ -923,6 +951,16 @@ export function DetailPane({
     }
     setSavingComment(false);
   };
+
+  // Stable while the event is, so the memoized comment cards keep their
+  // Markdown. A failed deletion shows where a failed save does.
+  const handleDeleteComment = useCallback((comment: Comment) => {
+    if (!onDeleteComment) return;
+    const setError = (error: string | null) => {
+      setSavesByEvent((current) => updateSave(current, eventKey, 'comment', { error }));
+    };
+    void saveAnnotation(() => onDeleteComment(comment), setError, 'Comment could not be deleted');
+  }, [eventKey, onDeleteComment]);
 
   if (!event) {
     return null;
@@ -1277,6 +1315,7 @@ export function DetailPane({
                       comment={comment}
                       currentEventId={event.event_id}
                       onSelectRelatedEvent={onSelectRelatedEvent}
+                      onDelete={onDeleteComment && canDeleteComment(comment) ? handleDeleteComment : undefined}
                     />
                   ))}
                 </Stack>

@@ -675,6 +675,19 @@ export async function addComment(eventId: string, comment: string): Promise<void
   });
 }
 
+// Hides a comment from every view and export; restoreComment brings it back.
+export async function deleteComment(eventId: string, commentId: number): Promise<void> {
+  await fetchOK(`${API_BASE}/event/${eventId}/comments/${commentId}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function restoreComment(eventId: string, commentId: number): Promise<void> {
+  await fetchOK(`${API_BASE}/event/${eventId}/comments/${commentId}/restore`, {
+    method: 'POST',
+  });
+}
+
 // Exclusion filters
 export async function getExclusionFilters(signal?: AbortSignal): Promise<ExclusionFilter[]> {
   return fetchJSON<ExclusionFilter[]>(`${API_BASE}/exclusion-filters`, { signal });
