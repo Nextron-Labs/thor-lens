@@ -42,7 +42,7 @@ func (r *Receiver) Snapshot() Snapshot {
 	}
 	return Snapshot{
 		Summary: summary, Transport: transport, ListenAddress: listenAddress,
-		ActiveConnections: active, Error: errorMessage,
+		ActiveConnections: active, Error: errorMessage, SourceLimitRefusals: r.sourceLimitRefusals.Load(),
 		AutoManaged: autoManaged, Resumed: resumed,
 	}
 }

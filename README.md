@@ -447,6 +447,7 @@ Serve options:
 | `--ingest-allow-cidr` | Restrict receiver connections to this source network. Repeat for additional networks. If omitted, any source that can reach the listener may connect. |
 | `--ingest-log-timezone` | Case-wide timezone for zone-less timestamps extracted from received log-line content. Accepts `Local`, `UTC`, or an IANA name. Receiver default: `UTC`. |
 | `--ingest-max-connections` | Maximum concurrent THOR sender connections. Default: `1024`; accepted range: `1`–`65536`. |
+| `--ingest-max-connections-per-source` | Maximum concurrent THOR sender connections from one source IP address, so that one host or relay cannot take every connection. Default: half of `--ingest-max-connections` (`512`); accepted range: `1` to `--ingest-max-connections`. |
 
 ### Browser imports
 

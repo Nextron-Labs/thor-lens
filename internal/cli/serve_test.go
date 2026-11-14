@@ -105,6 +105,9 @@ func TestValidateServeConfigNetworkIngestionSafety(t *testing.T) {
 		{name: "invalid log timezone without receiver", cfg: server.Config{IngestLogTimezone: "Mars/Olympus"}, wantErr: "--ingest-log-timezone"},
 		{name: "zero max connections", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestCase: "incoming"}, wantErr: "--ingest-max-connections"},
 		{name: "excessive max connections", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestCase: "incoming", IngestMaxConnections: 65537}, wantErr: "--ingest-max-connections"},
+		{name: "per-source limit above max connections", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestCase: "incoming", IngestMaxConnections: 8, IngestMaxConnectionsPerSource: 9}, wantErr: "--ingest-max-connections-per-source"},
+		{name: "negative per-source limit", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestCase: "incoming", IngestMaxConnections: 8, IngestMaxConnectionsPerSource: -1}, wantErr: "--ingest-max-connections-per-source"},
+		{name: "per-source limit of max connections", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestCase: "incoming", IngestMaxConnections: 8, IngestMaxConnectionsPerSource: 8}},
 		{name: "secured non-loopback", cfg: server.Config{IngestListen: "0.0.0.0:9443", IngestCase: "incoming", IngestTLSCert: "receiver.crt", IngestTLSKey: "receiver.key", IngestAllowCIDRs: []string{"10.0.0.0/8"}, IngestMaxConnections: 65536}},
 	}
 	for _, test := range tests {

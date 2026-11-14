@@ -56,6 +56,9 @@ type Config struct {
 	IngestAllowCIDRs     []string
 	IngestLogTimezone    string
 	IngestMaxConnections int
+	// IngestMaxConnectionsPerSource bounds the connections of one source
+	// address; zero means half of IngestMaxConnections.
+	IngestMaxConnectionsPerSource int
 }
 
 const (
@@ -156,6 +159,9 @@ func ValidateConfig(cfg Config) error {
 	}
 	if cfg.IngestMaxConnections < 1 || cfg.IngestMaxConnections > 65536 {
 		return fmt.Errorf("--ingest-max-connections must be between 1 and 65536")
+	}
+	if cfg.IngestMaxConnectionsPerSource < 0 || cfg.IngestMaxConnectionsPerSource > cfg.IngestMaxConnections {
+		return fmt.Errorf("--ingest-max-connections-per-source must be between 1 and --ingest-max-connections (%d), or 0 for half of it", cfg.IngestMaxConnections)
 	}
 	_, portText, err := net.SplitHostPort(listen)
 	if err != nil {
@@ -300,6 +306,8 @@ func run(ctx context.Context, cfg Config) error {
 			AllowedCIDRs:      append([]string(nil), cfg.IngestAllowCIDRs...),
 			MaxConnections:    cfg.IngestMaxConnections,
 			Finalize:          host.finalizeReceivedCase,
+
+			MaxConnectionsPerSource: cfg.IngestMaxConnectionsPerSource,
 		})
 		if err != nil {
 			return fmt.Errorf("initialize network ingestion receiver: %w", err)

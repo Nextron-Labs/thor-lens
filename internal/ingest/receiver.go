@@ -77,6 +77,15 @@ type Receiver struct {
 	interruptedConnections atomic.Int64
 	discardedFrames        atomic.Int64
 
+	// sourceConnections counts the connections per source address (see
+	// sourceAddress), guarded by connectionsMu. sourceLimitRefusals counts
+	// the connections refused for MaxConnectionsPerSource; the warnings log
+	// refused connections at a bounded rate.
+	sourceConnections       map[string]int
+	sourceLimitRefusals     atomic.Int64
+	sourceLimitWarnings     refusalWarnings
+	connectionLimitWarnings refusalWarnings
+
 	dirtySources   map[string]struct{}
 	dirtyManifest  bool
 	pendingRecords int
@@ -100,6 +109,7 @@ type Receiver struct {
 
 type connectionState struct {
 	scanKeys map[string]struct{}
+	source   string
 }
 
 // Open validates the listener safety policy, recovers durable state, takes an
@@ -144,7 +154,7 @@ func Open(cfg Config) (*Receiver, error) {
 	}
 	receiver := &Receiver{
 		cfg: normalized, sessionDir: sessionDir, allowedCIDRs: prefixes, lock: lock,
-		state: state, connections: make(map[net.Conn]*connectionState),
+		state: state, connections: make(map[net.Conn]*connectionState), sourceConnections: make(map[string]int),
 		framePermits: make(chan struct{}, normalized.MaxInFlightFrames),
 		// One record of the MaxInFlightFrames x MaxRecordBytes budget is the
 		// overdraft, see frameBudget.
@@ -333,6 +343,11 @@ func validateConfig(cfg Config) (Config, []netip.Prefix, error) {
 		cfg.MaxConnections = defaultMaxConnections
 	} else if cfg.MaxConnections < 1 || cfg.MaxConnections > maximumConnections {
 		return Config{}, nil, fmt.Errorf("maximum connections must be between 1 and %d", maximumConnections)
+	}
+	if cfg.MaxConnectionsPerSource == 0 {
+		cfg.MaxConnectionsPerSource = max(1, cfg.MaxConnections/2)
+	} else if cfg.MaxConnectionsPerSource < 1 || cfg.MaxConnectionsPerSource > cfg.MaxConnections {
+		return Config{}, nil, fmt.Errorf("maximum connections per source must be between 1 and the maximum connections (%d)", cfg.MaxConnections)
 	}
 	if cfg.MaxInFlightFrames == 0 {
 		cfg.MaxInFlightFrames = defaultMaxInFlightFrames
@@ -565,8 +580,17 @@ func (r *Receiver) remoteAllowed(remote net.Addr) bool {
 
 // addConnection registers connection and reports whether it did. While
 // receipt is paused it registers nothing and returns a channel that is closed
-// when receipt resumes.
+// when receipt resumes. A connection beyond MaxConnections, or beyond
+// MaxConnectionsPerSource from its source address, is refused and counted.
 func (r *Receiver) addConnection(connection net.Conn) (bool, <-chan struct{}) {
+	source := sourceAddress(connection.RemoteAddr())
+	refused, perSource := false, false
+	// Runs after r.mu is released, so the warning is not written under it.
+	defer func() {
+		if refused {
+			r.warnRefusedConnection(source, perSource)
+		}
+	}()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed || r.state.Lifecycle != LifecycleOpen {
@@ -579,11 +603,19 @@ func (r *Receiver) addConnection(connection net.Conn) (bool, <-chan struct{}) {
 	if len(r.connections) >= r.cfg.MaxConnections {
 		r.connectionsMu.Unlock()
 		r.transportErrors.Add(1)
+		refused = true
+		return false, nil
+	}
+	if r.sourceConnections[source] >= r.cfg.MaxConnectionsPerSource {
+		r.connectionsMu.Unlock()
+		r.sourceLimitRefusals.Add(1)
+		refused, perSource = true, true
 		return false, nil
 	}
 	r.state.ConnectionsAccepted++
 	r.markDirtyLocked(nil)
-	r.connections[connection] = &connectionState{scanKeys: make(map[string]struct{})}
+	r.connections[connection] = &connectionState{scanKeys: make(map[string]struct{}), source: source}
+	r.sourceConnections[source]++
 	r.connectionsWG.Add(1)
 	r.connectionsMu.Unlock()
 	return true, nil
@@ -593,6 +625,9 @@ func (r *Receiver) handleConnection(connection net.Conn) {
 	defer func() {
 		_ = connection.Close()
 		r.connectionsMu.Lock()
+		if state := r.connections[connection]; state != nil {
+			r.releaseSourceLocked(state.source)
+		}
 		delete(r.connections, connection)
 		r.connectionsMu.Unlock()
 		r.connectionsWG.Done()

@@ -130,6 +130,21 @@ missing accepted records. A connection that Lens ends itself, because the
 service stops or receiving stops, is not a transport error (see
 [Session and storage model](#session-and-storage-model)).
 
+One source IP address may hold at most half of these connections, 512 by
+default, so that one host, Syslog relay or misbehaving sender cannot take every
+connection and turn the rest of the fleet away. The default is half rather than
+a few because a NAT gateway or a relay presents a whole site as one address: a
+site of up to 512 hosts that scan at once still fits behind one address, and
+the other half stays free for every other source. Set it with
+`--ingest-max-connections-per-source`, from 1 up to `--ingest-max-connections`.
+A connection over either limit is closed at once. One refused for the
+per-source limit is counted in `source_limit_refusals` of `GET /api/ingest`
+(since the service started), and the service log names its address in
+`Network ingestion refused a THOR sender connection: its source address already
+holds the connections one source may hold`, at most once a minute per address.
+One refused because the receiver holds `--ingest-max-connections` is counted as
+a transport error, as before, and logged at most once a minute.
+
 Every open sender connection holds a file descriptor. If the process reaches its
 open-file limit, the receiver keeps listening: it retries after a pause that
 grows from 5 ms to 1 s, and logs `Network ingestion receiver could not accept a

@@ -60,6 +60,10 @@ type Config struct {
 	AllowedCIDRs      []string
 	MaxRecordBytes    int
 	MaxConnections    int
+	// MaxConnectionsPerSource bounds the connections one source IP address
+	// may hold at once, so that one host, relay or NAT gateway cannot take
+	// every connection. Zero means half of MaxConnections.
+	MaxConnectionsPerSource int
 	// MaxInFlightFrames bounds the frames that are parsed and stored at once.
 	// Frames being received share MaxInFlightFrames x MaxRecordBytes bytes.
 	MaxInFlightFrames int
@@ -207,6 +211,9 @@ type Snapshot struct {
 	ListenAddress     string         `json:"listen_address,omitempty"`
 	ActiveConnections int            `json:"active_connections"`
 	Error             string         `json:"error,omitempty"`
+	// SourceLimitRefusals counts the connections refused since the service
+	// started because their source address held MaxConnectionsPerSource.
+	SourceLimitRefusals int64 `json:"source_limit_refusals,omitempty"`
 	// AutoManaged identifies a receiver session allocated by the server's
 	// automatic case-name workflow. Resumed is true only when that durable
 	// session existed before this receiver process opened it.
