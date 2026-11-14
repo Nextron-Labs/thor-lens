@@ -271,12 +271,6 @@ func writeStagedLiveSegment(stageDir, batchID, month string, events []timeline.E
 		_ = file.Close()
 		return LiveSegment{}, err
 	}
-	record, err := model.buildRecord(events)
-	if err != nil {
-		_ = file.Close()
-		return LiveSegment{}, fmt.Errorf("build live parquet record: %w", err)
-	}
-	defer record.Release()
 	writerProps := parquet.NewWriterProperties(
 		parquet.WithCompression(compress.Codecs.Snappy),
 		parquet.WithVersion(parquet.V2_6),
@@ -289,10 +283,22 @@ func writeStagedLiveSegment(stageDir, batchID, month string, events []timeline.E
 		_ = file.Close()
 		return LiveSegment{}, fmt.Errorf("create live parquet writer: %w", err)
 	}
-	if err := writer.Write(record); err != nil {
-		_ = writer.Close()
-		_ = file.Close()
-		return LiveSegment{}, fmt.Errorf("write live parquet segment: %w", err)
+	// The rows go into row groups of at most batchSize rows or about
+	// partitionByteBudget bytes of text, as ParquetWriter.Write writes them.
+	// One Arrow record of all rows of a month could need more memory than a
+	// batch may take, and more text than its 32-bit string offsets reach.
+	// Rows within that budget stay one row group, as before.
+	for start := 0; ; {
+		end := liveRowGroupEnd(events, start)
+		if err := writeLiveRowGroup(writer, model, events[start:end]); err != nil {
+			_ = writer.Close()
+			_ = file.Close()
+			return LiveSegment{}, err
+		}
+		if end >= len(events) {
+			break
+		}
+		start = end
 	}
 	if err := writer.Close(); err != nil {
 		_ = file.Close()
@@ -316,6 +322,35 @@ func writeStagedLiveSegment(stageDir, batchID, month string, events []timeline.E
 		RelativePath: filepath.ToSlash(filepath.Join("batches", batchID, "month="+month, "part-0000.parquet")),
 		Rows:         int64(len(events)), Bytes: size, SHA256: digest,
 	}, nil
+}
+
+// liveRowGroupEnd returns the end of the row group of events that starts at
+// start: it holds batchSize rows, or the rows up to the first that brings it
+// to partitionByteBudget bytes (bufferedEventBytes), or the rest.
+func liveRowGroupEnd(events []timeline.Event, start int) int {
+	var size int64
+	for end := start; end < len(events); {
+		size += bufferedEventBytes(&events[end])
+		end++
+		if end-start >= batchSize || size >= partitionByteBudget {
+			return end
+		}
+	}
+	return len(events)
+}
+
+// writeLiveRowGroup writes events as one row group of writer. An empty
+// events writes an empty row group, which keeps an empty segment readable.
+func writeLiveRowGroup(writer *pqarrow.FileWriter, model *ParquetWriter, events []timeline.Event) error {
+	record, err := model.buildRecord(events)
+	if err != nil {
+		return fmt.Errorf("build live parquet record: %w", err)
+	}
+	defer record.Release()
+	if err := writer.Write(record); err != nil {
+		return fmt.Errorf("write live parquet segment: %w", err)
+	}
+	return nil
 }
 
 // VerifyLiveSegments checks every batch-referenced shard without accepting a
