@@ -195,9 +195,40 @@ func (s *ingestionService) scanRemovalBlockingReason(
 	case activeAgent:
 		return "An AI agent is currently analyzing this case. Wait for it to finish or stop it before changing the evidence set."
 	case stats.ReferencedEventIDs > 0:
-		return fmt.Sprintf("%d saved analyst or agent reference(s) point to evidence from this scan. Remove those annotations or selections first.", stats.ReferencedEventIDs)
+		return scanReferencesReason(stats)
 	}
 	return ""
+}
+
+// scanReferenceRemedies says, in the order the refusal lists them, how many
+// of the scan's events each kind of saved work refers to and how the analyst
+// releases it.
+var scanReferenceRemedies = []struct {
+	kind              storage.ReferenceKind
+	refers, releaseIt string
+}{
+	{storage.ReferenceComments, "with comments", "delete them in the event's Comments tab"},
+	{storage.ReferenceAnalystMarks, "with analyst tags or bookmarks", "remove them in the event's details"},
+	{storage.ReferenceSelections, "in saved selections", "remove them from the selection"},
+	{storage.ReferenceVerdicts, "with an analyst verdict", "restore the event to the case or withdraw its confirmation in the Verdict menu"},
+	{storage.ReferenceAgentResults, "with AI run results", "undo those runs' changes on the Agents page"},
+}
+
+// scanReferencesReason names what still refers to the scan's events, kind by
+// kind with its count and what releases it. An event can count under several
+// kinds.
+func scanReferencesReason(stats storage.ScanEventReferenceStats) string {
+	parts := make([]string, 0, len(scanReferenceRemedies))
+	for _, remedy := range scanReferenceRemedies {
+		if count := stats.ReferencesByKind[remedy.kind]; count > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s (%s)", count, remedy.refers, remedy.releaseIt))
+		}
+	}
+	events := "events"
+	if stats.ReferencedEventIDs == 1 {
+		events = "event"
+	}
+	return fmt.Sprintf("Saved work refers to %d %s from this scan: %s.", stats.ReferencedEventIDs, events, strings.Join(parts, "; "))
 }
 
 func scanSummaryForRemoval(snapshot ingest.Snapshot, removal ingest.ScanRemoval) ingest.ScanSummary {
@@ -262,7 +293,7 @@ func (s *ingestionService) scanRemovalReferenceStatsWithLease(
 	}
 	if runtime != nil {
 		activeAgent := runtime.agentService != nil && runtime.agentService.HasActiveRuns()
-		references, err := runtime.annotations.ReferencedEventIDs()
+		references, err := runtime.annotations.ReferencedEventIDsByKind()
 		if err != nil {
 			return storage.ScanEventReferenceStats{}, activeAgent, err
 		}
@@ -271,7 +302,7 @@ func (s *ingestionService) scanRemovalReferenceStatsWithLease(
 			if err != nil {
 				return storage.ScanEventReferenceStats{}, activeAgent, err
 			}
-			references = append(references, agentReferences...)
+			references[storage.ReferenceAgentResults] = append(references[storage.ReferenceAgentResults], agentReferences...)
 		}
 		stats, err := runtime.query.ScanEventReferenceStatsWithLeaseContext(ctx, lease, storage.ScanIdentity{
 			Hostname: removal.Hostname, ScanID: removal.ScanID,
@@ -288,7 +319,7 @@ func (s *ingestionService) scanRemovalReferenceStatsWithLease(
 		return storage.ScanEventReferenceStats{}, false, err
 	}
 	defer query.Close()
-	references := []string(nil)
+	references := storage.EventReferences{}
 	annotationsPath := filepath.Join(s.caseDir, "annotations.sqlite")
 	if info, statErr := os.Lstat(annotationsPath); statErr == nil {
 		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
@@ -298,7 +329,7 @@ func (s *ingestionService) scanRemovalReferenceStatsWithLease(
 		if openErr != nil {
 			return storage.ScanEventReferenceStats{}, false, openErr
 		}
-		references, err = annotations.ReferencedEventIDs()
+		references, err = annotations.ReferencedEventIDsByKind()
 		closeErr := annotations.Close()
 		if err == nil {
 			err = closeErr
@@ -326,7 +357,7 @@ func (s *ingestionService) scanRemovalReferenceStatsWithLease(
 		if closeErr != nil {
 			return storage.ScanEventReferenceStats{}, false, closeErr
 		}
-		references = append(references, agentReferences...)
+		references[storage.ReferenceAgentResults] = append(references[storage.ReferenceAgentResults], agentReferences...)
 	} else if !errors.Is(statErr, os.ErrNotExist) {
 		return storage.ScanEventReferenceStats{}, false, statErr
 	}

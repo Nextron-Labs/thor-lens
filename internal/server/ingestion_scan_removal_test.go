@@ -354,7 +354,7 @@ func TestReceivedCompletedScanRemovalRebuildsActiveLiveCaseAndKeepsOtherScan(t *
 	var blocked scanRemovalPreviewDTO
 	decodeSetupResponse(t, blockedResponse, &blocked)
 	if blocked.Removable || blocked.AnnotationReferences != 1 || blocked.ConfirmationToken != "" ||
-		!strings.Contains(blocked.BlockingReason, "reference") {
+		!strings.Contains(blocked.BlockingReason, "1 with analyst tags or bookmarks") {
 		t.Fatalf("blocked removal preview = %#v", blocked)
 	}
 	if err := runtime.annotations.DeleteTag(droppedEventID, "needs-review"); err != nil {

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -231,5 +232,54 @@ func TestDeleteAndRestoreComment(t *testing.T) {
 		if _, err := change("event-2", analyst.ID); !errors.Is(err, ErrCommentNotFound) {
 			t.Fatalf("%s of another event's comment error = %v, want ErrCommentNotFound", name, err)
 		}
+	}
+}
+
+// Each kind of live reference is released its own way, so each event counts
+// under the kind the analyst acts on: an agent comment that a run claims under
+// the run's results and one that no run claims under comments; the tag that
+// mirrors a dismissal under the verdict.
+func TestReferencedEventIDsByKind(t *testing.T) {
+	store, err := NewAnnotationsStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAnnotationsStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	selection, err := store.CreateSelection("triage")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := AnnotationProvenance{RunID: "run-1", ScenarioID: "triage", SeedEventID: "seed"}
+	for _, write := range []func() error{
+		func() error { return store.AddComment("analyst-comment", "note") },
+		func() error {
+			return store.AddCommentWithCategory("external-comment", "client note", AnnotationCategoryAgent)
+		},
+		func() error { return store.AddCommentWithProvenance("run-comment", "[AI agent] note", run) },
+		func() error { return store.AddTag("analyst-tag", "review", AnnotationCategoryHuman) },
+		func() error { return store.AddTagWithProvenance("agent-tag", "beacon", run) },
+		func() error { return store.SetBookmark("analyst-bookmark", "") },
+		func() error { return store.AddToSelection(selection, "selected") },
+		func() error { _, err := store.DismissCaseEvent("dismissed", "false_positive", ""); return err },
+	} {
+		if err := write(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := store.ReferencedEventIDsByKind()
+	if err != nil {
+		t.Fatalf("ReferencedEventIDsByKind() error = %v", err)
+	}
+	want := EventReferences{
+		ReferenceComments:     {"analyst-comment", "external-comment"},
+		ReferenceAnalystMarks: {"analyst-bookmark", "analyst-tag"},
+		ReferenceSelections:   {"selected"},
+		ReferenceVerdicts:     {"dismissed"},
+		ReferenceAgentResults: {"agent-tag", "run-comment", "seed"},
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("ReferencedEventIDsByKind() = %v, want %v", got, want)
 	}
 }
