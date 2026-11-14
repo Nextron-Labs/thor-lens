@@ -1315,7 +1315,10 @@ func TestAnnotationsMigration3RecordsExclusionOriginAndCommentDeletion(t *testin
 // out. The next writable opening upgrades it.
 func TestReadOnlyVersion2AnnotationsDatabaseOpensWithoutVersion3Columns(t *testing.T) {
 	source, dir := t.TempDir(), t.TempDir()
-	createAnnotationDatabaseAtVersion(t, source, 2, `INSERT INTO exclusion_filters (pattern) VALUES ('noise')`)
+	createAnnotationDatabaseAtVersion(t, source, 2,
+		`INSERT INTO exclusion_filters (pattern) VALUES ('noise')`,
+		`INSERT INTO comments (event_id, comment) VALUES ('event-1', 'note')`,
+	)
 	// A WAL database is read with its -wal and -shm files, which a read-only
 	// folder cannot create.
 	copyOpenAnnotationDatabase(t, source, dir)
@@ -1357,6 +1360,23 @@ func TestReadOnlyVersion2AnnotationsDatabaseOpensWithoutVersion3Columns(t *testi
 		t.Fatalf("GetExclusionPatterns() = %v, %v; want the saved filter", patterns, err)
 	}
 	requireExclusionFiltersJSON(t, store, `{"filter_type":"entity","origin":"unknown","pattern":"noise"}`)
+	// Without deleted_at every comment is live, and the comment reads still
+	// work.
+	if comments, err := store.GetComments("event-1"); err != nil || len(comments) != 1 {
+		t.Fatalf("GetComments() = %v, %v; want the saved comment", comments, err)
+	}
+	if summary, err := store.GetEventAnnotationsBatch([]string{"event-1"}); err != nil || summary["event-1"].CommentCount != 1 {
+		t.Fatalf("GetEventAnnotationsBatch() = %v, %v; want one comment", summary, err)
+	}
+	if commented, err := store.GetCommentedEventIDs(); err != nil || len(commented) != 1 {
+		t.Fatalf("GetCommentedEventIDs() = %v, %v; want event-1", commented, err)
+	}
+	if current, err := store.GetAnnotationProvenance(AnnotationProvenanceFilter{CurrentOnly: true}); err != nil || len(current) != 0 {
+		t.Fatalf("GetAnnotationProvenance(current) = %v, %v; want none", current, err)
+	}
+	if references, err := store.ReferencedEventIDs(); err != nil || len(references) != 1 {
+		t.Fatalf("ReferencedEventIDs() = %v, %v; want event-1", references, err)
+	}
 	if err := store.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}

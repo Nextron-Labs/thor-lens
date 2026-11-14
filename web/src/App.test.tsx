@@ -2518,6 +2518,88 @@ describe('App annotation writes', { timeout: 15_000 }, () => {
     }).toEqual({ draft: '', error: null });
   });
 
+  // The server keeps the comments: a deletion hides one, the restore of Undo
+  // shows it again, and the details and the event list count the live ones.
+  function serveComments() {
+    const comments = [
+      { id: 7, comment: 'Pasted on the wrong event.', category: 'human', created_at: '2026-01-01T00:00:00Z' },
+      {
+        id: 8,
+        comment: '[AI agent] Beacon to a known address.',
+        category: 'agent',
+        created_at: '2026-01-01T00:01:00Z',
+        provenance: { run_id: 'run-1', scenario_id: 'triage' },
+      },
+    ].map((comment) => ({ ...comment, event_id: eventId() }));
+    const deleted = new Set<number>();
+    const live = () => comments.filter((comment) => !deleted.has(comment.id));
+    const count = () => {
+      server.events[0] = { ...server.events[0], comment_count: live().length };
+    };
+    count();
+    route('GET', new RegExp(`^/api/event/${eventId()}$`), () => json({
+      ...server.events[0],
+      object_id: `object-${eventId()}`,
+      raw_object: '{}',
+      raw_reasons: '[]',
+      raw_references: '[]',
+      comments: live(),
+    }));
+    route('DELETE', /^\/api\/event\/[0-9a-f]{16}\/comments\/\d+$/, (url) => {
+      deleted.add(Number(url.pathname.split('/')[5]));
+      count();
+      return json({ status: 'ok' });
+    });
+    route('POST', /^\/api\/event\/[0-9a-f]{16}\/comments\/\d+\/restore$/, (url) => {
+      deleted.delete(Number(url.pathname.split('/')[5]));
+      count();
+      return json({ status: 'ok' });
+    });
+  }
+
+  // What the counts show: the Comments tab's badge and the event row's.
+  const commentCounts = () => ({
+    tab: screen.getByRole('tab', { name: /Comments/ }).textContent,
+    row: screen.getAllByText('Event 0 title').map((title) => title.parentElement?.textContent)
+      .find((text) => text !== 'Event 0 title') ?? 'no badge',
+  });
+
+  it('deletes an analyst comment and brings it back with Undo', async () => {
+    serveComments();
+    await openDetails();
+    openCommentBox();
+    expect(commentCounts()).toEqual({ tab: 'Comments2', row: '2Event 0 title' });
+    // An AI run's comment goes when its run is undone; it has no delete control.
+    expect(screen.getAllByRole('button', { name: /^Delete comment/ }).map((button) => button.getAttribute('aria-label')))
+      .toEqual(['Delete comment #7']);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete comment #7' }));
+    await screen.findByText('Comment deleted');
+    await waitFor(() => expect(screen.queryByText('Pasted on the wrong event.')).toBeNull());
+    expect(commentCounts()).toEqual({ tab: 'Comments1', row: '1Event 0 title' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await screen.findByText('Pasted on the wrong event.');
+    await waitFor(() => expect(commentCounts()).toEqual({ tab: 'Comments2', row: '2Event 0 title' }));
+    expect({
+      deletes: requestsTo('DELETE', `/api/event/${eventId()}/comments/7`).length,
+      restores: requestsTo('POST', `/api/event/${eventId()}/comments/7/restore`).length,
+    }).toEqual({ deletes: 1, restores: 1 });
+  });
+
+  it('says why a comment could not be deleted and keeps it', async () => {
+    serveComments();
+    route('DELETE', /^\/api\/event\/[0-9a-f]{16}\/comments\/\d+$/, rejected);
+    await openDetails();
+    openCommentBox();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete comment #7' }));
+
+    expect((await screen.findByRole('alert')).textContent).toBe(REJECTION);
+    expect(screen.queryByText('Comment deleted')).toBeNull();
+    expect(screen.getByText('Pasted on the wrong event.')).toBeTruthy();
+  });
+
   it.each(['details', 'b key'] as const)('reports a bookmark the server rejected, from the %s', async (from) => {
     route('PUT', /\/bookmark$/, rejected);
     await openDetails();
