@@ -1,10 +1,44 @@
 package server
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/NextronSystems/thor-lens/internal/ingest"
 )
+
+// A session named with --ingest-case is resumed even when its published case
+// is gone, and the receiver does not listen. serve's banner says so and why.
+func TestReceiverStartSaysWhyTheReceiverDoesNotListen(t *testing.T) {
+	if start := (&caseHost{}).receiverStart(); start != nil {
+		t.Fatalf("receiverStart() without a receiver = %+v, want nil", start)
+	}
+	casesDir := t.TempDir()
+	name := "live-thor-network-2026-08-22"
+	writeAutomaticReceiverManifest(t, casesDir, name, "deleted", ingest.LifecyclePublished, true)
+	receiver, err := ingest.Open(ingest.Config{CasesDir: casesDir, CaseName: name, ListenAddress: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatalf("open the named session: %v", err)
+	}
+	defer receiver.Close()
+	start := (&caseHost{ingestion: &ingestionService{receiver: receiver}}).receiverStart()
+	if start == nil || start.Listening ||
+		start.Reason != "its session is finalization failed (the case this session published is gone; "+
+			"sealing again publishes it from the received records); seal it again in Operations" {
+		t.Fatalf("receiverStart() = %+v, want not listening, with the reason", start)
+	}
+
+	listening, err := ingest.Open(ingest.Config{CasesDir: casesDir, CaseName: "new-case", ListenAddress: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listening.Close()
+	start = (&caseHost{ingestion: &ingestionService{receiver: listening}}).receiverStart()
+	if start == nil || !start.Listening || start.Address != listening.Snapshot().ListenAddress ||
+		!strings.HasPrefix(start.Address, "127.0.0.1:") {
+		t.Fatalf("receiverStart() = %+v, want listening on %s", start, listening.Snapshot().ListenAddress)
+	}
+}
 
 // A receive session whose manifest says it published its case, while the case
 // is gone, was left by a case deletion of an earlier version (or by deleting

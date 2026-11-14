@@ -110,7 +110,16 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 	logEvent.Msg("Starting server")
 
-	printServeBanner(cmd.OutOrStdout(), cmd.ErrOrStderr(), cfg)
+	stdout, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
+	if cfg.MCPStdio {
+		printServeBanner(stdout, stderr, cfg, nil)
+	} else {
+		// The banner waits for the receiver, to say whether it listens.
+		bannerCfg := cfg
+		cfg.Started = func(receiver *server.ReceiverStart) {
+			printServeBanner(stdout, stderr, bannerCfg, receiver)
+		}
+	}
 
 	return server.Run(cfg)
 }
@@ -173,7 +182,9 @@ func buildServerConfig() server.Config {
 	}
 }
 
-func printServeBanner(stdout, stderr io.Writer, cfg server.Config) {
+// printServeBanner prints what the service serves. receiver is the state of
+// the network receiver once it was opened, or nil before.
+func printServeBanner(stdout, stderr io.Writer, cfg server.Config, receiver *server.ReceiverStart) {
 	if cfg.MCPStdio {
 		fmt.Fprintln(stderr, "\n🔍 THOR Lens MCP Server (stdio)")
 		fmt.Fprintf(stderr, "   Case: %s\n\n", cfg.CaseDir)
@@ -194,7 +205,11 @@ func printServeBanner(stdout, stderr io.Writer, cfg server.Config) {
 			scheme = "tls"
 			transport = "TLS"
 		}
-		fmt.Fprintf(stdout, "   Ingest: %s://%s (case %s)\n", scheme, cfg.IngestListen, cfg.IngestCase)
+		if receiver != nil && !receiver.Listening {
+			fmt.Fprintf(stdout, "   Ingest: NOT listening on %s://%s (case %s): %s\n", scheme, cfg.IngestListen, cfg.IngestCase, receiver.Reason)
+		} else {
+			fmt.Fprintf(stdout, "   Ingest: %s://%s (case %s)\n", scheme, cfg.IngestListen, cfg.IngestCase)
+		}
 		if cfg.IngestSenderAddress != "" && cfg.IngestSenderAddress != cfg.IngestListen {
 			fmt.Fprintf(stdout, "   Sender target: %s://%s\n", scheme, cfg.IngestSenderAddress)
 		}

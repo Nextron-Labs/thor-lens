@@ -56,6 +56,10 @@ type Config struct {
 	IngestAllowCIDRs     []string
 	IngestLogTimezone    string
 	IngestMaxConnections int
+	// Started, when set, is called once the service has bound its ports and
+	// opened the network receiver and the case to open, before it serves.
+	// receiver is nil without a receiver. serve prints its banner then.
+	Started func(receiver *ReceiverStart)
 }
 
 const (
@@ -322,6 +326,9 @@ func run(ctx context.Context, cfg Config) error {
 		if err := host.activateCase(cfg.CaseDir); err != nil {
 			return err
 		}
+	}
+	if cfg.Started != nil {
+		cfg.Started(host.receiverStart())
 	}
 
 	mux := http.NewServeMux()

@@ -31,7 +31,8 @@ func TestAutomaticReceiverCaseResumesRecoverableLifecycleTransitions(t *testing.
 		ingest.LifecycleReceiveFailed,
 		ingest.LifecycleFinalizing,
 		ingest.LifecycleFinalizationFailed,
-		ingest.LifecyclePublished, // Manifest committed but case publication is missing.
+		// A published session without its case is not resumed, see
+		// TestAutomaticReceiverStartSkipsPublishedSessionsWhoseCaseIsGone.
 	} {
 		t.Run(string(lifecycle), func(t *testing.T) {
 			casesDir := t.TempDir()

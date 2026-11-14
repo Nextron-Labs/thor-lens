@@ -180,8 +180,13 @@ func Open(cfg Config) (*Receiver, error) {
 	} else if receiver.state.Lifecycle == LifecycleFinalizing || receiver.state.Lifecycle == LifecyclePublished {
 		// A process can be terminated after persisting the transition but before
 		// publishing. Retain the spools and make the retry state explicit.
-		receiver.state.Lifecycle = LifecycleFinalizationFailed
 		receiver.state.Error = "finalization was interrupted and must be retried"
+		if receiver.state.Lifecycle == LifecyclePublished {
+			// The default receiver start leaves such a session alone (see
+			// selectAutomaticReceiverCase in package server); it was named.
+			receiver.state.Error = "the case this session published is gone; sealing again publishes it from the received records"
+		}
+		receiver.state.Lifecycle = LifecycleFinalizationFailed
 		if err := saveManifest(sessionDir, receiver.state); err != nil {
 			return nil, err
 		}
