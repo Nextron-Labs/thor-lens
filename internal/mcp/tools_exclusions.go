@@ -154,16 +154,16 @@ func exclusionConfirmReasons(matches *storage.ExclusionMatches) []string {
 // transport keeps no session that remembers it: stdio and the legacy SSE
 // transport keep one, stateless Streamable HTTP does not.
 func mcpClientName(ctx context.Context) string {
-	session, ok := mcpserver.ClientSessionFromContext(ctx).(mcpserver.SessionWithClientInfo)
-	if !ok {
-		return ""
+	raw := sessionClientName(ctx)
+	if session, ok := mcpserver.ClientSessionFromContext(ctx).(mcpserver.SessionWithClientInfo); ok && raw == "" {
+		raw = session.GetClientInfo().Name
 	}
 	name := strings.TrimSpace(strings.Map(func(r rune) rune {
 		if r == utf8.RuneError || !unicode.IsPrint(r) {
 			return -1
 		}
 		return r
-	}, session.GetClientInfo().Name))
+	}, raw))
 	for len(name) > maxMCPClientNameBytes {
 		_, size := utf8.DecodeLastRuneInString(name)
 		name = name[:len(name)-size]
