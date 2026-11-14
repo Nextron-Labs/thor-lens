@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -26,19 +25,24 @@ func (r *pausingScanRemovalReceiver) RemoveScansIfUnchanged(expected []ingest.Sc
 	return r.Receiver.RemoveScansIfUnchanged(expected)
 }
 
-type pausedAnnotationBody struct {
-	io.Reader
-	entered chan struct{}
-	resume  chan struct{}
-	once    sync.Once
-}
-
-func (b *pausedAnnotationBody) Read(p []byte) (int, error) {
-	b.once.Do(func() {
-		close(b.entered)
-		<-b.resume
-	})
-	return b.Reader.Read(p)
+// pauseTagSave makes the first tag request that runtime's case API serves
+// wait, once it holds its query-generation lease and before it saves the tag,
+// until resume is closed. entered is closed when it starts to wait.
+func pauseTagSave(runtime *caseRuntime) (entered, resume chan struct{}) {
+	entered, resume = make(chan struct{}), make(chan struct{})
+	routes := http.NewServeMux()
+	registerCaseAPIRoutes(routes, runtime.api, runtime.agentService != nil)
+	var once sync.Once
+	runtime.apiHandler = runtime.api.WithQuerySnapshot(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/tags") {
+			once.Do(func() {
+				close(entered)
+				<-resume
+			})
+		}
+		routes.ServeHTTP(w, r)
+	}))
+	return entered, resume
 }
 
 func newConcurrentScanRemovalFixture(t *testing.T) (*ingestionService, *caseRuntime, *ingest.Receiver, http.Handler, string, scanRemovalPreviewDTO) {
@@ -159,17 +163,14 @@ func TestScanRemovalSerializesConcurrentAnnotations(t *testing.T) {
 						removeDone <- err
 					}
 				}
-				body := &pausedAnnotationBody{
-					Reader:  strings.NewReader(`{"tag":"keep-evidence"}`),
-					entered: make(chan struct{}), resume: make(chan struct{}),
-				}
+				tagEntered, tagResume := pauseTagSave(runtime)
 				var resumeAnnotationOnce sync.Once
-				releaseAnnotation := func() { resumeAnnotationOnce.Do(func() { close(body.resume) }) }
+				releaseAnnotation := func() { resumeAnnotationOnce.Do(func() { close(tagResume) }) }
 				t.Cleanup(releaseAnnotation)
 				tagStarted := make(chan struct{})
 				tagDone := make(chan *httptest.ResponseRecorder, 1)
 				annotate := func() {
-					request := httptest.NewRequest(http.MethodPost, "/api/event/"+eventID+"/tags", body)
+					request := httptest.NewRequest(http.MethodPost, "/api/event/"+eventID+"/tags", strings.NewReader(`{"tag":"keep-evidence"}`))
 					close(tagStarted)
 					tagDone <- serveSetupRequest(mux, request)
 				}
@@ -177,7 +178,7 @@ func TestScanRemovalSerializesConcurrentAnnotations(t *testing.T) {
 				if annotationFirst {
 					go annotate()
 					select {
-					case <-body.entered: // The HTTP request already owns a query lease.
+					case <-tagEntered: // The HTTP request already owns a query lease.
 					case <-time.After(testWaitTimeout):
 						t.Fatal("annotation did not acquire its snapshot")
 					}

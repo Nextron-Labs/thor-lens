@@ -44,6 +44,11 @@ receiver binding. Opening another case makes the same configured route serve
 the new case, so clients should verify the case identity returned by THOR Lens
 rather than assuming a stable dataset from the URL alone.
 
+Closing the case cuts off an MCP request that is still waiting for its client
+two seconds later, such as one whose body never finished arriving or whose
+answer the client does not read. Earlier versions kept the close waiting for as
+long as such a client stayed connected.
+
 Every tool result includes an opaque activation identity in
 `_meta.thor_lens_case_activation_id`. It changes whenever a case is
 closed and opened again, even if the same case is reopened. THOR Lens'

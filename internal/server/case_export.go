@@ -6,6 +6,7 @@ import (
 	"encoding/csv"
 	"fmt"
 	"html/template"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -64,12 +65,10 @@ type caseExportReport struct {
 	FilterLabel string
 	GeneratedAt string
 	ItemCount   string
-	Days        []caseExportDay
 }
 
 type caseExportDay struct {
-	Label  string
-	Events []caseExportEvent
+	Label string
 }
 
 type caseExportEvent struct {
@@ -486,6 +485,25 @@ func (h *APIHandler) loadCaseEvents(
 	limit int,
 	offset int,
 ) (*storage.EventsResult, error) {
+	result, err := h.searchCaseEvents(ctx, eventIDs, sortDescending, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.annotateCaseEvents(result.Events, dispositionsByEvent); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// searchCaseEvents returns a page of the events eventIDs names, in Case View
+// order, without their annotations.
+func (h *APIHandler) searchCaseEvents(
+	ctx context.Context,
+	eventIDs []string,
+	sortDescending bool,
+	limit int,
+	offset int,
+) (*storage.EventsResult, error) {
 	if len(eventIDs) == 0 {
 		return &storage.EventsResult{
 			Events:  []storage.EventRow{},
@@ -505,35 +523,6 @@ func (h *APIHandler) loadCaseEvents(
 	if err != nil {
 		return nil, fmt.Errorf("search case events: %w", err)
 	}
-
-	pageEventIDs := make([]string, len(result.Events))
-	for i := range result.Events {
-		pageEventIDs[i] = result.Events[i].EventID
-	}
-	annotationsByEvent, err := h.annotations.GetEventAnnotationsFullBatch(pageEventIDs)
-	if err != nil {
-		return nil, fmt.Errorf("load case event annotations: %w", err)
-	}
-	for i := range result.Events {
-		if disposition := dispositionsByEvent[result.Events[i].EventID]; disposition != nil {
-			result.Events[i].CaseDisposition = disposition
-		}
-		annotations := annotationsByEvent[result.Events[i].EventID]
-		if annotations == nil {
-			continue
-		}
-		tagNames := make([]string, len(annotations.Tags))
-		for j, tag := range annotations.Tags {
-			tagNames[j] = tag.Name
-		}
-		result.Events[i].Tags = tagNames
-		result.Events[i].TagDetails = annotations.Tags
-		result.Events[i].Bookmarked = annotations.Bookmarked
-		result.Events[i].BookmarkCategories = annotations.BookmarkCategories
-		result.Events[i].Bookmarks = annotations.Bookmarks
-		result.Events[i].CommentCount = annotations.CommentCount
-		result.Events[i].Comments = annotations.Comments
-	}
 	return result, nil
 }
 
@@ -551,8 +540,64 @@ func attachCaseMembershipSnapshot(result *storage.EventsResult, membership *case
 	}
 }
 
+// annotateCaseEvents adds the tags, bookmarks and comments of events, read in
+// one batch, and the case dispositions in dispositionsByEvent.
+func (h *APIHandler) annotateCaseEvents(events []storage.EventRow, dispositionsByEvent map[string]*storage.CaseDisposition) error {
+	pageEventIDs := make([]string, len(events))
+	for i := range events {
+		pageEventIDs[i] = events[i].EventID
+	}
+	annotationsByEvent, err := h.annotations.GetEventAnnotationsFullBatch(pageEventIDs)
+	if err != nil {
+		return fmt.Errorf("load case event annotations: %w", err)
+	}
+	for i := range events {
+		if disposition := dispositionsByEvent[events[i].EventID]; disposition != nil {
+			events[i].CaseDisposition = disposition
+		}
+		annotations := annotationsByEvent[events[i].EventID]
+		if annotations == nil {
+			continue
+		}
+		tagNames := make([]string, len(annotations.Tags))
+		for j, tag := range annotations.Tags {
+			tagNames[j] = tag.Name
+		}
+		events[i].Tags = tagNames
+		events[i].TagDetails = annotations.Tags
+		events[i].Bookmarked = annotations.Bookmarked
+		events[i].BookmarkCategories = annotations.BookmarkCategories
+		events[i].Bookmarks = annotations.Bookmarks
+		events[i].CommentCount = annotations.CommentCount
+		events[i].Comments = annotations.Comments
+	}
+	return nil
+}
+
+// caseExportPageSize is how many events the case export annotates, renders and
+// sends at a time.
+var caseExportPageSize = 500
+
 // HandleCaseEventsExport downloads the complete filtered Case View as CSV or
 // as a standalone, printable HTML report.
+//
+// It is served outside the request-wide query-generation lease
+// (newCaseAPIHandler) and streams the export in pages of caseExportPageSize
+// events:
+//
+//   - The lane membership, case dispositions and AI assessments are read once
+//     from the annotations.
+//   - The lane's events, in Case View order and with the columns the export
+//     shows, are read in one query under one lease, which is released before
+//     anything is written. The rows, their order and their columns are those
+//     of that one generation: a live publication during the download adds no
+//     row and changes none, and is in the next export.
+//   - Page by page, the events' tags, comments and bookmarks are read and the
+//     page is rendered and sent; a written page's rows are dropped. Memory
+//     beyond the membership and the rows' columns is bounded by one page,
+//     and a slow download holds up no publication.
+//   - A failure after the answer has started aborts the connection, so the
+//     browser reports a failed download instead of keeping a truncated file.
 func (h *APIHandler) HandleCaseEventsExport(w http.ResponseWriter, r *http.Request) {
 	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
 	if err := validateEnum(format, "format", "csv", "html"); err != nil {
@@ -564,19 +609,28 @@ func (h *APIHandler) HandleCaseEventsExport(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	expected, err := requestedDataVersion(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	membership, err := h.selectCaseEvents(selection)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Failed to load case events")
 		return
 	}
-	result, err := h.loadCaseEvents(
+	snapshot, lease, ok := h.acquireQuerySnapshot(w, expected)
+	if !ok {
+		return
+	}
+	result, err := h.searchCaseEvents(
 		r.Context(),
 		membership.EventIDs,
-		membership.Dispositions,
 		selection.sortDescending(),
 		max(1, len(membership.EventIDs)),
 		0,
 	)
+	lease.Release()
 	if err != nil {
 		if requestCancelled(w, r) {
 			return
@@ -584,11 +638,10 @@ func (h *APIHandler) HandleCaseEventsExport(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusInternalServerError, "Failed to create case export")
 		return
 	}
-	attachCaseMembershipSnapshot(result, membership)
+	events := result.Events
 
 	caseName := "case"
-	if snapshot, snapshotErr := h.querySnapshot(r.Context()); snapshotErr == nil &&
-		snapshot.meta != nil && strings.TrimSpace(snapshot.meta.CaseName) != "" {
+	if snapshot.meta != nil && strings.TrimSpace(snapshot.meta.CaseName) != "" {
 		caseName = snapshot.meta.CaseName
 	}
 	generatedAt := time.Now().UTC()
@@ -597,32 +650,52 @@ func (h *APIHandler) HandleCaseEventsExport(w http.ResponseWriter, r *http.Reque
 		sanitizeCaseExportFilename(caseName),
 		generatedAt.Format("20060102-150405Z"),
 	)
-
 	var (
-		content     []byte
+		writer      caseExportWriter
 		contentType string
 		filename    string
 	)
 	if format == "csv" {
-		content, err = buildCaseCSV(result.Events, selection)
+		writer = newCaseCSVWriter(w, selection)
 		contentType = "text/csv; charset=utf-8"
 		filename = baseFilename + ".csv"
 	} else {
-		content, err = buildCaseHTML(caseName, result.Events, selection, generatedAt)
+		writer = newCaseHTMLWriter(w, caseName, selection, generatedAt)
 		contentType = "text/html; charset=utf-8"
 		filename = baseFilename + ".html"
 	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Failed to render case export")
-		return
-	}
-
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Length", strconv.Itoa(len(content)))
+	w.Header().Set(dataVersionHeader, strconv.FormatUint(snapshot.generation, 10))
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(content)
+
+	abort := func(what string, err error) {
+		if r.Context().Err() == nil {
+			logInternalError(r, what, err)
+		}
+		panic(http.ErrAbortHandler)
+	}
+	if err := writer.begin(len(events)); err != nil {
+		abort("Failed to write case export", err)
+	}
+	for start := 0; start < len(events); start += caseExportPageSize {
+		if err := r.Context().Err(); err != nil {
+			abort("Case export cancelled", err)
+		}
+		page := events[start:min(start+caseExportPageSize, len(events))]
+		if err := h.annotateCaseEvents(page, membership.Dispositions); err != nil {
+			abort("Failed to load the annotations of a case export page", err)
+		}
+		attachCaseMembershipSnapshot(&storage.EventsResult{Events: page}, membership)
+		if err := writer.writeEvents(page); err != nil {
+			abort("Failed to write case export", err)
+		}
+		clear(page)
+	}
+	if err := writer.end(); err != nil {
+		abort("Failed to write case export", err)
+	}
 }
 
 func caseSelectionIncludes(values []string, wanted string) bool {
@@ -839,15 +912,56 @@ func spreadsheetTextCell(value string) string {
 	return value
 }
 
+// caseExportWriter writes a case export a page of events at a time: begin,
+// then writeEvents for each page in order, then end.
+type caseExportWriter interface {
+	begin(itemCount int) error
+	writeEvents(events []storage.EventRow) error
+	end() error
+}
+
+// writeCaseExport writes events as a whole export, in one page.
+func writeCaseExport(writer caseExportWriter, events []storage.EventRow) error {
+	if err := writer.begin(len(events)); err != nil {
+		return err
+	}
+	if err := writer.writeEvents(events); err != nil {
+		return err
+	}
+	return writer.end()
+}
+
+// caseCSVWriter writes the CSV case export.
+type caseCSVWriter struct {
+	out       io.Writer
+	csv       *csv.Writer
+	selection caseEventsSelection
+}
+
+func newCaseCSVWriter(out io.Writer, selection caseEventsSelection) *caseCSVWriter {
+	return &caseCSVWriter{out: out, csv: csv.NewWriter(out), selection: selection}
+}
+
 func buildCaseCSV(events []storage.EventRow, selection caseEventsSelection) ([]byte, error) {
 	var buffer bytes.Buffer
-	buffer.WriteString("\xEF\xBB\xBF")
-	writer := csv.NewWriter(&buffer)
-	if err := writer.Write(caseCSVHeader); err != nil {
+	if err := writeCaseExport(newCaseCSVWriter(&buffer, selection), events); err != nil {
 		return nil, err
 	}
+	return buffer.Bytes(), nil
+}
+
+// begin writes the byte order mark and the header row.
+func (c *caseCSVWriter) begin(int) error {
+	if _, err := io.WriteString(c.out, "\xEF\xBB\xBF"); err != nil {
+		return err
+	}
+	return c.csv.Write(caseCSVHeader)
+}
+
+// writeEvents writes the rows of events.
+func (c *caseCSVWriter) writeEvents(events []storage.EventRow) error {
 	for _, event := range events {
-		annotations := filteredCaseAnnotations(event, selection)
+		annotations := filteredCaseAnnotations(event, c.selection)
 		record := []string{
 			caseEventTimestamp(event),
 			event.TimeKind,
@@ -883,15 +997,17 @@ func buildCaseCSV(events []storage.EventRow, selection caseEventsSelection) ([]b
 				record[i] = spreadsheetTextCell(record[i])
 			}
 		}
-		if err := writer.Write(record); err != nil {
-			return nil, err
+		if err := c.csv.Write(record); err != nil {
+			return err
 		}
 	}
-	writer.Flush()
-	if err := writer.Error(); err != nil {
-		return nil, err
-	}
-	return buffer.Bytes(), nil
+	c.csv.Flush()
+	return c.csv.Error()
+}
+
+func (c *caseCSVWriter) end() error {
+	c.csv.Flush()
+	return c.csv.Error()
 }
 
 func caseExportFilterLabel(selection caseEventsSelection) string {
@@ -920,19 +1036,49 @@ func caseExportFilterLabel(selection caseEventsSelection) string {
 	return label
 }
 
+// caseHTMLWriter writes the HTML case report. Each part of the report is a
+// template of caseExportHTMLTemplate, executed in turn: "head", a "day"
+// heading before each new day, an "event" for each event ("empty" when there
+// is none) and "foot". Every part starts and ends between elements, so
+// html/template escapes each value as it did when the report was one
+// template.
+type caseHTMLWriter struct {
+	out       io.Writer
+	report    caseExportReport
+	selection caseEventsSelection
+	day       string // the day heading written last
+	events    int    // the events written so far
+}
+
+func newCaseHTMLWriter(out io.Writer, caseName string, selection caseEventsSelection, generatedAt time.Time) *caseHTMLWriter {
+	return &caseHTMLWriter{out: out, selection: selection, report: caseExportReport{
+		CaseName:    caseName,
+		FilterLabel: caseExportFilterLabel(selection),
+		GeneratedAt: generatedAt.Format("2006-01-02 15:04:05 UTC"),
+	}}
+}
+
 func buildCaseHTML(
 	caseName string,
 	events []storage.EventRow,
 	selection caseEventsSelection,
 	generatedAt time.Time,
 ) ([]byte, error) {
-	report := caseExportReport{
-		CaseName:    caseName,
-		FilterLabel: caseExportFilterLabel(selection),
-		GeneratedAt: generatedAt.Format("2006-01-02 15:04:05 UTC"),
-		ItemCount:   strconv.Itoa(len(events)),
+	var buffer bytes.Buffer
+	if err := writeCaseExport(newCaseHTMLWriter(&buffer, caseName, selection, generatedAt), events); err != nil {
+		return nil, err
 	}
+	return buffer.Bytes(), nil
+}
 
+func (c *caseHTMLWriter) begin(itemCount int) error {
+	c.report.ItemCount = strconv.Itoa(itemCount)
+	return caseExportHTMLTemplate.ExecuteTemplate(c.out, "head", c.report)
+}
+
+// writeEvents writes events, each after the heading of its day when that
+// changes.
+func (c *caseHTMLWriter) writeEvents(events []storage.EventRow) error {
 	for _, event := range events {
 		dayLabel := "UNTIMED EVIDENCE"
 		clock := "Untimed"
@@ -942,10 +1088,13 @@ func buildCaseHTML(
 			clock = event.Ts.UTC().Format("15:04")
 			timestamp = event.Ts.UTC().Format("2006-01-02 15:04:05 UTC")
 		}
-		if len(report.Days) == 0 || report.Days[len(report.Days)-1].Label != dayLabel {
-			report.Days = append(report.Days, caseExportDay{Label: dayLabel})
+		if c.events == 0 || c.day != dayLabel {
+			if err := caseExportHTMLTemplate.ExecuteTemplate(c.out, "day", caseExportDay{Label: dayLabel}); err != nil {
+				return err
+			}
+			c.day = dayLabel
 		}
-		annotations := filteredCaseAnnotations(event, selection)
+		annotations := filteredCaseAnnotations(event, c.selection)
 		reportEvent := caseExportEvent{
 			Timestamp:  timestamp,
 			ObservedAt: caseEventObservedAt(event),
@@ -1012,15 +1161,21 @@ func buildCaseHTML(
 				Evidence:   strings.Join(assessment.EvidenceEventIDs, ", "),
 			})
 		}
-		day := &report.Days[len(report.Days)-1]
-		day.Events = append(day.Events, reportEvent)
+		if err := caseExportHTMLTemplate.ExecuteTemplate(c.out, "event", reportEvent); err != nil {
+			return err
+		}
+		c.events++
 	}
+	return nil
+}
 
-	var buffer bytes.Buffer
-	if err := caseExportHTMLTemplate.Execute(&buffer, report); err != nil {
-		return nil, err
+func (c *caseHTMLWriter) end() error {
+	if c.events == 0 {
+		if err := caseExportHTMLTemplate.ExecuteTemplate(c.out, "empty", nil); err != nil {
+			return err
+		}
 	}
-	return buffer.Bytes(), nil
+	return caseExportHTMLTemplate.ExecuteTemplate(c.out, "foot", nil)
 }
 
 func sanitizeCaseExportFilename(value string) string {
@@ -1042,7 +1197,7 @@ func sanitizeCaseExportFilename(value string) string {
 	return result
 }
 
-var caseExportHTMLTemplate = template.Must(template.New("case-report").Parse(`<!doctype html>
+var caseExportHTMLTemplate = template.Must(template.New("case-report").Parse(`{{define "head"}}<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -1051,5 +1206,5 @@ var caseExportHTMLTemplate = template.Must(template.New("case-report").Parse(`<!
 :root{color-scheme:dark;--bg:#0d1316;--panel:#151d21;--line:#2a3b43;--text:#edf3f5;--muted:#9aa8ae;--human:#77e55b;--agent:#38cff5;--gold:#ffc928}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}main{max-width:1040px;margin:0 auto;padding:44px 28px 72px}header{border-bottom:1px solid var(--line);padding-bottom:24px;margin-bottom:34px}.eyebrow{color:var(--agent);font-size:12px;font-weight:750;letter-spacing:.14em;text-transform:uppercase}h1{margin:7px 0 12px;font-size:32px;line-height:1.15}.report-meta{display:flex;flex-wrap:wrap;gap:10px 24px;color:var(--muted)}.day{position:relative;margin:32px 0 14px 156px;font-size:14px;letter-spacing:.08em;text-transform:uppercase}.day:after{content:"";position:absolute;left:0;right:0;bottom:-7px;height:1px;background:var(--line)}.event{display:grid;grid-template-columns:116px 1fr;gap:20px;position:relative;padding-bottom:16px}.event:before{content:"";position:absolute;left:125px;top:0;bottom:0;width:1px;background:#176d84}.event:after{content:"";position:absolute;left:121px;top:25px;width:9px;height:9px;border-radius:50%;background:var(--agent);box-shadow:0 0 10px #38cff580}.event-time{padding-top:16px;color:var(--muted);font:12px ui-monospace,SFMono-Regular,Consolas,monospace;text-align:right}.event-card{margin-left:12px;border:1px solid var(--line);border-left:3px solid var(--agent);border-radius:5px;background:var(--panel);overflow:hidden;break-inside:avoid}.event-header{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line)}h3{margin:0;font-size:16px;overflow-wrap:anywhere}.score{min-width:34px;padding:3px 8px;border-radius:999px;color:#111;background:var(--gold);font-weight:800;text-align:center}.object-type{padding:2px 7px;border:1px solid var(--agent);border-radius:999px;color:var(--agent);font-size:10px;font-weight:750;letter-spacing:.04em;text-transform:uppercase}.event-meta{display:flex;flex-wrap:wrap;gap:6px 18px;padding:9px 14px 0;color:var(--muted);font-size:11px}.entity{padding:8px 14px 2px;color:#c6d1d5;font:11px ui-monospace,SFMono-Regular,Consolas,monospace;overflow-wrap:anywhere}.annotations{display:grid;gap:8px;padding:12px 14px 14px}.assessment{padding:10px 12px;border-left:3px solid var(--agent);background:#102c34}.assessment-head{display:flex;gap:12px;color:var(--agent);font-size:11px;font-weight:800;text-transform:uppercase}.assessment-meta{margin-top:4px;color:var(--muted);font-size:10px}.comment{padding:10px 12px;border-left:3px solid;white-space:pre-wrap;overflow-wrap:anywhere}.comment.human{border-color:var(--human);background:#15301c}.comment.agent{border-color:var(--agent);background:#102c34}.annotation-author{margin-bottom:4px;font-size:11px;font-weight:800}.human .annotation-author,.bookmark.human{color:var(--human)}.agent .annotation-author,.bookmark.agent{color:var(--agent)}.tags{display:flex;flex-wrap:wrap;gap:6px}.tag{padding:2px 7px;border-radius:999px;font-size:10px;font-weight:750;text-transform:uppercase}.tag.human{color:var(--human);background:#203d25}.tag.agent{color:var(--agent);background:#153640}.bookmark{font-size:11px;font-weight:700}.empty{margin:60px 0;color:var(--muted);text-align:center}footer{margin:36px 0 0 156px;padding-top:14px;border-top:1px solid var(--line);color:var(--muted);font-size:11px}@media(max-width:700px){main{padding:24px 14px}.day{margin-left:0}.event{grid-template-columns:1fr;gap:4px}.event:before,.event:after{display:none}.event-time{text-align:left}.event-card{margin-left:0}footer{margin-left:0}}@media print{:root{color-scheme:light;--bg:#fff;--panel:#fff;--line:#cdd5d8;--text:#111;--muted:#566268}body{print-color-adjust:exact;-webkit-print-color-adjust:exact}main{max-width:none;padding:20px}}
 </style></head>
 <body><main><header><div class="eyebrow">THOR Lens · Case Report</div><h1>{{.CaseName}}</h1><div class="report-meta"><span><strong>{{.ItemCount}}</strong> case items</span><span>{{.FilterLabel}}</span><span>Generated {{.GeneratedAt}}</span></div></header>
-{{if .Days}}{{range .Days}}<h2 class="day">{{.Label}}</h2>{{range .Events}}<article class="event"><div class="event-time">{{.Clock}}</div><div class="event-card"><div class="event-header">{{if .Score}}<span class="score">{{.Score}}</span>{{end}}<span class="object-type">{{.ObjectType}}</span><h3>{{if .Title}}{{.Title}}{{else}}{{.Entity}}{{end}}</h3></div><div class="event-meta"><span><strong>Timestamp:</strong> {{.Timestamp}}</span><span><strong>Lane:</strong> {{.CaseLane}}</span>{{if .Disposition}}<span><strong>Disposition:</strong> {{.Disposition}}</span>{{end}}<span><strong>Time kind:</strong> {{.TimeKind}}</span>{{if .TimeBasis}}<span><strong>Time basis:</strong> {{.TimeBasis}}</span>{{end}}{{if .ObservedAt}}<span><strong>Observed:</strong> {{.ObservedAt}}</span>{{end}}{{if .RecordKind}}<span><strong>Record kind:</strong> {{.RecordKind}}</span>{{end}}{{if .Module}}<span><strong>Module:</strong> {{.Module}}</span>{{end}}{{if .ScanID}}<span><strong>Scan ID:</strong> {{.ScanID}}</span>{{end}}{{if .Hostname}}<span><strong>Host:</strong> {{.Hostname}}</span>{{end}}{{if .SourceFile}}<span><strong>Source:</strong> {{.SourceFile}}{{if .SourceLine}}:{{.SourceLine}}{{end}}</span>{{end}}<span><strong>Event ID:</strong> {{.EventID}}</span></div>{{if .Entity}}<div class="entity">{{.Entity}}</div>{{end}}<div class="annotations">{{range .Assessments}}<div class="assessment"><div class="assessment-head"><span>{{.Verdict}}</span><span>{{.Confidence}}</span></div><div>{{.Summary}}</div><div class="assessment-meta">{{if .Scenario}}Scenario {{.Scenario}}{{end}}{{if .Model}} · Model {{.Model}}{{end}}{{if .Evidence}} · Evidence {{.Evidence}}{{end}}</div></div>{{end}}{{range .Comments}}<div class="comment {{.Category}}"><div class="annotation-author">{{.Author}}</div><div>{{.Text}}</div></div>{{end}}{{if .Tags}}<div class="tags">{{range .Tags}}<span class="tag {{.Category}}">{{.Name}}</span>{{end}}</div>{{end}}{{range .Bookmarks}}<div class="bookmark {{.Category}}">★ {{.Label}}</div>{{end}}</div></div></article>{{end}}{{end}}{{else}}<div class="empty">No case items matched the selected filters.</div>{{end}}
-<footer>Generated by THOR Lens. Times are shown in UTC.</footer></main></body></html>`))
+{{end}}{{define "day"}}<h2 class="day">{{.Label}}</h2>{{end}}{{define "event"}}<article class="event"><div class="event-time">{{.Clock}}</div><div class="event-card"><div class="event-header">{{if .Score}}<span class="score">{{.Score}}</span>{{end}}<span class="object-type">{{.ObjectType}}</span><h3>{{if .Title}}{{.Title}}{{else}}{{.Entity}}{{end}}</h3></div><div class="event-meta"><span><strong>Timestamp:</strong> {{.Timestamp}}</span><span><strong>Lane:</strong> {{.CaseLane}}</span>{{if .Disposition}}<span><strong>Disposition:</strong> {{.Disposition}}</span>{{end}}<span><strong>Time kind:</strong> {{.TimeKind}}</span>{{if .TimeBasis}}<span><strong>Time basis:</strong> {{.TimeBasis}}</span>{{end}}{{if .ObservedAt}}<span><strong>Observed:</strong> {{.ObservedAt}}</span>{{end}}{{if .RecordKind}}<span><strong>Record kind:</strong> {{.RecordKind}}</span>{{end}}{{if .Module}}<span><strong>Module:</strong> {{.Module}}</span>{{end}}{{if .ScanID}}<span><strong>Scan ID:</strong> {{.ScanID}}</span>{{end}}{{if .Hostname}}<span><strong>Host:</strong> {{.Hostname}}</span>{{end}}{{if .SourceFile}}<span><strong>Source:</strong> {{.SourceFile}}{{if .SourceLine}}:{{.SourceLine}}{{end}}</span>{{end}}<span><strong>Event ID:</strong> {{.EventID}}</span></div>{{if .Entity}}<div class="entity">{{.Entity}}</div>{{end}}<div class="annotations">{{range .Assessments}}<div class="assessment"><div class="assessment-head"><span>{{.Verdict}}</span><span>{{.Confidence}}</span></div><div>{{.Summary}}</div><div class="assessment-meta">{{if .Scenario}}Scenario {{.Scenario}}{{end}}{{if .Model}} · Model {{.Model}}{{end}}{{if .Evidence}} · Evidence {{.Evidence}}{{end}}</div></div>{{end}}{{range .Comments}}<div class="comment {{.Category}}"><div class="annotation-author">{{.Author}}</div><div>{{.Text}}</div></div>{{end}}{{if .Tags}}<div class="tags">{{range .Tags}}<span class="tag {{.Category}}">{{.Name}}</span>{{end}}</div>{{end}}{{range .Bookmarks}}<div class="bookmark {{.Category}}">★ {{.Label}}</div>{{end}}</div></div></article>{{end}}{{define "empty"}}<div class="empty">No case items matched the selected filters.</div>{{end}}{{define "foot"}}
+<footer>Generated by THOR Lens. Times are shown in UTC.</footer></main></body></html>{{end}}`))

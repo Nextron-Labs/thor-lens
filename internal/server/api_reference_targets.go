@@ -40,8 +40,11 @@ func (h *APIHandler) HandleReferenceTargets(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	events, err := h.query.GetEventsMatchingReferenceIDsForCorrelation([]string{targetID}, limit+1)
+	events, err := h.query.GetEventsMatchingReferenceIDsForCorrelationContext(r.Context(), []string{targetID}, limit+1)
 	if err != nil {
+		if requestCancelled(w, r) {
+			return
+		}
 		log.Error().Err(err).Str("target_id", targetID).Msg("Reference target lookup failed")
 		writeError(w, http.StatusInternalServerError, "Reference target lookup failed")
 		return

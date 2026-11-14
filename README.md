@@ -1045,6 +1045,20 @@ case cannot be opened, the server log says why and every `/api/agents/...`
 route answers `503`; earlier versions answered `404` as for an unknown path.
 Every request passes the [request checks](#request-checks) first.
 
+A case request reads the case data of one version while it queries, and a live
+publication waits for it. It does not hold that version while it waits for its
+client: the request body, at most 1 MiB, is read first and must arrive within
+30 seconds (otherwise `400`), and the answer is sent after the queries are done.
+`GET /api/case-events/export` reads the lane's events in one query and then
+sends the export 500 events at a time, without `Content-Length`; a failure
+after the export has started ends the connection, so the download fails
+instead of saving a shortened file. Closing or switching the case cancels its
+requests and MCP calls; one that still waits for its client two seconds later,
+because the client stopped sending or reading, is disconnected. Earlier
+versions held the case data while a request waited for its client, so such a
+client held up live publications, the requests behind them, and **Close
+case…** for as long as it stayed connected.
+
 The time bounds of the event list, the filtered counts and the histograms
 (`from`, `to`, `min_date`, `max_date`) take an RFC 3339 time, the same without
 an offset (read as UTC), or a date, between `1677-09-22T00:00:00Z` and
