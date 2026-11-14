@@ -171,3 +171,19 @@ func TestImportFailsWhenWritingAnEventPanics(t *testing.T) {
 	}
 	requireNothingStaged(t, dir, "case")
 }
+
+type panickingReader struct{}
+
+func (panickingReader) Read([]byte) (int, error) { panic("test: decompression panicked") }
+
+// A panic while a file is read or decompressed is a read error, which fails
+// the import after importFile has stopped its parse workers and collector.
+// Run reads through the real decompressors, so the test calls the guard.
+func TestReadingAFileThatPanicsIsAReadError(t *testing.T) {
+	run := &importRun{}
+	_, _, err := run.readLinesGuarded(inputFile{path: "input.jsonl.zst"}, panickingReader{}, make(chan lineWork, 1))
+	if err == nil || !strings.Contains(err.Error(), "read input.jsonl.zst: internal error") ||
+		strings.Contains(err.Error(), "test: decompression panicked") {
+		t.Fatalf("readLinesGuarded() error = %v, want an internal read error without the panic value", err)
+	}
+}

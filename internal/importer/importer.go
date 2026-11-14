@@ -448,7 +448,7 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 		go func() {
 			defer wg.Done()
 			for work := range lineChan {
-				resultChan <- fileLineParser(run, file, work)
+				resultChan <- run.parseLineGuarded(file, work)
 			}
 		}()
 	}
@@ -466,11 +466,11 @@ func (run *importRun) importFile(file inputFile) (*FileResult, error) {
 	go func() {
 		defer close(collectorDone)
 		for parsed := range resultChan {
-			collector.collect(parsed)
+			collector.collectGuarded(parsed)
 		}
 	}()
 
-	inputLines, blankLines, readErr := run.readLines(file, reader, lineChan)
+	inputLines, blankLines, readErr := run.readLinesGuarded(file, reader, lineChan)
 
 	close(lineChan)
 	wg.Wait()
