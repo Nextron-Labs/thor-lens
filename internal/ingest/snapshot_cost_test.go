@@ -92,6 +92,7 @@ func openReceiverWithScans(tb testing.TB, scans int, durable bool) *Receiver {
 		}
 		receiver.state.Records++
 		receiver.state.Bytes += int64(len(record))
+		receiver.dirtyKeys[key] = struct{}{}
 	}
 	if durable {
 		receiver.dirtyManifest = true

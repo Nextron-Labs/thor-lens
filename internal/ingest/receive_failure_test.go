@@ -555,8 +555,9 @@ func TestReceiveFailureWithRecordsPendingIsNotHealthyAfterRestart(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
+			scanLog := readManifest(t, recovered.sessionDir).ScanLog.File
 			for _, entry := range entries {
-				if name := entry.Name(); name != manifestFileName && name != sessionLockFileName && name != "sources" {
+				if name := entry.Name(); name != manifestFileName && name != scanLog && name != sessionLockFileName && name != "sources" {
 					t.Errorf("session directory keeps %s after the restart", name)
 				}
 			}

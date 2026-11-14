@@ -44,10 +44,13 @@ func TestScanLifecycleMetadataAndOpaqueRefSurviveV1Recovery(t *testing.T) {
 	}
 
 	// Simulate a manifest written by the additive v1 schema before scan refs
-	// and tombstones existed. Reopening must derive and persist the same ref
-	// without changing the manifest version.
-	manifestPath := filepath.Join(casesDir, ".incoming", "lifecycle", manifestFileName)
-	data, err := os.ReadFile(manifestPath)
+	// and tombstones existed: one file that holds the scans. Reopening must
+	// derive and persist the same ref, in the scan log of the upgrade.
+	sessionDir := filepath.Join(casesDir, ".incoming", "lifecycle")
+	manifestPath := filepath.Join(sessionDir, manifestFileName)
+	singleFile := readManifest(t, sessionDir)
+	singleFile.Version, singleFile.ScanLog = manifestVersionSingleFile, nil
+	data, err := json.Marshal(singleFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,10 +78,11 @@ func TestScanLifecycleMetadataAndOpaqueRefSurviveV1Recovery(t *testing.T) {
 	if len(recoveredSnapshot.Scans) != 1 || recoveredSnapshot.Scans[0].ScanRef != firstRef {
 		t.Fatalf("recovered scan refs = %#v, want %q", recoveredSnapshot.Scans, firstRef)
 	}
-	committed := readSessionFile(t, manifestPath)
-	var normalized manifest
-	if err := json.Unmarshal(committed, &normalized); err != nil || normalized.Version != 1 || !strings.Contains(string(committed), firstRef) {
-		t.Fatalf("normalized v1 manifest = %s", committed)
+	upgraded := readManifest(t, sessionDir)
+	scanLog := readSessionFile(t, filepath.Join(sessionDir, upgraded.ScanLog.File))
+	if upgraded.Version != manifestVersion || !strings.Contains(string(scanLog), firstRef) {
+		t.Fatalf("upgraded manifest version %d with scan log %s, want version %d with ref %q",
+			upgraded.Version, scanLog, manifestVersion, firstRef)
 	}
 }
 

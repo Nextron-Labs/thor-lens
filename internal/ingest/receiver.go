@@ -77,9 +77,17 @@ type Receiver struct {
 	interruptedConnections atomic.Int64
 	discardedFrames        atomic.Int64
 
-	dirtySources   map[string]struct{}
+	dirtySources map[string]struct{}
+	// dirtyKeys are the identities whose source, scan or removed scan changed
+	// since the last checkpoint: what its scan log write adds.
+	dirtyKeys      map[string]struct{}
 	dirtyManifest  bool
 	pendingRecords int
+	// publishedScanLog is the scan log that the last published checkpoint
+	// names, and sweepScanLogs is set when a compaction left an old log for
+	// sweepScanLogsLocked.
+	publishedScanLog string
+	sweepScanLogs    bool
 	// generation counts the receiver states fixed for a checkpoint,
 	// publishedGeneration is the newest one renamed into place, and inFlight
 	// is the one a checkpoint prepares outside r.mu, if any.
@@ -149,7 +157,8 @@ func Open(cfg Config) (*Receiver, error) {
 		// One record of the MaxInFlightFrames x MaxRecordBytes budget is the
 		// overdraft, see frameBudget.
 		frameBudget:  newFrameBudget((normalized.MaxInFlightFrames - 1) * normalized.MaxRecordBytes),
-		dirtySources: make(map[string]struct{}), flushStop: make(chan struct{}), flushDone: make(chan struct{}),
+		dirtySources: make(map[string]struct{}), dirtyKeys: make(map[string]struct{}),
+		flushStop: make(chan struct{}), flushDone: make(chan struct{}),
 		shutdown: make(chan struct{}), appendLocks: make(map[string]*sync.Mutex), newSources: make(map[string]*manifestSource),
 	}
 	receiver.deniedConnections.Store(state.DeniedConnections)
@@ -208,6 +217,9 @@ func Open(cfg Config) (*Receiver, error) {
 		receiver.listenAddress = listener.Addr().String()
 	}
 	receiver.resumed = !created && receiver.state.AutoManaged && receiver.state.Lifecycle == LifecycleOpen
+	receiver.publishedScanLog = receiver.state.ScanLog.File
+	// The saves above replaced the scan log, and every one of them is durable.
+	removeScanLogs(sessionDir, receiver.publishedScanLog)
 	go receiver.flushLoop()
 	releaseOnError = false
 	return receiver, nil
@@ -776,6 +788,7 @@ func (r *Receiver) recordSource(connection net.Conn, key, hostname, scanID strin
 			removed.IgnoredRecords++
 			removed.LastIgnoredAt = timePointer(now)
 			r.markDirtyLocked(nil)
+			r.dirtyKeys[key] = struct{}{}
 			return nil, nil
 		}
 	}
