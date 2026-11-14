@@ -147,6 +147,19 @@ type ExclusionFilter struct {
 // AnnotationsStore manages the SQLite sidecar for mutable annotations
 type AnnotationsStore struct {
 	db *sql.DB
+	// staleSchemaVersion is the schema version of a database on read-only
+	// storage that this build could not upgrade, and 0 when the database has
+	// this build's schema. A read that needs a column added after it checks
+	// schemaAtLeast.
+	staleSchemaVersion int
+}
+
+// schemaAtLeast reports whether the database has the schema of version, so
+// that a read may name the columns that version added. Only a database on
+// read-only storage can be older than this build (see
+// oldestReadableAnnotationVersion).
+func (s *AnnotationsStore) schemaAtLeast(version int) bool {
+	return s.staleSchemaVersion == 0 || s.staleSchemaVersion >= version
 }
 
 // sqliteDSN returns the go-sqlite3 DSN that opens the database file dbPath with
@@ -190,15 +203,23 @@ func NewAnnotationsStore(caseDir string) (*AnnotationsStore, error) {
 // change appends a migration; a migration that has shipped is never edited,
 // because analysts' databases already ran it.
 var annotationMigrations = []func(*sql.Tx) error{
-	migrateUnversionedAnnotations, // to version 1
-	migrateCaseVerdicts,           // to version 2
+	migrateUnversionedAnnotations,            // to version 1
+	migrateCaseVerdicts,                      // to version 2
+	migrateExclusionOriginAndCommentDeletion, // to version 3
 }
 
 // oldestReadableAnnotationVersion is the oldest schema version this build
 // reads when it cannot upgrade the database because the case is on read-only
 // storage. Version 2 only lets the disposition tables take the confirmed
 // status, which matters to writes alone, and SQLite refuses every write to
-// such a database anyway.
+// such a database anyway. Version 3 adds columns that reads name: the origin
+// of exclusion filters and the deletion time of comments. A read of them
+// checks schemaAtLeast(3) and, on an older database, reads every filter as
+// one whose origin was not recorded and every comment as live, which is all
+// such a database can hold.
+//
+// A build older than version 3 refuses a version 3 database
+// (annotationSchemaTooNewError) instead of writing to it.
 const oldestReadableAnnotationVersion = 1
 
 // migrate brings the database to the schema version of this build. Opening a
@@ -229,6 +250,9 @@ func (s *AnnotationsStore) migrate() error {
 			if err := annotationMigrations[version](tx); err != nil {
 				if isReadOnlyDatabase(err) && version >= oldestReadableAnnotationVersion {
 					_ = tx.Rollback()
+					// The migrations before this one ran without writing, so
+					// the database has the schema of this version.
+					s.staleSchemaVersion = version
 					log.Warn().Int("schema_version", version).
 						Msg("Opened a read-only annotations.sqlite without upgrading its schema; the next writable opening upgrades it")
 					return closeStaleAgentProvenance(s.db)
@@ -501,6 +525,40 @@ func migrateUnversionedAnnotations(tx *sql.Tx) error {
 		return err
 	}
 	return migrateAIAssessments(tx)
+}
+
+// migrateExclusionOriginAndCommentDeletion is migration 3.
+//
+// Exclusion filters record who saved them: origin is 'analyst' (the web UI)
+// or 'agent' (an MCP client), client is 'web' or the name the MCP client gave,
+// and run_id and scenario_id are the run provenance an agent gave. Filters
+// saved before this migration keep NULL there: their origin was not recorded,
+// and they count as the analyst's.
+//
+// Comments get deleted_at, the time a comment was soft-deleted, NULL while it
+// is live. idx_comments_live, led by deleted_at, covers the reads of the
+// commented events among the live comments, of every origin or of one, such
+// as the commented-by filter; a read by event keeps using
+// idx_comments_event_id.
+//
+// The columns are added only where missing, so the migration also completes
+// a database whose recorded version is older than its tables.
+func migrateExclusionOriginAndCommentDeletion(tx *sql.Tx) error {
+	for _, column := range []struct{ table, name, definition string }{
+		{"exclusion_filters", "origin", "TEXT CHECK(origin IN ('analyst', 'agent'))"},
+		{"exclusion_filters", "client", "TEXT"},
+		{"exclusion_filters", "run_id", "TEXT"},
+		{"exclusion_filters", "scenario_id", "TEXT"},
+		{"comments", "deleted_at", "TEXT"},
+	} {
+		if err := addColumnIfMissing(tx, column.table, column.name, column.definition); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec("CREATE INDEX IF NOT EXISTS idx_comments_live ON comments(deleted_at, category, event_id)"); err != nil {
+		return fmt.Errorf("create the live comment index: %w", err)
+	}
+	return nil
 }
 
 // addColumnIfMissing adds a column to a table that lacks it. SQLite has no ADD

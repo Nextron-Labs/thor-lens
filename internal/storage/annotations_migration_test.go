@@ -805,17 +805,22 @@ func TestAnnotationsStoreOpensDatabasesOfEarlierReleases(t *testing.T) {
 	}
 }
 
-// The newest shape before versioning is the schema of the store itself: the
-// first opening must leave its tables and rows as they are. Only version 2
-// changes it: it rebuilds the disposition tables to allow the confirmed status,
-// which rewrites their schema entries and moves the history's sequence entry.
+// The newest shape before versioning is the schema of version 2, which
+// differs from version 1 only in a CHECK constraint that the shape leaves
+// out: the first opening must leave its tables and rows as they are. Only
+// versions 2 and 3 change it. Version 2 rebuilds the disposition tables to
+// allow the confirmed status, which rewrites their schema entries and moves
+// the history's sequence entry. Version 3 adds columns to comments and
+// exclusion_filters, which rewrites their schema entries and leaves the new
+// columns NULL in every row, and adds idx_comments_live.
 func TestAnnotationsStoreLeavesCurrentUnversionedDatabaseRows(t *testing.T) {
 	schemas := historicAnnotationSchemas()
 	current := schemas[len(schemas)-1]
-	dir := t.TempDir()
+	dir, version2 := t.TempDir(), t.TempDir()
 	createHistoricAnnotationDatabase(t, dir, current)
-	if got, want := annotationSchemaShapeOfFile(t, dir), newAnnotationSchemaShape(t); strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("the newest historical shape is not the store's schema:\n  %s\nwant\n  %s",
+	createAnnotationDatabaseAtVersion(t, version2, 2)
+	if got, want := annotationSchemaShapeOfFile(t, dir), annotationSchemaShapeOfFile(t, version2); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("the newest historical shape is not the schema of version 2:\n  %s\nwant\n  %s",
 			strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
 	before := dumpAnnotationFile(t, dir)
@@ -826,11 +831,23 @@ func TestAnnotationsStoreLeavesCurrentUnversionedDatabaseRows(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	after := dumpAnnotationDatabase(t, store)
+	// Leave out the columns version 3 added, which must be NULL.
+	for table, added := range map[string]int{"comments": 1, "exclusion_filters": 4} {
+		for index, row := range after[table] {
+			for range added {
+				row = strings.TrimSuffix(row, ", interface {}(nil)}") + "}"
+			}
+			after[table][index] = row
+		}
+	}
 	for _, dump := range []map[string][]string{before, after} {
 		// A versioned store records its schema version on this first opening.
 		delete(dump, "pragma user_version")
 		dump["sqlite_master"] = slices.DeleteFunc(dump["sqlite_master"], func(entry string) bool {
-			return strings.Contains(entry, "case_disposition")
+			return strings.Contains(entry, "case_disposition") ||
+				strings.HasPrefix(entry, `[]interface {}{"table", "comments", `) ||
+				strings.HasPrefix(entry, `[]interface {}{"table", "exclusion_filters", `) ||
+				strings.Contains(entry, "idx_comments_live")
 		})
 		slices.Sort(dump["sqlite_sequence"])
 	}
@@ -1204,8 +1221,8 @@ func createAnnotationDatabaseAtVersion(t *testing.T, dir string, version int, se
 // agent run's run and scenario IDs) and gives comments a deleted_at time for
 // a soft delete, NULL while the comment is live. Upgrading a version 2
 // database keeps every filter and comment: the filters saved before it have
-// no recorded origin, and every comment stays live. A partial index over the
-// live comments serves the reads that will leave deleted comments out.
+// no recorded origin, and every comment stays live. An index led by
+// deleted_at serves the reads that will leave deleted comments out.
 func TestAnnotationsMigration3RecordsExclusionOriginAndCommentDeletion(t *testing.T) {
 	dir := t.TempDir()
 	createAnnotationDatabaseAtVersion(t, dir, 2,
@@ -1290,5 +1307,66 @@ func TestAnnotationsMigration3RecordsExclusionOriginAndCommentDeletion(t *testin
 	}
 	if !strings.Contains(strings.Join(plan, "\n"), "USING COVERING INDEX idx_comments_live") {
 		t.Fatalf("the live commented events of an origin do not come from idx_comments_live:\n  %s", strings.Join(plan, "\n  "))
+	}
+}
+
+// A version 2 database on read-only storage still opens, without the columns
+// of version 3; the store knows they are missing, so a read can leave them
+// out. The next writable opening upgrades it.
+func TestReadOnlyVersion2AnnotationsDatabaseOpensWithoutVersion3Columns(t *testing.T) {
+	source, dir := t.TempDir(), t.TempDir()
+	createAnnotationDatabaseAtVersion(t, source, 2, `INSERT INTO exclusion_filters (pattern) VALUES ('noise')`)
+	// A WAL database is read with its -wal and -shm files, which a read-only
+	// folder cannot create.
+	copyOpenAnnotationDatabase(t, source, dir)
+	setWritable := func(writable bool) {
+		t.Helper()
+		fileMode, dirMode := os.FileMode(0o444), os.FileMode(0o555)
+		if writable {
+			fileMode, dirMode = 0o644, 0o755
+		}
+		files, err := filepath.Glob(filepath.Join(dir, "annotations.sqlite*"))
+		if err != nil {
+			t.Fatalf("list database files: %v", err)
+		}
+		for _, path := range append(files, dir) {
+			mode := fileMode
+			if path == dir {
+				mode = dirMode
+			}
+			if err := os.Chmod(path, mode); err != nil {
+				t.Fatalf("chmod %s: %v", path, err)
+			}
+		}
+	}
+	setWritable(false)
+	t.Cleanup(func() { setWritable(true) })
+	if file, err := os.OpenFile(filepath.Join(dir, "annotations.sqlite"), os.O_WRONLY, 0); err == nil {
+		_ = file.Close()
+		t.Skip("the read-only file is still writable (running as root?)")
+	}
+
+	store, err := NewAnnotationsStore(dir)
+	if err != nil {
+		t.Fatalf("opening a read-only version 2 database: %v", err)
+	}
+	if !store.schemaAtLeast(2) || store.schemaAtLeast(3) {
+		t.Fatalf("schemaAtLeast(2) = %v, schemaAtLeast(3) = %v; want true, false", store.schemaAtLeast(2), store.schemaAtLeast(3))
+	}
+	if patterns, err := store.GetExclusionPatterns(); err != nil || len(patterns) != 1 {
+		t.Fatalf("GetExclusionPatterns() = %v, %v; want the saved filter", patterns, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+
+	setWritable(true)
+	store, err = NewAnnotationsStore(dir)
+	if err != nil {
+		t.Fatalf("opening the writable database: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if !store.schemaAtLeast(3) {
+		t.Fatal("schemaAtLeast(3) = false after a writable opening")
 	}
 }
