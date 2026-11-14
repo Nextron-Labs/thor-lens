@@ -8,9 +8,9 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-// defaultMaxDiagnosticBytes bounds the diagnostic spool: room for a dozen
+// DefaultMaxDiagnosticBytes bounds the diagnostic spool: room for a dozen
 // frames of the largest default size, or thousands of small ones.
-const defaultMaxDiagnosticBytes = 64 << 20
+const DefaultMaxDiagnosticBytes = 64 << 20
 
 // errDiagnosticsFull is appendDiagnostic's answer to a frame that would take
 // the diagnostic spool past its limit.
@@ -24,19 +24,19 @@ var errNoSpace = errors.New("the disk is full")
 // and checks their ranges.
 func validateLimits(cfg *Config) error {
 	if cfg.MaxDiagnosticBytes == 0 {
-		cfg.MaxDiagnosticBytes = defaultMaxDiagnosticBytes
+		cfg.MaxDiagnosticBytes = DefaultMaxDiagnosticBytes
 	}
 	if cfg.MaxDiagnosticBytes < 0 {
 		return fmt.Errorf("maximum diagnostic bytes must not be negative")
 	}
 	if cfg.MaxScans == 0 {
-		cfg.MaxScans = defaultMaxScans
+		cfg.MaxScans = DefaultMaxScans
 	}
-	if cfg.MaxScans < 1 || cfg.MaxScans > maximumScans {
-		return fmt.Errorf("maximum scans must be between 1 and %d", maximumScans)
+	if cfg.MaxScans < 1 || cfg.MaxScans > MaximumScans {
+		return fmt.Errorf("maximum scans must be between 1 and %d", MaximumScans)
 	}
 	if cfg.MaxScansPerConnection == 0 {
-		cfg.MaxScansPerConnection = min(defaultMaxScansPerConnection, cfg.MaxScans)
+		cfg.MaxScansPerConnection = min(DefaultMaxScansPerConnection, cfg.MaxScans)
 	}
 	if cfg.MaxScansPerConnection < 1 || cfg.MaxScansPerConnection > cfg.MaxScans {
 		return fmt.Errorf("maximum scans per connection must be between 1 and the maximum scans (%d)", cfg.MaxScans)

@@ -105,6 +105,9 @@ func TestValidateServeConfigNetworkIngestionSafety(t *testing.T) {
 		{name: "invalid log timezone without receiver", cfg: server.Config{IngestLogTimezone: "Mars/Olympus"}, wantErr: "--ingest-log-timezone"},
 		{name: "zero max connections", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestCase: "incoming"}, wantErr: "--ingest-max-connections"},
 		{name: "excessive max connections", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestCase: "incoming", IngestMaxConnections: 65537}, wantErr: "--ingest-max-connections"},
+		{name: "more scans per connection than per session", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestCase: "incoming", IngestMaxConnections: 1024, IngestLimits: server.IngestLimits{MaxScans: 10, MaxScansPerConnection: 11}}, wantErr: "--ingest-max-scans-per-connection"},
+		{name: "negative free space", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestCase: "incoming", IngestMaxConnections: 1024, IngestLimits: server.IngestLimits{MinFreeBytes: mebibytes(-1)}}, wantErr: "--ingest-min-free-mib"},
+		{name: "free space beyond the byte range", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestCase: "incoming", IngestMaxConnections: 1024, IngestLimits: server.IngestLimits{MinFreeBytes: mebibytes(1 << 50)}}, wantErr: "--ingest-min-free-mib"},
 		{name: "secured non-loopback", cfg: server.Config{IngestListen: "0.0.0.0:9443", IngestCase: "incoming", IngestTLSCert: "receiver.crt", IngestTLSKey: "receiver.key", IngestAllowCIDRs: []string{"10.0.0.0/8"}, IngestMaxConnections: 65536}},
 	}
 	for _, test := range tests {
@@ -345,6 +348,14 @@ func TestServeFlagDefaults(t *testing.T) {
 	for _, name := range []string{"ingest-listen", "ingest-sender-address", "ingest-case", "ingest-tls-cert", "ingest-tls-key", "ingest-allow-cidr", "ingest-log-timezone", "ingest-max-connections"} {
 		if serveCmd.Flags().Lookup(name) == nil {
 			t.Fatalf("serve flag --%s is missing", name)
+		}
+	}
+	for name, want := range map[string]string{
+		"ingest-max-scans": "10000", "ingest-max-scans-per-connection": "1000", "ingest-max-diagnostics-mib": "64",
+		"ingest-max-session-mib": "0", "ingest-min-free-mib": "1024",
+	} {
+		if flag := serveCmd.Flags().Lookup(name); flag == nil || flag.DefValue != want {
+			t.Fatalf("serve flag --%s = %+v, want the default %s", name, flag, want)
 		}
 	}
 	if usage := serveCmd.Flags().Lookup("mcp-port").Usage; !strings.Contains(usage, "separate loopback-only port") ||

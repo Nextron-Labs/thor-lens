@@ -52,7 +52,7 @@ func openReceiverWithScans(tb testing.TB, scans int, durable bool) *Receiver {
 	tb.Helper()
 	// The benchmarks add scans to these, which the default scan limit would
 	// refuse at 10,000.
-	receiver, err := Open(Config{CasesDir: tb.TempDir(), CaseName: "many-scans", ListenAddress: "127.0.0.1:0", MaxScans: maximumScans})
+	receiver, err := Open(Config{CasesDir: tb.TempDir(), CaseName: "many-scans", ListenAddress: "127.0.0.1:0", MaxScans: MaximumScans})
 	if err != nil {
 		tb.Fatal(err)
 	}
