@@ -57,11 +57,11 @@ describe('ReceiverLimitsNotice', () => {
     renderNotice({
       ...limits,
       paused: true,
-      pause_reason: 'less than 1073741824 bytes are free on the disk of the cases directory',
+      pause_reason: 'less than 1024 MiB are free on the disk of the cases directory',
     });
     const notice = screen.getByRole('status');
     expect(notice.textContent).toContain('Receiving paused');
-    expect(notice.textContent).toContain('Less than 1073741824 bytes are free on the disk of the cases directory.');
+    expect(notice.textContent).toContain('Less than 1024 MiB are free on the disk of the cases directory.');
     expect(notice.textContent).toContain('resumes by itself');
   });
 
@@ -69,7 +69,8 @@ describe('ReceiverLimitsNotice', () => {
     renderNotice({ ...limits, refused_records: 1200, unstored_diagnostics: 3 });
     const notices = screen.getAllByRole('status').map((notice) => notice.textContent);
     expect(notices).toHaveLength(2);
-    expect(notices[0]).toContain('records of scans beyond the limit of 10,000 scans per session or 1,000 per connection were kept as receiver diagnostics');
+    expect(notices[0]).toContain('1,200 records of scans beyond a scan limit were kept as receiver diagnostics');
+    expect(notices[0]).toContain('The limits are now 10,000 scans per session and 1,000 per connection.');
     expect(notices[1]).toContain('3 rejected frames were counted but not kept');
     expect(notices[1]).toContain('64 MiB');
   });

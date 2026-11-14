@@ -119,7 +119,7 @@ func (r *Receiver) checkSpace() {
 		// Without the free space the pause is kept, or not started.
 		log.Debug().Err(freeErr).Str("case", r.cfg.CaseName).Msg("Network ingestion could not read the free disk space")
 	case checkFree && free < uint64(need):
-		reason := fmt.Sprintf("less than %d bytes are free on the disk of the cases directory", need)
+		reason := fmt.Sprintf("less than %s are free on the disk of the cases directory", byteCount(need))
 		if r.diskFull {
 			reason = "the disk of the cases directory is full"
 		}
@@ -130,7 +130,16 @@ func (r *Receiver) checkSpace() {
 }
 
 func sessionLimitReason(limit int64) string {
-	return fmt.Sprintf("the session reached its limit of %d stored bytes", limit)
+	return fmt.Sprintf("the session reached its limit of %s stored", byteCount(limit))
+}
+
+// byteCount writes a limit in MiB, the unit of the serve flags, when it is a
+// whole number of them.
+func byteCount(value int64) string {
+	if value >= 1<<20 && value%(1<<20) == 0 {
+		return fmt.Sprintf("%d MiB", value>>20)
+	}
+	return fmt.Sprintf("%d bytes", value)
 }
 
 // checkSessionBytesLocked pauses receipt once a record took the session to its

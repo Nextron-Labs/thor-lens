@@ -30,9 +30,12 @@ export function ReceiverLimitsNotice({ limits }: { limits?: IngestReceiverLimits
       {refused > 0 ? (
         <RoleAlert color="yellow" icon={<IconAlertTriangle size={16} />} role="status" title="Records refused by the scan limits">
           <Text size="sm">
-            {formatCount(refused)} {refused === 1 ? 'record' : 'records'} of scans beyond the limit of{' '}
-            {formatCount(limits.max_scans)} scans per session or {formatCount(limits.max_scans_per_connection)}{' '}
-            per connection {refused === 1 ? 'was' : 'were'} kept as receiver diagnostics, not as events.
+            {formatCount(refused)} {refused === 1 ? 'record' : 'records'} of scans beyond a scan limit{' '}
+            {refused === 1 ? 'was' : 'were'} kept as receiver diagnostics, not as events.
+          </Text>
+          <Text size="xs" c="dimmed" mt={4}>
+            The limits are now {formatCount(limits.max_scans)} scans per session and{' '}
+            {formatCount(limits.max_scans_per_connection)} per connection.
           </Text>
         </RoleAlert>
       ) : null}
