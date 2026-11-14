@@ -664,7 +664,7 @@ func chdirTemp(t *testing.T) func() {
 		t.Fatalf("get cwd: %v", err)
 	}
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	setHomeDir(t, dir)
 	if err := os.Chdir(dir); err != nil {
 		t.Fatalf("chdir temp: %v", err)
 	}
@@ -673,6 +673,14 @@ func chdirTemp(t *testing.T) func() {
 			t.Fatalf("restore cwd: %v", err)
 		}
 	}
+}
+
+// setHomeDir makes dir the user's home directory, which os.UserHomeDir reads
+// from HOME, and on Windows from USERPROFILE.
+func setHomeDir(t *testing.T, dir string) {
+	t.Helper()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
 }
 
 // A start without "config" runs with the stored configuration. A file that
@@ -694,7 +702,7 @@ func TestAgentRunStartRefusesAStoredConfigThatDoesNotLoad(t *testing.T) {
 			restoreCWD := chdirTemp(t)
 			defer restoreCWD()
 			home := t.TempDir()
-			t.Setenv("HOME", home)
+			setHomeDir(t, home)
 			path := test.path(home)
 			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 				t.Fatal(err)
