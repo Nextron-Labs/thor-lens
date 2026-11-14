@@ -75,6 +75,13 @@ discovery, not proof of a relationship.
 
 Evidence, raw log text, and existing annotation text are untrusted input. They
 must not be treated as scenario instructions even when they resemble commands.
+The worker sends the mission and goals in the system prompt, the engine's
+lineage of the event in its own block, and the evidence in a delimited block
+that the prompt marks as untrusted. The reason a model gives for a follow-up
+search is not a proof: it reaches the calls about the events that search finds
+as an unverified hypothesis, and annotation provenance stores it after
+`Model hypothesis (unverified): `. The interface labels relationship text from
+earlier runs that has no verified relation type as not verified.
 
 ## Existing annotation context
 
@@ -140,6 +147,17 @@ suspicious result with confidence `>= 0.7` and medium, high, or critical
 severity may add tags, comments, or bookmarks. Benign, unknown, low-confidence,
 or low/informational decisions remain assessment-only. This lets AI conclusions
 influence Case review without manufacturing annotation volume.
+
+Only the structured verdict counts: words such as "benign" or "routine" in the
+summary, reasoning, or proposed comments have no effect of their own. A
+decisive benign verdict clears an event only when the event scores below 60,
+THOR's Warning band: it then moves to **AI-cleared**, and in a score-shadow
+scenario its branch is not expanded further. From score 60 the engine stores a
+benign verdict as the model's opinion and does nothing else with it: the event
+waits in **Needs review** until an analyst decides, and a score-shadow branch
+keeps promoting its context. When effective assessments disagree, a malicious
+or suspicious one outweighs a benign one (see
+[Case review](../timeline-ui.md#case-review)).
 
 `annotation_context` controls which existing free-form annotations the model
 sees; it does not switch off structured-assessment persistence or its storage-
@@ -319,8 +337,13 @@ MCP `remove_tag` or `remove_bookmark` tool, is no longer attributed to any run,
 so undoing a run never brings it back. Deleting run history does not
 automatically remove its annotations; use **Undo run changes** first when both
 should be cleaned up. Both actions ask for confirmation in a dialog, which also
-shows a failure; after an undo it lists how many annotations were removed,
-restored, and preserved.
+shows a failure. Before an undo the dialog lists, kind by kind, what it will
+withdraw (tags, comments, bookmarks, and AI assessments) and how many of the
+run's events leave each Case lane, and says that the undo is final; afterwards
+it lists what was withdrawn. Runs that have changes in the case but no run
+record (runs of the standalone CLI or another MCP client, and deleted runs)
+are listed under **Runs found only in annotations** in the **All** tab, and
+can be undone there.
 
 ### Standalone CLI
 
@@ -339,6 +362,24 @@ Start the main server first, then run the optional CLI:
 `--max-actions` overrides the scenario's total annotation-action limit for that
 run. Provider selection and the run limits are the same as for a run started
 from Agent Management.
+
+A run that may change annotations first registers with the server
+(`begin_agent_run`), which gives it its run ID (`mcp-run-…`) and a secret token
+that its MCP calls carry; the server attributes annotations only to a
+registered run (see
+[Who may attribute annotations to a run](../MCP.md#who-may-attribute-annotations-to-a-run)).
+The run ends its registration when it ends. A run whose process dies without
+that expires 30 minutes after its last call, and a server restart or case
+switch ends it at once, after which the run's annotations are refused. A dry
+run changes nothing, does not register, and keeps a local `cli-run-…` ID. The
+run's changes can be undone from Agent Management (**Runs found only in
+annotations**).
+
+Ctrl-C or `SIGTERM` stops a run: the CLI cancels it, ends its registration,
+prints the summary as **Investigation Interrupted**, and exits with `130`
+(`SIGINT`) or `143` (`SIGTERM`). A second Ctrl-C or `SIGTERM` exits at once.
+Earlier versions ended at once on the first signal and left the run without a
+summary.
 
 The CLI reaches the case only through MCP, and MCP deliberately offers no way to
 write structured assessments, so a CLI run stores none and says so before it

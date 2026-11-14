@@ -58,6 +58,7 @@ type EventRow struct {
 	Comments           []Comment        `json:"comments,omitempty"`
 	CaseDisposition    *CaseDisposition `json:"case_disposition,omitempty"`
 	CaseLane           string           `json:"case_lane,omitempty"`
+	CaseLaneReason     string           `json:"case_lane_reason,omitempty"`
 	AIAssessments      []AIAssessment   `json:"ai_assessments,omitempty"`
 }
 
@@ -162,6 +163,12 @@ type queryGenerationGate struct {
 // QueryGenerationLease pins one complete API request or MCP tool call to a
 // publication generation. Acquired leases must be released when the request
 // completes; publication callbacks borrow a lease owned by the commit operation.
+//
+// A lease is a read lock: a publication waits for every lease, and every
+// lease acquired after a waiting publication waits for it. Hold one only while
+// querying, never while waiting for a client, such as reading its request
+// body or writing its answer; the case API reads the body before and sends
+// the answer after its lease (server.APIHandler.WithQuerySnapshot).
 type QueryGenerationLease struct {
 	gate       *queryGenerationGate
 	generation uint64

@@ -41,7 +41,7 @@ import type {
   EventSummary,
   TagAnnotation,
 } from '../api/types';
-import { getCommentDisplayText } from '../utils/annotationPresentation';
+import { getCommentDisplayText, labelProvenanceRelationship } from '../utils/annotationPresentation';
 import { caseDecisionLabel, currentCaseDecision } from '../utils/caseDecision';
 import { assessmentConfidencePercent } from '../utils/assessmentConfidence';
 import { verdictSummaryLines } from '../utils/assessmentConsensus';
@@ -289,6 +289,10 @@ function annotationProvenanceLabel(kind: string, provenance?: AnnotationProvenan
     );
   }
 
+  const relationship = provenance.relationship
+    ? labelProvenanceRelationship(provenance, provenance.relationship)
+    : null;
+
   return (
     <Stack gap={2}>
       <Text size="xs" fw={600}>{kind}</Text>
@@ -297,8 +301,8 @@ function annotationProvenanceLabel(kind: string, provenance?: AnnotationProvenan
       {provenance.seed_event_id && (
         <Text size="xs" ff="monospace">Seed: {provenance.seed_event_id}</Text>
       )}
-      {provenance.relationship && (
-        <Text size="xs">Relationship: {provenance.relationship}</Text>
+      {relationship && (
+        <Text size="xs">{relationship.label}: {relationship.text}</Text>
       )}
       {provenance.reason && (
         <Text size="xs">Reason: {provenance.reason}</Text>

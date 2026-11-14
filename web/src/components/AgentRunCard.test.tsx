@@ -180,6 +180,25 @@ describe('AgentRunCard undo', () => {
     },
   };
 
+  const emptyPreview = {
+    run_id: 'run-1',
+    result: {
+      run_id: 'run-1',
+      assessments_reverted: 0,
+      tags_removed: 0,
+      tags_preserved: 0,
+      comments_removed: 0,
+      bookmarks_removed: 0,
+      bookmarks_restored: 0,
+      bookmarks_preserved: 0,
+      skipped: 0,
+    },
+    lane_exits: {},
+  };
+  beforeEach(() => {
+    answers.set('GET /api/agents/runs/run-1/revert-preview', () => jsonAnswer(emptyPreview));
+  });
+
   function openUndoDialog(onAnnotationsReverted = vi.fn()) {
     renderCard({ run: recordedRun, onAnnotationsReverted });
     fireEvent.click(screen.getByRole('button', { name: 'Undo run changes' }));
@@ -191,6 +210,7 @@ describe('AgentRunCard undo', () => {
       status: 'partial',
       result: {
         run_id: 'run-1',
+        assessments_reverted: 4,
         tags_removed: 2,
         tags_preserved: 1,
         comments_removed: 1,
@@ -202,8 +222,8 @@ describe('AgentRunCard undo', () => {
     }));
     const onAnnotationsReverted = vi.fn();
     const dialog = openUndoDialog(onAnnotationsReverted);
-    expect(within(dialog).getByText('Recorded by this run: 3 tags, 1 comments, 2 bookmarks.')).toBeTruthy();
-    expect(requests).toEqual([]);
+    await waitFor(() => expect(within(dialog).getByText('Case view: no event changes its lane.')).toBeTruthy());
+    expect(requests).toEqual(['GET /api/agents/runs/run-1/revert-preview']);
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Undo run changes' }));
     await waitFor(() => expect(onAnnotationsReverted).toHaveBeenCalledTimes(1));
@@ -211,9 +231,10 @@ describe('AgentRunCard undo', () => {
     // A partial undo is reported with the card badge's words.
     const result = screen.getByRole('dialog', { name: 'Undo incomplete' });
     expect(within(result).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
-      'Removed: 4',
-      'Restored previous bookmarks: 1',
-      'Preserved shared or newer annotations: 1',
+      'Tags: 2 removed, 1 kept (shared or older)',
+      'Comments: 1 removed',
+      'Bookmarks: 1 removed, 1 restored to an earlier label',
+      'AI assessments: 4 withdrawn',
     ]);
     expect(within(result).getByText(
       '1 legacy annotation change could not be matched safely and may need manual review.',
@@ -221,9 +242,41 @@ describe('AgentRunCard undo', () => {
     fireEvent.click(within(result).getByRole('button', { name: 'Done' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
-    expect(requests).toEqual(['POST /api/agents/runs/run-1/revert-annotations']);
+    expect(requests).toEqual([
+      'GET /api/agents/runs/run-1/revert-preview',
+      'POST /api/agents/runs/run-1/revert-annotations',
+    ]);
     expect(confirm).not.toHaveBeenCalled();
     expect(alertMessages).toEqual([]);
+  });
+
+  it('says what the undo withdraws, per kind, and that it is final', async () => {
+    answers.set('GET /api/agents/runs/run-1/revert-preview', () => jsonAnswer({
+      run_id: 'run-1',
+      result: {
+        run_id: 'run-1',
+        assessments_reverted: 7,
+        tags_removed: 2,
+        tags_preserved: 1,
+        comments_removed: 1,
+        bookmarks_removed: 1,
+        bookmarks_restored: 1,
+        bookmarks_preserved: 0,
+        skipped: 0,
+      },
+      lane_exits: { ai_cleared: 3, actionable: 1 },
+    }));
+    const dialog = openUndoDialog();
+
+    await waitFor(() => expect(within(dialog).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'Tags: 2 removed, 1 kept (shared or older)',
+      'Comments: 1 removed',
+      'Bookmarks: 1 removed, 1 restored to an earlier label',
+      'AI assessments: 7 withdrawn',
+    ]));
+    expect(within(dialog).getByText('Case view: 3 events leave AI-cleared, 1 event leaves Actionable.')).toBeTruthy();
+    expect(within(dialog).getByText('Undoing is final: what it withdraws cannot be restored.')).toBeTruthy();
+    expect(requests).toEqual(['GET /api/agents/runs/run-1/revert-preview']);
   });
 
   it('names a complete undo in the result', async () => {
@@ -244,7 +297,7 @@ describe('AgentRunCard undo', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Undo run changes' }));
 
     const result = await screen.findByRole('dialog', { name: 'Run changes undone' });
-    expect(within(result).getByText('Removed: 6')).toBeTruthy();
+    expect(within(result).getByText('Tags: 3 removed')).toBeTruthy();
     expect(within(result).queryByText(/legacy annotation/)).toBeNull();
   });
 

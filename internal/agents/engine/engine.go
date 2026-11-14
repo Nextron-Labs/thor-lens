@@ -15,6 +15,7 @@ import (
 	"github.com/NextronSystems/thor-lens/internal/agents/llm"
 	"github.com/NextronSystems/thor-lens/internal/agents/mcpclient"
 	"github.com/NextronSystems/thor-lens/internal/agents/scenario"
+	"github.com/NextronSystems/thor-lens/internal/timeline"
 	"github.com/NextronSystems/thor-lens/internal/version"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
@@ -177,6 +178,7 @@ func newRunState() runState {
 // EngineConfig holds configuration for the engine
 type EngineConfig struct {
 	MCPServerURL       string
+	RunToken           string // sent with every MCP call, see mcpclient.SetRunToken
 	LLMProvider        llm.Provider
 	LLMConfig          llm.ProviderConfig
 	AgentConfig        *config.Config
@@ -196,6 +198,7 @@ type EngineConfig struct {
 func NewEngine(cfg EngineConfig) (*Engine, error) {
 	// Create MCP client
 	mcpClient := mcpclient.NewClient(cfg.MCPServerURL)
+	mcpClient.SetRunToken(cfg.RunToken)
 
 	// Create LLM client
 	llmClient, err := llm.NewClient(cfg.LLMProvider, cfg.LLMConfig)
@@ -1527,10 +1530,11 @@ func (e *Engine) applyMutations(ctx context.Context, todo *TodoItem, event *mcpc
 				provenance.Disposition = strings.ToLower(strings.TrimSpace(analysis.Disposition))
 			} else {
 				relationship := strings.TrimSpace(todo.Relationship)
+				modelWritten := todo.ModelWritten
 				if relationship == "" {
-					relationship = "seed event selected by scenario policy"
+					relationship, modelWritten = "seed event selected by scenario policy", false
 				}
-				provenance = Lineage{SeedEventID: seedEventID, Relationship: relationship}.provenance(e.state.RunID, e.state.ScenarioID)
+				provenance = Lineage{SeedEventID: seedEventID, Relationship: relationship, ModelWritten: modelWritten}.provenance(e.state.RunID, e.state.ScenarioID)
 			}
 			provenance.Reason = strings.TrimSpace(analysis.Summary)
 			e.mcpClient.SetAnnotationProvenance(provenance)
@@ -1573,15 +1577,15 @@ func (e *Engine) applyMutations(ctx context.Context, todo *TodoItem, event *mcpc
 }
 
 // expandBranch queues the context events and model follow-ups that continue
-// the event's branch, unless a score-shadow analysis concluded it is routine.
+// the event's branch, unless a score-shadow analysis cleared the event.
 func (e *Engine) expandBranch(todo *TodoItem, event *mcpclient.Event, analyzed *eventAnalysis) {
 	eventID := todo.EventID
 	contextEvents, contextData := analyzed.contextEvents, analyzed.contextData
 	analysis, actionPlan := analyzed.analysis, analyzed.actionPlan
 
-	if e.scoreShadowAnalysisConcludesRoutine(todo, event, analysis, actionPlan) {
+	if e.scoreShadowBenignEndsBranch(event, analysis) {
 		e.thinkingLog.AddWithContext(PhaseSkipping, "Score-shadow branch expansion stopped",
-			"The analysis explicitly concluded that the activity is benign, a false positive, routine, or expected normal activity.",
+			fmt.Sprintf("The analysis concluded with a benign verdict on an event scored below %d.", timeline.WarningScore),
 			eventID, todo.ID)
 	} else {
 		// Context remains read-only evidence until its exact event ID becomes a
@@ -1673,7 +1677,7 @@ func (e *Engine) queueModelFollowUps(todo *TodoItem, event *mcpclient.Event, ana
 			return
 		}
 	}
-	if e.scoreShadowAnalysisConcludesRoutine(todo, event, analysis, actionPlan) {
+	if e.scoreShadowBenignEndsBranch(event, analysis) {
 		return
 	}
 	rootSeed := e.isScoreShadowRootSeed(todo, event)
@@ -1750,10 +1754,13 @@ func (e *Engine) queueModelFollowUps(todo *TodoItem, event *mcpclient.Event, ana
 			}
 		}
 
+		// The model's reason for the follow-up travels with its results as an
+		// unverified hypothesis (see Lineage.ModelWritten).
 		relationship := strings.TrimSpace(normalized.Relationship)
 		if relationship == "" {
 			relationship = strings.TrimSpace(normalized.Rationale)
 		}
+		modelWritten := relationship != ""
 		if relationship == "" {
 			relationship = "follow-up via " + normalized.Tool
 		}
@@ -1776,6 +1783,7 @@ func (e *Engine) queueModelFollowUps(todo *TodoItem, event *mcpclient.Event, ana
 				ParentEventID:   event.EventID,
 				Relationship:    relationship,
 				CandidateFamily: candidateFamily,
+				ModelWritten:    modelWritten,
 			},
 			Metadata: map[string]interface{}{
 				"tool_request": normalized,
@@ -2138,7 +2146,7 @@ func (e *Engine) promoteContextEvents(todo *TodoItem, primary *mcpclient.Event, 
 	if todo == nil || primary == nil || todo.Depth >= e.limits.maxDepth || len(contextData) == 0 {
 		return
 	}
-	if e.scoreShadowAnalysisConcludesRoutine(todo, primary, analysis, actionPlan) {
+	if e.scoreShadowBenignEndsBranch(primary, analysis) {
 		return
 	}
 
@@ -2248,96 +2256,14 @@ func scoreShadowAnalysisIsLowOrInfo(analysis *llm.Analysis) bool {
 	}
 }
 
-func (e *Engine) scoreShadowAnalysisConcludesRoutine(todo *TodoItem, event *mcpclient.Event, analysis *llm.Analysis, actionPlans ...*llm.ActionPlan) bool {
-	if e.scoreShadowPolicy() == nil || todo == nil || event == nil || analysis == nil {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(analysis.Disposition)) {
-	case "benign", "routine", "false_positive", "false-positive", "false positive":
-		return true
-	}
-	parts := []string{
-		analysis.Summary,
-		analysis.Reasoning,
-		analysis.SuggestedComment,
-	}
-	for _, actionPlan := range actionPlans {
-		if actionPlan == nil {
-			continue
-		}
-		parts = append(parts, actionPlan.Explanation)
-		parts = append(parts, actionPlan.NextSteps...)
-		for _, action := range actionPlan.Actions {
-			if value, ok := action.Value.(string); ok {
-				parts = append(parts, value)
-			}
-		}
-	}
-	text := strings.ToLower(strings.Join(parts, "\n"))
-	text = strings.Join(strings.Fields(text), " ")
-	for _, phrase := range []string{"benign", "false positive", "false-positive", "routine", "expected normal activity"} {
-		if scoreShadowHasAffirmativeConclusion(text, phrase) {
-			return true
-		}
-	}
-	return false
-}
-
-func scoreShadowHasAffirmativeConclusion(text, phrase string) bool {
-	for offset := 0; offset < len(text); {
-		index := strings.Index(text[offset:], phrase)
-		if index < 0 {
-			return false
-		}
-		index += offset
-		end := index + len(phrase)
-		if (index > 0 && scoreShadowWordCharacter(text[index-1])) || (end < len(text) && scoreShadowWordCharacter(text[end])) {
-			offset = end
-			continue
-		}
-		prefixStart := max(0, index-160)
-		prefix := strings.TrimSpace(text[prefixStart:index])
-		if boundary := strings.LastIndexAny(prefix, ".;!?"); boundary >= 0 {
-			prefix = strings.TrimSpace(prefix[boundary+1:])
-		}
-		negated := scoreShadowConclusionIsUncertain(prefix)
-		for _, ending := range []string{
-			"not", "not a", "not likely", "is not", "isn't", "isnt", "cannot be", "can't be", "cant be",
-			"could be", "may be", "might be", "possibly", "whether", "rule out", "ruled out as", "cannot rule out",
-			"could not rule out", "can't rule out", "cant rule out", "not proven", "not established",
-			"deviates from", "deviation from", "not consistent with", "inconsistent with", "unlike",
-		} {
-			if strings.HasSuffix(prefix, ending) {
-				negated = true
-				break
-			}
-		}
-		if !negated {
-			return true
-		}
-		offset = end
-	}
-	return false
-}
-
-func scoreShadowConclusionIsUncertain(prefix string) bool {
-	prefix = strings.ToLower(strings.Join(strings.Fields(prefix), " "))
-	for _, marker := range []string{
-		"insufficient evidence", "not enough evidence", "lack of evidence", "without evidence",
-		"cannot conclude", "can't conclude", "cant conclude", "unable to conclude",
-		"cannot determine", "can't determine", "cant determine", "unable to determine",
-		"unclear whether", "uncertain whether", "no evidence that", "no indication that",
-		"does not establish", "doesn't establish", "doesnt establish", "not necessarily",
-	} {
-		if strings.Contains(prefix, marker) {
-			return true
-		}
-	}
-	return false
-}
-
-func scoreShadowWordCharacter(value byte) bool {
-	return (value >= 'a' && value <= 'z') || (value >= '0' && value <= '9') || value == '_' || value == '-'
+// scoreShadowBenignEndsBranch reports whether a score-shadow analysis ends
+// its event's branch. Only the normalised verdict decides, never words in the
+// model's prose, and only a benign verdict on an event scored below THOR's
+// Warning band ends it: from there the verdict is the model's opinion, which
+// an analyst confirms in the Case view, so the branch is still expanded.
+func (e *Engine) scoreShadowBenignEndsBranch(event *mcpclient.Event, analysis *llm.Analysis) bool {
+	return e.scoreShadowPolicy() != nil && event != nil && analysis != nil &&
+		analysis.Disposition == "benign" && event.Score < timeline.WarningScore
 }
 
 func (e *Engine) isScoreShadowCandidate(primary, candidate *mcpclient.Event) bool {

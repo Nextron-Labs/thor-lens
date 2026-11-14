@@ -50,11 +50,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ],
           "max_completion_tokens": 4096,
@@ -108,11 +108,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{AnalyzeEventSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{AnalyzeEventSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nReview persistence\nGoals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"\",\n    \"priority\": 1\n  }\n]\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Event to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]"
+              "content": "\u003cengine_context\u003e\n{\"investigation_context\":{\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\u003c/engine_context\u003e\n\n\u003cuntrusted_evidence\u003e\nEvent to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}]}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]\n\u003c/untrusted_evidence\u003e"
             }
           ],
           "max_completion_tokens": 4096,
@@ -162,11 +162,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{DecideActionsSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{DecideActionsSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nReview persistence\nGoals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Analyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\nInvestigation goals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]"
+              "content": "\u003cengine_context\u003e\n{\"investigation_context\":{\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\u003c/engine_context\u003e\n\n\u003cuntrusted_evidence\u003e\nAnalyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}]}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\u003c/untrusted_evidence\u003e"
             }
           ],
           "max_completion_tokens": 4096,
@@ -213,11 +213,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ],
           "max_completion_tokens": 4096,
@@ -238,11 +238,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nThe mission asks for persistence. I will list the goals.\n\u003c/invalid_response\u003e"
+              "content": "Create the investigation plan for the scenario mission in the system prompt.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nThe mission asks for persistence. I will list the goals.\n\u003c/invalid_response\u003e"
             }
           ],
           "max_completion_tokens": 4096,
@@ -296,11 +296,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ],
           "max_completion_tokens": 4096,
@@ -321,11 +321,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nOUTPUT LIMIT REACHED: Your previous response was cut off at the output-token limit. Return the complete answer again as one valid JSON object and nothing else. Keep it brief: think concisely, write short text fields, and include only the list entries that matter."
+              "content": "Create the investigation plan for the scenario mission in the system prompt.\n\nOUTPUT LIMIT REACHED: Your previous response was cut off at the output-token limit. Return the complete answer again as one valid JSON object and nothing else. Keep it brief: think concisely, write short text fields, and include only the list entries that matter."
             }
           ],
           "max_completion_tokens": 8192,
@@ -379,11 +379,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ],
           "max_completion_tokens": 4096,
@@ -404,11 +404,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nI cannot answer in JSON.\n\u003c/invalid_response\u003e"
+              "content": "Create the investigation plan for the scenario mission in the system prompt.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nI cannot answer in JSON.\n\u003c/invalid_response\u003e"
             }
           ],
           "max_completion_tokens": 4096,
@@ -443,11 +443,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{AnalyzeEventSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{AnalyzeEventSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nReview persistence\nGoals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"\",\n    \"priority\": 1\n  }\n]\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Event to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]"
+              "content": "\u003cengine_context\u003e\n{\"investigation_context\":{\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\u003c/engine_context\u003e\n\n\u003cuntrusted_evidence\u003e\nEvent to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}]}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]\n\u003c/untrusted_evidence\u003e"
             }
           ],
           "max_completion_tokens": 4096,
@@ -482,11 +482,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{DecideActionsSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{DecideActionsSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nReview persistence\nGoals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Analyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\nInvestigation goals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]"
+              "content": "\u003cengine_context\u003e\n{\"investigation_context\":{\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\u003c/engine_context\u003e\n\n\u003cuntrusted_evidence\u003e\nAnalyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}]}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\u003c/untrusted_evidence\u003e"
             }
           ],
           "max_completion_tokens": 4096,
@@ -521,11 +521,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ],
           "max_completion_tokens": 4096,
@@ -596,11 +596,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ],
           "max_completion_tokens": 4096,
@@ -654,11 +654,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{AnalyzeEventSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{AnalyzeEventSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nReview persistence\nGoals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"\",\n    \"priority\": 1\n  }\n]\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Event to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]"
+              "content": "\u003cengine_context\u003e\n{\"investigation_context\":{\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\u003c/engine_context\u003e\n\n\u003cuntrusted_evidence\u003e\nEvent to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}]}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]\n\u003c/untrusted_evidence\u003e"
             }
           ],
           "max_completion_tokens": 4096,
@@ -708,11 +708,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{DecideActionsSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{DecideActionsSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nReview persistence\nGoals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Analyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\nInvestigation goals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]"
+              "content": "\u003cengine_context\u003e\n{\"investigation_context\":{\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\u003c/engine_context\u003e\n\n\u003cuntrusted_evidence\u003e\nAnalyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}]}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\u003c/untrusted_evidence\u003e"
             }
           ],
           "max_completion_tokens": 4096,
@@ -759,11 +759,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ],
           "max_completion_tokens": 4096,
@@ -784,11 +784,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nThe mission asks for persistence. I will list the goals.\n\u003c/invalid_response\u003e"
+              "content": "Create the investigation plan for the scenario mission in the system prompt.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nThe mission asks for persistence. I will list the goals.\n\u003c/invalid_response\u003e"
             }
           ],
           "max_completion_tokens": 4096,
@@ -842,11 +842,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ],
           "max_completion_tokens": 4096,
@@ -867,11 +867,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nOUTPUT LIMIT REACHED: Your previous response was cut off at the output-token limit. Return the complete answer again as one valid JSON object and nothing else. Keep it brief: think concisely, write short text fields, and include only the list entries that matter."
+              "content": "Create the investigation plan for the scenario mission in the system prompt.\n\nOUTPUT LIMIT REACHED: Your previous response was cut off at the output-token limit. Return the complete answer again as one valid JSON object and nothing else. Keep it brief: think concisely, write short text fields, and include only the list entries that matter."
             }
           ],
           "max_completion_tokens": 8192,
@@ -925,11 +925,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ],
           "max_completion_tokens": 4096,
@@ -950,11 +950,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nI cannot answer in JSON.\n\u003c/invalid_response\u003e"
+              "content": "Create the investigation plan for the scenario mission in the system prompt.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nI cannot answer in JSON.\n\u003c/invalid_response\u003e"
             }
           ],
           "max_completion_tokens": 4096,
@@ -989,11 +989,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{AnalyzeEventSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{AnalyzeEventSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nReview persistence\nGoals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"\",\n    \"priority\": 1\n  }\n]\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Event to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]"
+              "content": "\u003cengine_context\u003e\n{\"investigation_context\":{\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\u003c/engine_context\u003e\n\n\u003cuntrusted_evidence\u003e\nEvent to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}]}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]\n\u003c/untrusted_evidence\u003e"
             }
           ],
           "max_completion_tokens": 4096,
@@ -1028,11 +1028,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{DecideActionsSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{DecideActionsSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nReview persistence\nGoals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Analyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\nInvestigation goals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]"
+              "content": "\u003cengine_context\u003e\n{\"investigation_context\":{\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\u003c/engine_context\u003e\n\n\u003cuntrusted_evidence\u003e\nAnalyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}]}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\u003c/untrusted_evidence\u003e"
             }
           ],
           "max_completion_tokens": 4096,
@@ -1067,11 +1067,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ],
           "max_completion_tokens": 4096,
@@ -1139,11 +1139,11 @@
         "body": {
           "model": "claude-sonnet-4-6",
           "max_tokens": 4096,
-          "system": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
+          "system": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
           "messages": [
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ]
         }
@@ -1192,11 +1192,11 @@
         "body": {
           "model": "claude-sonnet-4-6",
           "max_tokens": 4096,
-          "system": "{{AnalyzeEventSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
+          "system": "{{AnalyzeEventSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nReview persistence\nGoals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"\",\n    \"priority\": 1\n  }\n]\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
           "messages": [
             {
               "role": "user",
-              "content": "Event to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]"
+              "content": "\u003cengine_context\u003e\n{\"investigation_context\":{\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\u003c/engine_context\u003e\n\n\u003cuntrusted_evidence\u003e\nEvent to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}]}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]\n\u003c/untrusted_evidence\u003e"
             }
           ]
         }
@@ -1241,11 +1241,11 @@
         "body": {
           "model": "claude-sonnet-4-6",
           "max_tokens": 4096,
-          "system": "{{DecideActionsSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
+          "system": "{{DecideActionsSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nReview persistence\nGoals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
           "messages": [
             {
               "role": "user",
-              "content": "Analyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\nInvestigation goals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]"
+              "content": "\u003cengine_context\u003e\n{\"investigation_context\":{\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\u003c/engine_context\u003e\n\n\u003cuntrusted_evidence\u003e\nAnalyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}]}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\u003c/untrusted_evidence\u003e"
             }
           ]
         }
@@ -1287,11 +1287,11 @@
         "body": {
           "model": "claude-sonnet-4-6",
           "max_tokens": 4096,
-          "system": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
+          "system": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
           "messages": [
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ]
         }
@@ -1307,11 +1307,11 @@
         "body": {
           "model": "claude-sonnet-4-6",
           "max_tokens": 4096,
-          "system": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
+          "system": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
           "messages": [
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nThe mission asks for persistence. I will list the goals.\n\u003c/invalid_response\u003e"
+              "content": "Create the investigation plan for the scenario mission in the system prompt.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nThe mission asks for persistence. I will list the goals.\n\u003c/invalid_response\u003e"
             }
           ]
         }
@@ -1360,11 +1360,11 @@
         "body": {
           "model": "claude-sonnet-4-6",
           "max_tokens": 4096,
-          "system": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
+          "system": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
           "messages": [
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ]
         }
@@ -1380,11 +1380,11 @@
         "body": {
           "model": "claude-sonnet-4-6",
           "max_tokens": 8192,
-          "system": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
+          "system": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
           "messages": [
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nOUTPUT LIMIT REACHED: Your previous response was cut off at the output-token limit. Return the complete answer again as one valid JSON object and nothing else. Keep it brief: think concisely, write short text fields, and include only the list entries that matter."
+              "content": "Create the investigation plan for the scenario mission in the system prompt.\n\nOUTPUT LIMIT REACHED: Your previous response was cut off at the output-token limit. Return the complete answer again as one valid JSON object and nothing else. Keep it brief: think concisely, write short text fields, and include only the list entries that matter."
             }
           ]
         }
@@ -1433,11 +1433,11 @@
         "body": {
           "model": "claude-sonnet-4-6",
           "max_tokens": 4096,
-          "system": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
+          "system": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
           "messages": [
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ]
         }
@@ -1453,11 +1453,11 @@
         "body": {
           "model": "claude-sonnet-4-6",
           "max_tokens": 4096,
-          "system": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
+          "system": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
           "messages": [
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nI cannot answer in JSON.\n\u003c/invalid_response\u003e"
+              "content": "Create the investigation plan for the scenario mission in the system prompt.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nI cannot answer in JSON.\n\u003c/invalid_response\u003e"
             }
           ]
         }
@@ -1487,11 +1487,11 @@
         "body": {
           "model": "claude-sonnet-4-6",
           "max_tokens": 4096,
-          "system": "{{AnalyzeEventSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
+          "system": "{{AnalyzeEventSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nReview persistence\nGoals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"\",\n    \"priority\": 1\n  }\n]\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
           "messages": [
             {
               "role": "user",
-              "content": "Event to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]"
+              "content": "\u003cengine_context\u003e\n{\"investigation_context\":{\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\u003c/engine_context\u003e\n\n\u003cuntrusted_evidence\u003e\nEvent to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}]}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]\n\u003c/untrusted_evidence\u003e"
             }
           ]
         }
@@ -1521,11 +1521,11 @@
         "body": {
           "model": "claude-sonnet-4-6",
           "max_tokens": 4096,
-          "system": "{{DecideActionsSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
+          "system": "{{DecideActionsSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nReview persistence\nGoals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
           "messages": [
             {
               "role": "user",
-              "content": "Analyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\nInvestigation goals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]"
+              "content": "\u003cengine_context\u003e\n{\"investigation_context\":{\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\u003c/engine_context\u003e\n\n\u003cuntrusted_evidence\u003e\nAnalyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}]}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\u003c/untrusted_evidence\u003e"
             }
           ]
         }
@@ -1555,11 +1555,11 @@
         "body": {
           "model": "claude-sonnet-4-6",
           "max_tokens": 4096,
-          "system": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
+          "system": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object.",
           "messages": [
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ]
         }
@@ -1600,7 +1600,7 @@
           "stream": false,
           "options": {
             "num_predict": 4096,
-            "num_ctx": 18432
+            "num_ctx": 19456
           }
         }
       }
@@ -1630,18 +1630,18 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ],
           "stream": false,
           "format": "json",
           "options": {
             "num_predict": 4096,
-            "num_ctx": 18432
+            "num_ctx": 19456
           }
         }
       }
@@ -1690,18 +1690,18 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{AnalyzeEventSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{AnalyzeEventSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nReview persistence\nGoals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"\",\n    \"priority\": 1\n  }\n]\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Event to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]"
+              "content": "\u003cengine_context\u003e\n{\"investigation_context\":{\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\u003c/engine_context\u003e\n\n\u003cuntrusted_evidence\u003e\nEvent to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}]}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]\n\u003c/untrusted_evidence\u003e"
             }
           ],
           "stream": false,
           "format": "json",
           "options": {
             "num_predict": 4096,
-            "num_ctx": 18432
+            "num_ctx": 19456
           }
         }
       }
@@ -1746,18 +1746,18 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{DecideActionsSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{DecideActionsSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nReview persistence\nGoals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Analyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\nInvestigation goals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]"
+              "content": "\u003cengine_context\u003e\n{\"investigation_context\":{\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\u003c/engine_context\u003e\n\n\u003cuntrusted_evidence\u003e\nAnalyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}]}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\u003c/untrusted_evidence\u003e"
             }
           ],
           "stream": false,
           "format": "json",
           "options": {
             "num_predict": 4096,
-            "num_ctx": 18432
+            "num_ctx": 19456
           }
         }
       }
@@ -1799,18 +1799,18 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ],
           "stream": false,
           "format": "json",
           "options": {
             "num_predict": 4096,
-            "num_ctx": 18432
+            "num_ctx": 19456
           }
         }
       },
@@ -1826,18 +1826,18 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nThe mission asks for persistence. I will list the goals.\n\u003c/invalid_response\u003e"
+              "content": "Create the investigation plan for the scenario mission in the system prompt.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nThe mission asks for persistence. I will list the goals.\n\u003c/invalid_response\u003e"
             }
           ],
           "stream": false,
           "format": "json",
           "options": {
             "num_predict": 4096,
-            "num_ctx": 18432
+            "num_ctx": 19456
           }
         }
       }
@@ -1886,18 +1886,18 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ],
           "stream": false,
           "format": "json",
           "options": {
             "num_predict": 4096,
-            "num_ctx": 18432
+            "num_ctx": 19456
           }
         }
       },
@@ -1913,18 +1913,18 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nOUTPUT LIMIT REACHED: Your previous response was cut off at the output-token limit. Return the complete answer again as one valid JSON object and nothing else. Keep it brief: think concisely, write short text fields, and include only the list entries that matter."
+              "content": "Create the investigation plan for the scenario mission in the system prompt.\n\nOUTPUT LIMIT REACHED: Your previous response was cut off at the output-token limit. Return the complete answer again as one valid JSON object and nothing else. Keep it brief: think concisely, write short text fields, and include only the list entries that matter."
             }
           ],
           "stream": false,
           "format": "json",
           "options": {
             "num_predict": 8192,
-            "num_ctx": 22528
+            "num_ctx": 23552
           }
         }
       }
@@ -1973,18 +1973,18 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ],
           "stream": false,
           "format": "json",
           "options": {
             "num_predict": 4096,
-            "num_ctx": 18432
+            "num_ctx": 19456
           }
         }
       },
@@ -2000,18 +2000,18 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nI cannot answer in JSON.\n\u003c/invalid_response\u003e"
+              "content": "Create the investigation plan for the scenario mission in the system prompt.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nI cannot answer in JSON.\n\u003c/invalid_response\u003e"
             }
           ],
           "stream": false,
           "format": "json",
           "options": {
             "num_predict": 4096,
-            "num_ctx": 18432
+            "num_ctx": 19456
           }
         }
       }
@@ -2041,18 +2041,18 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{AnalyzeEventSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{AnalyzeEventSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nReview persistence\nGoals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"\",\n    \"priority\": 1\n  }\n]\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Event to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]"
+              "content": "\u003cengine_context\u003e\n{\"investigation_context\":{\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\u003c/engine_context\u003e\n\n\u003cuntrusted_evidence\u003e\nEvent to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}]}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]\n\u003c/untrusted_evidence\u003e"
             }
           ],
           "stream": false,
           "format": "json",
           "options": {
             "num_predict": 4096,
-            "num_ctx": 18432
+            "num_ctx": 19456
           }
         }
       }
@@ -2082,18 +2082,18 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{DecideActionsSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{DecideActionsSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nReview persistence\nGoals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Analyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\nInvestigation goals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]"
+              "content": "\u003cengine_context\u003e\n{\"investigation_context\":{\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\u003c/engine_context\u003e\n\n\u003cuntrusted_evidence\u003e\nAnalyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}]}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\u003c/untrusted_evidence\u003e"
             }
           ],
           "stream": false,
           "format": "json",
           "options": {
             "num_predict": 4096,
-            "num_ctx": 18432
+            "num_ctx": 19456
           }
         }
       }
@@ -2123,18 +2123,18 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ],
           "stream": false,
           "format": "json",
           "options": {
             "num_predict": 4096,
-            "num_ctx": 18432
+            "num_ctx": 19456
           }
         }
       }
@@ -2203,11 +2203,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ],
           "stream": false,
@@ -2262,11 +2262,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{AnalyzeEventSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{AnalyzeEventSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nReview persistence\nGoals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"\",\n    \"priority\": 1\n  }\n]\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Event to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]"
+              "content": "\u003cengine_context\u003e\n{\"investigation_context\":{\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\u003c/engine_context\u003e\n\n\u003cuntrusted_evidence\u003e\nEvent to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}]}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]\n\u003c/untrusted_evidence\u003e"
             }
           ],
           "stream": false,
@@ -2317,11 +2317,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{DecideActionsSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{DecideActionsSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nReview persistence\nGoals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Analyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\nInvestigation goals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]"
+              "content": "\u003cengine_context\u003e\n{\"investigation_context\":{\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\u003c/engine_context\u003e\n\n\u003cuntrusted_evidence\u003e\nAnalyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}]}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\u003c/untrusted_evidence\u003e"
             }
           ],
           "stream": false,
@@ -2369,11 +2369,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ],
           "stream": false,
@@ -2395,11 +2395,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nThe mission asks for persistence. I will list the goals.\n\u003c/invalid_response\u003e"
+              "content": "Create the investigation plan for the scenario mission in the system prompt.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nThe mission asks for persistence. I will list the goals.\n\u003c/invalid_response\u003e"
             }
           ],
           "stream": false,
@@ -2454,11 +2454,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ],
           "stream": false,
@@ -2480,11 +2480,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nOUTPUT LIMIT REACHED: Your previous response was cut off at the output-token limit. Return the complete answer again as one valid JSON object and nothing else. Keep it brief: think concisely, write short text fields, and include only the list entries that matter."
+              "content": "Create the investigation plan for the scenario mission in the system prompt.\n\nOUTPUT LIMIT REACHED: Your previous response was cut off at the output-token limit. Return the complete answer again as one valid JSON object and nothing else. Keep it brief: think concisely, write short text fields, and include only the list entries that matter."
             }
           ],
           "stream": false,
@@ -2539,11 +2539,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ],
           "stream": false,
@@ -2565,11 +2565,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nI cannot answer in JSON.\n\u003c/invalid_response\u003e"
+              "content": "Create the investigation plan for the scenario mission in the system prompt.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nI cannot answer in JSON.\n\u003c/invalid_response\u003e"
             }
           ],
           "stream": false,
@@ -2605,11 +2605,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{AnalyzeEventSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{AnalyzeEventSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nReview persistence\nGoals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"\",\n    \"priority\": 1\n  }\n]\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Event to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]"
+              "content": "\u003cengine_context\u003e\n{\"investigation_context\":{\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\u003c/engine_context\u003e\n\n\u003cuntrusted_evidence\u003e\nEvent to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}]}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]\n\u003c/untrusted_evidence\u003e"
             }
           ],
           "stream": false,
@@ -2645,11 +2645,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{DecideActionsSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{DecideActionsSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nReview persistence\nGoals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Analyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\nInvestigation goals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]"
+              "content": "\u003cengine_context\u003e\n{\"investigation_context\":{\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\u003c/engine_context\u003e\n\n\u003cuntrusted_evidence\u003e\nAnalyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}]}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\u003c/untrusted_evidence\u003e"
             }
           ],
           "stream": false,
@@ -2685,11 +2685,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ],
           "stream": false,
@@ -2761,11 +2761,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ],
           "max_tokens": 4096,
@@ -2819,11 +2819,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{AnalyzeEventSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{AnalyzeEventSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nReview persistence\nGoals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"\",\n    \"priority\": 1\n  }\n]\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Event to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]"
+              "content": "\u003cengine_context\u003e\n{\"investigation_context\":{\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\u003c/engine_context\u003e\n\n\u003cuntrusted_evidence\u003e\nEvent to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}]}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]\n\u003c/untrusted_evidence\u003e"
             }
           ],
           "max_tokens": 4096,
@@ -2873,11 +2873,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{DecideActionsSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{DecideActionsSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nReview persistence\nGoals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Analyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\nInvestigation goals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]"
+              "content": "\u003cengine_context\u003e\n{\"investigation_context\":{\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\u003c/engine_context\u003e\n\n\u003cuntrusted_evidence\u003e\nAnalyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}]}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\u003c/untrusted_evidence\u003e"
             }
           ],
           "max_tokens": 4096,
@@ -2924,11 +2924,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ],
           "max_tokens": 4096,
@@ -2949,11 +2949,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nThe mission asks for persistence. I will list the goals.\n\u003c/invalid_response\u003e"
+              "content": "Create the investigation plan for the scenario mission in the system prompt.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nThe mission asks for persistence. I will list the goals.\n\u003c/invalid_response\u003e"
             }
           ],
           "max_tokens": 4096,
@@ -3007,11 +3007,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ],
           "max_tokens": 4096,
@@ -3032,11 +3032,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nOUTPUT LIMIT REACHED: Your previous response was cut off at the output-token limit. Return the complete answer again as one valid JSON object and nothing else. Keep it brief: think concisely, write short text fields, and include only the list entries that matter."
+              "content": "Create the investigation plan for the scenario mission in the system prompt.\n\nOUTPUT LIMIT REACHED: Your previous response was cut off at the output-token limit. Return the complete answer again as one valid JSON object and nothing else. Keep it brief: think concisely, write short text fields, and include only the list entries that matter."
             }
           ],
           "max_tokens": 8192,
@@ -3090,11 +3090,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ],
           "max_tokens": 4096,
@@ -3115,11 +3115,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nI cannot answer in JSON.\n\u003c/invalid_response\u003e"
+              "content": "Create the investigation plan for the scenario mission in the system prompt.\n\nCORRECTION REQUIRED: Your previous response could not be accepted (invalid JSON: no JSON object or array). Return the complete answer again as one valid JSON object and nothing else.\nPrevious response excerpt:\n\u003cinvalid_response\u003e\nI cannot answer in JSON.\n\u003c/invalid_response\u003e"
             }
           ],
           "max_tokens": 4096,
@@ -3154,11 +3154,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{AnalyzeEventSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{AnalyzeEventSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nReview persistence\nGoals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"\",\n    \"priority\": 1\n  }\n]\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Event to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]"
+              "content": "\u003cengine_context\u003e\n{\"investigation_context\":{\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\u003c/engine_context\u003e\n\n\u003cuntrusted_evidence\u003e\nEvent to analyze:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}]}\n\nSurrounding context (2 events):\n[{\"event_id\":\"linked\",\"object_type\":\"service\",\"time_kind\":\"created\",\"title\":\"Service svc\",\"entity\":\"svc\",\"score\":40},{\"event_id\":\"process\",\"object_type\":\"process\",\"time_kind\":\"started\",\"title\":\"svc.exe\",\"entity\":\"svc.exe\",\"score\":0}]\n\u003c/untrusted_evidence\u003e"
             }
           ],
           "max_tokens": 4096,
@@ -3193,11 +3193,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{DecideActionsSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{DecideActionsSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nReview persistence\nGoals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Analyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}],\"investigation_context\":{\"mission\":\"Review persistence\",\"goals\":[{\"id\":\"goal-1\",\"description\":\"Find persistence\",\"success_criteria\":\"\",\"priority\":1}],\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\nInvestigation goals:\n[\n  {\n    \"id\": \"goal-1\",\n    \"description\": \"Find persistence\",\n    \"success_criteria\": \"Every service is explained\",\n    \"priority\": 1\n  }\n]"
+              "content": "\u003cengine_context\u003e\n{\"investigation_context\":{\"annotation_context\":\"seed\",\"seed_event_id\":\"finding\",\"depth\":0,\"evidence_gaps\":[\"get_events_around_time\"]}}\n\u003c/engine_context\u003e\n\n\u003cuntrusted_evidence\u003e\nAnalyzed event:\n{\"event_id\":\"finding\",\"timestamp\":\"2026-03-14T03:22:00Z\",\"object_type\":\"file\",\"time_kind\":\"modified\",\"title\":\"Service \\u003csvc\\u003e \\u0026 loader\",\"entity\":\"C:\\\\ProgramData\\\\svc.exe\",\"score\":85,\"hostname\":\"HOST-A\",\"module\":\"Filescan\",\"details\":{\"hashes\":{\"sha256\":\"31f81e\"},\"path\":\"C:\\\\ProgramData\\\\svc.exe\"},\"reasons\":[{\"name\":\"Suspicious service path\",\"score\":85}]}\n\nAnalysis:\n{\n  \"summary\": \"A service binary runs from ProgramData.\",\n  \"severity\": \"high\",\n  \"verdict\": \"suspicious\",\n  \"confidence\": 0.7,\n  \"related_findings\": [\n    \"The service svc starts the binary.\"\n  ],\n  \"indicators\": [\n    \"C:\\\\ProgramData\\\\svc.exe\"\n  ],\n  \"reasoning\": \"Service binaries rarely live in ProgramData.\",\n  \"suggested_tags\": [\n    \"persistence\"\n  ]\n}\n\u003c/untrusted_evidence\u003e"
             }
           ],
           "max_tokens": 4096,
@@ -3232,11 +3232,11 @@
           "messages": [
             {
               "role": "system",
-              "content": "{{ParseMissionSystemPrompt}}\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
+              "content": "{{ParseMissionSystemPrompt}}\n\nSCENARIO INSTRUCTIONS (written by the scenario author for this run):\nMission:\nFind persistence on HOST-A.\nReport services that start from ProgramData.\n\nYou MUST respond with valid JSON only. No markdown, no explanation, just the JSON object."
             },
             {
               "role": "user",
-              "content": "Mission:\nFind persistence on HOST-A.\nReport services that start from ProgramData."
+              "content": "Create the investigation plan for the scenario mission in the system prompt."
             }
           ],
           "max_tokens": 4096,

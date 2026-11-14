@@ -279,16 +279,39 @@ func (h *Handler) eventResponse(ctx context.Context, row *storage.EventRow) (Eve
 	return toEventResponse(row), nil
 }
 
-// eventResponses returns the enriched list summaries of rows, in order, and
-// fails as soon as one row cannot be enriched.
+// eventResponses returns the list summaries of rows, in order, enriched as
+// enrichWithAnnotations enriches one row. It reads the annotations and case
+// dispositions of all rows at once, so a page of 500 events costs a few
+// statements instead of thousands, and it fails instead of returning rows that
+// silently lack analyst work.
 func (h *Handler) eventResponses(ctx context.Context, rows []storage.EventRow) ([]EventResponse, error) {
+	snapshot, err := h.querySnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	eventIDs := make([]string, len(rows))
+	for i := range rows {
+		eventIDs[i] = rows[i].EventID
+	}
+	annotations, err := h.annotations.GetEventAnnotationsDetailBatch(eventIDs)
+	if err != nil {
+		return nil, err
+	}
+	dispositions, err := h.annotations.GetCaseDispositionsBatch(eventIDs)
+	if err != nil {
+		return nil, err
+	}
 	events := make([]EventResponse, 0, len(rows))
 	for i := range rows {
-		event, err := h.eventResponse(ctx, &rows[i])
-		if err != nil {
-			return nil, err
+		row := &rows[i]
+		snapshot.scanStates.EnrichEvent(row)
+		eventAnnotations := annotations[row.EventID]
+		if eventAnnotations == nil {
+			eventAnnotations = &storage.EventAnnotations{}
 		}
-		events = append(events, event)
+		applyEventAnnotations(row, eventAnnotations)
+		row.CaseDisposition = dispositions[row.EventID]
+		events = append(events, toEventResponse(row))
 	}
 	return events, nil
 }

@@ -1,16 +1,19 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
@@ -84,8 +87,28 @@ func sameMetaFile(cached, current os.FileInfo) bool {
 	return os.SameFile(cached, current) && cached.Size() == current.Size() && cached.ModTime().Equal(current.ModTime())
 }
 
+// requestBodyReadTimeout bounds how long a case API client may take to send
+// its request body, at most maxRequestBodyBytes of JSON. Over loopback or an
+// SSH tunnel that takes well under a second; a client that is slower than this
+// has stopped sending.
+const requestBodyReadTimeout = 30 * time.Second
+
 // WithQuerySnapshot pins every delegated case API request to one evidence
 // generation and loads metadata only after acquiring that lease.
+//
+// A query-generation lease is a read lock on the case's evidence: while any
+// request holds one, a live publication waits, and so does every request that
+// comes after the waiting publication. A request therefore holds its lease
+// only while it queries, never while it waits for its client:
+//
+//   - the request body is read into memory before the lease is taken;
+//   - the handler writes its answer into memory under the lease;
+//   - the lease is released, and only then is the answer sent.
+//
+// A client that sends its body or reads its answer slowly, or stops halfway,
+// delays only itself. The case export streams its answer and takes a lease
+// per page instead (HandleCaseEventsExport); MCP tool calls hold theirs only
+// while the tool runs (internal/mcp, registerTool).
 func (h *APIHandler) WithQuerySnapshot(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		expected, err := requestedDataVersion(r)
@@ -93,27 +116,112 @@ func (h *APIHandler) WithQuerySnapshot(next http.Handler) http.Handler {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		lease, err := h.query.AcquireQueryGeneration(expected)
-		if err != nil {
-			if errors.Is(err, storage.ErrQueryGenerationChanged) {
-				w.Header().Set(dataVersionHeader, strconv.FormatUint(h.query.CurrentQueryGeneration(), 10))
-				writeError(w, http.StatusConflict, "case data changed; refresh and retry")
+		if err := readRequestBody(w, r); err != nil {
+			if requestCancelled(w, r) {
 				return
 			}
-			writeError(w, http.StatusInternalServerError, "case data is unavailable")
+			writeError(w, http.StatusBadRequest, "could not read the request body")
 			return
 		}
+		snapshot, lease, ok := h.acquireQuerySnapshot(w, expected)
+		if !ok {
+			return
+		}
+		// A handler that panics must not keep the lease; Release is idempotent.
 		defer lease.Release()
 
-		meta, scanStates, err := h.metaCache.load(h.caseDir, lease.Generation())
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "case metadata is unavailable")
-			return
-		}
-		snapshot := &apiQuerySnapshot{meta: meta, scanStates: scanStates, generation: lease.Generation()}
-		w.Header().Set(dataVersionHeader, strconv.FormatUint(snapshot.generation, 10))
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), apiSnapshotContextKey{}, snapshot)))
+		answer := newBufferedResponse(w.Header())
+		answer.Header().Set(dataVersionHeader, strconv.FormatUint(snapshot.generation, 10))
+		next.ServeHTTP(answer, r.WithContext(context.WithValue(r.Context(), apiSnapshotContextKey{}, snapshot)))
+		lease.Release()
+		answer.send(w)
 	})
+}
+
+// acquireQuerySnapshot takes a query-generation lease on the generation
+// expected names (0 for the current one) and loads the case metadata of that
+// generation. When it cannot, it answers the request, 409 when the case data
+// changed, and returns false. The caller releases the lease.
+func (h *APIHandler) acquireQuerySnapshot(w http.ResponseWriter, expected uint64) (*apiQuerySnapshot, *storage.QueryGenerationLease, bool) {
+	lease, err := h.query.AcquireQueryGeneration(expected)
+	if err != nil {
+		if errors.Is(err, storage.ErrQueryGenerationChanged) {
+			w.Header().Set(dataVersionHeader, strconv.FormatUint(h.query.CurrentQueryGeneration(), 10))
+			writeError(w, http.StatusConflict, "case data changed; refresh and retry")
+			return nil, nil, false
+		}
+		writeError(w, http.StatusInternalServerError, "case data is unavailable")
+		return nil, nil, false
+	}
+	meta, scanStates, err := h.metaCache.load(h.caseDir, lease.Generation())
+	if err != nil {
+		lease.Release()
+		writeError(w, http.StatusInternalServerError, "case metadata is unavailable")
+		return nil, nil, false
+	}
+	return &apiQuerySnapshot{meta: meta, scanStates: scanStates, generation: lease.Generation()}, lease, true
+}
+
+// readRequestBody reads the body of r into memory, at most one byte more than
+// maxRequestBodyBytes so that decodeJSONBody still refuses a larger one with
+// 413, and gives the client requestBodyReadTimeout to send it.
+func readRequestBody(w http.ResponseWriter, r *http.Request) error {
+	if r.Body == nil || r.Body == http.NoBody {
+		return nil
+	}
+	controller := http.NewResponseController(w)
+	// A ResponseWriter without deadlines (httptest's) reads without one.
+	_ = controller.SetReadDeadline(time.Now().Add(requestBodyReadTimeout))
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBodyBytes+1))
+	if err != nil {
+		return err
+	}
+	_ = controller.SetReadDeadline(time.Time{})
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	return nil
+}
+
+// bufferedResponse holds a case API answer in memory until the request's
+// query-generation lease is released, see WithQuerySnapshot. It starts with a
+// copy of the headers already set, such as the security headers, and send
+// replaces them with its own.
+type bufferedResponse struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func newBufferedResponse(header http.Header) *bufferedResponse {
+	return &bufferedResponse{header: header.Clone()}
+}
+
+func (b *bufferedResponse) Header() http.Header {
+	return b.header
+}
+
+// WriteHeader keeps the first status, as net/http does.
+func (b *bufferedResponse) WriteHeader(status int) {
+	if b.status == 0 {
+		b.status = status
+	}
+}
+
+func (b *bufferedResponse) Write(data []byte) (int, error) {
+	b.WriteHeader(http.StatusOK)
+	return b.body.Write(data)
+}
+
+// send writes the held answer to w. An answer that wrote nothing stays
+// unwritten, so net/http answers 200 with an empty body as it would have.
+func (b *bufferedResponse) send(w http.ResponseWriter) {
+	header := w.Header()
+	clear(header)
+	maps.Copy(header, b.header)
+	if b.status == 0 {
+		return
+	}
+	w.WriteHeader(b.status)
+	_, _ = b.body.WriteTo(w)
 }
 
 func requestedDataVersion(r *http.Request) (uint64, error) {

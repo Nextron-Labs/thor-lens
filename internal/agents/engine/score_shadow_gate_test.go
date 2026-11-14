@@ -74,6 +74,16 @@ func TestScoreShadowGateBuildsTheBundleFromTheEngineProof(t *testing.T) {
 		t.Fatalf("bundle = %#v\nwant %#v", bundle, want)
 	}
 
+	t.Run("prose that mentions benign or routine does not override the verdict", func(t *testing.T) {
+		input := newScoreShadowGateInput()
+		input.analysis.Reasoning = "There is no benign explanation; the routine task name disguises the loader."
+		input.actionPlan.Actions[3].Value = "A task named Routine Maintenance starts AnyDesk."
+
+		if _, allowed, reason := engine.scoreShadowAnnotationBundleAllowed(input.todo, input.event, input.analysis, input.actionPlan); !allowed {
+			t.Fatalf("scoreShadowAnnotationBundleAllowed() = rejected %q, want the bundle", reason)
+		}
+	})
+
 	t.Run("a child without a parent names its seed as parent", func(t *testing.T) {
 		input := newScoreShadowGateInput()
 		input.todo.ParentEventID, input.todo.Depth = "", 1
@@ -115,13 +125,6 @@ func TestScoreShadowGateRejectionReasons(t *testing.T) {
 				input.event = &mcpclient.Event{EventID: "seed", Score: 80}
 			},
 			want: "root seeds use the normal annotation path",
-		},
-		{
-			name: "routine conclusion",
-			change: func(_ *Engine, input *scoreShadowGateInput) {
-				input.analysis.Reasoning = "This is routine administrative activity."
-			},
-			want: "Analysis or action plan affirmatively concludes the activity is benign, routine, expected, or a false positive",
 		},
 		{
 			name:   "no candidate family",

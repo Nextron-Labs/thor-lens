@@ -48,6 +48,7 @@ import {
   IconTag,
   IconTerminal2,
   IconUser,
+  IconUserQuestion,
   IconUserScan,
   IconWorldDownload,
   IconX,
@@ -75,7 +76,7 @@ import { getCommentDisplayText } from '../utils/annotationPresentation';
 import { partitionCaseComments, type CaseTypeFilter } from '../utils/caseComments';
 import { caseDecisionLabel, currentCaseDecision, isCaseDecisionComment } from '../utils/caseDecision';
 import { formatEventTime, getEventTimeState } from '../utils/eventTime';
-import { getThorScoreColor } from '../utils/thorScore';
+import { getThorScoreColor, THOR_SCORE_BANDS } from '../utils/thorScore';
 import { AIAssessmentCards, AIVerdictBadge } from './AIAssessmentCards';
 import { CaseVerdictMenu } from './CaseVerdictMenu';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
@@ -108,6 +109,9 @@ const MAX_CASE_EVENTS_LIMIT = 200;
 const UNDO_DECISION_DURATION_MS = 3000;
 const ALL_ANNOTATION_TYPES: CaseAnnotationType[] = ['assessment', 'comment', 'tag', 'bookmark'];
 const ALL_CATEGORIES: AnnotationCategory[] = ['human', 'agent'];
+// From THOR's Warning band up, a benign AI verdict waits for the analyst.
+const WARNING_SCORE = THOR_SCORE_BANDS.find(({ band }) => band === 'warning')?.min;
+const BENIGN_HIGH_SCORE_HINT = `AI says benign; score ${WARNING_SCORE}+ needs your confirmation`;
 const EMPTY_LANE_TOTALS: CaseLaneTotals = {
   actionable: 0,
   needs_review: 0,
@@ -127,12 +131,12 @@ const CASE_LANE_DETAILS: Record<CaseLane, {
   needs_review: {
     label: 'Needs review',
     emptyTitle: 'Nothing needs review',
-    emptyDescription: 'Unknown, low-confidence, conflicting, and unclassified AI findings appear here.',
+    emptyDescription: `Unknown, low-confidence, and unclassified AI findings, and AI-benign findings scored ${WARNING_SCORE} or higher, appear here.`,
   },
   ai_cleared: {
     label: 'AI-cleared',
     emptyTitle: 'No AI-cleared findings',
-    emptyDescription: 'High-confidence findings assessed as benign by AI appear here.',
+    emptyDescription: `High-confidence findings below score ${WARNING_SCORE} assessed as benign by AI appear here.`,
   },
   dismissed: {
     label: 'Dismissed',
@@ -144,6 +148,28 @@ const CONFIRMATION_COLORS: Record<string, string> = {
   malicious: 'red',
   suspicious: 'orange',
 };
+
+// Whether Needs review holds the item because a benign AI verdict on a score
+// in the Warning band or higher waits for the analyst.
+function awaitsBenignConfirmation(item: CaseItem): boolean {
+  return item.points.some((point) => point.case_lane_reason === 'benign_high_score');
+}
+
+function BenignHighScoreBadge({ className }: { className?: string }) {
+  return (
+    <Badge
+      className={className}
+      size="sm"
+      variant="light"
+      color="yellow"
+      leftSection={<IconUserQuestion size={11} />}
+      title={BENIGN_HIGH_SCORE_HINT}
+      aria-label={BENIGN_HIGH_SCORE_HINT}
+    >
+      Confirm benign
+    </Badge>
+  );
+}
 
 // The analyst's decision on an item, as its first point carries it.
 function itemDecision(event: CaseEvent): { decision?: CaseDecision; dismissed: boolean; label: string } {
@@ -829,6 +855,9 @@ function CaseEventRow({
               </Badge>
             ) : null}
             <AIVerdictBadge className="case-event-row-verdict" assessments={assessments} />
+            {!decision && awaitsBenignConfirmation(item) ? (
+              <BenignHighScoreBadge className="case-event-row-verdict" />
+            ) : null}
             {unclassifiedAINotes ? (
               <Badge
                 className="case-event-row-verdict"
@@ -1027,6 +1056,18 @@ function CaseEventCard({
           )}
         </Group>
       )}
+
+      {!isDismissed && !decision && awaitsBenignConfirmation(item) ? (
+        <Group className="case-event-disposition case-event-disposition--review" gap="xs" wrap="nowrap">
+          <IconUserQuestion size={15} style={{ flexShrink: 0 }} />
+          <Text size="xs" fw={700} style={{ flexShrink: 0 }}>
+            Confirm benign
+          </Text>
+          <Text size="xs" c="dimmed" truncate title={BENIGN_HIGH_SCORE_HINT}>
+            {BENIGN_HIGH_SCORE_HINT}
+          </Text>
+        </Group>
+      ) : null}
 
       {hasNarrative ? (
         <Box className="case-event-content">

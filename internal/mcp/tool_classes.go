@@ -13,9 +13,10 @@ const (
 	// annotateClass tools add annotations (tags, comments, bookmarks,
 	// selections, exclusion filters) and never delete one; set_bookmark and the
 	// bundle replace the label of the agent's own bookmark on the event.
+	// begin_agent_run adds a run that annotations can be attributed to.
 	annotateClass
 	// removeClass tools delete an annotation; repeating a call changes nothing
-	// more.
+	// more. end_agent_run ends a run's registration.
 	removeClass
 )
 
@@ -64,11 +65,13 @@ var toolClassByName = map[string]toolClass{
 	"add_tag":                       annotateClass,
 	"add_to_selection":              annotateClass,
 	"apply_agent_annotation_bundle": annotateClass,
+	"begin_agent_run":               annotateClass,
 	"bulk_add_tag":                  annotateClass,
 	"bulk_add_to_selection":         annotateClass,
 	"create_selection":              annotateClass,
 	"set_bookmark":                  annotateClass,
 
+	"end_agent_run":           removeClass,
 	"remove_bookmark":         removeClass,
 	"remove_exclusion_filter": removeClass,
 	"remove_from_selection":   removeClass,

@@ -294,5 +294,6 @@ func newEventGoldenHandler(t *testing.T) *Handler {
 	if err != nil {
 		t.Fatal(err)
 	}
+	handler.SetAgentRuns(acceptAnyAgentRun{})
 	return handler
 }

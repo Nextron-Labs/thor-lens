@@ -13,6 +13,7 @@ import {
 } from '@mantine/core';
 import { IconAlertCircle, IconPlayerPlay, IconSettings, IconRefresh, IconRobot } from '@tabler/icons-react';
 import { AgentRunCard } from './AgentRunCard';
+import { AnnotationOnlyRuns } from './AnnotationOnlyRuns';
 import { AgentConfigModal } from './AgentConfigModal';
 import { AgentTaskModal } from './AgentTaskModal';
 import { ScenarioManager } from './ScenarioManager';
@@ -422,6 +423,7 @@ export function AgentManagementPage({ onAnnotationsChanged, onViewRunInCase }: A
                   ))}
                 </SimpleGrid>
               )}
+              <AnnotationOnlyRuns reloadKey={runs} onAnnotationsReverted={handleAnnotationsReverted} />
             </ScrollArea>
           </Tabs.Panel>
 

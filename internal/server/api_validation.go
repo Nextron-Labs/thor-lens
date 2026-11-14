@@ -188,13 +188,16 @@ func parseSelectionID(r *http.Request) (int64, error) {
 	return id, nil
 }
 
-func (h *APIHandler) requireEvent(w http.ResponseWriter, eventID string) bool {
+func (h *APIHandler) requireEvent(w http.ResponseWriter, r *http.Request, eventID string) bool {
 	if !apiEventIDPattern.MatchString(eventID) {
 		writeError(w, http.StatusBadRequest, "invalid event ID")
 		return false
 	}
-	exists, err := h.query.EventExists(eventID)
+	exists, err := h.query.EventExistsContext(r.Context(), eventID)
 	if err != nil {
+		if requestCancelled(w, r) {
+			return false
+		}
 		writeError(w, http.StatusInternalServerError, "failed to verify event ID")
 		return false
 	}

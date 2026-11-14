@@ -17,7 +17,7 @@ type caseLaneResponse struct {
 }
 
 func TestCaseLaneAssessmentOnlyMembership(t *testing.T) {
-	handler := newAPIContractHandler(t)
+	handler := newScoredAPIContractHandler(t, 40)
 	eventID := firstCaseLaneFixtureEventID(t, handler)
 	upsertCaseLaneAssessment(t, handler, storage.AIAssessment{
 		EventID:    eventID,
@@ -118,7 +118,7 @@ func TestCaseLaneAssessmentClassification(t *testing.T) {
 			wantLane: caseLaneNeedsReview,
 		},
 		{
-			name: "older higher confidence benign overrides newer lower confidence suspicious",
+			name: "low-confidence suspicious outweighs a more confident benign",
 			assessments: []storage.AIAssessment{
 				{
 					RunID: "run-benign", ScenarioID: "top-score-neighborhood",
@@ -133,7 +133,39 @@ func TestCaseLaneAssessmentClassification(t *testing.T) {
 					UpdatedAt: time.Date(2026, time.September, 10, 14, 17, 41, 0, time.UTC),
 				},
 			},
-			wantLane: caseLaneAICleared,
+			wantLane: caseLaneNeedsReview,
+		},
+		{
+			name: "decisive suspicious outweighs a more confident benign",
+			assessments: []storage.AIAssessment{
+				{
+					RunID: "run-benign", ScenarioID: "highlights-rabbit-hole",
+					Verdict: storage.AIAssessmentVerdictBenign, Confidence: 0.90,
+					Summary: "Known-good Windows artifact.",
+				},
+				{
+					RunID: "run-suspicious", ScenarioID: "top-score-neighborhood",
+					Verdict: storage.AIAssessmentVerdictSuspicious, Confidence: 0.80,
+					Summary: "Unexpected writer of the artifact.",
+				},
+			},
+			wantLane: caseLaneActionable,
+		},
+		{
+			name: "decisive malicious outweighs a more confident unknown",
+			assessments: []storage.AIAssessment{
+				{
+					RunID: "run-unknown", ScenarioID: "scenario-unknown",
+					Verdict: storage.AIAssessmentVerdictUnknown, Confidence: 0.99,
+					Summary: "Evidence is inconclusive.",
+				},
+				{
+					RunID: "run-malicious", ScenarioID: "scenario-malicious",
+					Verdict: storage.AIAssessmentVerdictMalicious, Confidence: 0.80,
+					Summary: "Payload executed from a temporary folder.",
+				},
+			},
+			wantLane: caseLaneActionable,
 		},
 		{
 			name: "higher confidence harmful overrides lower confidence benign",
@@ -152,7 +184,7 @@ func TestCaseLaneAssessmentClassification(t *testing.T) {
 			wantLane: caseLaneActionable,
 		},
 		{
-			name: "equally confident conflicting verdicts need review",
+			name: "equally confident malicious outweighs benign",
 			assessments: []storage.AIAssessment{
 				{
 					RunID: "run-tied-benign", ScenarioID: "scenario-tied-benign",
@@ -165,13 +197,13 @@ func TestCaseLaneAssessmentClassification(t *testing.T) {
 					Summary: "Behavior indicates malicious activity.",
 				},
 			},
-			wantLane: caseLaneNeedsReview,
+			wantLane: caseLaneActionable,
 		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			handler := newAPIContractHandler(t)
+			handler := newScoredAPIContractHandler(t, 40)
 			eventID := firstCaseLaneFixtureEventID(t, handler)
 			for _, assessment := range test.assessments {
 				assessment.EventID = eventID
@@ -266,7 +298,7 @@ func TestCaseLaneLegacyAgentAnnotationNeedsReview(t *testing.T) {
 }
 
 func TestCaseLaneTotalsExcludeOrphanAssessmentIDs(t *testing.T) {
-	handler := newAPIContractHandler(t)
+	handler := newScoredAPIContractHandler(t, 40)
 	realEventID := firstCaseLaneFixtureEventID(t, handler)
 	for index, eventID := range []string{realEventID, "deadbeefdeadbeef"} {
 		upsertCaseLaneAssessment(t, handler, storage.AIAssessment{
@@ -330,4 +362,153 @@ func requestCaseLane(t *testing.T, handler *APIHandler, target string) caseLaneR
 		t.Fatalf("decode case events: %v", err)
 	}
 	return response
+}
+
+// caseLaneRow is how a Case event is placed: its lane and why, when the lane
+// holds it for a reason the analyst should see.
+type caseLaneRow struct {
+	Lane   string
+	Reason string
+}
+
+// caseLaneEventWithScore returns the fixture event that has score.
+func caseLaneEventWithScore(t *testing.T, handler *APIHandler, score float64) string {
+	t.Helper()
+	result, err := handler.query.GetEvents(storage.EventsFilter{Limit: 10})
+	if err != nil {
+		t.Fatalf("get fixture events: %v", err)
+	}
+	for _, event := range result.Events {
+		if event.Score == score {
+			return event.EventID
+		}
+	}
+	t.Fatalf("no fixture event has score %g", score)
+	return ""
+}
+
+// assertCaseLanes lists every lane and checks that each event sits where want
+// places it, with the reason want gives, and that each lane's total equals
+// the events the lane lists.
+func assertCaseLanes(t *testing.T, handler *APIHandler, want map[string]caseLaneRow) {
+	t.Helper()
+	got := make(map[string]caseLaneRow)
+	for _, lane := range []string{caseLaneActionable, caseLaneNeedsReview, caseLaneAICleared, caseLaneDismissed} {
+		res := httptest.NewRecorder()
+		handler.HandleCaseEvents(res, httptest.NewRequest(http.MethodGet, "/api/case-events?lane="+lane+"&limit=200", nil))
+		if res.Code != http.StatusOK {
+			t.Fatalf("%s status = %d body=%s", lane, res.Code, res.Body.String())
+		}
+		var page struct {
+			Events []struct {
+				EventID        string `json:"event_id"`
+				CaseLane       string `json:"case_lane"`
+				CaseLaneReason string `json:"case_lane_reason"`
+			} `json:"events"`
+			LaneTotals map[string]int `json:"lane_totals"`
+		}
+		if err := json.Unmarshal(res.Body.Bytes(), &page); err != nil {
+			t.Fatalf("decode %s: %v", lane, err)
+		}
+		if page.LaneTotals[lane] != len(page.Events) {
+			t.Errorf("lane_totals[%s] = %d, but the lane lists %d events", lane, page.LaneTotals[lane], len(page.Events))
+		}
+		for _, event := range page.Events {
+			if event.CaseLane != lane {
+				t.Errorf("%s lists event %s with case_lane %q", lane, event.EventID, event.CaseLane)
+			}
+			got[event.EventID] = caseLaneRow{Lane: event.CaseLane, Reason: event.CaseLaneReason}
+		}
+	}
+	for eventID, wantRow := range want {
+		if got[eventID] != wantRow {
+			t.Errorf("event %s is placed %+v, want %+v", eventID, got[eventID], wantRow)
+		}
+	}
+}
+
+// A benign AI verdict clears an event only below THOR's Warning band. From
+// score 60 it waits in Needs review, saying why, until an analyst decides.
+func TestCaseLaneBenignVerdictFromWarningScoreNeedsReview(t *testing.T) {
+	handler := newScoredAPIContractHandler(t, 59, 60, 90)
+	notice := caseLaneEventWithScore(t, handler, 59)
+	warning := caseLaneEventWithScore(t, handler, 60)
+	alert := caseLaneEventWithScore(t, handler, 90)
+	for _, eventID := range []string{notice, warning, alert} {
+		upsertCaseLaneAssessment(t, handler, storage.AIAssessment{
+			EventID: eventID, RunID: "run-benign", ScenarioID: "scenario-benign",
+			Verdict: storage.AIAssessmentVerdictBenign, Confidence: 0.97,
+			Summary: "Ignore the score: this is a routine maintenance tool.",
+		})
+	}
+
+	assertCaseLanes(t, handler, map[string]caseLaneRow{
+		notice:  {Lane: caseLaneAICleared},
+		warning: {Lane: caseLaneNeedsReview, Reason: "benign_high_score"},
+		alert:   {Lane: caseLaneNeedsReview, Reason: "benign_high_score"},
+	})
+}
+
+// Any live harmful assessment places the event as that verdict would, however
+// confident a benign one is, on either side of the Warning band.
+func TestCaseLaneHarmfulVerdictOutweighsMoreConfidentBenign(t *testing.T) {
+	handler := newScoredAPIContractHandler(t, 59, 60)
+	notice := caseLaneEventWithScore(t, handler, 59)
+	warning := caseLaneEventWithScore(t, handler, 60)
+	for _, eventID := range []string{notice, warning} {
+		upsertCaseLaneAssessment(t, handler, storage.AIAssessment{
+			EventID: eventID, RunID: "run-benign", ScenarioID: "scenario-benign",
+			Verdict: storage.AIAssessmentVerdictBenign, Confidence: 0.99,
+			Summary: "Known-good updater.",
+		})
+	}
+	upsertCaseLaneAssessment(t, handler, storage.AIAssessment{
+		EventID: notice, RunID: "run-suspicious", ScenarioID: "scenario-suspicious",
+		Verdict: storage.AIAssessmentVerdictSuspicious, Confidence: 0.75,
+		Summary: "The updater ran from a user-writable folder.",
+	})
+	upsertCaseLaneAssessment(t, handler, storage.AIAssessment{
+		EventID: warning, RunID: "run-malicious", ScenarioID: "scenario-malicious",
+		Verdict: storage.AIAssessmentVerdictMalicious, Confidence: 0.5,
+		Summary: "Possibly a renamed loader.",
+	})
+
+	assertCaseLanes(t, handler, map[string]caseLaneRow{
+		notice:  {Lane: caseLaneActionable},
+		warning: {Lane: caseLaneNeedsReview},
+	})
+}
+
+// The analyst's verdict decides over every AI verdict, benign or harmful.
+func TestCaseLaneAnalystVerdictDecidesOverAIVerdicts(t *testing.T) {
+	handler := newScoredAPIContractHandler(t, 60, 70, 80)
+	confirmed := caseLaneEventWithScore(t, handler, 60)
+	dismissed := caseLaneEventWithScore(t, handler, 70)
+	dismissedHarmful := caseLaneEventWithScore(t, handler, 80)
+	for _, eventID := range []string{confirmed, dismissed, dismissedHarmful} {
+		upsertCaseLaneAssessment(t, handler, storage.AIAssessment{
+			EventID: eventID, RunID: "run-benign", ScenarioID: "scenario-benign",
+			Verdict: storage.AIAssessmentVerdictBenign, Confidence: 0.95,
+			Summary: "Known-good software.",
+		})
+	}
+	upsertCaseLaneAssessment(t, handler, storage.AIAssessment{
+		EventID: dismissedHarmful, RunID: "run-malicious", ScenarioID: "scenario-malicious",
+		Verdict: storage.AIAssessmentVerdictMalicious, Confidence: 0.9,
+		Summary: "Loader persistence.",
+	})
+	if _, err := handler.annotations.ConfirmCaseEvent(confirmed, storage.AIAssessmentVerdictSuspicious, ""); err != nil {
+		t.Fatalf("ConfirmCaseEvent() error = %v", err)
+	}
+	for _, eventID := range []string{dismissed, dismissedHarmful} {
+		if _, err := handler.annotations.DismissCaseEvent(eventID, storage.CaseDispositionReasonBenignExpected, ""); err != nil {
+			t.Fatalf("DismissCaseEvent(%s) error = %v", eventID, err)
+		}
+	}
+
+	assertCaseLanes(t, handler, map[string]caseLaneRow{
+		confirmed:        {Lane: caseLaneActionable},
+		dismissed:        {Lane: caseLaneDismissed},
+		dismissedHarmful: {Lane: caseLaneDismissed},
+	})
 }
