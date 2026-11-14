@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -71,6 +72,9 @@ func TestScenarioEditorReadsAndAtomicallySavesValidYAML(t *testing.T) {
 	}
 	if string(saved) != updated {
 		t.Fatalf("saved scenario = %q, want %q", string(saved), updated)
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no Unix permission bits to keep")
 	}
 	info, err := os.Stat(path)
 	if err != nil {

@@ -113,7 +113,13 @@ func TestRunWritesTheGoldenCase(t *testing.T) {
 		line(snapshot)
 	}
 	section("log")
-	got.WriteString(strings.ReplaceAll(logs.String(), filepath.ToSlash(dir)+"/", ""))
+	// The log holds the input paths as JSON strings, which on Windows have \\
+	// for each separator.
+	logDir, err := json.Marshal(dir + string(filepath.Separator))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got.WriteString(strings.ReplaceAll(logs.String(), strings.Trim(string(logDir), `"`), ""))
 	section("events")
 	for _, event := range writer.events {
 		line(event)

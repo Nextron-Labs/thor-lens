@@ -3,6 +3,7 @@ package storage
 import (
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -55,6 +56,9 @@ func TestEventsViewReadsTheCaseDirectoryAsNamed(t *testing.T) {
 		{"cases[old]", "demo"},
 	} {
 		t.Run(filepath.Join(test.casesDir, test.name), func(t *testing.T) {
+			if runtime.GOOS == "windows" && strings.ContainsAny(test.name, "?*") {
+				t.Skip("Windows does not allow ? or * in folder names")
+			}
 			root := t.TempDir()
 			casesDir := filepath.Join(root, test.casesDir)
 			caseDir := filepath.Join(casesDir, test.name)

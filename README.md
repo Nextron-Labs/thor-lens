@@ -63,7 +63,8 @@ work separate from the immutable evidence.
 
 | Requirement | Version | Notes |
 |-------------|---------|-------|
-| Go | 1.26+ | Required by `go.mod` |
+| Go | 1.26+ | Required by `go.mod`, which pins the `go1.26.11` toolchain; an older Go 1.26 downloads it on first use |
+| C compiler | gcc or clang; MinGW-w64 gcc on Windows | DuckDB and SQLite are linked through cgo |
 | Node.js | `^20.19.0` or `>=22.12.0` | Required by Vite 8 and the React plugin |
 | npm | Version bundled with a compatible Node.js release | Used by the frontend build |
 | Make | any recent version | Optional, but all common workflows use `make` |
@@ -677,7 +678,9 @@ instructions for an AI client running on another system.
 | `make build-frontend` | Install frontend dependencies and build the React UI into `internal/server/static/dist/`, which the Go binary embeds. |
 | `make build-backend` | Build `./thorlens` with the last web UI build, without rebuilding it. It says whether it embeds that build, a build older than the files in `web/`, or, with no build, the placeholder page. |
 | `make build-agents` | Build `./thorlens-agents`. |
-| `make build-release` | Build the web UI and `./thorlens` with one version: the release line from `internal/version/VERSION` and the commit, such as `0.7-4f3d2e6`, or `THORLENS_VERSION=...` for a release. The other targets stamp the binaries the same way, but their web UI shows only the release line; a plain `go build` reports the release line. |
+| `make build-release` | Build a release for this machine's platform into `dist/`, as the Release workflow does (see [Releases](#releases)): the web UI from `npm ci` and both binaries with one version, the release line from `internal/version/VERSION` and the commit, such as `0.7-4f3d2e6`, or `THORLENS_VERSION=...` for a release; then the smoke test, the archive, its SBOM and `SHA256SUMS`. The other targets stamp the binaries the same way, but their web UI shows only the release line; a plain `go build` reports the release line. |
+| `make notices` | Write the third-party notices for this machine's binaries to `dist/THIRD_PARTY_NOTICES.txt`. |
+| `make check-licenses` | Check the licences of the linked Go modules and the production web packages against `.github/third-party-licenses.json`. |
 | `make rebuild` | Rebuild frontend and backend. |
 | `make dev` | Start backend server for `./cases/demo` on port `8080`. |
 | `make dev-frontend` | Start Vite dev server on port `5173`. |
@@ -722,6 +725,71 @@ npm test
 `npm test` runs the Vitest unit tests (`*.test.ts(x)` next to the code) once;
 `npm run test:watch` reruns them on every change. The tests need Node.js
 `^22.13.0`, `^24.0.0` or `>=26.0.0`.
+
+## Releases
+
+The **Release** workflow (`.github/workflows/release.yml`) builds the release
+files. A version tag such as `v0.7.0` runs it and uploads the files to a
+**draft** GitHub release. Nextron's release process signs the binaries and
+publishes the release: this repository holds no signing key, and its workflows
+sign nothing. Running the workflow by hand (`gh workflow run release.yml --ref
+master`, or **Actions → Release → Run workflow**) builds the same files and
+keeps them as workflow artifacts for seven days. A tag must be on the release
+line of `internal/version/VERSION`, such as `v0.7.0` or `v0.7.1` for `0.7`.
+
+Each platform is built on its own runner, because DuckDB and SQLite are linked
+through cgo. A release has, for each platform:
+
+| File | Contents |
+|------|----------|
+| `thorlens_<version>_<os>_<arch>.tar.gz`, `.zip` for Windows | `thorlens`, `thorlens-agents`, `LICENSE`, `README.md`, `scenarios/` and `THIRD_PARTY_NOTICES.txt` |
+| `thorlens_<version>_<os>_<arch>.sbom.cdx.json` | A CycloneDX 1.6 SBOM: the Go modules and Go standard library that cyclonedx-gomod reads from both binaries, the C libraries DuckDB and SQLite with their CPEs, and the web interface's npm packages, each with its licence |
+
+and one `SHA256SUMS` with the SHA-256 of every archive and SBOM. Before the
+draft is created, `govulncheck` scans the six binaries and `npm audit
+--omit=dev` the web packages; a finding fails the release. A release binary
+also serves its notices at `/THIRD_PARTY_NOTICES.txt`.
+
+`make build-release` runs the same build for the machine's own platform into
+`dist/`. It needs Go, Node.js, a C compiler, `curl` and `jq` for the smoke
+test, and access to the Go module proxy and the npm registry.
+
+### Platform support
+
+| Platform | Release archive | Built and tested in CI |
+|----------|-----------------|------------------------|
+| Linux amd64 | Yes, built on Ubuntu 22.04 | Every pull request: `go test -race ./...`, the production build and smoke test, frontend lint and tests |
+| Windows amd64 | Yes, built on Windows Server 2022 with MinGW-w64 gcc | Master, tags and nightly: `go vet ./...`, the cgo build and `go test ./...` |
+| macOS arm64 (Apple silicon) | Yes, built on macOS 15 for macOS 12 or later | Master, tags and nightly: `go vet ./...`, the cgo build and `go test ./...` |
+| Linux arm64, macOS amd64 (Intel) | No | No; go-duckdb has libraries for both, so `make build` works there |
+
+The Windows and macOS jobs (`.github/workflows/platforms.yml`) run on pushes to
+master, on version tags and every night, not on every pull request: on this
+private repository a Windows minute costs two and a macOS minute ten Linux
+minutes. A pull request that changes `platforms.yml`, `go.mod` or `go.sum` runs
+them too. The nightly run skips them when a successful run has already tested
+the commit that master is at.
+
+### Supply-chain checks
+
+- `govulncheck` and `npm audit --omit=dev` run on pushes to master, on tags and
+  every night (`platforms.yml`), and on the release binaries. A finding fails
+  the run: an advisory that the Go code can reach, or any advisory in a web
+  package that ships. Advisories in Go modules whose affected code is not
+  called are listed only.
+- `make check-licenses` runs in the production build of every pull request. It
+  fails when a Go module linked on any release platform, or a production web
+  package, has a licence outside the allowlist in
+  `.github/third-party-licenses.json`, or when a Go module's licence cannot be
+  read from its licence file. The allowlist is MIT, MIT-0, ISC, 0BSD,
+  BSD-2-Clause, BSD-3-Clause, Apache-2.0, MPL-2.0, Zlib, Unlicense, CC0-1.0
+  and SQLite's blessing.
+- `go.mod` pins the Go toolchain; `actions/setup-go` installs that version in
+  every job. Every action is pinned by commit SHA.
+- Dependabot (`.github/dependabot.yml`) proposes grouped monthly updates of the
+  Go modules, the npm packages and the actions.
+- [SECURITY.md](SECURITY.md) names the supported versions and how to verify a
+  release.
 
 ## Case Layout
 
@@ -1341,6 +1409,9 @@ xcode-select --install
 sudo apt update
 sudo apt install golang-go nodejs npm build-essential
 ```
+
+On Windows, put a MinGW-w64 gcc on the `PATH` (for example MSYS2's
+`mingw-w64-ucrt-x86_64-gcc`); cgo needs it for DuckDB and SQLite.
 
 ### Port already in use
 

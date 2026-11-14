@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"syscall"
 	"testing"
 
@@ -16,6 +17,12 @@ import (
 func TestWriteInternalError(t *testing.T) {
 	pathError := func(cause error) error {
 		return fmt.Errorf("save: %w", &fs.PathError{Op: "open", Path: "/secret/case/file", Err: cause})
+	}
+	// The error a write to a full disk returns: on Windows ERROR_DISK_FULL
+	// (112), which package syscall does not map onto ENOSPC.
+	diskFull := syscall.ENOSPC
+	if runtime.GOOS == "windows" {
+		diskFull = syscall.Errno(112)
 	}
 	var jsonErr error
 	var document struct{}
@@ -28,7 +35,7 @@ func TestWriteInternalError(t *testing.T) {
 		want string
 	}{
 		{"no reason for the analyst", errors.New("sql: database is closed"), "Failed to add tag"},
-		{"full disk", pathError(syscall.ENOSPC), "Failed to add tag: the disk is full"},
+		{"full disk", pathError(diskFull), "Failed to add tag: the disk is full"},
 		{"read-only disk", pathError(syscall.EROFS), "Failed to add tag: the disk is read-only"},
 		{"permission", pathError(fs.ErrPermission), "Failed to add tag: permission denied"},
 		{"missing file", pathError(fs.ErrNotExist), "Failed to add tag: a file or folder is missing"},

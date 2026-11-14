@@ -12,6 +12,21 @@ server_log="${smoke_root}/server.log"
 server_pid=""
 smoke_port="${THORLENS_SMOKE_PORT:-18080}"
 
+# The binaries that `make build` writes to the repository root, or the
+# directory in THORLENS_BIN_DIR, where the release build stages them.
+bin_dir="${THORLENS_BIN_DIR:-${repository_root}}"
+exe=""
+if [[ "${OS:-}" == Windows_NT ]]; then
+  exe=".exe"
+fi
+thorlens="${bin_dir}/thorlens${exe}"
+thorlens_agents="${bin_dir}/thorlens-agents${exe}"
+
+# jq on Windows ends raw output lines with CRLF; a header must not carry the CR.
+jq_raw() {
+  jq --exit-status --raw-output "$@" | tr -d '\r'
+}
+
 cleanup() {
   exit_code=$?
   if [[ -n "${server_pid}" ]] && kill -0 "${server_pid}" 2>/dev/null; then
@@ -30,17 +45,17 @@ trap cleanup EXIT
 
 test -f "${fixture_path}"
 
-"${repository_root}/thorlens" --help | grep --fixed-strings 'Available Commands:' >/dev/null
-"${repository_root}/thorlens" --version | grep --fixed-strings 'thorlens version' >/dev/null
-"${repository_root}/thorlens" import --help | grep --fixed-strings -- '--log stringArray' >/dev/null
-"${repository_root}/thorlens" serve --help | grep --fixed-strings -- '--case string' >/dev/null
-"${repository_root}/thorlens-agents" --help | grep --fixed-strings 'validate' >/dev/null
-"${repository_root}/thorlens-agents" --version | grep --fixed-strings 'thorlens-agents version' >/dev/null
-"${repository_root}/thorlens-agents" validate --scenario-dir "${scenario_dir}"
+"${thorlens}" --help | grep --fixed-strings 'Available Commands:' >/dev/null
+"${thorlens}" --version | grep --fixed-strings 'thorlens version' >/dev/null
+"${thorlens}" import --help | grep --fixed-strings -- '--log stringArray' >/dev/null
+"${thorlens}" serve --help | grep --fixed-strings -- '--case string' >/dev/null
+"${thorlens_agents}" --help | grep --fixed-strings 'validate' >/dev/null
+"${thorlens_agents}" --version | grep --fixed-strings 'thorlens-agents version' >/dev/null
+"${thorlens_agents}" validate --scenario-dir "${scenario_dir}"
 
 (
   cd "${smoke_root}"
-  "${repository_root}/thorlens" import \
+  "${thorlens}" import \
     --log "${fixture_path}" \
     --case "${case_name}" \
     --workers 1
@@ -53,7 +68,7 @@ if ! find "${case_path}/events" -type f -name '*.parquet' -print -quit | grep -q
   exit 1
 fi
 
-"${repository_root}/thorlens" serve \
+"${thorlens}" serve \
   --cases-dir "${smoke_root}/cases" \
   --port "${smoke_port}" \
   --mcp-port 0 \
@@ -98,7 +113,8 @@ jq --exit-status '
     (.removal_token | length) > 0
   )
 ' "${smoke_root}/api-cases.json" >/dev/null
-removal_token="$(jq --exit-status --raw-output --arg case_name "${case_name}" '
+# shellcheck disable=SC2016 # $case_name is a jq variable.
+removal_token="$(jq_raw --arg case_name "${case_name}" '
   .[] | select(.name == $case_name) | .removal_token
 ' "${smoke_root}/api-cases.json")"
 
@@ -112,7 +128,7 @@ jq --exit-status '
   .active_case.name == "ci-smoke" and
   (.mcp.case_activation_id | length) > 0
 ' "${smoke_root}/api-activation.json" >/dev/null
-case_activation_id="$(jq --exit-status --raw-output '.mcp.case_activation_id' \
+case_activation_id="$(jq_raw '.mcp.case_activation_id' \
   "${smoke_root}/api-activation.json")"
 
 curl --fail --silent --show-error \
@@ -173,7 +189,7 @@ jq --exit-status '
   .active_case.name == "ci-smoke" and
   (.mcp.case_activation_id | length) > 0
 ' "${smoke_root}/api-reactivation.json" >/dev/null
-case_activation_id="$(jq --exit-status --raw-output '.mcp.case_activation_id' \
+case_activation_id="$(jq_raw '.mcp.case_activation_id' \
   "${smoke_root}/api-reactivation.json")"
 
 # A binary built without the web UI serves a placeholder page at / instead.
@@ -199,6 +215,19 @@ for marker in 'Import THOR evidence' 'Switch case'; do
     exit 1
   fi
 done
+
+# The release build embeds the third-party notices beside the web UI.
+if [[ "${THORLENS_SMOKE_NOTICES:-}" == 1 ]]; then
+  curl --fail --silent --show-error \
+    "http://127.0.0.1:${smoke_port}/THIRD_PARTY_NOTICES.txt" \
+    >"${smoke_root}/notices.txt"
+  for marker in 'DuckDB' 'SQLite' 'react-dom'; do
+    if ! grep --quiet --fixed-strings "${marker}" "${smoke_root}/notices.txt"; then
+      echo "::error::The served /THIRD_PARTY_NOTICES.txt does not name ${marker}" >&2
+      exit 1
+    fi
+  done
+fi
 
 curl --fail --silent --show-error \
   --request POST \
