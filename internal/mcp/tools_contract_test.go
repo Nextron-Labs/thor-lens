@@ -440,6 +440,7 @@ func newContractHandlerFromContent(t *testing.T, auditContent, thorContent strin
 	if err != nil {
 		t.Fatalf("new MCP handler: %v", err)
 	}
+	handler.SetAgentRuns(acceptAnyAgentRun{})
 	return handler
 }
 

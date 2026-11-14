@@ -30,6 +30,8 @@ type caseRuntime struct {
 	mcpHTTP      http.Handler
 	mcpSSE       http.Handler
 	mcpHandler   *mcp.Handler
+	// agentRuns are the runs that may attribute annotations over MCP.
+	agentRuns    *agentRunRegistry
 	activationID string
 	// lock keeps other THOR Lens processes out of the case. Close releases it
 	// after the stores are closed. It is nil for runtimes built without
@@ -73,6 +75,7 @@ func newCaseRuntime(cfg Config, caseDir string) (*caseRuntime, error) {
 		meta:         meta,
 		query:        queryEngine,
 		annotations:  annotations,
+		agentRuns:    newAgentRunRegistry(),
 		activationID: activationID,
 	}
 	cleanupOnError := true
@@ -87,6 +90,8 @@ func newCaseRuntime(cfg Config, caseDir string) (*caseRuntime, error) {
 		log.Warn().Err(agentErr).Msg("Failed to initialize agent service (agents will not be available)")
 	} else {
 		agentService.SetAssessmentStore(annotations)
+		// Built-in runs register where MCP checks run provenance.
+		runtime.agentRuns = agentService.runs
 		// With MCP disabled the service gets no URL and refuses to start runs.
 		if mcpURL, enabled := MCPEndpoint(cfg); enabled {
 			agentService.SetMCPServerURL(mcpURL)
@@ -104,6 +109,7 @@ func newCaseRuntime(cfg Config, caseDir string) (*caseRuntime, error) {
 		if mcpErr != nil {
 			return nil, fmt.Errorf("failed to initialize MCP handler: %w", mcpErr)
 		}
+		mcpHandler.SetAgentRuns(runtime.agentRuns)
 		runtime.mcpHTTP = mcpHandler.ServeHTTP()
 		runtime.mcpSSE = mcpHandler.ServeSSE()
 		runtime.mcpHandler = mcpHandler
@@ -373,6 +379,8 @@ func registerCaseAPIRoutes(mux *http.ServeMux, api *APIHandler, agentsAvailable 
 	mux.HandleFunc("GET /api/agents/runs/{run_id}/annotations", api.HandleGetAgentRunAnnotations)
 	mux.HandleFunc("GET /api/agents/runs/{run_id}/outcome", api.HandleGetAgentRunOutcome)
 	mux.HandleFunc("POST /api/agents/runs/{run_id}/revert-annotations", api.HandleRevertAgentRunAnnotations)
+	mux.HandleFunc("GET /api/agents/runs/{run_id}/revert-preview", api.HandleGetAgentRunRevertPreview)
+	mux.HandleFunc("GET /api/agents/annotation-runs", api.HandleListAnnotationOnlyAgentRuns)
 	mux.HandleFunc("GET /api/agents/runs/{run_id}/progress", api.HandleGetAgentProgress)
 	mux.HandleFunc("DELETE /api/agents/runs/{run_id}", api.HandleDeleteAgentRun)
 	mux.HandleFunc("GET /api/agents/config", api.HandleGetAgentConfig)

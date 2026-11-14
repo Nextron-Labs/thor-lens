@@ -177,6 +177,7 @@ func newRunState() runState {
 // EngineConfig holds configuration for the engine
 type EngineConfig struct {
 	MCPServerURL       string
+	RunToken           string // sent with every MCP call, see mcpclient.SetRunToken
 	LLMProvider        llm.Provider
 	LLMConfig          llm.ProviderConfig
 	AgentConfig        *config.Config
@@ -196,6 +197,7 @@ type EngineConfig struct {
 func NewEngine(cfg EngineConfig) (*Engine, error) {
 	// Create MCP client
 	mcpClient := mcpclient.NewClient(cfg.MCPServerURL)
+	mcpClient.SetRunToken(cfg.RunToken)
 
 	// Create LLM client
 	llmClient, err := llm.NewClient(cfg.LLMProvider, cfg.LLMConfig)

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/NextronSystems/thor-lens/internal/agents/mcpclient"
 	"github.com/NextronSystems/thor-lens/internal/importer"
 	"github.com/NextronSystems/thor-lens/internal/storage"
 )
@@ -120,6 +121,22 @@ func callProvenanceTool(t *testing.T, service *httptest.Server, token, tool stri
 		result.Text = decoded.Result.Content[0].Text
 	}
 	return result
+}
+
+// beginAgentRun registers a run of scenarioID with begin_agent_run, makes
+// client send the run's token from now on and returns the run's ID.
+func beginAgentRun(t *testing.T, client *mcpclient.Client, scenarioID string) string {
+	t.Helper()
+	var registration struct {
+		RunID    string `json:"run_id"`
+		RunToken string `json:"run_token"`
+	}
+	callMCPTool(t, client, "begin_agent_run", map[string]any{"scenario_id": scenarioID}, &registration)
+	if registration.RunID == "" || registration.RunToken == "" {
+		t.Fatalf("begin_agent_run = %+v, want a run ID and a token", registration)
+	}
+	client.SetRunToken(registration.RunToken)
+	return registration.RunID
 }
 
 // eventTagValues returns the tags of eventID as get_event_tags reports them.
@@ -295,7 +312,7 @@ func TestBuiltInRunSendsItsRunToken(t *testing.T) {
 	handler, service := newAgentStartTestHandler(t, map[string]string{"lifecycle.yaml": lifecycleScenario})
 	service.SetMCPServerURL(lens.URL + "/mcp")
 
-	startedRunID(t, serveAgentRequest(handler.HandleStartAgentRun, http.MethodPost, "/api/agents/runs", "",
+	runID := startedRunID(t, serveAgentRequest(handler.HandleStartAgentRun, http.MethodPost, "/api/agents/runs", "",
 		`{"scenario_path":"lifecycle.yaml"}`))
 	waitForAgentWorkers(t, service)
 
@@ -307,5 +324,9 @@ func TestBuiltInRunSendsItsRunToken(t *testing.T) {
 		if token == "" || token != sent[0] {
 			t.Fatalf("MCP call %d carried run token %q; want the run's token on every call (%q)", index, token, sent)
 		}
+	}
+	// The registration ended with the worker.
+	if err := service.runs.Verify(runID, "lifecycle", sent[0]); err == nil {
+		t.Fatal("the run's token is still accepted after its worker ended")
 	}
 }

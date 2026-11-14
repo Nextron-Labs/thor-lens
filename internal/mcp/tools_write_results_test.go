@@ -245,7 +245,9 @@ func TestWriteToolsReportWhatTheyWrote(t *testing.T) {
 		covered[test.tool] = true
 	}
 	for name, class := range toolClassByName {
-		if class != readClass && !covered[name] {
+		// The run registration tools change no case data; the service's
+		// registry tests cover them.
+		if class != readClass && !covered[name] && name != "begin_agent_run" && name != "end_agent_run" {
 			t.Errorf("write tool %s has no case in writeCases", name)
 		}
 	}

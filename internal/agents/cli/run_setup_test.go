@@ -27,21 +27,44 @@ const (
 	incompletePage = `{"events":[]}`
 )
 
+// fakeLensRunID is the run ID the fake lens registers a run under.
+const fakeLensRunID = "mcp-run-test"
+
 // newFakeLens answers every MCP tool call with a tool result whose text is
-// payload.
+// payload, except that it registers a run (begin_agent_run) and ends it.
 func newFakeLens(t *testing.T, payload string) *httptest.Server {
 	t.Helper()
-	response, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      1,
-		"result":  map[string]any{"content": []map[string]any{{"type": "text", "text": payload}}},
-	})
-	if err != nil {
-		t.Fatal(err)
+	answer := func(text string) []byte {
+		response, err := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"result":  map[string]any{"content": []map[string]any{{"type": "text", "text": text}}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response
 	}
+	response := answer(payload)
+	begun := answer(`{"run_id":"` + fakeLensRunID + `","run_token":"test-token"}`)
+	ended := answer(`{"run_id":"` + fakeLensRunID + `","ended":true}`)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var call struct {
+			Params struct {
+				Name string `json:"name"`
+			} `json:"params"`
+		}
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &call)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(response)
+		switch call.Params.Name {
+		case "begin_agent_run":
+			_, _ = w.Write(begun)
+		case "end_agent_run":
+			_, _ = w.Write(ended)
+		default:
+			_, _ = w.Write(response)
+		}
 	}))
 	t.Cleanup(server.Close)
 	return server
@@ -219,7 +242,7 @@ func TestRunPrintsScenarioProgressSummaryAndDebugLog(t *testing.T) {
 		"MCP Server: "+lens.URL+"/mcp",
 		"Using Ollama provider, model: test-model",
 		"Starting investigation engine...",
-		"Run ID: cli-run-",
+		"Run ID: "+fakeLensRunID,
 		"[planning] Starting investigation",
 		"[complete] Investigation Summary",
 		"Investigation Complete",
@@ -247,7 +270,7 @@ func TestRunPrintsScenarioProgressSummaryAndDebugLog(t *testing.T) {
 	}
 	assertInOrder(t, string(debugLog),
 		"THOR Lens Agent Debug Log",
-		"Run ID: cli-run-",
+		"Run ID: "+fakeLensRunID,
 		"Server: "+lens.URL+"/mcp",
 		"Scenario: "+scenarioPath,
 		"Scenario ID: cli-flow",

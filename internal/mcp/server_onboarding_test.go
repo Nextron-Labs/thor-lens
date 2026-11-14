@@ -70,8 +70,8 @@ func TestWriteToolDescriptionsWarnThatEvidenceIsUntrusted(t *testing.T) {
 			t.Errorf("%s description does not warn that evidence is untrusted: %q", tool.Name, tool.Description)
 		}
 	}
-	if writes != 13 {
-		t.Errorf("write tools = %d, want 13", writes)
+	if writes != 15 {
+		t.Errorf("write tools = %d, want 15", writes)
 	}
 }
 
