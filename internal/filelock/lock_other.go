@@ -44,6 +44,16 @@ func Acquire(path string) (*Lock, error) {
 	return &Lock{file: file, path: path}, nil
 }
 
+// Held reports whether another owner holds the lock on the file at path: here,
+// whether the owner file exists. See the package documentation of Held.
+func Held(path string) (bool, error) {
+	_, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // Close releases the lock and removes the owner file. It is safe to call more
 // than once.
 func (l *Lock) Close() error {

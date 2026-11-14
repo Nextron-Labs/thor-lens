@@ -109,6 +109,23 @@ func TestLockIsHeldAcrossProcesses(t *testing.T) {
 	_ = lock.Close()
 }
 
+func TestHeldReportsALockAnotherProcessHolds(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.lock")
+	holder, release := startLockHolder(t, path)
+	if held, err := Held(path); !held || err != nil {
+		t.Fatalf("Held() while another process holds the lock = %v, %v; want true, nil", held, err)
+	}
+	if err := release.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Wait(); err != nil {
+		t.Fatalf("lock holder exit: %v", err)
+	}
+	if held, err := Held(path); held || err != nil {
+		t.Fatalf("Held() after the holder released the lock = %v, %v; want false, nil", held, err)
+	}
+}
+
 // A process that finds the lock held learns which process holds it. On
 // Windows this reads the owner text past the byte the holder has locked.
 func TestLockedErrorNamesTheHoldingProcess(t *testing.T) {

@@ -73,6 +73,35 @@ func Acquire(path string) (*Lock, error) {
 	return lock, nil
 }
 
+// Held reports whether another owner holds the lock on the file at path. See
+// the package documentation of Held.
+func Held(path string) (bool, error) {
+	if err := rejectExistingSymlink(path); err != nil {
+		return false, err
+	}
+	file, err := os.Open(path)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	var overlapped windows.Overlapped
+	err = windows.LockFileEx(
+		windows.Handle(file.Fd()),
+		windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY,
+		0, 1, 0, &overlapped,
+	)
+	if errors.Is(err, windows.ERROR_LOCK_VIOLATION) || errors.Is(err, windows.ERROR_LOCK_FAILED) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return false, windows.UnlockFileEx(windows.Handle(file.Fd()), 0, 1, 0, &overlapped)
+}
+
 func (l *Lock) unlockAndClose() error {
 	if l == nil || l.file == nil {
 		return nil
