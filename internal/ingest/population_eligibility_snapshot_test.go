@@ -82,9 +82,7 @@ func TestFinalizeRequestCarriesTheVerdictsOfTheLiveSnapshot(t *testing.T) {
 				t.Fatalf("Open: %v", err)
 			}
 			t.Cleanup(func() { _ = receiver.Close() })
-			for _, frame := range scenario.frames {
-				receiver.processFrame([]byte(frame))
-			}
+			sendOverOneConnection(t, receiver, scenario.frames)
 			live := receiver.Snapshot()
 			if err := receiver.Finalize(context.Background(), true); err != nil {
 				t.Fatalf("Finalize: %v", err)

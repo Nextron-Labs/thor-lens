@@ -225,6 +225,14 @@ type Summary struct {
 	// GET /api/app-state, sets them to nil, which omits the keys.
 	Sources []SourceSummary `json:"sources,omitzero"`
 	Scans   []ScanSummary   `json:"scans,omitzero"`
+
+	// UnattributedFrames counts the rejected frames of connections that
+	// carried no scan, which change no scan's eligibility. HealthCauses are
+	// the causes of a degraded Health that no scan carries, since the last of
+	// the HealthAcknowledgements (see Receiver.AcknowledgeHealth).
+	UnattributedFrames     int64                                     `json:"unattributed_frames,omitempty"`
+	HealthCauses           map[string]int64                          `json:"health_causes,omitempty"`
+	HealthAcknowledgements []timeline.IngestionHealthAcknowledgement `json:"health_acknowledgements,omitempty"`
 }
 
 // Limits reports the receiver's limits on what senders store, and what they

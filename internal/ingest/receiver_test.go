@@ -286,7 +286,9 @@ func TestTruncatedOctetTailDegradesOtherwiseCompleteScan(t *testing.T) {
 	snapshot := waitSnapshot(t, receiver, func(snapshot Snapshot) bool {
 		return snapshot.Records == 5 && snapshot.Rejected == 1 && snapshot.ActiveConnections == 0
 	})
-	if snapshot.Health != HealthDegraded || snapshot.Diagnostics == 0 {
+	// The truncated frame is charged to the scan its connection carried.
+	if snapshot.Diagnostics == 0 || len(snapshot.Scans) != 1 || snapshot.Scans[0].RejectedFrames != 1 ||
+		snapshot.Scans[0].PopulationEligible {
 		t.Fatalf("truncated-tail snapshot = %#v", snapshot)
 	}
 	if err := receiver.Finalize(context.Background(), false); !errors.Is(err, ErrIncomplete) {
@@ -320,7 +322,9 @@ func TestFinishEvidenceIsExactAndPostFinishIsTracked(t *testing.T) {
 		snapshot.Scans[0].PostFinishRecords != 1 || !snapshot.Scans[0].ConflictingFinish {
 		t.Fatalf("marker snapshot = %#v", snapshot.Scans)
 	}
-	if snapshot.Completeness != CompletenessPartialUnknown || snapshot.Health != HealthDegraded {
+	// The conflict is this scan's, not the session's.
+	if snapshot.Completeness != CompletenessPartialUnknown || snapshot.Health != HealthHealthy ||
+		snapshot.Scans[0].PopulationEligible {
 		t.Fatalf("conflicting marker status = %#v", snapshot)
 	}
 }
@@ -384,7 +388,9 @@ func TestReceiverRecoveryPreservesUncommittedTailAndFailsShortSpool(t *testing.T
 	if readErr != nil || !strings.HasSuffix(string(preserved), "uncommitted-tail\n") {
 		t.Fatalf("recovered partial tail was not durably delimited: error=%v tail=%q", readErr, preserved)
 	}
-	if snapshot := recovered.Snapshot(); snapshot.Health != HealthDegraded || snapshot.Diagnostics == 0 {
+	// The torn tail is charged to the scan of its spool.
+	if snapshot := recovered.Snapshot(); snapshot.Diagnostics == 0 || len(snapshot.Scans) != 1 ||
+		snapshot.Scans[0].RejectedFrames != 1 {
 		t.Fatalf("recovered incomplete tail snapshot = %#v", snapshot)
 	}
 	_ = recovered.Close()
@@ -494,7 +500,7 @@ func TestRecoveryReplaysCompleteTailAndDelimitsPartialBeforeContinuedIngest(t *t
 	}
 	defer recovered.Close()
 	snapshot := recovered.Snapshot()
-	if snapshot.Records != 2 || snapshot.Health != HealthDegraded || snapshot.Diagnostics == 0 {
+	if snapshot.Records != 2 || snapshot.Diagnostics == 0 || len(snapshot.Scans) != 1 || snapshot.Scans[0].RejectedFrames != 1 {
 		t.Fatalf("replayed snapshot = %#v", snapshot)
 	}
 	third := v3Record("THOR assessment", "Info", "Files", "HOST", "scan", "third", `{}`)

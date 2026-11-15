@@ -115,6 +115,38 @@ type IngestionMeta struct {
 	Finalization            IngestionFinalizationMeta `json:"finalization"`
 	Sources                 []IngestionSourceMeta     `json:"sources,omitempty"`
 	Scans                   []IngestionScanMeta       `json:"scans,omitempty"`
+
+	// UnattributedFrames counts the rejected frames of connections that
+	// carried no scan, HealthCauses the causes of a degraded session health
+	// since its last acknowledgement, and HealthAcknowledgements those
+	// acknowledgements.
+	UnattributedFrames     int64                            `json:"unattributed_frames,omitempty"`
+	HealthCauses           map[string]int64                 `json:"health_causes,omitempty"`
+	HealthAcknowledgements []IngestionHealthAcknowledgement `json:"health_acknowledgements,omitempty"`
+}
+
+// IngestionHealthAcknowledgement records that By, through Client, acknowledged
+// at AcknowledgedAt the causes that had made a receive session's health Health.
+type IngestionHealthAcknowledgement struct {
+	AcknowledgedAt time.Time        `json:"acknowledged_at"`
+	By             string           `json:"by"`
+	Client         string           `json:"client"`
+	Health         string           `json:"health"`
+	Causes         map[string]int64 `json:"causes,omitempty"`
+}
+
+// CloneHealthAcknowledgements returns a copy of acknowledgements that shares
+// no cause map with it.
+func CloneHealthAcknowledgements(acknowledgements []IngestionHealthAcknowledgement) []IngestionHealthAcknowledgement {
+	if acknowledgements == nil {
+		return nil
+	}
+	clone := make([]IngestionHealthAcknowledgement, len(acknowledgements))
+	for index, acknowledgement := range acknowledgements {
+		clone[index] = acknowledgement
+		clone[index].Causes = cloneInt64Map(acknowledgement.Causes)
+	}
+	return clone
 }
 
 type IngestionFinalizationMeta struct {
@@ -165,6 +197,16 @@ type ScanEvidence struct {
 	FinishEndTime         *time.Time       `json:"finish_end_time,omitempty"`
 	PostFinishRecords     int64            `json:"post_finish_records,omitempty"`
 	ConflictingFinish     bool             `json:"conflicting_finish,omitempty"`
+	// FirstPeer and LastPeer are the network addresses that the receiver
+	// recorded for the first and the last record of the scan, and
+	// SeveralPeers is set once a record came from another address than the
+	// first. RejectedFrames counts the frames the receiver rejected on a
+	// connection that carried the scan, and the scan's records it could not
+	// read. A file import sets none of them.
+	FirstPeer      string `json:"first_peer,omitempty"`
+	LastPeer       string `json:"last_peer,omitempty"`
+	SeveralPeers   bool   `json:"several_peers,omitempty"`
+	RejectedFrames int64  `json:"rejected_frames,omitempty"`
 }
 
 // Clone returns a copy of e that shares no time or count map with e.
@@ -214,6 +256,8 @@ func CloneIngestionMeta(meta *IngestionMeta) *IngestionMeta {
 		clone.Scans[index] = scan
 		clone.Scans[index].ScanEvidence = scan.ScanEvidence.Clone()
 	}
+	clone.HealthCauses = cloneInt64Map(meta.HealthCauses)
+	clone.HealthAcknowledgements = CloneHealthAcknowledgements(meta.HealthAcknowledgements)
 	return &clone
 }
 

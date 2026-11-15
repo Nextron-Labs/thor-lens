@@ -3,13 +3,17 @@ package ingest
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"sort"
 	"time"
+
+	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
 
 // Snapshot returns a redacted, JSON-safe status. It never includes spool paths,
-// peer addresses, credentials, certificate paths, or raw records.
+// credentials, certificate paths, or raw records. Peer addresses appear only as
+// the senders of each scan.
 func (r *Receiver) Snapshot() Snapshot {
 	r.mu.RLock()
 	summary := r.summaryLocked()
@@ -108,17 +112,22 @@ func summaryFromManifest(state manifest, deniedConnections, transportErrors int6
 	if len(scans) == 0 || unidentified > 0 {
 		completeness = CompletenessPartialUnknown
 	}
+	// The session health has only the causes that no scan carries. A count
+	// mismatch, like a rejected frame of its connection, makes its scan
+	// ineligible, and no other: the receiver charges a rejected frame to the
+	// scans of its connection, so another scan's evidence is not in question.
 	health := state.Health
-	if aggregateCoverage == CoverageMismatch {
-		health = maxHealth(health, HealthDegraded)
-	}
-	// Eligibility depends on the final session health, so it is decided only
-	// after the aggregate coverage above could have degraded it.
 	populationEligible := 0
 	for index := range scans {
 		scan := &scans[index]
+		scanHealth := health
+		if scan.RejectedFrames > 0 || scan.SeveralPeers {
+			// Several senders: the receiver cannot tell which of them sent the
+			// records that make the scan look complete.
+			scanHealth = maxHealth(scanHealth, HealthDegraded)
+		}
 		scan.PopulationEligible = ScanPopulationEligible(
-			health, scan.Coverage, scan.FinishObserved, scan.PostFinishRecords, scan.ConflictingFinish,
+			scanHealth, scan.Coverage, scan.FinishObserved, scan.PostFinishRecords, scan.ConflictingFinish,
 		)
 		if scan.PopulationEligible {
 			populationEligible++
@@ -135,6 +144,8 @@ func summaryFromManifest(state manifest, deniedConnections, transportErrors int6
 		FirstReceivedAt: copyTime(state.FirstReceivedAt), LastReceivedAt: copyTime(state.LastReceivedAt),
 		FinalizedAt: copyTime(state.FinalizedAt), AllowPartial: state.AllowPartial,
 		Sources: sources, Scans: scans,
+		UnattributedFrames: state.UnattributedFrames, HealthCauses: maps.Clone(state.HealthCauses),
+		HealthAcknowledgements: timeline.CloneHealthAcknowledgements(state.HealthAcknowledgements),
 	}
 }
 
@@ -156,10 +167,11 @@ func scanCoverage(scan *manifestScan) CoverageState {
 // population denominator, that is, whether not finding something in it is
 // evidence of absence on its host. All of these must hold:
 //
-//   - the session health is clean. Pass the final health, after a count
-//     mismatch in any scan has degraded it: a frame the receiver rejected or
-//     could not attribute means evidence may be missing from any scan, not
-//     only from the one it was meant for;
+//   - the scan's health is clean: the session's, degraded by what the scan
+//     carries itself. The receiver degrades it for a frame it rejected on a
+//     connection that carried the scan, and for records of the scan from more
+//     than one sender; a cause it cannot charge to a scan degrades the
+//     session, and with it every scan;
 //   - THOR's exact finish marker was observed;
 //   - THOR's Report totals match the records received (count-consistent); and
 //   - no record followed the marker and the markers do not conflict.

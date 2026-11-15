@@ -114,6 +114,9 @@ type Receiver struct {
 
 type connectionState struct {
 	scanKeys map[string]struct{}
+	// peer is the sender's address (see peerAddress) once peerRead is set.
+	peer     string
+	peerRead bool
 }
 
 // Open validates the listener safety policy, recovers durable state, takes an
@@ -250,6 +253,7 @@ func resumeStoppedReceipt(state *manifest) {
 		Msg("Network ingestion continues a session whose receipt stopped in an earlier run")
 	if state.Health == HealthFailed {
 		state.Health = HealthDegraded
+		state.addHealthCause(healthCauseReceiptInterrupted)
 	}
 	if state.FinalizedAt == nil {
 		state.Lifecycle = LifecycleOpen
@@ -487,6 +491,7 @@ func (r *Receiver) Serve(ctx context.Context) error {
 	stop := context.AfterFunc(ctx, func() { _ = r.Close() })
 	defer stop()
 	var retry acceptRetry
+	var accepted, denied connectionLog
 	for {
 		connection, err := listener.Accept()
 		if err != nil {
@@ -510,12 +515,14 @@ func (r *Receiver) Serve(ctx context.Context) error {
 		if !r.remoteAllowed(connection.RemoteAddr()) {
 			_ = connection.Close()
 			r.recordDeniedConnection()
+			r.logConnection(&denied, connection.RemoteAddr(), false)
 			continue
 		}
 		if !r.admitConnection(connection) {
 			_ = connection.Close()
 			continue
 		}
+		r.logConnection(&accepted, connection.RemoteAddr(), true)
 		go r.handleConnection(connection)
 	}
 }
@@ -667,7 +674,7 @@ func (r *Receiver) receiveFrame(connection net.Conn, reader *bufio.Reader) bool 
 	})
 	switch {
 	case errors.Is(err, errFrameTooLarge):
-		r.recordUnpersistedRejection()
+		r.recordUnpersistedRejection(connection)
 		// The bare error means readFrame consumed the whole frame, so the next
 		// frame starts at the reader's position.
 		return err == errFrameTooLarge
@@ -694,7 +701,7 @@ func (r *Receiver) receiveFrame(connection net.Conn, reader *bufio.Reader) bool 
 	r.processMu.RLock()
 	defer r.processMu.RUnlock()
 	if err != nil {
-		r.recordDiagnosticFrame(frame, "invalid or truncated transport frame")
+		r.recordDiagnosticFrame(connection, frame, "invalid or truncated transport frame")
 		return false
 	}
 	r.processFrameFrom(connection, frame)
@@ -710,7 +717,7 @@ func (r *Receiver) receiveFrame(connection net.Conn, reader *bufio.Reader) bool 
 func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 	payload, envelope, err := parseRecord(frame)
 	if err != nil {
-		r.recordDiagnosticFrame(frame, err.Error())
+		r.recordDiagnosticFrame(connection, frame, err.Error())
 		return
 	}
 	var checkpoint checkpointRequest
@@ -737,7 +744,7 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 		r.state.Rejected++
 		r.state.Diagnostics++
 		r.state.UnstoredDiagnostics++
-		r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+		r.chargeRejectionLocked(connection)
 		r.markDirtyLocked(nil)
 		return
 	}
@@ -767,11 +774,12 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 	}
 	r.state.LastReceivedAt = timePointer(now)
 	if ambiguous {
-		r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+		r.state.addHealthCause(healthCauseUnidentifiedRecords)
 		r.state.Diagnostics++
 		source.Diagnostics++
 	} else {
 		r.updateScanLocked(key, hostname, scanID, envelope, now)
+		r.recordPeerLocked(connection, key)
 	}
 	r.checkSessionBytesLocked()
 	if r.markDirtyLocked(source) {
@@ -911,7 +919,8 @@ func (r *Receiver) updateScanLocked(key, hostname, scanID string, envelope recor
 		if counts, valid := reportCounts(envelope, "assessments"); valid {
 			scan.ReportedAssessments = counts
 		} else {
-			r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+			// Totals that cannot be read are this scan's cause, not the session's.
+			scan.RejectedFrames++
 			r.state.Diagnostics++
 		}
 	}
@@ -919,15 +928,15 @@ func (r *Receiver) updateScanLocked(key, hostname, scanID string, envelope recor
 		if counts, valid := reportCounts(envelope, "messages"); valid {
 			scan.ReportedMessages = counts
 		} else {
-			r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+			scan.RejectedFrames++
 			r.state.Diagnostics++
 		}
 	}
 	if finishObserved {
 		scan.CompletionMarkerCount++
 		if scan.FinishObserved && scan.FinishEndTime != nil && !scan.FinishEndTime.Equal(finishEndTime) {
+			// ConflictingFinish makes this scan, and no other, ineligible.
 			scan.ConflictingFinish = true
-			r.state.Health = maxHealth(r.state.Health, HealthDegraded)
 			r.state.Diagnostics++
 		}
 		if !scan.FinishObserved {
@@ -967,7 +976,9 @@ func (r *Receiver) scanConnectionCountsLocked() map[string]int {
 	return counts
 }
 
-func (r *Receiver) recordUnpersistedRejection() {
+// recordUnpersistedRejection counts a frame of connection that was too large
+// to keep, and charges it to the connection's scans.
+func (r *Receiver) recordUnpersistedRejection(connection net.Conn) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.state.Lifecycle != LifecycleOpen {
@@ -975,13 +986,15 @@ func (r *Receiver) recordUnpersistedRejection() {
 	}
 	r.state.Rejected++
 	r.state.Diagnostics++
-	r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+	r.chargeRejectionLocked(connection)
 	r.markDirtyLocked(nil)
 }
 
-// recordDiagnosticFrame keeps a frame that is not a record. The caller holds
-// processMu for reading, which a checkpoint that the frame asks for needs.
-func (r *Receiver) recordDiagnosticFrame(frame []byte, reason string) {
+// recordDiagnosticFrame keeps a frame of connection that is not a record, and
+// charges it to the connection's scans (see chargeRejectionLocked). The caller
+// holds processMu for reading, which a checkpoint that the frame asks for
+// needs.
+func (r *Receiver) recordDiagnosticFrame(connection net.Conn, frame []byte, reason string) {
 	var checkpoint checkpointRequest
 	defer r.checkpointIfRequested(&checkpoint)
 	r.mu.Lock()
@@ -1014,7 +1027,7 @@ func (r *Receiver) recordDiagnosticFrame(frame []byte, reason string) {
 		r.state.FirstReceivedAt = timePointer(now)
 	}
 	r.state.LastReceivedAt = timePointer(now)
-	r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+	r.chargeRejectionLocked(connection)
 	if r.markDirtyLocked(stored) {
 		checkpoint = r.checkpointRequestLocked("could not checkpoint receiver diagnostic")
 	}

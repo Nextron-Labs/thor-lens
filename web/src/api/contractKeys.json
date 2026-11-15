@@ -29,6 +29,8 @@
     "finalization",
     "first_received_at",
     "health",
+    "health_acknowledgements",
+    "health_causes",
     "identified_scans",
     "last_received_at",
     "lifecycle",
@@ -44,6 +46,7 @@
     "sources",
     "transport",
     "transport_errors",
+    "unattributed_frames",
     "unidentified_records"
   ],
   "CaseMeta": [
@@ -177,6 +180,13 @@
     "refused_records",
     "unstored_diagnostics"
   ],
+  "IngestHealthAcknowledgement": [
+    "acknowledged_at",
+    "by",
+    "causes",
+    "client",
+    "health"
+  ],
   "IngestScanSummary": [
     "active_connections",
     "assessments",
@@ -187,20 +197,24 @@
     "finish_end_time",
     "finish_observed",
     "finish_observed_at",
+    "first_peer",
     "first_received_at",
     "hostname",
     "last_error_at",
     "last_error_message",
     "last_error_time_basis",
+    "last_peer",
     "last_received_at",
     "messages",
     "population_eligible",
     "post_finish_records",
     "records",
+    "rejected_frames",
     "reported_assessments",
     "reported_messages",
     "scan_id",
     "scan_ref",
+    "several_peers",
     "startup_observed_at",
     "startup_time_basis"
   ],
@@ -262,6 +276,8 @@
     "finalized_at",
     "first_received_at",
     "health",
+    "health_acknowledgements",
+    "health_causes",
     "identified_scans",
     "last_received_at",
     "lifecycle",
@@ -280,6 +296,7 @@
     "sources",
     "transport",
     "transport_errors",
+    "unattributed_frames",
     "unidentified_records"
   ],
   "ServerAppState": [
