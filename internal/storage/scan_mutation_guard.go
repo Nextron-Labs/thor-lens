@@ -19,8 +19,9 @@ type ScanEventReferenceStats struct {
 	ReferencesByKind   map[ReferenceKind]int64
 }
 
-// ScanEventReferenceStatsContext evaluates an exact received-scan identity in
-// one query generation. references should contain the comparatively small
+// ScanEventReferenceStatsContext evaluates an exact received-scan identity, and
+// every event of its source file sourceFile unless that is empty, in one
+// query generation. references should contain the comparatively small
 // set of event IDs stored by the mutable annotations sidecar; this avoids
 // loading every event ID from a potentially large scan into application memory.
 func (e *DuckDBEngine) ScanEventReferenceStatsContext(
@@ -55,10 +56,12 @@ func (e *DuckDBEngine) ScanEventReferenceStatsWithLeaseContext(
 		return ScanEventReferenceStats{}, fmt.Errorf("hostname and scan_id are required")
 	}
 
-	scope := scanIdentityHostnameSQL + ` = $1
-		AND ` + scanIdentityScanIDSQL + ` = $2`
+	// Removing a received scan removes every event of its source file, also the
+	// unparsed records, which carry no scan identity.
+	scope := `((` + scanIdentityHostnameSQL + ` = $1
+		AND ` + scanIdentityScanIDSQL + ` = $2) OR ($3 <> '' AND source_file = $3))`
 	var result ScanEventReferenceStats
-	if err := e.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE `+scope, hostname, scanID).Scan(&result.Events); err != nil {
+	if err := e.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE `+scope, hostname, scanID, sourceFile).Scan(&result.Events); err != nil {
 		return ScanEventReferenceStats{}, err
 	}
 
@@ -85,8 +88,8 @@ func (e *DuckDBEngine) ScanEventReferenceStatsWithLeaseContext(
 	for start := 0; start < len(unique); start += chunkSize {
 		end := min(start+chunkSize, len(unique))
 		chunk := unique[start:end]
-		args := make([]any, 0, len(chunk)+2)
-		args = append(args, hostname, scanID)
+		args := make([]any, 0, len(chunk)+3)
+		args = append(args, hostname, scanID, sourceFile)
 		placeholders := make([]string, 0, len(chunk))
 		for _, eventID := range chunk {
 			args = append(args, eventID)
