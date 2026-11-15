@@ -47,7 +47,7 @@ const goldenManifestFile = `{
 	"unstored_diagnostics": 19,
 	"scan_log": {
 		"file": "manifest-scans-00000000000000aa.jsonl",
-		"bytes": 1478,
+		"bytes": 1573,
 		"base": 17
 	},
 	"diagnostic_source": {
@@ -60,7 +60,22 @@ const goldenManifestFile = `{
 		"bytes": 96,
 		"diagnostics": 15,
 		"fallback": true
-	}
+	},
+	"unattributed_frames": 20,
+	"health_causes": {
+		"refused_records": 21
+	},
+	"health_acknowledgements": [
+		{
+			"acknowledged_at": "2026-10-01T08:00:57Z",
+			"by": "analyst",
+			"client": "web",
+			"health": "degraded",
+			"causes": {
+				"unidentified_records": 22
+			}
+		}
+	]
 }`
 
 const goldenScanLog = `{
@@ -109,6 +124,10 @@ const goldenScanLog = `{
 		"finish_end_time": "2026-10-01T08:00:44Z",
 		"post_finish_records": 8,
 		"conflicting_finish": true,
+		"first_peer": "192.0.2.10",
+		"last_peer": "198.51.100.7",
+		"several_peers": true,
+		"rejected_frames": 23,
 		"footer_started": true
 	}
 }
@@ -313,8 +332,27 @@ const goldenManifestSummary = `{
 			"finish_end_time": "2026-10-01T08:00:44Z",
 			"post_finish_records": 8,
 			"conflicting_finish": true,
+			"first_peer": "192.0.2.10",
+			"last_peer": "198.51.100.7",
+			"several_peers": true,
+			"rejected_frames": 23,
 			"coverage": "count_mismatch",
 			"population_eligible": false
+		}
+	],
+	"unattributed_frames": 20,
+	"health_causes": {
+		"refused_records": 21
+	},
+	"health_acknowledgements": [
+		{
+			"acknowledged_at": "2026-10-01T08:00:57Z",
+			"by": "analyst",
+			"client": "web",
+			"health": "degraded",
+			"causes": {
+				"unidentified_records": 22
+			}
 		}
 	]
 }`
@@ -435,7 +473,7 @@ func goldenManifestFixture() manifest {
 		FirstReceivedAt: goldenTime(1), LastReceivedAt: goldenTime(59), FinalizedAt: goldenTime(58),
 		AllowPartial: true, Error: "finalization did not complete and must be retried",
 		RefusedRecords: 18, UnstoredDiagnostics: 19,
-		ScanLog: &manifestScanLog{File: goldenScanLogFile, Bytes: 1478, Base: 17},
+		ScanLog: &manifestScanLog{File: goldenScanLogFile, Bytes: 1573, Base: 17},
 		Sources: map[string]*manifestSource{key: {
 			Key: key, RelativePath: "sources/HOST-A_scan-a_00aa.jsonl", SourceEvidence: timeline.SourceEvidence{
 				Name: "HOST-A_scan-a_00aa.jsonl", Hostname: "HOST-A", ScanID: "scan-a",
@@ -453,6 +491,7 @@ func goldenManifestFixture() manifest {
 				ReportedAssessments: map[string]int64{"alerts": 2, "warnings": 1}, ReportedMessages: map[string]int64{"infos": 5},
 				FinishObserved: true, CompletionMarkerCount: 2,
 				FinishObservedAt: goldenTime(45), FinishEndTime: goldenTime(44), PostFinishRecords: 8, ConflictingFinish: true,
+				FirstPeer: "192.0.2.10", LastPeer: "198.51.100.7", SeveralPeers: true, RejectedFrames: 23,
 			},
 			FooterStarted: true,
 		}},
@@ -468,6 +507,11 @@ func goldenManifestFixture() manifest {
 				Records: 14, Bytes: 96, Diagnostics: 15, Fallback: true,
 			},
 		},
+		UnattributedFrames: 20, HealthCauses: map[string]int64{"refused_records": 21},
+		HealthAcknowledgements: []timeline.IngestionHealthAcknowledgement{{
+			AcknowledgedAt: *goldenTime(57), By: "analyst", Client: "web", Health: "degraded",
+			Causes: map[string]int64{"unidentified_records": 22},
+		}},
 	}
 }
 
@@ -498,11 +542,43 @@ func goldenMinimalManifestFixture() manifest {
 
 // singleFileFixture returns what reading state from a version-1 manifest
 // yields: the receiver names no scan log for it until Open upgrades it, and
-// the counters of the receiver limits came later.
+// the counters of the receiver limits came later, as did the senders, the
+// rejected frames and the health causes.
 func singleFileFixture(state manifest) manifest {
 	state.Version, state.ScanLog = manifestVersionSingleFile, &manifestScanLog{}
 	state.RefusedRecords, state.UnstoredDiagnostics = 0, 0
+	state.UnattributedFrames, state.HealthCauses, state.HealthAcknowledgements = 0, nil, nil
+	scans := make(map[string]*manifestScan, len(state.Scans))
+	for key, scan := range state.Scans {
+		earlier := cloneManifestScan(scan)
+		earlier.FirstPeer, earlier.LastPeer, earlier.SeveralPeers, earlier.RejectedFrames = "", "", false, 0
+		scans[key] = &earlier
+	}
+	state.Scans = scans
 	return state
+}
+
+// singleFileSummary is the summary of a version-1 manifest: summary without
+// the keys that came later.
+func singleFileSummary(t *testing.T, summary string) string {
+	t.Helper()
+	var value map[string]any
+	if err := json.Unmarshal([]byte(summary), &value); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"unattributed_frames", "health_causes", "health_acknowledgements"} {
+		delete(value, key)
+	}
+	for _, scan := range value["scans"].([]any) {
+		for _, key := range []string{"first_peer", "last_peer", "several_peers", "rejected_frames"} {
+			delete(scan.(map[string]any), key)
+		}
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
 }
 
 func TestManifestEncodingKeepsEveryKeyAndValue(t *testing.T) {
@@ -556,7 +632,7 @@ func TestExistingManifestsDecodeToTheSameState(t *testing.T) {
 		{"every field set", map[string]string{manifestFileName: goldenManifestFile, goldenScanLogFile: compactJSONLines(t, goldenScanLog)},
 			goldenManifestSummary, goldenManifestFixture()},
 		{"version 1, every field set", map[string]string{manifestFileName: goldenManifest},
-			goldenManifestSummary, singleFileFixture(goldenManifestFixture())},
+			singleFileSummary(t, goldenManifestSummary), singleFileFixture(goldenManifestFixture())},
 		{"version 1, zero values left out", map[string]string{manifestFileName: goldenMinimalManifest},
 			goldenMinimalManifestSummary, goldenMinimalManifestFixture()},
 	} {

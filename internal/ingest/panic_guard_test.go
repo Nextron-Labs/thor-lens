@@ -40,8 +40,11 @@ func TestReceiverKeepsAFrameWhoseParsePanicsAsADiagnostic(t *testing.T) {
 	snapshot := waitSnapshot(t, receiver, func(snapshot Snapshot) bool {
 		return snapshot.Records == 2 && snapshot.Rejected == 1 && snapshot.ActiveConnections == 0
 	})
-	if snapshot.TransportErrors != 0 || snapshot.Health != HealthDegraded {
-		t.Fatalf("snapshot = %#v, want the panicking frame as a diagnostic and no transport error", snapshot)
+	// The rejected frame is charged to the scan its connection carried, not to
+	// the session (see chargeRejectionLocked).
+	if snapshot.TransportErrors != 0 || snapshot.Health != HealthHealthy ||
+		len(snapshot.Scans) != 1 || snapshot.Scans[0].RejectedFrames != 1 || snapshot.Scans[0].PopulationEligible {
+		t.Fatalf("snapshot = %#v, want the panicking frame as a diagnostic charged to its scan and no transport error", snapshot)
 	}
 	diagnostics := string(readSessionFile(t, filepath.Join(receiver.sessionDir, diagnosticFileName)))
 	if !strings.Contains(diagnostics, "internal error") || strings.Contains(diagnostics, "test: record parse panicked") {

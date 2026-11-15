@@ -116,11 +116,43 @@ allow several networks, for example:
 The open default reduces operational friction during incident response, but it
 is not sender authentication. Malformed or unsupported traffic is not imported
 as evidence: rejected frames within the 4 MiB record limit are retained in
-diagnostic envelopes and make receiver health partial; oversized frames are
-counted and discarded. A sender that constructs valid THOR JSON Log v3 records
-can still submit them. Received records can also contain sensitive host, file,
+diagnostic envelopes, and oversized frames are counted and discarded (see
+[Sender provenance](#sender-provenance) for what they change). A sender that
+constructs valid THOR JSON Log v3 records can still submit them, under any host
+name and scan ID, including the finish marker and Report totals that make a
+scan look complete. Received records can also contain sensitive host, file,
 process, account, and detection data. Use source CIDRs, host firewall rules, or
 both when the listener is reachable from a network that is not trusted.
+
+### Sender provenance
+
+Lens cannot authenticate a sender, but it records where each scan came from.
+Every scan keeps the address of its first and its last sender (`first_peer`,
+`last_peer`, without the port, so a sender that reconnects stays one sender),
+and `several_peers` is set once a record of the scan came from another address.
+The Receiver panel shows the sender below each scan ID, the receive session
+and the sealed case keep these fields, and the service log names every
+accepted and denied connection with its address, at most 20 of each a minute
+with a count of those left out. A scan fed by several senders is kept, because
+a sender may reconnect from another address, but it is not population-eligible:
+Lens cannot tell which sender's records made it look complete, so a completion
+claim from a second sender never counts. Remove the scan, or seal with partial
+permission. Mutual TLS, which would authenticate senders, is not implemented.
+
+A frame that Lens rejects (not a THOR record, truncated, oversized, or not
+kept) is charged to the scans its connection carried: they are no longer
+population-eligible, the other scans are unaffected, and removing such a scan
+clears the cause with it. A frame on a connection that carried no scan, such as
+a port probe, is noise: it is counted in `unattributed_frames` and changes no
+scan and no seal. A scan's conflicting finish markers, unreadable or
+mismatching Report totals, and lines of its spool that recovery cannot read are
+its own too. What no scan carries degrades the session health, and
+`health_causes` counts it: records that name no host or scan, records refused
+by a scan limit, a receipt that stopped after a storage failure and continued
+in a later run, and rejected frames found during recovery. **Acknowledge** in
+the Receiver panel clears the causes the analyst saw and records who did it
+and when in `health_acknowledgements`; a cause that arrived since stays.
+Records that name no host or scan still leave completion partial.
 
 The receiver accepts up to 1,024 concurrent senders by default. Size that limit
 for the intended assessment population with `--ingest-max-connections`; values
@@ -162,8 +194,9 @@ only what it has sent and does not delay other senders. This holds for an RFC
 until those bytes arrive. An oversized frame is
 skipped without being buffered, up to its RFC 6587 length or the next newline,
 and the connection continues with the next frame. An oversized frame, or one
-that the sender leaves incomplete, is counted as rejected evidence, changes
-receiver health, and prevents clean finalization rather than being ignored. A
+that the sender leaves incomplete, is counted as rejected evidence and charged
+to the scans of its connection (see [Sender provenance](#sender-provenance))
+rather than being ignored. A
 frame that is incomplete only because Lens stopped while reading it is not
 rejected evidence.
 
@@ -237,8 +270,10 @@ The setup page keeps four questions separate:
   `Thor Scan finished` message for every identified scan.
 - **Coverage**: THOR's reported Assessment and pre-footer Message totals match
   the records received by Lens.
-- **Receiver health**: Lens preserved the frames it processed without parse,
-  persistence, identity, or recovery warnings.
+- **Receiver health**: Lens recorded no warning that no single scan carries,
+  or the analyst acknowledged it. A warning that a scan carries, such as a
+  rejected frame on its connection, shows on that scan and makes only it
+  ineligible (see [Sender provenance](#sender-provenance)).
 
 A socket close, EOF, inactivity, or service restart never means that THOR
 finished. The finish message is evidence reported by the producer; it is not a
@@ -326,12 +361,13 @@ On Linux and macOS, the directory and evidence files use owner-only
 permissions. On Windows they inherit the access rules of the cases directory;
 restrict that directory where other local users must not read them. The manifest
 contains relative paths and aggregate evidence state; local filesystem paths,
-raw records, certificates, and peer addresses are not returned by the API.
+raw records, and certificates are not returned by the API, and peer addresses
+only as the first and last sender of each scan.
 Received spools remain after publication as the canonical v3 JSON payloads
 accepted from the network. Transport framing and Syslog prefixes are removed.
 Rejected frames within the record size limit are retained byte-for-byte
-inside diagnostic envelopes. Oversized frames are counted and make the session
-partial, but are deliberately not buffered or stored because doing so would
+inside diagnostic envelopes. Oversized frames are counted and charged like
+other rejected frames, but are deliberately not buffered or stored because doing so would
 defeat the receiver's memory and disk safety limit. Removal is intentionally
 not automatic.
 
@@ -400,7 +436,8 @@ the process can no longer checkpoint safely. The service log has the cause; for
 a spool that fails validation at startup, it names the spool. Fix the cause and
 restart the service: if the spools validate, the session receives again from its last
 checkpoint. Receiver health then stays at least degraded, because records sent
-while receipt was stopped may be missing. Lens records the stop on the last
+while receipt was stopped may be missing, until the analyst acknowledges it
+(`receipt_interrupted`, see [Sender provenance](#sender-provenance)). Lens records the stop on the last
 checkpoint as it happens, without the records received after that checkpoint,
 which the restart replays. If the manifest itself cannot be written, Lens
 leaves a `receive-failed` file in the session directory instead, which the next
@@ -569,7 +606,7 @@ Removed scans do not count.
 
 Rejected frames are kept in `receiver-diagnostics.jsonl` up to 64 MiB
 (`--ingest-max-diagnostics-mib`). Past that, a rejected frame is still counted
-and degrades the session, but its bytes are not kept; `limits.unstored_diagnostics`
+and charged, but its bytes are not kept; `limits.unstored_diagnostics`
 counts these frames, and the session keeps the count across restarts.
 
 Receipt pauses while the session stores as many bytes as
@@ -734,6 +771,13 @@ The browser uses these loopback-only control-plane endpoints:
 - `POST /api/ingest/stop` stops receiving without sealing: it closes the
   listener and every sender connection and returns the status, as
   `GET /api/ingest` does. A receiver that is not receiving is left as it is.
+- `POST /api/ingest/health/acknowledge` acknowledges the session-level health
+  causes the analyst saw, `{"causes": {"refused_records": 2}}` as
+  `session.health_causes` gave them, and returns the receiver state. Lens
+  clears up to that many of each cause, records the acknowledgement with its
+  time in `session.health_acknowledgements`, and keeps the session degraded
+  for causes that arrived since. It answers `409 Conflict` when the health is
+  not degraded, none of the causes is current, or the receiver case is not open.
 
 The mutation endpoints use the same setup-mutation protection as browser case
 operations. These endpoints are a local control plane; THOR sends evidence to

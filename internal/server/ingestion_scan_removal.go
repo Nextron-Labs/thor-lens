@@ -306,7 +306,7 @@ func (s *ingestionService) scanRemovalReferenceStatsWithLease(
 		}
 		stats, err := runtime.query.ScanEventReferenceStatsWithLeaseContext(ctx, lease, storage.ScanIdentity{
 			Hostname: removal.Hostname, ScanID: removal.ScanID,
-		}, references)
+		}, removal.Source.Name, references)
 		return stats, activeAgent, err
 	}
 
@@ -363,7 +363,7 @@ func (s *ingestionService) scanRemovalReferenceStatsWithLease(
 	}
 	stats, err := query.ScanEventReferenceStatsContext(ctx, storage.ScanIdentity{
 		Hostname: removal.Hostname, ScanID: removal.ScanID,
-	}, references)
+	}, removal.Source.Name, references)
 	return stats, false, err
 }
 

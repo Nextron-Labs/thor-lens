@@ -75,6 +75,24 @@ export interface IngestScanSummary {
   post_finish_records?: number;
   conflicting_finish?: boolean;
   population_eligible?: boolean;
+  // The addresses of the first and last sender the receiver recorded for the
+  // scan; several_peers is set once a record came from another address than
+  // the first. rejected_frames counts the frames the receiver rejected on a
+  // connection that carried the scan. File imports have none of them.
+  first_peer?: string;
+  last_peer?: string;
+  several_peers?: boolean;
+  rejected_frames?: number;
+}
+
+// An analyst's acknowledgement of the causes that degraded a receive
+// session's health.
+export interface IngestHealthAcknowledgement {
+  acknowledged_at?: string;
+  by?: string;
+  client?: string;
+  health?: IngestHealth;
+  causes?: Record<string, number>;
 }
 
 export interface IngestScanRemovalPreview {
@@ -140,6 +158,9 @@ export interface CaseIngestionMeta {
   };
   sources?: IngestSourceSummary[];
   scans?: IngestScanSummary[];
+  unattributed_frames?: number;
+  health_causes?: Record<string, number>;
+  health_acknowledgements?: IngestHealthAcknowledgement[];
 }
 
 // How far the live case has caught up with the received records. "retrying"
@@ -193,6 +214,12 @@ export interface NetworkIngestSnapshot {
   idle_connections?: number;
   receipt_stopped?: boolean;
   limits?: IngestReceiverLimits;
+  // Rejected frames of connections that carried no scan: noise that changes
+  // no scan. health_causes are the causes of a degraded health that no scan
+  // carries, since the last acknowledgement.
+  unattributed_frames?: number;
+  health_causes?: Record<string, number>;
+  health_acknowledgements?: IngestHealthAcknowledgement[];
 }
 
 // The receiver's limits on what senders store, and what they held back. A

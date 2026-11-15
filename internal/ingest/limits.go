@@ -222,8 +222,11 @@ func (r *Receiver) refuseRecord(frame []byte, reason string) {
 	r.mu.Lock()
 	if r.state.Lifecycle == LifecycleOpen {
 		r.state.RefusedRecords++
+		// A refused scan is missing from the session, not from the scans of
+		// its connection: the session carries the cause.
+		r.state.addHealthCause(healthCauseRefusedRecords)
 		r.markDirtyLocked(nil)
 	}
 	r.mu.Unlock()
-	r.recordDiagnosticFrame(frame, reason)
+	r.recordDiagnosticFrame(nil, frame, reason)
 }

@@ -52,7 +52,9 @@ export function scanHealth(scan: IngestScanSummary): ScanStatusPresentation {
   if (scan.last_error_message) return { color: 'red', label: 'Error' };
   if (coverage === 'count_mismatch'
     || scan.conflicting_finish === true
-    || (scan.post_finish_records ?? 0) > 0) {
+    || (scan.post_finish_records ?? 0) > 0
+    || (scan.rejected_frames ?? 0) > 0
+    || scan.several_peers === true) {
     return { color: 'orange', label: 'Needs review' };
   }
   if (scanIsComplete(scan) && coverage === 'count_consistent') {

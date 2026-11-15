@@ -1261,6 +1261,9 @@ func ingestionMetaFromSummary(summary ingest.Summary, tlsEnabled bool) *timeline
 			FinalizedAt:  finalizedAt,
 			AllowPartial: summary.AllowPartial,
 		},
+		UnattributedFrames:     summary.UnattributedFrames,
+		HealthCauses:           cloneHealthCauses(summary.HealthCauses),
+		HealthAcknowledgements: timeline.CloneHealthAcknowledgements(summary.HealthAcknowledgements),
 	}
 	meta.Sources = make([]timeline.IngestionSourceMeta, 0, len(summary.Sources))
 	for _, source := range summary.Sources {

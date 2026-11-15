@@ -66,6 +66,13 @@ type manifest struct {
 	Scans               map[string]*manifestScan        `json:"scans,omitempty"`
 	RemovedScans        map[string]*manifestRemovedScan `json:"removed_scans,omitempty"`
 	Diagnostic          *manifestSource                 `json:"diagnostic_source,omitempty"`
+
+	// The rejected frames of connections that carried no scan, the causes of
+	// a degraded health since the last acknowledgement, and the
+	// acknowledgements (see provenance.go and health_acknowledgement.go).
+	UnattributedFrames     int64                                     `json:"unattributed_frames,omitempty"`
+	HealthCauses           map[string]int64                          `json:"health_causes,omitempty"`
+	HealthAcknowledgements []timeline.IngestionHealthAcknowledgement `json:"health_acknowledgements,omitempty"`
 }
 
 type manifestSource struct {
@@ -435,6 +442,11 @@ func (r *Receiver) checkpoint(request checkpointRequest) {
 	r.flushMu.Lock()
 	defer r.flushMu.Unlock()
 	r.mu.Lock()
+	if r.transportChangedLocked() {
+		// A denied connection or transport error alone reaches the next
+		// checkpoint, which takes the counters (see snapshotLocked).
+		r.dirtyManifest = true
+	}
 	if r.persistFailed || !r.dirtyManifest || r.generation >= request.need {
 		r.mu.Unlock()
 		return
@@ -522,6 +534,7 @@ func (r *Receiver) flushLocked() error {
 // checkpointed from here on: if the checkpoint fails, its caller stops the
 // receiver.
 func (r *Receiver) snapshotLocked() (checkpointSnapshot, error) {
+	r.checkpointTransportLocked()
 	var writes []scanLogWrite
 	if r.inFlight != nil {
 		writes = append(writes, r.inFlight.scanLog...)
@@ -791,7 +804,7 @@ func (r *Receiver) replaySpoolTails() (changed bool, torn []string, err error) {
 		// before its first append.
 		r.state.Rejected++
 		r.state.Diagnostics++
-		r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+		r.state.addHealthCause(healthCauseRecoveredRejections)
 		changed = true
 	}
 	return changed, torn, nil
@@ -1167,7 +1180,8 @@ func (r *Receiver) replayRecoveredLine(source *manifestSource, line []byte, diag
 			source.Diagnostics++
 			r.state.Rejected++
 			r.state.Diagnostics++
-			r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+			// Its connection is gone, so the session carries it.
+			r.state.addHealthCause(healthCauseRecoveredRejections)
 			return
 		}
 		r.markRecoveryDiagnostic(source)
@@ -1188,17 +1202,23 @@ func (r *Receiver) replayRecoveredLine(source *manifestSource, line []byte, diag
 	if ambiguous {
 		source.Diagnostics++
 		r.state.Diagnostics++
-		r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+		r.state.addHealthCause(healthCauseUnidentifiedRecords)
 	} else {
 		r.updateScanLocked(key, hostname, scanID, envelope, receivedAt)
 	}
 }
 
+// markRecoveryDiagnostic counts a spool line that recovery could not read,
+// against the scan of the spool if the session lists it.
 func (r *Receiver) markRecoveryDiagnostic(source *manifestSource) {
 	source.Diagnostics++
 	r.state.Rejected++
 	r.state.Diagnostics++
-	r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+	if scan := r.state.Scans[source.Key]; scan != nil && source != r.state.Diagnostic {
+		scan.RejectedFrames++
+		return
+	}
+	r.state.addHealthCause(healthCauseRecoveredRejections)
 }
 
 func isReceiverDiagnosticEnvelope(line []byte) bool {

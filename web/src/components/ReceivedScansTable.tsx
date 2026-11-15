@@ -139,6 +139,40 @@ function HostSwatch({ hostname }: { hostname: string }) {
   );
 }
 
+// The network address that sent the scan, as the receiver recorded it, with a
+// warning when its records came from more than one address, and the frames
+// the receiver rejected on its connections. A file import records none.
+export function ScanSender({ scan }: { scan: IngestScanSummary }) {
+  const rejected = scan.rejected_frames ?? 0;
+  const rejectedLine = rejected > 0 ? (
+    <Text size="xs" c="orange.4" truncate title="It does not count toward clean population statistics; remove the scan to clear this.">
+      {formatCount(rejected)} rejected {rejected === 1 ? 'frame' : 'frames'} on its connection
+    </Text>
+  ) : null;
+  if (!scan.first_peer) return rejectedLine;
+  if (!scan.several_peers) {
+    return (
+      <>
+        <Text size="xs" c="dimmed" ff="monospace" truncate title={`Sent from ${scan.first_peer}`}>
+          from {scan.first_peer}
+        </Text>
+        {rejectedLine}
+      </>
+    );
+  }
+  const detail = `Records of this scan came from more than one address: first ${scan.first_peer}, last ${scan.last_peer || 'unknown'}. It does not count toward clean population statistics.`;
+  return (
+    <>
+      <Tooltip label={detail} multiline maw={360} withArrow>
+        <Text size="xs" c="orange.4" ff="monospace" truncate aria-label={detail}>
+          from {scan.first_peer} and others
+        </Text>
+      </Tooltip>
+      {rejectedLine}
+    </>
+  );
+}
+
 interface ScanRowContext {
   hostname: string;
   lastReceivedAgo?: string;
@@ -167,6 +201,7 @@ function scanCell(kind: ScanColumnKind, scan: IngestScanSummary, row: ScanRowCon
               >
                 {scan.scan_id || 'Scan ID not identified'}
               </Text>
+              <ScanSender scan={scan} />
             </Box>
           </Group>
         </Table.Td>

@@ -122,17 +122,17 @@ func TestRecoveryCountsEveryLineOfASpoolTailOnce(t *testing.T) {
 			committed := readSpool(t, spool)
 			appendToSpool(t, spool, test.tail)
 			want := delimited(committed + test.tail)
+			// A line recovery cannot read is charged to the scan of the spool,
+			// and the session stays healthy.
 			health := HealthHealthy
-			if test.diagnostics > 0 {
-				health = HealthDegraded
-			}
 			key, _, _, _ := canonicalIdentity("HOST", "scan")
 			receiver := recoverRepeatedly(t, cfg, func(restart string, receiver *Receiver) {
 				snapshot := receiver.Snapshot()
 				if snapshot.Lifecycle != LifecycleOpen || snapshot.Health != health || snapshot.Records != 1+test.records ||
-					snapshot.Diagnostics != test.diagnostics || snapshot.Rejected != test.diagnostics {
-					t.Errorf("%s: lifecycle=%s health=%s records=%d diagnostics=%d rejected=%d, want open %s records=%d diagnostics=rejected=%d",
-						restart, snapshot.Lifecycle, snapshot.Health, snapshot.Records, snapshot.Diagnostics, snapshot.Rejected,
+					snapshot.Diagnostics != test.diagnostics || snapshot.Rejected != test.diagnostics ||
+					len(snapshot.Scans) != 1 || snapshot.Scans[0].RejectedFrames != test.diagnostics {
+					t.Errorf("%s: lifecycle=%s health=%s records=%d diagnostics=%d rejected=%d scans=%#v, want open %s records=%d diagnostics=rejected=%d, also on the scan",
+						restart, snapshot.Lifecycle, snapshot.Health, snapshot.Records, snapshot.Diagnostics, snapshot.Rejected, snapshot.Scans,
 						health, 1+test.records, test.diagnostics)
 				}
 				if contents := readSpool(t, spool); contents != want {

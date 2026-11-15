@@ -77,9 +77,12 @@ func TestOversizedFrameIsSkippedAndTheConnectionStaysOpen(t *testing.T) {
 				t.Fatalf("send: %v", err)
 			}
 			snapshot := waitSnapshot(t, receiver, func(snapshot Snapshot) bool { return snapshot.Records == 6 && snapshot.Rejected == 1 })
-			if snapshot.ActiveConnections != 1 || snapshot.Health != HealthDegraded {
-				t.Fatalf("after an oversized frame: active connections=%d health=%s, want 1 and %s",
-					snapshot.ActiveConnections, snapshot.Health, HealthDegraded)
+			// The frame is charged to the scan its connection carried, not to
+			// the session.
+			if snapshot.ActiveConnections != 1 || snapshot.Health != HealthHealthy ||
+				len(snapshot.Scans) != 1 || snapshot.Scans[0].RejectedFrames != 1 {
+				t.Fatalf("after an oversized frame: active connections=%d health=%s scans=%#v, want 1, %s and one scan with the frame",
+					snapshot.ActiveConnections, snapshot.Health, snapshot.Scans, HealthHealthy)
 			}
 			if _, err := io.WriteString(connection, frame(good)); err != nil {
 				t.Fatalf("send after the oversized frame: %v", err)
@@ -126,10 +129,11 @@ func TestOversizedFrameThatItsSenderCutsOffIsOneRejection(t *testing.T) {
 			snapshot := waitSnapshot(t, receiver, func(snapshot Snapshot) bool {
 				return snapshot.Rejected == 1 && snapshot.ActiveConnections == 0
 			})
+			// The connection carried no scan, so the frame is noise.
 			if snapshot.TransportErrors != 0 || snapshot.Records != 0 || snapshot.Diagnostics != 1 ||
-				snapshot.Health != HealthDegraded {
-				t.Fatalf("after a cut-off oversized frame: transport errors=%d records=%d diagnostics=%d health=%s, want 0, 0, 1 and %s",
-					snapshot.TransportErrors, snapshot.Records, snapshot.Diagnostics, snapshot.Health, HealthDegraded)
+				snapshot.UnattributedFrames != 1 || snapshot.Health != HealthHealthy {
+				t.Fatalf("after a cut-off oversized frame: transport errors=%d records=%d diagnostics=%d unattributed=%d health=%s, want 0, 0, 1, 1 and %s",
+					snapshot.TransportErrors, snapshot.Records, snapshot.Diagnostics, snapshot.UnattributedFrames, snapshot.Health, HealthHealthy)
 			}
 		})
 	}

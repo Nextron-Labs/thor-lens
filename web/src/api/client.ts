@@ -252,6 +252,18 @@ export async function removeNetworkIngestScan(
   return response.json().catch(() => ({}));
 }
 
+// Acknowledges the session-level health causes the analyst saw, as
+// session.health_causes gave them; causes that arrived since stay.
+export async function acknowledgeNetworkIngestHealth(
+  causes: Record<string, number>,
+): Promise<NetworkIngestResponse> {
+  return fetchJSON<NetworkIngestResponse>(`${API_BASE}/ingest/health/acknowledge`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ causes }),
+  });
+}
+
 interface ImportUploadOptions {
   files: File[];
   caseName: string;
