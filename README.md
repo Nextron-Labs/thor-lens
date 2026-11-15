@@ -614,6 +614,14 @@ usable completed scan makes host coverage partial. Population analysis keeps
 complete and incomplete attempts separate because absence from an incomplete
 scan is not negative evidence.
 
+The receiver's controls (its status, the THOR sender instructions, the received
+scans with **Delete scan**, and the seal) are on the start page's **Network
+receiver** tab and, while the receiver's case is open, in **Operations**, where
+the case opens when it opens itself. Every seal asks for confirmation: the
+dialog names the hosts received with their scan counts and says that receipt
+stops for every sender. THOR Lens receives again only after a restart, into a
+new case.
+
 The destination case is selected when the service starts and is shown, but not
 changed, on the setup page. An unfinished automatically managed receive case is
 resumed across restarts, including after a date change. If the preferred daily
@@ -643,7 +651,7 @@ are shortened visually without changing the stored name.
 |--------|-------|--------|
 | Open | **Open** beside a saved case | Opens the case and its timeline. A case that another THOR Lens process has open is refused. |
 | Switch | **Switch case…** in the case-name menu of the case header | Lists the other saved cases, the most recently opened first (with a search when there are more than eight), marks the network receiver's case, and says what switching stops, as **Close case…** does. **Switch** beside a case closes the current case, as **Close** does, and opens that one. If the current case cannot be closed, it stays open and the dialog says why. If the other case does not open, the current case stays closed and **Open case** says why, as a failed **Open** does. |
-| Operations | **Operations** in the case header | Opens the in-case operator dashboard with case and volume capacity, receiver/scans, MCP binding, requests, and workers. The open case and current analysis state remain available. |
+| Operations | **Operations** in the case header | Opens the in-case operator dashboard with case and volume capacity, receiver/scans, MCP binding, requests, and workers. When the open case is the receiver's destination, it shows the receiver's controls, as the start page's **Network receiver** tab does. The open case and current analysis state remain available. |
 | Close | **Close case…** in the case-name menu of the case header | Closes the current case for the whole service, interrupts MCP requests, cancels active built-in AI runs, and returns to the case launcher. No case files are deleted and the receiver continues independently. Open a case manually to restore MCP; automatic receiver binding resumes only after a service restart. |
 | Delete | Trash button beside a saved case | Opens a confirmation dialog that names the case and, after confirmation, permanently deletes that case folder. |
 
