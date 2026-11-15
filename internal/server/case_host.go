@@ -194,6 +194,7 @@ func (h *caseHost) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/ingest/finalize", h.handleFinalizeIngestion)
 	mux.HandleFunc("POST /api/ingest/scans/{scanRef}/removal-preview", h.handlePreviewIngestionScanRemoval)
 	mux.HandleFunc("DELETE /api/ingest/scans/{scanRef}", h.handleRemoveIngestionScan)
+	mux.HandleFunc("POST /api/ingest/health/acknowledge", h.handleAcknowledgeIngestionHealth)
 
 	// Everything else is delegated to the active case. Returning a structured
 	// conflict keeps clients from mistaking the SPA document for API data.
