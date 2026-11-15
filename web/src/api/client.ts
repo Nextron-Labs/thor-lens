@@ -24,6 +24,8 @@ import type {
   IngestScanRemovalPreview,
   TagOrigin,
   TagOriginCounts,
+  CaseRemovalPreview,
+  IngestScanRemovalResult,
 } from './types';
 
 const API_BASE = '/api';
@@ -163,6 +165,15 @@ export async function getCaseSystemInfo(caseName: string, signal?: AbortSignal):
   });
 }
 
+// What deleting the case destroys besides what the case list says. Ask for it
+// when the delete dialog opens: it reads the case's databases.
+export async function getCaseRemovalPreview(caseName: string, signal?: AbortSignal): Promise<CaseRemovalPreview> {
+  return fetchJSON<CaseRemovalPreview>(`${API_BASE}/cases/${encodeURIComponent(caseName)}/removal-preview`, {
+    cache: 'no-store',
+    signal,
+  });
+}
+
 export async function getNetworkIngest(signal?: AbortSignal): Promise<NetworkIngestResponse> {
   return fetchJSON<NetworkIngestResponse>(`${API_BASE}/ingest`, {
     cache: 'no-store',
@@ -225,10 +236,12 @@ export async function previewNetworkIngestScanRemoval(
   );
 }
 
+// The answer's warning says that some of the scan's raw records could not be
+// deleted.
 export async function removeNetworkIngestScan(
   scanRef: string,
   removalToken: string,
-): Promise<void> {
+): Promise<IngestScanRemovalResult> {
   const response = await fetchWithCaseBinding(`${API_BASE}/ingest/scans/${encodeURIComponent(scanRef)}`, {
     method: 'DELETE',
     headers: { 'If-Match': `"${removalToken}"` },
@@ -236,6 +249,7 @@ export async function removeNetworkIngestScan(
   if (!response.ok) {
     throw await apiResponseError(response);
   }
+  return response.json().catch(() => ({}));
 }
 
 interface ImportUploadOptions {
@@ -353,8 +367,8 @@ export async function closeCase(caseActivationID: string): Promise<ServerAppStat
 export async function removeCase(
   caseName: string,
   removalToken: string,
-): Promise<{ removed_case: string }> {
-  return fetchJSON<{ removed_case: string }>(
+): Promise<{ removed_case: string; removed_receive_session?: boolean }> {
+  return fetchJSON<{ removed_case: string; removed_receive_session?: boolean }>(
     `${API_BASE}/cases/${encodeURIComponent(caseName)}`,
     {
       method: 'DELETE',

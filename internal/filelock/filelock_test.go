@@ -128,3 +128,56 @@ func TestAcquireReportsOtherFailuresAsErrors(t *testing.T) {
 		t.Fatalf("Acquire() error = %v, a missing directory is not contention", err)
 	}
 }
+
+// Held reports a lock without taking or writing it: the lock file keeps its
+// owner text and modification time, and a missing lock file is not created.
+func TestHeldNeitherTakesNorWritesTheLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.lock")
+	if held, err := Held(path); held || err != nil {
+		t.Fatalf("Held() of a missing lock file = %v, %v; want false, nil", held, err)
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Held() created the lock file: stat error = %v", err)
+	}
+
+	lock, err := Acquire(path)
+	if err != nil {
+		t.Fatalf("Acquire() error = %v", err)
+	}
+	if held, err := Held(path); !held || err != nil {
+		t.Fatalf("Held() while a Lock holds it = %v, %v; want true, nil", held, err)
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Windows lets no other handle read the locked byte, so the lock file is
+	// read, and its time set, while it is free. Held takes a free lock.
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	past := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	if err := os.Chtimes(path, past, past); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := Held(path); held || err != nil {
+		t.Fatalf("Held() after Close() = %v, %v; want false, nil", held, err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) || !info.ModTime().Equal(past) {
+		t.Fatalf("lock file after Held() = %q modified %v, want %q modified %v", after, info.ModTime(), before, past)
+	}
+	// Held left the lock free.
+	again, err := Acquire(path)
+	if err != nil {
+		t.Fatalf("Acquire() after Held() error = %v", err)
+	}
+	_ = again.Close()
+}

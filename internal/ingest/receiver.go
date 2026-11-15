@@ -175,6 +175,12 @@ func Open(cfg Config) (*Receiver, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A removal that stopped, or failed, before it discarded its scans'
+	// spools left them behind; no removal is in progress yet.
+	if err := receiver.DiscardPendingRemovedScanSources(); err != nil {
+		log.Warn().Err(err).Str("case", normalized.CaseName).
+			Msg("Network ingestion could not discard the spools of removed scans; the next start tries again")
+	}
 	caseSession, caseInspectErr := inspectPublishedCaseSession(normalized.CasesDir, normalized.CaseName)
 	if caseInspectErr != nil {
 		return nil, caseInspectErr
@@ -197,8 +203,13 @@ func Open(cfg Config) (*Receiver, error) {
 	} else if receiver.state.Lifecycle == LifecycleFinalizing || receiver.state.Lifecycle == LifecyclePublished {
 		// A process can be terminated after persisting the transition but before
 		// publishing. Retain the spools and make the retry state explicit.
-		receiver.state.Lifecycle = LifecycleFinalizationFailed
 		receiver.state.Error = "finalization was interrupted and must be retried"
+		if receiver.state.Lifecycle == LifecyclePublished {
+			// The default receiver start leaves such a session alone (see
+			// selectAutomaticReceiverCase in package server); it was named.
+			receiver.state.Error = "the case this session published is gone; sealing again publishes it from the received records"
+		}
+		receiver.state.Lifecycle = LifecycleFinalizationFailed
 		if err := saveManifest(sessionDir, receiver.state); err != nil {
 			return nil, err
 		}
@@ -522,7 +533,7 @@ func (r *Receiver) Serve(ctx context.Context) error {
 			_ = connection.Close()
 			continue
 		}
-		go r.handleConnection(connection)
+		go r.handleConnectionGuarded(connection)
 	}
 }
 
@@ -739,7 +750,7 @@ func (r *Receiver) receiveFrame(connection net.Conn, state *connectionState, rea
 // held from the write to the count, keeps the records of one source in the
 // order of its spool.
 func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
-	payload, envelope, err := parseRecord(frame)
+	payload, envelope, err := parseRecordGuarded(frame)
 	if err != nil {
 		r.recordDiagnosticFrame(frame, err.Error())
 		return
@@ -751,6 +762,11 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 	key, hostname, scanID, ambiguous := canonicalIdentity(envelope.Meta.Hostname, envelope.Meta.ScanID)
 	source, appendLock := r.recordSource(connection, key, hostname, scanID, ambiguous)
 	if source == nil {
+		if r.spoolNameTaken(key, hostname, scanID, ambiguous) {
+			// Appending it to the other scan's spool would give projection
+			// two sources of one name, and it would stop.
+			r.recordDiagnosticFrame(frame, "record refused: another scan's spool already has the name of this scan's spool")
+		}
 		return
 	}
 	appendLock.Lock()
@@ -844,6 +860,10 @@ func (r *Receiver) recordSource(connection net.Conn, key, hostname, scanID strin
 			return nil, nil
 		}
 		source = sourceForIdentity(key, hostname, scanID, ambiguous)
+		if r.spoolOwnerLocked(key, source.RelativePath) != "" {
+			// processFrameFrom keeps the record as a receiver diagnostic.
+			return nil, nil
+		}
 		r.newSources[key] = source
 	}
 	appendLock = r.appendLocks[key]

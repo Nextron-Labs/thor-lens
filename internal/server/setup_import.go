@@ -477,7 +477,7 @@ func (h *caseHost) registerImportJob(upload *uploadedImport) (*importJobState, *
 
 	go func() {
 		defer h.importWorkers.Done()
-		h.runImport(job)
+		h.runImportGuarded(job)
 	}()
 	return job, nil
 }

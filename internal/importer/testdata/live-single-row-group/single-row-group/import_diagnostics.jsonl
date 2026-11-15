@@ -1,0 +1,1 @@
+{"source_file":"HOST-A_scan-a_73e053095b39a970.jsonl","format":"thor_log","line":4,"kind":"malformed_json","error":"unexpected end of JSON input","preserved":true,"fallback":true,"event_id":"fdf11a350b4d141c","raw_sha256":"f967d72907bc25ef402ee6119aeb57b22fb2ee60cbd1a1abfbda6a9ead2b9eaa","raw_line":"{\"log_version\":\"v3.0.0\",\"type\":\"THOR assessment\",\"meta\":"}

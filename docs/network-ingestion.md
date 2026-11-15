@@ -292,6 +292,14 @@ allow switching the receiver destination while records may be arriving. This
 prevents a single receive session from being split silently across cases. One
 case can still receive scans from many hosts concurrently.
 
+A session whose case was published and is gone since is not resumed either: an
+earlier version deleted only the case folder, and so does deleting the folder
+by hand. Such a session keeps its name and its raw records, and the start logs
+where they are. Delete that folder to discard them, or name it with
+`--ingest-case` to seal it again, which publishes the case again from those
+records. The `serve` banner says whether the receiver listens and, when it
+does not (a sealed session, or one whose seal did not finish), why.
+
 The canonical receive session is stored below, including while its projected
 case is available for analysis:
 
@@ -304,6 +312,15 @@ One process at a time receives into a session: it holds an advisory lock on
 process ends. A second `serve` for the same session fails with `ingestion session
 is already open in another process (held by pid=<pid> started=<time>)`, naming
 the process that holds it.
+
+Deleting a received case on the start page deletes its receive session with it:
+the raw records, the manifest and the diagnostics in this directory. THOR Lens
+moves the session into the case it moves aside for deletion, so a deletion that
+stops or fails leaves neither half behind (the next start removes what a
+stopped deletion left after a day without writes). A session of the same name
+that recorded another session ID is not the case's and is kept. While a
+receiver, in this service or another process, has the session open, the case is
+not deleted.
 
 On Linux and macOS, the directory and evidence files use owner-only
 permissions. On Windows they inherit the access rules of the cases directory;
@@ -334,6 +351,16 @@ spool that holds only the cut-off start of its first record, from which no scan
 can be read, is renamed to `<spool>.cut-<id>` next to the spools and counted as
 a diagnostic; the scan's next record starts a new spool. The receiver sends no
 acknowledgement, so a sender never resends records that a crash lost.
+
+Each scan's spool in `sources/` is named after its host, its scan ID and the
+SHA-256 digest of the scan's identity. Sessions that an earlier version
+started keep the shorter names it gave their spools. Should the spool a new
+scan would get already belong to another scan, which the whole digest makes
+practically impossible, Lens refuses that scan's records: each is kept as a
+rejected frame with the reason `record refused: another scan's spool already
+has the name of this scan's spool`, and the session becomes degraded.
+
+Stopping the service, or a receive failure, ends the connections of senders
 
 Stopping the service, **Stop receiving**, or a receive failure, ends the connections of senders
 that are still connected. These are not counted as transport errors, and a
@@ -380,7 +407,12 @@ or removed.
 Each durable checkpoint is processed by the same normalizer used for file
 imports. A complete immutable Parquet batch and matching metadata generation
 are published atomically, so an API or MCP operation sees either the previous
-generation or the next one, never a half-written update. A crash is recovered
+generation or the next one, never a half-written update. Lens normalizes,
+encodes, writes, syncs and checksums each batch in a staging directory inside
+the case's `.live` directory while API and MCP requests go on; they wait only
+while Lens moves the finished batch into the case and writes the case
+metadata. A batch still staged when the service stops is discarded and staged
+again after the next start. A crash is recovered
 from source offsets and deterministic batch identities without duplicating
 events. Lens verifies the checksums of every committed batch when it opens or
 recovers a case; while the case stays open, publishing a batch reads only that
@@ -420,15 +452,38 @@ continue with batches of the current format. An earlier version still opens
 such a case for analysis but cannot continue projecting it: it reports the
 projection as retrying until a current version resumes it.
 
+Each month's Parquet file of a batch holds its rows in row groups of at most
+10,000 rows or about 64 MiB of text, as a file import writes them, so a batch
+of wide records needs no more memory than that to write. A batch lists the
+same files as before, and an earlier version reads it like any other. One
+record yields at most 64 timeline rows; a record that names more times keeps
+the rows of its first 64 and gets a `row_limit` import diagnostic, as in a file
+import.
+
 If Lens cannot process a committed checkpoint into the case, it keeps the
 received data and retries. Until a retry succeeds, the **Network receiver** tab
 shows **Newly received records are not ready for analysis** below its
 counters, `GET /api/ingest` reports `projection_status: "retrying"` with an
 explanation in `projection_error`, and the service log names the cause.
+Each retry waits twice as long as the one before, from 250 milliseconds up to
+30 seconds, and a success resets the wait. Meanwhile `GET /api/ingest` also
+reports how many attempts failed in a row in `projection_failures` and when
+Lens tries again in `projection_retry_at`. After you fix the cause, such as a
+full disk or a case directory Lens cannot write to, processing resumes at the
+next retry, within 30 seconds. A retry checks the case's checksums without
+holding up API and MCP requests. When the receiver's case cannot be opened
+automatically, Lens retries that the same way.
 
 Finalizing stops that session from accepting more data, projects any remaining
-committed records, and seals the existing case metadata. It does not re-import
-or replace the case, and an already open timeline does not need to be reopened.
+committed records, compacts the case, and seals the existing case metadata.
+Compacting matters for a case that received its records in many small batches:
+Lens projects the receive session again into as few batches as one projection
+writes, each from up to 64 MiB of received data, and swaps them in at once, so
+that queries open far fewer files. It runs while API and MCP requests go on,
+the events and their IDs stay the same, and so do their tags and comments. If
+compacting fails, for example for lack of disk space, the case is sealed with
+the batches it has. The seal does not otherwise re-import or replace the case,
+and an already open timeline does not need to be reopened.
 Sealing is refused with `409 Conflict` while any THOR sender is connected, and
 the setup page keeps its seal button disabled until the last connection ends.
 Lens does not close a connection because it is idle; to seal while a sender or
@@ -443,6 +498,18 @@ changes nothing; the session can be sealed after the next start. So is a seal
 while a browser upload or import is running: receipt goes on, no scan is
 removed, and the seal can be tried again once the import has ended. While a
 seal runs, browser uploads and opening, closing or deleting a case wait for it.
+
+The receiver's controls (its status, the THOR sender instructions, the received
+scans with **Delete scan**, and the seal) are on the start page's **Network
+receiver** tab and, while the receiver's case is open, in **Operations**, where
+the case opens when it opens itself. While another case is open, Operations
+shows only the receiver's status and names its case. **Stop receiving and seal
+case** always asks for confirmation. The dialog names the hosts received with
+the number of scans from each, and says that receipt stops for every sender:
+the seal closes the service's listener, so senders are refused until THOR Lens
+restarts, and the restarted receiver writes to a new case (with
+`--ingest-case`, name a new one). A session that is not complete is reviewed
+in the same dialog before it can be sealed as partial.
 
 A connection is idle once it has carried no frame for a minute: no record is
 being read on it, and the last one ended a minute ago or longer. A THOR scan
@@ -478,8 +545,9 @@ attempt is incomplete, because the same host may also have a successful retry.
 
 1. Open **Operations** from the case header.
 2. Review the **Network receiver** status and counters.
-3. In **Scans in this case**, find **Completion not observed** or a reported
-   error state.
+3. In **Received scans** (while the receiver writes to the case) or **Scans in
+   this case** (a case received earlier), find **Completion not observed** or a
+   reported error state.
 4. Use that row's hostname and scan ID to distinguish the failed attempt from a
    completed retry for the same host. The row also shows its last receipt time,
    record count, and latest THOR error when one was received.
@@ -530,6 +598,10 @@ the deletion can no longer be rolled back, the next live projection update
 finishes the rebuild.
 Its protected receive spool is discarded only after the new case generation is
 published successfully.
+A discard that fails, or that a stopped process never reached, is tried again at
+the next start, when the interrupted rebuild finishes, and after the next scan
+deletion. The deletion's answer then carries a `warning`, which the dialog
+shows instead of reporting a clean deletion.
 
 The seal action can combine several already previewed removals with finalization
 in one request. Lens revalidates every scan, confirmation token, active

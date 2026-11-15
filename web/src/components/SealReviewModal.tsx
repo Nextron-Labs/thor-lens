@@ -30,11 +30,60 @@ import { getHostnameColor } from '../theme';
 import { formatAbsoluteTime, formatCount } from '../utils/format';
 import type { HostCoverageSummary } from '../utils/hostCoverage';
 import { scanRowKey, scanStatus } from '../utils/ingestScan';
-import { successfulScanRelation, type HostScanReview } from '../utils/ingestView';
+import {
+  successfulScanRelation,
+  type HostScanReview,
+  type ReceivedHost,
+} from '../utils/ingestView';
 import { Metric } from './Metric';
 import { RoleAlert } from './RoleAlert';
 
-// The Receiver panel's review of scan attempts before sealing.
+// The Receiver panel's seal dialog: it confirms the seal of a complete
+// session, or reviews the scan attempts of one sealed as partial.
+
+// What a seal stops beyond this case, and the hosts the session received from.
+function SealEffects({ identifiedHosts, hosts }: { identifiedHosts: number; hosts: ReceivedHost[] }) {
+  return (
+    <Alert color="blue" variant="light" icon={<IconInfoCircle size={16} />}>
+      <Stack gap="xs">
+        <Text id="network-finalize-effects" size="sm">
+          <Text span inherit fw={700}>Receiving stops for every sender.</Text>{' '}
+          Sealing closes the network receiver of this THOR Lens service, and this case accepts
+          no more data. To receive again, restart THOR Lens; it then receives into a new case.
+        </Text>
+        <Box>
+          <Text size="sm" fw={700}>
+            {identifiedHosts === 0
+              ? 'Received from no identified host'
+              : `Received from ${formatCount(identifiedHosts)} ${identifiedHosts === 1 ? 'host' : 'hosts'}`}
+          </Text>
+          {hosts.length > 0 ? (
+            <ScrollArea.Autosize mah={150} type="auto" offsetScrollbars>
+              <Box
+                component="ul"
+                aria-label="Hosts received"
+                m={0}
+                mt={4}
+                pl="lg"
+                style={{ fontSize: 'var(--mantine-font-size-xs)' }}
+              >
+                {hosts.map((host, index) => (
+                  <li key={`${index}:${host.hostname}`}>
+                    {host.identified ? <Text span inherit ff="monospace">{host.hostname}</Text> : host.hostname}
+                    {' · '}
+                    {host.scans === 0
+                      ? 'no identified scan'
+                      : `${formatCount(host.scans)} ${host.scans === 1 ? 'scan' : 'scans'}`}
+                  </li>
+                ))}
+              </Box>
+            </ScrollArea.Autosize>
+          ) : null}
+        </Box>
+      </Stack>
+    </Alert>
+  );
+}
 
 function SealScanReview({
   groups,
@@ -208,6 +257,8 @@ export function SealReviewModal({
 }) {
   const {
     confirmationOpen,
+    sealMode,
+    sessionHosts,
     finalizePending,
     selectedCleanupRefs,
     cleanupPreviews,
@@ -226,13 +277,14 @@ export function SealReviewModal({
     toggleCleanupSelection,
     toggleAllCleanupCandidates,
   } = review;
+  const confirming = sealMode === 'confirm';
 
   return (
     <Modal
       opened={confirmationOpen}
       onClose={closeFinalizeReview}
-      title="Review scan attempts before sealing"
-      size="xl"
+      title={confirming ? 'Stop receiving and seal this case?' : 'Review scan attempts before sealing'}
+      size={confirming ? 'lg' : 'xl'}
       centered
       closeOnClickOutside={!finalizePending}
       closeOnEscape={!finalizePending}
@@ -241,10 +293,21 @@ export function SealReviewModal({
     >
       <Stack gap="md">
         <Text id="network-finalize-description" size="sm">
-          Sealing stops this receive session from accepting more data. Findings already received
-          remain valid and available. A scan attempt without a completion marker only means that
-          more evidence might have arrived from that attempt.
+          {confirming ? (
+            <>
+              Every scan reported that it finished, the reported totals match the records
+              received, and the receiver recorded no errors.
+            </>
+          ) : (
+            <>
+              Sealing stops this receive session from accepting more data. Findings already received
+              remain valid and available. A scan attempt without a completion marker only means that
+              more evidence might have arrived from that attempt.
+            </>
+          )}
         </Text>
+
+        <SealEffects identifiedHosts={sessionHosts.identifiedHosts} hosts={sessionHosts.hosts} />
 
         {hostCoverageSummary.state === 'complete' ? (
           <Alert color="green" icon={<IconCheck size={17} />}>
@@ -290,7 +353,7 @@ export function SealReviewModal({
           />
         </SimpleGrid>
 
-        {scanReviewGroups.length > 0 ? (
+        {!confirming && scanReviewGroups.length > 0 ? (
           <Stack gap="xs">
             <Group justify="space-between" align="center" gap="sm" wrap="wrap">
               <Box>
@@ -372,16 +435,28 @@ export function SealReviewModal({
           >
             Keep receiving
           </Button>
-          <Button
-            color={partialReasons.length > 0 ? 'orange' : 'forensicBlue'}
-            loading={finalizePending}
-            disabled={!canFinalize}
-            aria-describedby="network-finalize-description"
-            onClick={() => void performFinalize(true)}
-          >
-            Keep attempts and seal
-          </Button>
-          {scanReviewGroups.length > 0 ? (
+          {confirming ? (
+            <Button
+              color="forensicBlue"
+              loading={finalizePending}
+              disabled={!canFinalize}
+              aria-describedby="network-finalize-effects"
+              onClick={() => void performFinalize(false)}
+            >
+              Stop receiving and seal
+            </Button>
+          ) : (
+            <Button
+              color={partialReasons.length > 0 ? 'orange' : 'forensicBlue'}
+              loading={finalizePending}
+              disabled={!canFinalize}
+              aria-describedby="network-finalize-description"
+              onClick={() => void performFinalize(true)}
+            >
+              Keep attempts and seal
+            </Button>
+          )}
+          {!confirming && scanReviewGroups.length > 0 ? (
             <Button
               color="red"
               leftSection={<IconTrash size={14} />}

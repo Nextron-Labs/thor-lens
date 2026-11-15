@@ -299,14 +299,16 @@ export function SetupPage({
     setRemovingCase(true);
     setRemoveCaseError(null);
     try {
-      await api.removeCase(caseNameToRemove, caseToRemove.removal_token);
+      const removed = await api.removeCase(caseNameToRemove, caseToRemove.removal_token);
       setCases((availableCases) => (
         availableCases.filter((existingCase) => existingCase.name !== caseNameToRemove)
       ));
       setCaseToRemove(null);
       setCaseRemovalNotice({
         kind: 'success',
-        message: `Case “${caseNameToRemove}” was permanently deleted.`,
+        message: removed.removed_receive_session
+          ? `Case “${caseNameToRemove}” and the raw records received for it were permanently deleted.`
+          : `Case “${caseNameToRemove}” was permanently deleted.`,
       });
     } catch (error: unknown) {
       const message = readableError(error);

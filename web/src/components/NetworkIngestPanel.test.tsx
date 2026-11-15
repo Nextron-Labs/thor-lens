@@ -1443,25 +1443,85 @@ describe('NetworkIngestPanel seal review', () => {
       : [];
   }
 
-  it('seals a complete, consistent and healthy session without a review', async () => {
+  // What every seal dialog says sealing does, and the hosts it names.
+  const SEAL_EFFECT = 'Receiving stops for every sender. Sealing closes the network receiver of '
+    + 'this THOR Lens service, and this case accepts no more data. To receive again, restart '
+    + 'THOR Lens; it then receives into a new case.';
+
+  function receivedHosts(dialog: HTMLElement): string[] {
+    return within(within(dialog).getByRole('list', { name: 'Hosts received' }))
+      .getAllByRole('listitem')
+      .map((item) => item.textContent ?? '');
+  }
+
+  it('asks before sealing a complete, consistent and healthy session', async () => {
+    const complete = { finish_observed: true, population_eligible: true };
     const server = serveReceiver(tlsReceiver({}, {
       completeness: 'reported_complete',
       coverage: 'count_consistent',
       health: 'healthy',
-      identified_scans: 1,
-      reported_complete_scans: 1,
-      population_eligible_scans: 1,
-      scans: [receivedScan('scan-a', 'HOST-A', { finish_observed: true, population_eligible: true })],
+      identified_scans: 3,
+      reported_complete_scans: 3,
+      population_eligible_scans: 3,
+      scans: [
+        receivedScan('scan-b', 'HOST-B', complete),
+        receivedScan('scan-a', 'HOST-A', complete),
+        receivedScan('retry-a', 'HOST-A', complete),
+      ],
     }));
     renderReceiverPanel();
 
     fireEvent.click(await screen.findByRole('button', { name: 'Stop receiving and seal case live' }));
+    let dialog = screen.getByRole('dialog', { name: 'Stop receiving and seal this case?' });
+    expect({
+      description: within(dialog).getByText(/^Every scan reported/).id,
+      effect: textOf(SEAL_EFFECT, dialog).id,
+      count: within(dialog).getByText('Received from 2 hosts').tagName,
+      hosts: receivedHosts(dialog),
+      buttons: within(dialog).getAllByRole('button').map((element) => element.textContent),
+    }).toEqual({
+      description: 'network-finalize-description',
+      effect: 'network-finalize-effects',
+      count: 'P',
+      hosts: ['HOST-A · 2 scans', 'HOST-B · 1 scan'],
+      buttons: ['', 'Keep receiving', 'Stop receiving and seal'],
+    });
+    expect(textOf('Every scan reported that it finished, the reported totals match the records '
+      + 'received, and the receiver recorded no errors.', dialog)).toBeTruthy();
+
+    // Nothing is sent until the seal is confirmed.
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Keep receiving' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(server.sent('POST', '/api/ingest/finalize')).toEqual([]);
+
+    fireEvent.click(button('Stop receiving and seal case live'));
+    dialog = screen.getByRole('dialog', { name: 'Stop receiving and seal this case?' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Stop receiving and seal' }));
     await screen.findByText('Sealing requested. THOR Lens is stopping receipt and sealing the case.');
     expect(server.sent('POST', '/api/ingest/finalize').map((request) => request.body)).toEqual([
       { allow_partial: false },
     ]);
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(previewPaths(server)).toEqual([]);
+  });
+
+  it('says in the review too that receipt stops, and names every host received', async () => {
+    serveReceiver(sealSession({ identified_scans: 4 }, [
+      receivedScan('scan-b', 'HOST-B', { finish_observed: true, population_eligible: true }),
+      receivedScan('scan-x', '', { records: 1 }),
+    ]));
+    renderReceiverPanel();
+
+    const dialog = await openReview();
+    expect({
+      effect: textOf(SEAL_EFFECT, dialog).id,
+      count: within(dialog).getByText('Received from 2 hosts').tagName,
+      hosts: receivedHosts(dialog),
+    }).toEqual({
+      effect: 'network-finalize-effects',
+      count: 'P',
+      hosts: ['HOST-A · 2 scans', 'HOST-B · 1 scan', 'Unknown host · 1 scan'],
+    });
   });
 
   it.each([

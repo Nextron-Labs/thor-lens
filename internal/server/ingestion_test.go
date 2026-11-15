@@ -45,6 +45,7 @@ func (receiverWithoutScans) RemoveScansIfUnchanged([]ingest.ScanRemoval) ([]inge
 }
 func (receiverWithoutScans) RestoreScans([]ingest.ScanRemoval) error  { return ingest.ErrScanNotFound }
 func (receiverWithoutScans) DiscardRemovedScanSources([]string) error { return ingest.ErrScanNotFound }
+func (receiverWithoutScans) DiscardPendingRemovedScanSources() error  { return nil }
 func (receiverWithoutScans) StopReceipt() error                       { return nil }
 
 type stubNetworkIngestionReceiver struct {
@@ -828,10 +829,15 @@ func TestLiveIngestionIsQueryableBeforeCompletionAndFinalizesInPlace(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The seal compacted the three batches into one.
 	if meta.Ingestion == nil || meta.Ingestion.Lifecycle != "published" ||
-		meta.Ingestion.Finalization.Status != "published" || meta.Ingestion.DataRevision != 3 ||
+		meta.Ingestion.Finalization.Status != "published" || meta.Ingestion.DataRevision != 1 ||
 		meta.Ingestion.MaterializedRecords != 3 {
 		t.Fatalf("final live metadata = %#v", meta.Ingestion)
+	}
+	result, err = runtime.query.GetEvents(storage.EventsFilter{Limit: 10, IncludeUntimed: true})
+	if err != nil || result.Total != 3 {
+		t.Fatalf("sealed runtime events total=%v error=%v", result.Total, err)
 	}
 }
 

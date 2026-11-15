@@ -1,0 +1,87 @@
+{
+  "version": 1,
+  "id": "r000000000001-c05be08d48bff8c66d361808",
+  "relative_path": "batches/r000000000001-c05be08d48bff8c66d361808",
+  "metadata": {
+    "version": 2,
+    "schema_version": 1,
+    "session_id": "session-single-row-group",
+    "case_name": "single-row-group",
+    "batch_id": "r000000000001-c05be08d48bff8c66d361808",
+    "previous_revision": 0,
+    "revision": 1,
+    "import_time": "2026-11-14T22:19:42.488984Z",
+    "log_timezone": "UTC",
+    "ranges": [
+      {
+        "name": "HOST-A_scan-a_73e053095b39a970.jsonl",
+        "start_byte": 0,
+        "end_byte": 544,
+        "start_line": 0,
+        "end_line": 2,
+        "receiver_records_after": 2,
+        "caught_up": true
+      }
+    ],
+    "delta": {
+      "result": {
+        "InputLines": 2,
+        "InputBytes": 544,
+        "NormalizedLines": 2,
+        "FallbackLines": 0,
+        "TimelineRows": 3,
+        "UntimedRows": 1,
+        "SourceRecords": 2,
+        "TimelineTimedRows": 2,
+        "ObservationOnlyRows": 1,
+        "FullyUntimedRows": 0,
+        "AssessmentSourceRecords": 1,
+        "TimedAssessmentRecords": 1,
+        "DetectionBearingSourceRecords": 0,
+        "SourceObjectTypeCounts": {
+          "file": 1,
+          "message": 1
+        },
+        "TimeBasisCounts": {
+          "artifact": 2,
+          "none": 1
+        },
+        "RecordKindCounts": {
+          "assessment": 2,
+          "message": 1
+        },
+        "ExtractedLogTimes": 0,
+        "ParseErrors": 0,
+        "TimestampErrors": 0,
+        "Diagnostics": 0,
+        "ParseErrorReport": "",
+        "SkippedFiles": null,
+        "FileResults": null
+      },
+      "object_type_counts": {
+        "file": 2,
+        "message": 1
+      },
+      "hostnames": [
+        "HOST-A"
+      ],
+      "min_ts": "2026-07-20T08:00:00Z",
+      "max_ts": "2026-07-21T09:00:00Z"
+    },
+    "ingestion_sha256": "96a973384b573d3286d12be9d15867f9dba5147c1d9d8da58c851f66cdc49daf"
+  },
+  "segments": [
+    {
+      "relative_path": "batches/r000000000001-c05be08d48bff8c66d361808/month=1970-01-01/part-0000.parquet",
+      "rows": 1,
+      "bytes": 7884,
+      "sha256": "a2ab9af7fbc77dd5e94b43cb30e41eb4564b07d2350f2c335873eab8ca079202"
+    },
+    {
+      "relative_path": "batches/r000000000001-c05be08d48bff8c66d361808/month=2026-07-01/part-0000.parquet",
+      "rows": 2,
+      "bytes": 8382,
+      "sha256": "a6d2d0f082152680f1e01764ee49f05c2f53e170283a9b7136cca78fdaf6c58d"
+    }
+  ]
+}

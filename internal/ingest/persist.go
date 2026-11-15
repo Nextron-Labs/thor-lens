@@ -883,6 +883,9 @@ func (r *Receiver) unlistedSpoolSource(relative string) (source *manifestSource,
 		return nil, false, true
 	}
 	source = sourceForIdentity(key, hostname, scanID, ambiguous)
+	if legacy := spoolName(key, hostname, scanID, legacySpoolDigestBytes); !ambiguous && relative == filepath.Join("sources", legacy) {
+		source = sourceNamed(key, hostname, scanID, legacy)
+	}
 	if source.RelativePath != relative || r.state.Sources[key] != nil {
 		return nil, false, false
 	}
@@ -1126,13 +1129,66 @@ func sourceForIdentity(key, hostname, scanID string, ambiguous bool) *manifestSo
 			SourceEvidence: timeline.SourceEvidence{Name: "ambiguous.jsonl"},
 		}
 	}
+	return sourceNamed(key, hostname, scanID, spoolName(key, hostname, scanID, sha256.Size))
+}
+
+// legacySpoolDigestBytes is how many bytes of the digest earlier receivers
+// put in a spool name. A session such a receiver started keeps those names:
+// its manifest lists them, and recovery adopts an unlisted spool by either
+// name (see unlistedSpoolSource).
+const legacySpoolDigestBytes = 8
+
+// spoolName names the spool of a scan after its host, its scan ID and the
+// first digestBytes bytes of the SHA-256 of its key, in hex. New spools get
+// the whole digest, so that two scans cannot be given one spool.
+func spoolName(key, hostname, scanID string, digestBytes int) string {
 	digest := sha256.Sum256([]byte(key))
-	shortHash := hex.EncodeToString(digest[:8])
-	name := safeSourceComponent(hostname) + "_" + safeSourceComponent(scanID) + "_" + shortHash + ".jsonl"
+	return safeSourceComponent(hostname) + "_" + safeSourceComponent(scanID) + "_" + hex.EncodeToString(digest[:digestBytes]) + ".jsonl"
+}
+
+func sourceNamed(key, hostname, scanID, name string) *manifestSource {
 	return &manifestSource{
 		Key: key, RelativePath: filepath.Join("sources", name),
 		SourceEvidence: timeline.SourceEvidence{Name: name, Hostname: hostname, ScanID: scanID},
 	}
+}
+
+// spoolOwnerLocked returns the key of a scan other than key whose source has
+// the spool at relative: a listed one, a new one, or one kept for a removed
+// scan. It returns "" when no other scan has it. Names are compared without
+// case, as Windows and macOS compare file names.
+func (r *Receiver) spoolOwnerLocked(key, relative string) string {
+	relative = filepath.Clean(relative)
+	for _, sources := range []map[string]*manifestSource{r.state.Sources, r.newSources} {
+		for owner, source := range sources {
+			if owner != key && source != nil && strings.EqualFold(filepath.Clean(source.RelativePath), relative) {
+				return owner
+			}
+		}
+	}
+	for owner, removed := range r.state.RemovedScans {
+		if owner != key && removed != nil && removed.SourceRelativePath != "" &&
+			strings.EqualFold(filepath.Clean(removed.SourceRelativePath), relative) {
+			return owner
+		}
+	}
+	return ""
+}
+
+// spoolNameTaken reports whether the scan with this identity has no source
+// because the spool it would get is another scan's (see recordSource). Scan
+// removal, restore and discard hold processMu for writing, so no source goes
+// away while a frame is processed, and it answers as recordSource decided.
+func (r *Receiver) spoolNameTaken(key, hostname, scanID string, ambiguous bool) bool {
+	if ambiguous {
+		return false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.state.Sources[key] != nil || r.newSources[key] != nil || r.state.RemovedScans[key] != nil {
+		return false
+	}
+	return r.spoolOwnerLocked(key, sourceForIdentity(key, hostname, scanID, false).RelativePath) != ""
 }
 
 // appendSpool appends line and a newline to the spool at relative, which
