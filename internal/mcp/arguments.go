@@ -63,10 +63,11 @@ func compileArgumentSchema(raw any) argumentSchema {
 	schema := argumentSchema{}
 	schema.kind, _ = definition["type"].(string)
 	schema.enum, _ = definition["enum"].([]string)
-	if value, ok := definition["minimum"].(float64); ok {
+	// mcp.Min and mcp.Max store the bound with the type they were given.
+	if value, ok := numericValue(definition["minimum"]); ok {
 		schema.minimum = &value
 	}
-	if value, ok := definition["maximum"].(float64); ok {
+	if value, ok := numericValue(definition["maximum"]); ok {
 		schema.maximum = &value
 	}
 	if items, ok := definition["items"].(map[string]any); ok {
