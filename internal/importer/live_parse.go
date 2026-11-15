@@ -322,7 +322,7 @@ func (l *LiveCase) parseLiveLines(ctx context.Context, lines []liveLine) ([]pars
 				if index >= len(lines) {
 					return
 				}
-				parsed[index] = parseLiveLine(l.cfg.CaseName, lines[index], registry)
+				parsed[index] = parseLiveLineGuarded(l.cfg.CaseName, lines[index], registry)
 			}
 		}()
 	}

@@ -209,7 +209,7 @@ func (s *ingestionService) startProjection(parent context.Context) {
 	s.runDone = make(chan struct{})
 	go func() {
 		defer close(s.runDone)
-		s.projectionLoop(ctx)
+		s.superviseProjection(ctx)
 	}()
 }
 
