@@ -130,6 +130,21 @@ missing accepted records. A connection that Lens ends itself, because the
 service stops or receiving stops, is not a transport error (see
 [Session and storage model](#session-and-storage-model)).
 
+One source IP address may hold at most half of these connections, 512 by
+default, so that one host, Syslog relay or misbehaving sender cannot take every
+connection and turn the rest of the fleet away. The default is half rather than
+a few because a NAT gateway or a relay presents a whole site as one address: a
+site of up to 512 hosts that scan at once still fits behind one address, and
+the other half stays free for every other source. Set it with
+`--ingest-max-connections-per-source`, from 1 up to `--ingest-max-connections`.
+A connection over either limit is closed at once. One refused for the
+per-source limit is counted in `source_limit_refusals` of `GET /api/ingest`
+(since the service started), and the service log names its address in
+`Network ingestion refused a THOR sender connection: its source address already
+holds the connections one source may hold`, at most once a minute per address.
+One refused because the receiver holds `--ingest-max-connections` is counted as
+a transport error, as before, and logged at most once a minute.
+
 Every open sender connection holds a file descriptor. If the process reaches its
 open-file limit, the receiver keeps listening: it retries after a pause that
 grows from 5 ms to 1 s, and logs `Network ingestion receiver could not accept a
@@ -142,7 +157,9 @@ are still arriving share 32 MiB (eight records). These limits have no option,
 except that an `--ingest-max-connections` value below eight lowers the eight
 frames and records to that value. A frame takes its
 share as its bytes arrive, so a sender that stops in the middle of a frame holds
-only what it has sent and does not delay other senders. An oversized frame is
+only what it has sent and does not delay other senders. This holds for an RFC
+6587 octet-counted frame as well: the length it declares reserves nothing
+until those bytes arrive. An oversized frame is
 skipped without being buffered, up to its RFC 6587 length or the next newline,
 and the connection continues with the next frame. An oversized frame, or one
 that the sender leaves incomplete, is counted as rejected evidence, changes
@@ -344,6 +361,8 @@ rejected frame with the reason `record refused: another scan's spool already
 has the name of this scan's spool`, and the session becomes degraded.
 
 Stopping the service, or a receive failure, ends the connections of senders
+
+Stopping the service, **Stop receiving**, or a receive failure, ends the connections of senders
 that are still connected. These are not counted as transport errors, and a
 frame that Lens was still reading on one of them is discarded rather than kept
 as a rejected frame, so it neither changes receiver health nor blocks a clean
@@ -467,9 +486,8 @@ the batches it has. The seal does not otherwise re-import or replace the case,
 and an already open timeline does not need to be reopened.
 Sealing is refused with `409 Conflict` while any THOR sender is connected, and
 the setup page keeps its seal button disabled until the last connection ends.
-Lens does not close a connection because it is idle, so a sender or Syslog
-relay that keeps its connection open must be stopped before the case can be
-sealed. Once Lens accepts a seal request, the seal runs to completion even if the
+Lens does not close a connection because it is idle; to seal while a sender or
+Syslog relay keeps its connection open, stop receiving first (see below). Once Lens accepts a seal request, the seal runs to completion even if the
 browser tab is closed or reloaded; it is bounded at 30 minutes. Stopping the
 service does not cancel a running seal either: the stop waits for it, unlike a
 browser import, which it cancels. A seal that fails is shown as **Sealing
@@ -492,6 +510,24 @@ the seal closes the service's listener, so senders are refused until THOR Lens
 restarts, and the restarted receiver writes to a new case (with
 `--ingest-case`, name a new one). A session that is not complete is reviewed
 in the same dialog before it can be sealed as partial.
+
+A connection is idle once it has carried no frame for a minute: no record is
+being read on it, and the last one ended a minute ago or longer. A THOR scan
+that has finished but keeps its connection, or a Syslog relay, is idle; so can
+be a running scan whose modules are quiet. `idle_connections` in
+`GET /api/ingest` counts the idle connections, and a seal refused because of
+connected senders says how many are idle and names the hosts whose scans they
+carried. **Stop receiving** on the **Network receiver** tab
+(`POST /api/ingest/stop`) asks for confirmation, then closes the listener and
+every sender connection without sealing, and the case can be sealed next. A
+record that a sender was still sending is discarded, as when the service stops,
+and records it had not sent yet are not received; the service log has one
+warning with the number of `connections` closed and `discarded_frames`.
+Receiving cannot be resumed in the same process: `GET /api/ingest` reports
+`receipt_stopped: true` and `accepting: false`, and the next start of THOR Lens
+receives into the same session again unless it has been sealed. After Stop
+receiving, and after a seal, Lens no longer listens, so a THOR sender that
+reconnects has its connection refused and what it sends then is not received.
 
 ### Received scan management
 
@@ -634,6 +670,9 @@ The browser uses these loopback-only control-plane endpoints:
   received records after its preview, even while the removal is checking the
   token, is not removed: the request answers `412 Precondition Failed`, and a
   new preview is needed.
+- `POST /api/ingest/stop` stops receiving without sealing: it closes the
+  listener and every sender connection and returns the status, as
+  `GET /api/ingest` does. A receiver that is not receiving is left as it is.
 
 The mutation endpoints use the same setup-mutation protection as browser case
 operations. These endpoints are a local control plane; THOR sends evidence to

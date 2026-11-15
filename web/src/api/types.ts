@@ -186,6 +186,12 @@ export interface NetworkIngestSnapshot {
   // the next retry is due (each retry waits twice as long, at most 30 s).
   projection_failures?: number;
   projection_retry_at?: string;
+  // Connections refused because their source address held its share, the
+  // connections that carried no record for a minute, and whether Stop
+  // receiving stopped this open session.
+  source_limit_refusals?: number;
+  idle_connections?: number;
+  receipt_stopped?: boolean;
 }
 
 export interface NetworkIngestResponse {

@@ -91,6 +91,7 @@ type networkIngestionReceiver interface {
 	RestoreScans([]ingest.ScanRemoval) error
 	DiscardRemovedScanSources([]string) error
 	DiscardPendingRemovedScanSources() error
+	StopReceipt() error
 }
 
 // generationNetworkIngestionReceiver tells an idle projection tick that the
@@ -1000,7 +1001,7 @@ func (h *caseHost) handleFinalizeIngestion(w http.ResponseWriter, r *http.Reques
 		case errors.Is(err, ingest.ErrReceiveFailed):
 			writeError(w, http.StatusConflict, "receiving stopped because received data could not be stored or verified; fix the cause and restart THOR Lens to continue this case from the last checkpoint")
 		case errors.Is(err, ingest.ErrActiveConnections):
-			writeError(w, http.StatusConflict, "one or more THOR senders are still connected; wait for them to disconnect and retry")
+			writeError(w, http.StatusConflict, activeConnectionsMessage(err))
 		case errors.Is(err, ingest.ErrCaseConflict):
 			writeError(w, http.StatusConflict, "the destination case does not belong to this ingestion session")
 		case errors.Is(err, ingest.ErrClosed):

@@ -30,6 +30,8 @@ var (
 	serveIngestAllowCIDRs     []string
 	serveIngestLogTimezone    string
 	serveIngestMaxConnections int
+
+	serveIngestMaxConnectionsPerSource int
 )
 
 var serveCmd = &cobra.Command{
@@ -88,6 +90,7 @@ func init() {
 	serveCmd.Flags().StringSliceVar(&serveIngestAllowCIDRs, "ingest-allow-cidr", nil, "Restrict network ingestion to this source CIDR instead of accepting every reachable source (repeatable)")
 	serveCmd.Flags().StringVar(&serveIngestLogTimezone, "ingest-log-timezone", server.DefaultIngestLogTimezone, "Timezone for zone-less timestamps extracted from received log lines (also accepts Local or an IANA name)")
 	serveCmd.Flags().IntVar(&serveIngestMaxConnections, "ingest-max-connections", 1024, "Maximum concurrent THOR sender connections (1-65536)")
+	serveCmd.Flags().IntVar(&serveIngestMaxConnectionsPerSource, "ingest-max-connections-per-source", 0, "Maximum concurrent THOR sender connections from one source IP address (1 to --ingest-max-connections; 0, the default, means half of --ingest-max-connections)")
 }
 
 func runServe(cmd *cobra.Command, args []string) error {
@@ -179,6 +182,8 @@ func buildServerConfig() server.Config {
 		IngestAllowCIDRs:     append([]string(nil), serveIngestAllowCIDRs...),
 		IngestLogTimezone:    serveIngestLogTimezone,
 		IngestMaxConnections: serveIngestMaxConnections,
+
+		IngestMaxConnectionsPerSource: serveIngestMaxConnectionsPerSource,
 	}
 }
 

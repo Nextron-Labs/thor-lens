@@ -6,6 +6,7 @@ package ingest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/timeline"
@@ -23,6 +24,8 @@ const (
 	minimumRecordBytes        = 1 << 10
 	checkpointRecordLimit     = 256
 	checkpointInterval        = 100 * time.Millisecond
+
+	defaultIdleConnectionAge = time.Minute
 )
 
 var (
@@ -43,6 +46,25 @@ var (
 	ErrScanRemovalConflict   = errors.New("received scan removal can no longer be restored")
 )
 
+// ActiveConnectionsError is the error Finalize and CheckFinalize refuse a
+// seal with while sender connections are open; it is ErrActiveConnections.
+type ActiveConnectionsError struct {
+	// Connections counts the open sender connections and Idle those of them
+	// that have carried no frame for IdleAge, the IdleConnectionAge.
+	Connections int
+	Idle        int
+	IdleAge     time.Duration
+	// IdleHosts names the hosts whose scans the idle connections carried,
+	// sorted and at most maxNamedIdleHosts of them.
+	IdleHosts []string
+}
+
+func (e *ActiveConnectionsError) Error() string {
+	return fmt.Sprintf("%v: %d open, %d idle", ErrActiveConnections, e.Connections, e.Idle)
+}
+
+func (e *ActiveConnectionsError) Is(target error) bool { return target == ErrActiveConnections }
+
 // Config configures one receiver session. One receiver maps to one future case.
 // AllowedCIDRs is required for a non-loopback listener and is enforced against
 // every accepted connection. TLS authenticates the server, not the sender; the
@@ -60,12 +82,20 @@ type Config struct {
 	AllowedCIDRs      []string
 	MaxRecordBytes    int
 	MaxConnections    int
+	// MaxConnectionsPerSource bounds the connections one source IP address
+	// may hold at once, so that one host, relay or NAT gateway cannot take
+	// every connection. Zero means half of MaxConnections.
+	MaxConnectionsPerSource int
 	// MaxInFlightFrames bounds the frames that are parsed and stored at once.
 	// Frames being received share MaxInFlightFrames x MaxRecordBytes bytes.
 	MaxInFlightFrames int
 	HandshakeTimeout  time.Duration
 	FrameTimeout      time.Duration
 	Finalize          FinalizeFunc
+	// IdleConnectionAge is how long a sender connection must have carried no
+	// frame to count as idle; zero means a minute. Idle connections are
+	// counted in the snapshot and named when a seal is refused.
+	IdleConnectionAge time.Duration
 }
 
 // LifecycleState is persisted in the receiver manifest.
@@ -207,6 +237,14 @@ type Snapshot struct {
 	ListenAddress     string         `json:"listen_address,omitempty"`
 	ActiveConnections int            `json:"active_connections"`
 	Error             string         `json:"error,omitempty"`
+	// SourceLimitRefusals counts the connections refused since the service
+	// started because their source address held MaxConnectionsPerSource.
+	SourceLimitRefusals int64 `json:"source_limit_refusals,omitempty"`
+	// IdleConnections counts the active connections that have carried no
+	// frame for IdleConnectionAge, and ReceiptStopped is set while an open
+	// session no longer receives because StopReceipt stopped it.
+	IdleConnections int  `json:"idle_connections,omitempty"`
+	ReceiptStopped  bool `json:"receipt_stopped,omitempty"`
 	// AutoManaged identifies a receiver session allocated by the server's
 	// automatic case-name workflow. Resumed is true only when that durable
 	// session existed before this receiver process opened it.

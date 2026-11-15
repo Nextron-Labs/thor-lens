@@ -32,8 +32,10 @@ func (r *Receiver) Snapshot() Snapshot {
 	listenAddress := r.listenAddress
 	autoManaged := r.state.AutoManaged
 	resumed := r.resumed
+	receiptStopped := r.receiptStopped && lifecycle == LifecycleOpen
 	r.mu.RUnlock()
 	active := r.activeConnections()
+	idle := r.idleConnections(time.Now())
 	transport := TransportIdle
 	if closed || !listenerOpen || lifecycle != LifecycleOpen {
 		transport = TransportClosed
@@ -42,7 +44,8 @@ func (r *Receiver) Snapshot() Snapshot {
 	}
 	return Snapshot{
 		Summary: summary, Transport: transport, ListenAddress: listenAddress,
-		ActiveConnections: active, Error: errorMessage,
+		ActiveConnections: active, Error: errorMessage, SourceLimitRefusals: r.sourceLimitRefusals.Load(),
+		IdleConnections: idle, ReceiptStopped: receiptStopped,
 		AutoManaged: autoManaged, Resumed: resumed,
 	}
 }
@@ -216,10 +219,10 @@ func (r *Receiver) Finalize(ctx context.Context, allowPartial bool) error {
 		r.processMu.Unlock()
 		return ErrReceiveFailed
 	}
-	if r.activeConnections() > 0 {
+	if err := r.activeConnectionsErrorLocked(time.Now()); err != nil {
 		r.mu.Unlock()
 		r.processMu.Unlock()
-		return ErrActiveConnections
+		return err
 	}
 	r.checkpointTransportLocked()
 	r.dirtyManifest = true
@@ -312,8 +315,8 @@ func (r *Receiver) CheckFinalize(allowPartial bool, removing []ScanRemoval) erro
 	if err != nil {
 		return err
 	}
-	if r.activeConnections() > 0 {
-		return ErrActiveConnections
+	if err := r.activeConnectionsErrorLocked(time.Now()); err != nil {
+		return err
 	}
 	remaining := manifestWithoutScans(r.state, keys)
 	summary := summaryFromManifest(remaining, r.deniedConnections.Load(), r.transportErrors.Load())
