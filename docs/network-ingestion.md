@@ -318,6 +318,14 @@ can be read, is renamed to `<spool>.cut-<id>` next to the spools and counted as
 a diagnostic; the scan's next record starts a new spool. The receiver sends no
 acknowledgement, so a sender never resends records that a crash lost.
 
+Each scan's spool in `sources/` is named after its host, its scan ID and the
+SHA-256 digest of the scan's identity. Sessions that an earlier version
+started keep the shorter names it gave their spools. Should the spool a new
+scan would get already belong to another scan, which the whole digest makes
+practically impossible, Lens refuses that scan's records: each is kept as a
+rejected frame with the reason `record refused: another scan's spool already
+has the name of this scan's spool`, and the session becomes degraded.
+
 Stopping the service, or a receive failure, ends the connections of senders
 that are still connected. These are not counted as transport errors, and a
 frame that Lens was still reading on one of them is discarded rather than kept
@@ -402,6 +410,14 @@ versions, whose batches each repeat the whole inventory, stay readable and
 continue with batches of the current format. An earlier version still opens
 such a case for analysis but cannot continue projecting it: it reports the
 projection as retrying until a current version resumes it.
+
+Each month's Parquet file of a batch holds its rows in row groups of at most
+10,000 rows or about 64 MiB of text, as a file import writes them, so a batch
+of wide records needs no more memory than that to write. A batch lists the
+same files as before, and an earlier version reads it like any other. One
+record yields at most 64 timeline rows; a record that names more times keeps
+the rows of its first 64 and gets a `row_limit` import diagnostic, as in a file
+import.
 
 If Lens cannot process a committed checkpoint into the case, it keeps the
 received data and retries. Until a retry succeeds, the **Network receiver** tab

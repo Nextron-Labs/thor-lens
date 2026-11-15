@@ -897,6 +897,7 @@ func parseInputLine(caseName string, format LogFormat, work lineWork, registry *
 		}
 	}
 
+	events, diagnostic = limitRecordRows(events, diagnostic)
 	for index := range events {
 		if events[index].Hostname == "" {
 			events[index].Hostname = work.auditIdentity.Hostname
