@@ -800,7 +800,7 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 		if r.spoolNameTaken(key, hostname, scanID, ambiguous) {
 			// Appending it to the other scan's spool would give projection
 			// two sources of one name, and it would stop.
-			r.recordDiagnosticFrame(frame, "record refused: another scan's spool already has the name of this scan's spool")
+			r.refuseRecord(frame, "record refused: another scan's spool already has the name of this scan's spool")
 		}
 		return
 	}
