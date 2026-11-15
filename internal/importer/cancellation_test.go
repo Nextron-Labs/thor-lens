@@ -38,7 +38,8 @@ func writeReaderProgressInput(t *testing.T, dir string) string {
 }
 
 // captureImportLog sends the global logger to a buffer until the test ends.
-// The importer logs only from the goroutine that calls Run.
+// The importer logs only from the goroutine that calls Run, except for the
+// panics that its parse workers and collector recover.
 func captureImportLog(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	logs := &bytes.Buffer{}

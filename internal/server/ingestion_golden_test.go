@@ -152,6 +152,9 @@ const goldenIngestionState = `{
 		"listen_address": "127.0.0.1:9443",
 		"active_connections": 15,
 		"error": "a sender sent an oversized frame",
+		"source_limit_refusals": 26,
+		"idle_connections": 27,
+		"receipt_stopped": true,
 		"limits": {
 			"max_scans": 18,
 			"max_scans_per_connection": 19,
@@ -167,7 +170,9 @@ const goldenIngestionState = `{
 		"data_revision": 16,
 		"materialized_records": 17,
 		"projection_status": "degraded",
-		"projection_error": "projection failed once"
+		"projection_error": "projection failed once",
+		"projection_failures": 18,
+		"projection_retry_at": "2026-10-01T09:01:00Z"
 	}
 }`
 
@@ -350,6 +355,7 @@ func goldenIngestionSnapshot() ingest.Snapshot {
 		},
 		Transport: ingest.TransportReceiving, ListenAddress: "127.0.0.1:9443", ActiveConnections: 15,
 		Error: "a sender sent an oversized frame", AutoManaged: true, Resumed: true,
+		SourceLimitRefusals: 26, IdleConnections: 27, ReceiptStopped: true,
 		Limits: ingest.Limits{
 			MaxScans: 18, MaxScansPerConnection: 19, MaxDiagnosticBytes: 20, MaxSessionBytes: 22, MinFreeBytes: 23,
 			RefusedRecords: 24, UnstoredDiagnostics: 25, Paused: true, PauseReason: "the disk of the cases directory is full",
@@ -370,6 +376,7 @@ func newGoldenIngestionHost(t *testing.T) http.Handler {
 		caseName: "incoming", listenAddress: "127.0.0.1:9443", senderAddress: "lens.example.org:9443", transport: "tls",
 		liveSnapshot:     importer.LiveSnapshot{Materialized: true, Revision: 16, ProjectedRecords: 17},
 		projectionStatus: "degraded", projectionError: "projection failed once",
+		projectionFailures: 18, projectionRetryAt: *goldenIngestionTime(60),
 	}
 	return handler
 }

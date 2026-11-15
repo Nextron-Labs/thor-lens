@@ -68,6 +68,37 @@ func TestReadNewlineFrameSizeBoundaryExcludesDelimiter(t *testing.T) {
 	}
 }
 
+// An octet-counted frame takes budget as its bytes arrive, as a newline frame
+// does, and not the length it declares: a sender that declares a large frame
+// and stops holds only what it sent.
+func TestReadFrameChargesAnOctetCountedFrameAsItsBytesArrive(t *testing.T) {
+	const declared = 1 << 20
+	sent := strings.Repeat("x", 10_000)
+	for name, test := range map[string]struct {
+		input      string
+		maxCharged int
+	}{
+		"stops":    {input: fmt.Sprintf("%d %s", declared, sent), maxCharged: 2 * len(sent)},
+		"complete": {input: fmt.Sprintf("%d %s", len(sent), sent), maxCharged: len(sent) + len("10000 ")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			charged := 0
+			frame, err := readFrame(bufio.NewReaderSize(strings.NewReader(test.input), 4096), declared,
+				func(n int) error { charged += n; return nil })
+			if name == "complete" && (err != nil || string(frame) != sent) {
+				t.Fatalf("complete frame: %d bytes, %v; want the %d bytes sent", len(frame), err, len(sent))
+			}
+			if name == "stops" && (err == nil || string(frame) != test.input) {
+				t.Fatalf("frame the sender stopped: %d bytes, %v; want the %d bytes sent and an error", len(frame), err, len(test.input))
+			}
+			if charged > test.maxCharged {
+				t.Fatalf("%d bytes charged after %d bytes of a frame that declares %d, want at most %d",
+					charged, len(sent), declared, test.maxCharged)
+			}
+		})
+	}
+}
+
 func TestReadFrameReturnsBoundedTruncatedOctetBytesForDiagnostics(t *testing.T) {
 	frame, err := readFrame(bufio.NewReader(strings.NewReader("10 abc")), 16, unbudgeted)
 	if err == nil || (!errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF)) {

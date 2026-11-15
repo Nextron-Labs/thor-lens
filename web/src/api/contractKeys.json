@@ -84,6 +84,14 @@
     "tool_version",
     "untimed_rows"
   ],
+  "CaseRemovalPreview": [
+    "max_ts",
+    "min_ts",
+    "name",
+    "open_elsewhere",
+    "receive_session",
+    "saved_work"
+  ],
   "CaseSummary": [
     "assessment_source_records",
     "detection_bearing_source_records",
@@ -101,6 +109,13 @@
     "timed_assessment_records",
     "timeline_rows",
     "timeline_timed_rows"
+  ],
+  "CaseWorkCounts": [
+    "agent_runs",
+    "bookmarks",
+    "comments",
+    "tags",
+    "verdicts"
   ],
   "EventDetail": [
     "ai_assessments",
@@ -279,6 +294,7 @@
     "health_acknowledgements",
     "health_causes",
     "identified_scans",
+    "idle_connections",
     "last_received_at",
     "lifecycle",
     "limits",
@@ -286,13 +302,17 @@
     "materialized_records",
     "population_eligible_scans",
     "projection_error",
+    "projection_failures",
+    "projection_retry_at",
     "projection_status",
+    "receipt_stopped",
     "records",
     "rejected",
     "reported_complete_scans",
     "scans",
     "session_id",
     "sessions",
+    "source_limit_refusals",
     "sources",
     "transport",
     "transport_errors",

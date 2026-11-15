@@ -44,6 +44,7 @@ import {
 import { shareUnchangedScans } from '../utils/ingestScanSharing';
 import { mcpBindingLabel, mcpStatus } from '../utils/mcpStatus';
 import { Metric } from './Metric';
+import { NetworkIngestPanel } from './NetworkIngestPanel';
 import { ReceivedScansTable } from './ReceivedScansTable';
 
 const POLL_INTERVAL_MS = 5_000;
@@ -61,7 +62,13 @@ export interface ServiceOperationsViewProps {
   mcpInfo?: MCPInfo;
   observedHostCount?: number;
   onRefreshServiceState?: () => Promise<void>;
+  // Shows the Timeline: the receiver controls' Return to analysis.
+  onShowTimeline?: () => void;
 }
+
+// The open case's figures follow from the case's own refresh and this view's
+// poll, so the receiver controls have no case list to refresh.
+function ignoreCasesChanged() {}
 
 interface StatusPresentation {
   label: string;
@@ -200,6 +207,7 @@ export function ServiceOperationsView({
   mcpInfo,
   observedHostCount,
   onRefreshServiceState,
+  onShowTimeline,
 }: ServiceOperationsViewProps) {
   const [operations, setOperations] = useState<OperationsResponse | null>(null);
   const [ingestResponse, setIngestResponse] = useState<NetworkIngestResponse | null>(null);
@@ -277,6 +285,8 @@ export function ServiceOperationsView({
 
   // Leaving the view aborts a manual refresh that is still loading.
   useEffect(() => () => abortRef.current?.abort(), []);
+
+  const showTimeline = useCallback(async () => onShowTimeline?.(), [onShowTimeline]);
 
   const operationCaseMatches = operations
     && normalizeCaseName(operations.case_name) === normalizeCaseName(meta?.case_name);
@@ -475,55 +485,75 @@ export function ServiceOperationsView({
               </Paper>
             </SimpleGrid>
 
-            <Paper component="section" p="md" bg="dark.7" withBorder aria-labelledby="receiver-operations-heading">
-              <Stack gap="md">
-                <ServiceSectionHeader
-                  icon={<IconNetwork size={18} />}
-                  title="Network receiver"
-                  description={receiverCase
-                    ? receiverMatchesActiveCase
-                      ? `This case is the receiver destination · ${receiverCase}`
-                      : `Service receiver destination · ${receiverCase} (not this case)`
-                    : historicalIngestion
-                      ? 'Historical receiver data for this case; no receiver destination is currently configured.'
-                      : 'No receiver destination is currently reported.'}
-                  status={receiverStatus}
-                  headingId="receiver-operations-heading"
-                />
-                <SimpleGrid cols={{ base: 2, sm: 3, lg: 5 }} spacing="sm">
-                  <Metric framed={false} size="sm" label="Active connections" value={formatCount(activeConnections)} />
-                  <Metric framed={false} size="sm" label="Records received" value={formatCount(receiverRecords)} />
-                  <Metric framed={false} size="sm" label="Data received" value={formatBytes(receiverBytes)} />
-                  <Metric
-                    framed={false}
-                    size="sm"
-                    label="Last input"
-                    value={formatRelativeTime(lastReceivedAt, { short: true })}
-                    detail={lastReceivedAt ? formatAbsoluteTime(lastReceivedAt) : undefined}
-                  />
-                  <Metric
-                    framed={false}
-                    size="sm"
-                    label="Errors"
-                    value={ingestResponse || historicalReceiverMetrics ? formatCount(receiverErrors) : '—'}
-                    detail={receiverErrorDetail || snapshot?.error}
-                  />
-                </SimpleGrid>
-              </Stack>
-            </Paper>
-
-            {receiverHasCaseData ? (
-              <ReceivedScansTable
-                scans={caseScans}
-                columns={CASE_SCAN_COLUMNS}
-                order="recent"
-                layout="section"
-                title="Scans in this case"
-                description="Receiver progress by source host and THOR scan."
-                scrollLabel="Received scans in this case"
-                minWidth={760}
+            {receiverMatchesActiveCase ? (
+              // The receiver writes to this case: its controls, as on the
+              // start page's Network receiver tab, replace the read-only
+              // receiver figures and scan list.
+              <NetworkIngestPanel
+                initialState={ingestResponse ?? undefined}
+                activeServiceCaseName={meta.case_name}
+                mcpInfo={mcpInfo}
+                onCasesChanged={ignoreCasesChanged}
+                onOpenCase={showTimeline}
               />
-            ) : null}
+            ) : (
+              <>
+                <Paper component="section" p="md" bg="dark.7" withBorder aria-labelledby="receiver-operations-heading">
+                  <Stack gap="md">
+                    <ServiceSectionHeader
+                      icon={<IconNetwork size={18} />}
+                      title="Network receiver"
+                      description={receiverCase
+                        ? `Service receiver destination · ${receiverCase} (not this case)`
+                        : historicalIngestion
+                          ? 'Historical receiver data for this case; no receiver destination is currently configured.'
+                          : 'No receiver destination is currently reported.'}
+                      status={receiverStatus}
+                      headingId="receiver-operations-heading"
+                    />
+                    {receiverCase && snapshot?.lifecycle !== 'published' ? (
+                      <Text size="xs" c="dimmed">
+                        The receiver's controls (seal, scan deletion, sender instructions) are in
+                        Operations while {receiverCase} is open, and on the start page's Network
+                        receiver tab while no case is open.
+                      </Text>
+                    ) : null}
+                    <SimpleGrid cols={{ base: 2, sm: 3, lg: 5 }} spacing="sm">
+                      <Metric framed={false} size="sm" label="Active connections" value={formatCount(activeConnections)} />
+                      <Metric framed={false} size="sm" label="Records received" value={formatCount(receiverRecords)} />
+                      <Metric framed={false} size="sm" label="Data received" value={formatBytes(receiverBytes)} />
+                      <Metric
+                        framed={false}
+                        size="sm"
+                        label="Last input"
+                        value={formatRelativeTime(lastReceivedAt, { short: true })}
+                        detail={lastReceivedAt ? formatAbsoluteTime(lastReceivedAt) : undefined}
+                      />
+                      <Metric
+                        framed={false}
+                        size="sm"
+                        label="Errors"
+                        value={ingestResponse || historicalReceiverMetrics ? formatCount(receiverErrors) : '—'}
+                        detail={receiverErrorDetail || snapshot?.error}
+                      />
+                    </SimpleGrid>
+                  </Stack>
+                </Paper>
+
+                {receiverHasCaseData ? (
+                  <ReceivedScansTable
+                    scans={caseScans}
+                    columns={CASE_SCAN_COLUMNS}
+                    order="recent"
+                    layout="section"
+                    title="Scans in this case"
+                    description="Receiver progress by source host and THOR scan."
+                    scrollLabel="Received scans in this case"
+                    minWidth={760}
+                  />
+                ) : null}
+              </>
+            )}
           </>
         )}
       </Stack>

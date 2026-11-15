@@ -22,6 +22,9 @@ export function useScanRemoval({
   const [removalPreviewPending, setRemovalPreviewPending] = useState(false);
   const [removalPending, setRemovalPending] = useState(false);
   const [removalError, setRemovalError] = useState<string | null>(null);
+  // The server's warning about a removal that left some of the scan's raw
+  // records behind; the dialog stays open to show it.
+  const [removalWarning, setRemovalWarning] = useState<string | null>(null);
   const removalRequestSequenceRef = useRef(0);
 
   useEffect(() => () => {
@@ -35,6 +38,7 @@ export function useScanRemoval({
     setRemovalPreview(null);
     setRemovalPreviewPending(false);
     setRemovalError(null);
+    setRemovalWarning(null);
   };
 
   const requestScanRemoval = async (scan: IngestScanSummary) => {
@@ -44,6 +48,7 @@ export function useScanRemoval({
     setRemovalTarget(scan);
     setRemovalPreview(null);
     setRemovalError(null);
+    setRemovalWarning(null);
     setRemovalPreviewPending(true);
     try {
       const preview = await api.previewNetworkIngestScanRemoval(scan.scan_ref);
@@ -66,13 +71,17 @@ export function useScanRemoval({
     setRemovalPending(true);
     setRemovalError(null);
     try {
-      await api.removeNetworkIngestScan(scanRef, token);
+      const { warning } = await api.removeNetworkIngestScan(scanRef, token);
       const removedScan = removalPreview.scan;
       announce(
         `Deleted scan ${removedScan.scan_id || scanRef} from ${removedScan.hostname || 'the receiver case'}.`,
       );
       removalRequestSequenceRef.current += 1;
-      setRemovalTarget(null);
+      if (warning) {
+        setRemovalWarning(warning);
+      } else {
+        setRemovalTarget(null);
+      }
       setRemovalPreview(null);
       onRemoved();
     } catch (error: unknown) {
@@ -88,6 +97,7 @@ export function useScanRemoval({
     removalPreviewPending,
     removalPending,
     removalError,
+    removalWarning,
     closeRemovalDialog,
     requestScanRemoval,
     confirmScanRemoval,

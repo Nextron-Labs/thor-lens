@@ -153,7 +153,8 @@ func TestRestoreScansRefusesARollbackItCannotMakeExact(t *testing.T) {
 // A rollback that the receiver can no longer write changes nothing: once the
 // receiver is closed, and when the checkpoint before the rollback fails. The
 // failed checkpoint stops receipt, as any failed checkpoint does. Either way
-// the removal stays durable, and the next Open finds the scan removed.
+// the removal stays durable, and the next Open finds the scan removed and
+// discards its retained spool.
 func TestRestoreScansThatCannotBeWrittenLeavesTheScanRemoved(t *testing.T) {
 	for _, test := range []struct {
 		name string
@@ -209,8 +210,8 @@ func TestRestoreScansThatCannotBeWrittenLeavesTheScanRemoved(t *testing.T) {
 			}
 			defer reopened.Close()
 			requireScanARemoved(t, "after a restart", reopened)
-			if _, err := os.Stat(removed.Source.Path); err != nil {
-				t.Fatalf("retained spool of the removed scan after a restart: %v", err)
+			if _, err := os.Stat(removed.Source.Path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("retained spool of the removed scan after a restart: stat error = %v, want it discarded", err)
 			}
 		})
 	}

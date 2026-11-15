@@ -3,6 +3,7 @@ package ingest
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 
 	"github.com/NextronSystems/thor-lens/internal/filelock"
 )
@@ -22,4 +23,11 @@ func acquireSessionLock(path string) (*sessionLock, error) {
 		return nil, ErrSessionLocked
 	}
 	return lock, err
+}
+
+// SessionLockHeld reports whether a receiver has the receive session in
+// sessionDir open, from its session lock. It neither takes the lock nor
+// creates or writes the lock file.
+func SessionLockHeld(sessionDir string) (bool, error) {
+	return filelock.Held(filepath.Join(sessionDir, sessionLockFileName))
 }

@@ -105,6 +105,9 @@ func TestValidateServeConfigNetworkIngestionSafety(t *testing.T) {
 		{name: "invalid log timezone without receiver", cfg: server.Config{IngestLogTimezone: "Mars/Olympus"}, wantErr: "--ingest-log-timezone"},
 		{name: "zero max connections", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestCase: "incoming"}, wantErr: "--ingest-max-connections"},
 		{name: "excessive max connections", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestCase: "incoming", IngestMaxConnections: 65537}, wantErr: "--ingest-max-connections"},
+		{name: "per-source limit above max connections", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestCase: "incoming", IngestMaxConnections: 8, IngestMaxConnectionsPerSource: 9}, wantErr: "--ingest-max-connections-per-source"},
+		{name: "negative per-source limit", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestCase: "incoming", IngestMaxConnections: 8, IngestMaxConnectionsPerSource: -1}, wantErr: "--ingest-max-connections-per-source"},
+		{name: "per-source limit of max connections", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestCase: "incoming", IngestMaxConnections: 8, IngestMaxConnectionsPerSource: 8}},
 		{name: "more scans per connection than per session", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestCase: "incoming", IngestMaxConnections: 1024, IngestLimits: server.IngestLimits{MaxScans: 10, MaxScansPerConnection: 11}}, wantErr: "--ingest-max-scans-per-connection"},
 		{name: "negative free space", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestCase: "incoming", IngestMaxConnections: 1024, IngestLimits: server.IngestLimits{MinFreeBytes: mebibytes(-1)}}, wantErr: "--ingest-min-free-mib"},
 		{name: "free space beyond the byte range", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestCase: "incoming", IngestMaxConnections: 1024, IngestLimits: server.IngestLimits{MinFreeBytes: mebibytes(1 << 50)}}, wantErr: "--ingest-min-free-mib"},
@@ -180,7 +183,7 @@ func TestPrintServeBannerShowsSafeIngestionEndpoint(t *testing.T) {
 		IngestTLSKey:        "/secrets/receiver.key",
 		IngestAllowCIDRs:    []string{"10.20.0.0/16"},
 		IngestLogTimezone:   "UTC",
-	})
+	}, nil)
 	text := stdout.String()
 	if !strings.Contains(text, "Ingest: tls://0.0.0.0:9443 (case incoming)") {
 		t.Fatalf("banner does not show TLS ingestion endpoint:\n%s", text)
@@ -219,7 +222,7 @@ func TestPrintServeBannerMakesUnencryptedDefaultVisible(t *testing.T) {
 		IngestAllowCIDRs:     []string{"0.0.0.0/0"},
 		IngestLogTimezone:    "UTC",
 		IngestMaxConnections: 1024,
-	})
+	}, nil)
 	text := stdout.String()
 	for _, want := range []string{
 		"Ingest: tcp://192.168.178.36:9443 (case live-thor-network-2026-08-23)",
@@ -244,7 +247,7 @@ func TestPrintServeBannerWithoutCaseShowsBrowserWorkflow(t *testing.T) {
 		CasesDir: "/evidence/cases",
 		Port:     8080,
 		MCPPort:  0,
-	})
+	}, nil)
 
 	text := stdout.String()
 	for _, want := range []string{
@@ -278,7 +281,7 @@ func TestPrintServeBannerAdvertisesPreferredMCPHTTPRoute(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			var stdout bytes.Buffer
 			var stderr bytes.Buffer
-			printServeBanner(&stdout, &stderr, test.cfg)
+			printServeBanner(&stdout, &stderr, test.cfg, nil)
 			if !strings.Contains(stdout.String(), test.want) {
 				t.Fatalf("banner does not contain %q:\n%s", test.want, stdout.String())
 			}
@@ -292,16 +295,37 @@ func TestPrintServeBannerAdvertisesPreferredMCPHTTPRoute(t *testing.T) {
 func TestPrintServeBannerNamesTheLegacySSERouteOnlyWhenOptedIn(t *testing.T) {
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	printServeBanner(&stdout, &stderr, server.Config{Port: 8080, MCPPort: 9091, MCPLegacySSE: true})
+	printServeBanner(&stdout, &stderr, server.Config{Port: 8080, MCPPort: 9091, MCPLegacySSE: true}, nil)
 	if want := "MCP legacy SSE: http://127.0.0.1:9091/mcp/sse"; !strings.Contains(stdout.String(), want) {
 		t.Fatalf("banner does not contain %q:\n%s", want, stdout.String())
+	}
+}
+
+// The banner says whether the receiver listens, and why it does not.
+func TestPrintServeBannerSaysWhetherTheReceiverListens(t *testing.T) {
+	cfg := server.Config{Port: 8080, MCPPort: 0, IngestListen: "127.0.0.1:9443", IngestCase: "live-x"}
+	for _, test := range []struct {
+		receiver *server.ReceiverStart
+		want     string
+	}{
+		{&server.ReceiverStart{Listening: true, Address: "127.0.0.1:9443"}, "   Ingest: tcp://127.0.0.1:9443 (case live-x)\n"},
+		{
+			&server.ReceiverStart{Reason: "its session is finalization failed; seal it again in Operations"},
+			"   Ingest: NOT listening on tcp://127.0.0.1:9443 (case live-x): its session is finalization failed; seal it again in Operations\n",
+		},
+	} {
+		var stdout, stderr bytes.Buffer
+		printServeBanner(&stdout, &stderr, cfg, test.receiver)
+		if !strings.Contains(stdout.String(), test.want) {
+			t.Errorf("banner does not contain %q:\n%s", test.want, stdout.String())
+		}
 	}
 }
 
 func TestPrintServeBannerOmitsDisabledMCP(t *testing.T) {
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	printServeBanner(&stdout, &stderr, server.Config{Port: 8080, MCPPort: 0, CaseDir: "/evidence/cases/incident"})
+	printServeBanner(&stdout, &stderr, server.Config{Port: 8080, MCPPort: 0, CaseDir: "/evidence/cases/incident"}, nil)
 	if strings.Contains(stdout.String(), "MCP:") || strings.Contains(stdout.String(), "/mcp") {
 		t.Fatalf("banner advertises MCP although it is disabled:\n%s", stdout.String())
 	}
@@ -315,7 +339,7 @@ func TestPrintServeBannerExplainsReceiverCaseActivation(t *testing.T) {
 		MCPPort:      -1,
 		IngestListen: "127.0.0.1:9443",
 		IngestCase:   "live-receiver",
-	})
+	}, nil)
 
 	banner := stdout.String()
 	for _, want := range []string{

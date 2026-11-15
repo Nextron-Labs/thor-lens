@@ -514,7 +514,7 @@ func (s *ingestionService) removeScanWithLease(
 	}
 	warning := ""
 	if !discarded {
-		warning = "The scan was removed from analysis, but its protected receiver spool could not be cleaned up automatically."
+		warning = "The scan was deleted from the case, but the receiver could not delete its raw records yet. THOR Lens tries again at the next scan deletion and at the next start."
 	}
 	log.Info().Str("scan_ref", scanRef).Str("hostname", removed.Hostname).Str("scan_id", removed.ScanID).
 		Int64("records", removed.Records).Msg("Received scan removed and live case rebuilt")
@@ -588,8 +588,12 @@ func (s *ingestionService) applyScanRemovalsLocked(ctx context.Context, removed 
 		// The tombstones and filtered projection are already durable. Retaining
 		// a protected spool consumes space but cannot restore queryable data.
 		log.Warn().Err(discardErr).Int("scans", len(scanRefs)).
-			Msg("Removed scan spools could not all be discarded automatically")
+			Msg("Removed scan spools could not all be discarded automatically; the next removal or start tries again")
 		return false, nil
+	}
+	// Try again the discards that earlier removals could not finish.
+	if err := s.receiver.DiscardPendingRemovedScanSources(); err != nil {
+		log.Warn().Err(err).Msg("Spools of earlier removed scans could still not all be discarded")
 	}
 	return true, nil
 }

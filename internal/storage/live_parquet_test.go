@@ -112,6 +112,36 @@ func TestWriteEmptyLiveBatchKeepsCaseQueryable(t *testing.T) {
 	}
 }
 
+// Finder, Explorer and editors leave hidden files such as .DS_Store next to
+// the batch directories. ListLiveBatches skips every entry whose name starts
+// with a dot, which no batch ID does, so such a file does not stop a live
+// case from opening. Any other stray entry still does.
+func TestListLiveBatchesSkipsHiddenEntries(t *testing.T) {
+	caseDir := t.TempDir()
+	eventsDir := filepath.Join(caseDir, "events")
+	event := testLiveEvent("event-one", time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC))
+	if _, err := WriteLiveBatch(eventsDir, filepath.Join(caseDir, ".live", "staging"), "batch-0001", json.RawMessage(`{"revision":1}`), []timeline.Event{event}, nil); err != nil {
+		t.Fatal(err)
+	}
+	batchesDir := filepath.Join(eventsDir, "batches")
+	if err := os.WriteFile(filepath.Join(batchesDir, ".DS_Store"), []byte("finder"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(batchesDir, ".hidden-directory"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	batches, err := ListLiveBatches(eventsDir)
+	if err != nil || len(batches) != 1 || batches[0].ID != "batch-0001" {
+		t.Fatalf("ListLiveBatches() = %+v, error = %v; want batch-0001 alone", batches, err)
+	}
+	if err := os.WriteFile(filepath.Join(batchesDir, "notes.txt"), []byte("stray"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ListLiveBatches(eventsDir); err == nil {
+		t.Fatal("ListLiveBatches() accepted a stray file that is not hidden")
+	}
+}
+
 func testLiveEvent(id string, timestamp time.Time) timeline.Event {
 	return timeline.Event{
 		EventID: id, ObjectID: id, Ts: timestamp, TsPrecision: "second",

@@ -105,6 +105,13 @@ export interface IngestScanRemovalPreview {
   expires_at?: string;
 }
 
+// The answer to a received scan's deletion. warning says that the scan left
+// the case but some of its raw records could not be deleted.
+export interface IngestScanRemovalResult {
+  removed_scan?: IngestScanSummary;
+  warning?: string;
+}
+
 export interface IngestFinalizeCleanupScan {
   scan_ref: string;
   confirmation_token: string;
@@ -196,6 +203,16 @@ export interface NetworkIngestSnapshot {
   case_available?: boolean;
   projection_status?: LiveProjectionStatus;
   projection_error?: string;
+  // While preparing received records fails: the failures in a row, and when
+  // the next retry is due (each retry waits twice as long, at most 30 s).
+  projection_failures?: number;
+  projection_retry_at?: string;
+  // Connections refused because their source address held its share, the
+  // connections that carried no record for a minute, and whether Stop
+  // receiving stopped this open session.
+  source_limit_refusals?: number;
+  idle_connections?: number;
+  receipt_stopped?: boolean;
   limits?: IngestReceiverLimits;
   // Rejected frames of connections that carried no scan: noise that changes
   // no scan. health_causes are the causes of a degraded health that no scan
@@ -270,6 +287,28 @@ export interface CaseSummary {
   ingestion?: CaseIngestionMeta;
   // When a service last opened the case; only GET /api/cases sends it.
   last_opened?: string;
+}
+
+// What the delete-case dialog shows besides the facts of the case card.
+export interface CaseRemovalPreview {
+  name: string;
+  min_ts?: string;
+  max_ts?: string;
+  // The raw records the receiver kept for the case are deleted with it.
+  receive_session?: boolean;
+  // Another THOR Lens process has the case open: its work is not counted,
+  // and the case cannot be deleted.
+  open_elsewhere?: boolean;
+  // Missing when the work could not be counted.
+  saved_work?: CaseWorkCounts;
+}
+
+export interface CaseWorkCounts {
+  tags: number;
+  comments: number;
+  verdicts: number;
+  bookmarks: number;
+  agent_runs: number;
 }
 
 export interface CaseSystemInfo {

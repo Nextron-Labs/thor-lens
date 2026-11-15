@@ -56,7 +56,14 @@ type Config struct {
 	IngestAllowCIDRs     []string
 	IngestLogTimezone    string
 	IngestMaxConnections int
-	IngestLimits         IngestLimits
+	// Started, when set, is called once the service has bound its ports and
+	// opened the network receiver and the case to open, before it serves.
+	// receiver is nil without a receiver. serve prints its banner then.
+	Started func(receiver *ReceiverStart)
+	// IngestMaxConnectionsPerSource bounds the connections of one source
+	// address; zero means half of IngestMaxConnections.
+	IngestMaxConnectionsPerSource int
+	IngestLimits                  IngestLimits
 }
 
 const (
@@ -157,6 +164,9 @@ func ValidateConfig(cfg Config) error {
 	}
 	if cfg.IngestMaxConnections < 1 || cfg.IngestMaxConnections > 65536 {
 		return fmt.Errorf("--ingest-max-connections must be between 1 and 65536")
+	}
+	if cfg.IngestMaxConnectionsPerSource < 0 || cfg.IngestMaxConnectionsPerSource > cfg.IngestMaxConnections {
+		return fmt.Errorf("--ingest-max-connections-per-source must be between 1 and --ingest-max-connections (%d), or 0 for half of it", cfg.IngestMaxConnections)
 	}
 	if err := cfg.IngestLimits.validate(); err != nil {
 		return err
@@ -295,15 +305,16 @@ func run(ctx context.Context, cfg Config) error {
 	defer host.Close()
 	if strings.TrimSpace(cfg.IngestListen) != "" {
 		receiverConfig := ingest.Config{
-			ListenAddress:     cfg.IngestListen,
-			CasesDir:          host.casesDir,
-			CaseName:          cfg.IngestCase,
-			CaseNameAutomatic: cfg.IngestCaseAutomatic,
-			TLSCertFile:       cfg.IngestTLSCert,
-			TLSKeyFile:        cfg.IngestTLSKey,
-			AllowedCIDRs:      append([]string(nil), cfg.IngestAllowCIDRs...),
-			MaxConnections:    cfg.IngestMaxConnections,
-			Finalize:          host.finalizeReceivedCase,
+			ListenAddress:           cfg.IngestListen,
+			CasesDir:                host.casesDir,
+			CaseName:                cfg.IngestCase,
+			CaseNameAutomatic:       cfg.IngestCaseAutomatic,
+			TLSCertFile:             cfg.IngestTLSCert,
+			TLSKeyFile:              cfg.IngestTLSKey,
+			AllowedCIDRs:            append([]string(nil), cfg.IngestAllowCIDRs...),
+			MaxConnections:          cfg.IngestMaxConnections,
+			Finalize:                host.finalizeReceivedCase,
+			MaxConnectionsPerSource: cfg.IngestMaxConnectionsPerSource,
 		}
 		cfg.IngestLimits.apply(&receiverConfig)
 		receiver, err := ingest.Open(receiverConfig)
@@ -328,6 +339,9 @@ func run(ctx context.Context, cfg Config) error {
 		if err := host.activateCase(cfg.CaseDir); err != nil {
 			return err
 		}
+	}
+	if cfg.Started != nil {
+		cfg.Started(host.receiverStart())
 	}
 
 	mux := http.NewServeMux()
@@ -483,11 +497,12 @@ func superviseServers(ctx context.Context, web boundHTTPServer, ingestion *inges
 			// clean stop (or the equivalent lifecycle sentinel) is therefore
 			// expected once the lifecycle is no longer open and must not tear
 			// down the browser/API server that is serving the finalize request.
+			// Stop receiving ends Serve while the session stays open.
 			ingestionResults = nil
 			snapshot := ingestion.receiver.Snapshot()
 			expectedStop := result.err == nil || errors.Is(result.err, ingest.ErrClosed) ||
 				errors.Is(result.err, ingest.ErrAlreadyFinalized) || errors.Is(result.err, ingest.ErrFinalizing)
-			if expectedStop && (ctx.Err() != nil || snapshot.Lifecycle != ingest.LifecycleOpen) {
+			if expectedStop && (ctx.Err() != nil || snapshot.Lifecycle != ingest.LifecycleOpen || snapshot.ReceiptStopped) {
 				continue
 			}
 			primary = &result

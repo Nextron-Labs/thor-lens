@@ -27,9 +27,10 @@ const maxFinalizeCleanupScans = 256
 const liveProjectionPollInterval = 250 * time.Millisecond
 
 // The projection loop coalesces what the receiver commits. Every projection
-// step writes and syncs one Parquet file per month its records touch while it
-// holds the query lock, and every query reads every file, so a step per tick
-// turned a trickle of records into thousands of small files. A tick leaves
+// step writes and syncs one Parquet file per month its records touch and
+// publishes them under the query lock, and every query reads every file, so
+// a step per tick turned a trickle of records into thousands of small files
+// (a seal compacts them, see compactForSealLocked). A tick leaves
 // committed records for a later tick until they amount to
 // liveProjectionBacklogBytes or liveProjectionBacklogDelay has passed since a
 // tick first left them: records become queryable up to that delay later. The
@@ -45,6 +46,27 @@ const (
 )
 
 const liveProjectionRetryMessage = "THOR Lens could not prepare newly received records for analysis yet; it will retry automatically"
+
+// liveRetryMaxDelay caps how long a failing projection, and a failing
+// automatic activation of the receiver case, wait before they retry (see
+// liveRetryDelay).
+const liveRetryMaxDelay = 30 * time.Second
+
+// liveRetryDelay is how long a projection or an automatic receiver case
+// activation waits after its failures-th consecutive failure: one poll
+// interval after the first, twice the previous delay after each further one,
+// and at most liveRetryMaxDelay. A failing projection used to retry, and
+// re-verify the whole case, at every tick.
+func liveRetryDelay(failures int) time.Duration {
+	delay := liveProjectionPollInterval
+	for range failures - 1 {
+		if delay >= liveRetryMaxDelay {
+			break
+		}
+		delay *= 2
+	}
+	return min(delay, liveRetryMaxDelay)
+}
 
 var (
 	errIngestionSetupConflict = errors.New("case setup is busy")
@@ -68,6 +90,8 @@ type networkIngestionReceiver interface {
 	RemoveScansIfUnchanged([]ingest.ScanRemoval) ([]ingest.ScanRemoval, error)
 	RestoreScans([]ingest.ScanRemoval) error
 	DiscardRemovedScanSources([]string) error
+	DiscardPendingRemovedScanSources() error
+	StopReceipt() error
 }
 
 // generationNetworkIngestionReceiver tells an idle projection tick that the
@@ -93,7 +117,12 @@ type ingestionService struct {
 	checkpointID     string
 	projectionStatus string
 	projectionError  string
-	mutationMu       sync.Mutex
+	// Guarded by statusMu: how many projection ticks failed in a row, when
+	// the next tick may retry, and the error of the last one.
+	projectionFailures int
+	projectionRetryAt  time.Time
+	projectionRetryErr error
+	mutationMu         sync.Mutex
 
 	// Guarded by projectionMu: a tick last found the projection current with
 	// checkpoint identity idleCheckpointID at receiver generation
@@ -124,6 +153,11 @@ type ingestionSnapshotDTO struct {
 	MaterializedRecords int64  `json:"materialized_records"`
 	ProjectionStatus    string `json:"projection_status,omitempty"`
 	ProjectionError     string `json:"projection_error,omitempty"`
+	// ProjectionFailures counts the projection ticks that failed in a row,
+	// and ProjectionRetryAt is when the projection retries; both are absent
+	// while it does not fail.
+	ProjectionFailures int        `json:"projection_failures,omitempty"`
+	ProjectionRetryAt  *time.Time `json:"projection_retry_at,omitempty"`
 }
 
 type ingestionServiceDTO struct {
@@ -209,7 +243,7 @@ func (s *ingestionService) startProjection(parent context.Context) {
 	s.runDone = make(chan struct{})
 	go func() {
 		defer close(s.runDone)
-		s.projectionLoop(ctx)
+		s.superviseProjection(ctx)
 	}()
 }
 
@@ -270,7 +304,48 @@ func (s *ingestionService) projectDue(ctx context.Context, now time.Time) error 
 	// checkpoint from before it. CommittedCheckpoint takes no receiver lock.
 	s.projectionMu.Lock()
 	defer s.projectionMu.Unlock()
-	return s.projectDueLocked(ctx, now)
+	if err := s.projectionRetryPending(now); err != nil {
+		return err
+	}
+	err := s.projectDueLocked(ctx, now)
+	s.recordProjectionTick(now, err)
+	return err
+}
+
+// projectionRetryPending returns the error of the last failed tick while a
+// tick at now comes before the retry that failure scheduled. A zero now, a
+// projection that an operation asks for, never waits.
+func (s *ingestionService) projectionRetryPending(now time.Time) error {
+	if now.IsZero() {
+		return nil
+	}
+	s.statusMu.RLock()
+	defer s.statusMu.RUnlock()
+	if s.projectionFailures > 0 && now.Before(s.projectionRetryAt) {
+		return s.projectionRetryErr
+	}
+	return nil
+}
+
+// recordProjectionTick schedules the retry of a failed tick at now
+// (liveRetryDelay), and a successful tick resets the delay. A tick that a
+// close cancelled is neither.
+func (s *ingestionService) recordProjectionTick(now time.Time, err error) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return
+	}
+	s.statusMu.Lock()
+	defer s.statusMu.Unlock()
+	if err == nil {
+		s.projectionFailures, s.projectionRetryAt, s.projectionRetryErr = 0, time.Time{}, nil
+		return
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	s.projectionFailures++
+	s.projectionRetryAt = now.Add(liveRetryDelay(s.projectionFailures))
+	s.projectionRetryErr = err
 }
 
 // projectDueLocked is projectDue under projectionMu.
@@ -329,18 +404,19 @@ func (s *ingestionService) projectDueLocked(ctx context.Context, now time.Time) 
 		return nil
 	}
 	s.heldSince = time.Time{}
+	return s.applyCheckpointLocked(ctx, liveCheckpoint, checkpointID)
+}
+
+// applyCheckpointLocked projects checkpoint, one batch at a time, until the
+// projection has caught up with it. Call only under projectionMu.
+func (s *ingestionService) applyCheckpointLocked(ctx context.Context, checkpoint importer.LiveCheckpoint, checkpointID string) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		var next importer.LiveSnapshot
-		applyErr := s.publishRecovering(func() error {
-			var innerErr error
-			next, innerErr = s.live.Apply(ctx, liveCheckpoint)
-			return innerErr
-		})
-		if applyErr != nil {
-			return applyErr
+		next, err := s.applyStagedLocked(ctx, checkpoint)
+		if err != nil {
+			return err
 		}
 		s.statusMu.Lock()
 		s.liveSnapshot = next
@@ -355,6 +431,52 @@ func (s *ingestionService) projectDueLocked(ctx context.Context, now time.Time) 
 			return nil
 		}
 	}
+}
+
+// applyStagedLocked is one projection step. It stages the batch without the
+// query gate: it parses, encodes, writes, syncs and hashes the batch while
+// API and MCP queries go on (importer.LiveStage), and takes the gate only to
+// publish the staged batch, which is a rename and the state swap.
+//
+// projectionMu, held from the stage to the commit, keeps a scan removal and
+// a seal from changing the case in between; they wait for the step, as they
+// waited for a whole Apply before. A close that cancels ctx while the batch
+// is staged publishes nothing: the staged batch is discarded, and the next
+// start stages it again from the receiver's spools. Call only under
+// projectionMu.
+func (s *ingestionService) applyStagedLocked(ctx context.Context, checkpoint importer.LiveCheckpoint) (importer.LiveSnapshot, error) {
+	if s.live.Failed() {
+		// A publication failed, and so did the recovery that followed it.
+		s.setProjectionFailure()
+		if err := s.recoverProjectionLocked(); err != nil {
+			return importer.LiveSnapshot{}, err
+		}
+	}
+	stage, err := s.live.Stage(ctx, checkpoint)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.setProjectionFailure()
+		}
+		return importer.LiveSnapshot{}, err
+	}
+	defer func() {
+		if err := stage.Discard(); err != nil {
+			log.Warn().Err(err).Str("case", s.caseName).Msg("A staged live batch could not be removed; it is removed when the case is opened again")
+		}
+	}()
+	if !stage.Publishes() {
+		return stage.Commit()
+	}
+	var next importer.LiveSnapshot
+	err = s.publishRecovering(func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var commitErr error
+		next, commitErr = stage.Commit()
+		return commitErr
+	})
+	return next, err
 }
 
 // checkpointUnchangedLocked reports whether the projection is still current
@@ -463,6 +585,11 @@ func (s *ingestionService) finishInterruptedScanRemovalLocked(
 	s.statusMu.Unlock()
 	log.Info().Str("case", s.caseName).Int64("records", next.ProjectedRecords).
 		Msg("Live case rebuilt to finish an interrupted scan removal")
+	// The removal never reached the discard of its scans' spools.
+	if err := s.receiver.DiscardPendingRemovedScanSources(); err != nil {
+		log.Warn().Err(err).Str("case", s.caseName).
+			Msg("Removed scan spools could not all be discarded automatically; the next removal or start tries again")
+	}
 	return nil
 }
 
@@ -530,12 +657,21 @@ func (s *ingestionService) publish(update func() error) error {
 // adoption" rather than "nothing changed". Returning nil to commitCaseData
 // after recovery makes an active query engine advance its generation; the
 // original error is still returned to the projection loop for retry/reporting.
+// An update cancelled before it changed anything, such as a staged batch
+// that a close cancelled while it waited for the gate, keeps the generation
+// and needs no recovery: its context error leaves the live case usable
+// (importer.LiveCase.Failed).
 func (s *ingestionService) publishRecovering(update func() error) error {
 	var updateErr error
+	cancelled := false
 	commitErr := s.publish(func() error {
 		updateErr = update()
 		if updateErr == nil {
 			return nil
+		}
+		if (errors.Is(updateErr, context.Canceled) || errors.Is(updateErr, context.DeadlineExceeded)) && !s.live.Failed() {
+			cancelled = true
+			return updateErr
 		}
 		if recoveryErr := s.recoverProjectionAfterFailureLocked(); recoveryErr != nil {
 			updateErr = errors.Join(updateErr, recoveryErr)
@@ -545,6 +681,9 @@ func (s *ingestionService) publishRecovering(update func() error) error {
 		// recovery itself could not finish; a later retry remains fail-closed.
 		return nil
 	})
+	if cancelled {
+		return updateErr
+	}
 	if commitErr != nil {
 		if updateErr != nil {
 			return errors.Join(updateErr, commitErr)
@@ -552,6 +691,40 @@ func (s *ingestionService) publishRecovering(update func() error) error {
 		return commitErr
 	}
 	return updateErr
+}
+
+// recoverProjectionLocked replaces a failed live projection with one
+// recovered from the case on disk, like recoverProjectionAfterFailureLocked,
+// but it reads and hashes every committed batch without the query gate
+// (importer.PrepareLiveRecovery) and takes the gate only to write the state
+// and case metadata that recovery derives. publishRecovering recovers a
+// failed publication in its own critical section instead, so that no query
+// sees what the failure left; this one recovers a projection whose earlier
+// recovery failed too, which every retry did under the gate before. Call
+// only under projectionMu, which keeps every other writer of the case out.
+func (s *ingestionService) recoverProjectionLocked() error {
+	recovery, err := importer.PrepareLiveRecovery(s.liveConfig)
+	if err != nil {
+		return err
+	}
+	var recovered *importer.LiveCase
+	var openErr error
+	// A failed Open may still have replaced the case metadata: advance the
+	// generation either way, as publishRecovering does.
+	if err := s.publish(func() error {
+		recovered, openErr = recovery.Open()
+		return nil
+	}); err != nil {
+		return errors.Join(openErr, err)
+	}
+	if openErr != nil {
+		return openErr
+	}
+	s.live = recovered
+	s.statusMu.Lock()
+	s.liveSnapshot = recovered.Snapshot()
+	s.statusMu.Unlock()
+	return nil
 }
 
 func (s *ingestionService) recoverProjectionAfterFailureLocked() error {
@@ -645,6 +818,12 @@ func (s *ingestionService) state() ingestionServiceDTO {
 	liveSnapshot := s.liveSnapshot
 	projectionStatus := s.projectionStatus
 	projectionError := s.projectionError
+	projectionFailures := s.projectionFailures
+	var projectionRetryAt *time.Time
+	if projectionFailures > 0 {
+		retryAt := s.projectionRetryAt.UTC()
+		projectionRetryAt = &retryAt
+	}
 	s.statusMu.RUnlock()
 	caseAvailable := liveSnapshot.Materialized
 	if !caseAvailable && snapshot.Lifecycle == ingest.LifecyclePublished {
@@ -677,6 +856,7 @@ func (s *ingestionService) state() ingestionServiceDTO {
 		Snapshot: snapshot, CaseAvailable: caseAvailable,
 		DataRevision: liveSnapshot.Revision, MaterializedRecords: liveSnapshot.ProjectedRecords,
 		ProjectionStatus: projectionStatus, ProjectionError: projectionError,
+		ProjectionFailures: projectionFailures, ProjectionRetryAt: projectionRetryAt,
 	}
 	return ingestionServiceDTO{
 		Enabled:            true,
@@ -821,7 +1001,7 @@ func (h *caseHost) handleFinalizeIngestion(w http.ResponseWriter, r *http.Reques
 		case errors.Is(err, ingest.ErrReceiveFailed):
 			writeError(w, http.StatusConflict, "receiving stopped because received data could not be stored or verified; fix the cause and restart THOR Lens to continue this case from the last checkpoint")
 		case errors.Is(err, ingest.ErrActiveConnections):
-			writeError(w, http.StatusConflict, "one or more THOR senders are still connected; wait for them to disconnect and retry")
+			writeError(w, http.StatusConflict, activeConnectionsMessage(err))
 		case errors.Is(err, ingest.ErrCaseConflict):
 			writeError(w, http.StatusConflict, "the destination case does not belong to this ingestion session")
 		case errors.Is(err, ingest.ErrClosed):
@@ -858,6 +1038,18 @@ func (s *ingestionService) finalizeLive(ctx context.Context, request ingest.Fina
 		s.setProjectionFailure()
 		return err
 	}
+	// Project the records left first, staging each batch without the query
+	// gate, and compact the case, so that Finalize only seals the metadata
+	// under it.
+	if s.live.Lifecycle() != string(ingest.LifecyclePublished) {
+		if err := s.applyCheckpointLocked(ctx, checkpoint, checkpointID); err != nil {
+			return err
+		}
+		if err := s.compactForSealLocked(ctx, checkpoint); err != nil {
+			log.Warn().Err(err).Str("case", s.caseName).
+				Msg("The live case could not be compacted for its seal; it is sealed with the batches it has")
+		}
+	}
 	var result *importer.Result
 	err = s.publishRecovering(func() error {
 		var finalizeErr error
@@ -875,6 +1067,32 @@ func (s *ingestionService) finalizeLive(ctx context.Context, request ingest.Fina
 	s.projectionStatus = "complete"
 	s.projectionError = ""
 	s.statusMu.Unlock()
+	return nil
+}
+
+// compactForSealLocked replaces the many small batches of a long receipt
+// with as few as a fresh projection of the case writes, before the seal
+// publishes it (importer.LiveCompaction). The compaction is staged without
+// the query gate and takes the gate only to swap the batch trees. One that
+// cannot be staged leaves the case as it is, and the seal goes ahead; a swap
+// that fails is recovered like any failed publication (publishRecovering).
+// Call only under projectionMu.
+func (s *ingestionService) compactForSealLocked(ctx context.Context, checkpoint importer.LiveCheckpoint) error {
+	before := s.live.Snapshot().Revision
+	compaction, err := s.live.StageCompaction(ctx, checkpoint)
+	if err != nil || compaction == nil {
+		return err
+	}
+	defer func() { _ = compaction.Discard() }()
+	if err := s.publishRecovering(compaction.Commit); err != nil {
+		return err
+	}
+	snapshot := s.live.Snapshot()
+	s.statusMu.Lock()
+	s.liveSnapshot = snapshot
+	s.statusMu.Unlock()
+	log.Info().Str("case", s.caseName).Int64("batches_before", before).Int64("batches_after", snapshot.Revision).
+		Msg("Live case compacted for its seal")
 	return nil
 }
 

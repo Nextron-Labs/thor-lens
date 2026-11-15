@@ -150,6 +150,28 @@ function receiving(
   };
 }
 
+// The same receive session writing to another case than the open one.
+function feeding(caseName: string, response: NetworkIngestResponse): NetworkIngestResponse {
+  return { ...response, case_name: caseName, session: { ...response.session, case_name: caseName } };
+}
+
+// The metadata of a case a receive session filled and sealed earlier: the
+// receiver feeds no case or another one, so the scans come from the case.
+function receivedCase(scans: IngestScanSummary[], ingestion: CaseMeta['ingestion'] = {}): CaseMeta {
+  return {
+    ...meta,
+    ingestion: { network_received: true, identified_scans: scans.length, scans, ...ingestion },
+  };
+}
+
+function renderCase(caseMeta: CaseMeta) {
+  return render(
+    <MantineProvider theme={theme} env="test">
+      <ServiceOperationsView meta={caseMeta} />
+    </MantineProvider>,
+  );
+}
+
 // The value and detail lines below a figure's label.
 function figure(label: string, container: HTMLElement = document.body): string[] {
   return [...within(container).getByText(label).parentElement!.children]
@@ -303,8 +325,8 @@ describe('ServiceOperationsView receiver status', () => {
     route('GET /api/ingest', () => ({
       enabled: true,
       accepting: false,
-      case_name: 'case-a',
-      session: { case_name: 'case-a', lifecycle: 'receive_failed', active_connections: 0 },
+      case_name: 'live',
+      session: { case_name: 'live', lifecycle: 'receive_failed', active_connections: 0 },
     } satisfies NetworkIngestResponse));
     const view = render(
       <MantineProvider theme={theme} env="test">
@@ -316,6 +338,84 @@ describe('ServiceOperationsView receiver status', () => {
     const section = view.getByRole('region', { name: 'Network receiver' });
     expect(section.textContent).toContain('Receiving stopped');
     expect(section.textContent).not.toContain('Not accepting');
+  });
+});
+
+// The receiver's own controls, as on the start page's Network receiver tab:
+// its status, the received scans with deletion, the seal and the sender
+// instructions.
+describe('ServiceOperationsView receiver controls', () => {
+  const scans: IngestScanSummary[] = [
+    { scan_ref: 'scan-a', hostname: 'HOST-A', scan_id: 'scan-a', records: 4, finish_observed: true },
+    { scan_ref: 'scan-b', hostname: 'HOST-B', scan_id: 'scan-b', records: 6 },
+  ];
+
+  function receiverFeeding(caseName: string): NetworkIngestResponse {
+    return {
+      ...receiving(scans, {
+        case_name: caseName,
+        records: 10,
+        materialized_records: 10,
+        identified_scans: 2,
+        reported_complete_scans: 1,
+      }),
+      case_name: caseName,
+      transport: 'tcp',
+      listen_address: '127.0.0.1:9514',
+      display_address: 'tcp://127.0.0.1:9514',
+    };
+  }
+
+  it('shows them when the open case is the receiver destination', async () => {
+    route('GET /api/ingest', () => receiverFeeding('case-a'));
+    renderView();
+    await settle();
+
+    const received = screen.getByRole('region', { name: 'Received scans' });
+    expect({
+      seal: screen.getByRole<HTMLButtonElement>('button', { name: 'Stop receiving and seal case case-a' }).disabled,
+      deletes: within(received).getAllByRole('button', { name: /^Delete scan / })
+        .map((element) => element.getAttribute('aria-label')),
+      sender: screen.getByText(/ --remote-log /).textContent,
+      // The panel replaces the read-only receiver figures and scan list.
+      readOnly: [
+        screen.queryByRole('region', { name: 'Network receiver' }),
+        screen.queryByRole('region', { name: 'Scans in this case' }),
+      ],
+    }).toEqual({
+      seal: false,
+      deletes: ['Delete scan scan-a from HOST-A', 'Delete scan scan-b from HOST-B'],
+      sender: 'sudo ./thor-linux-64 --remote-log 127.0.0.1:9514:JSON:TCP',
+      readOnly: [null, null],
+    });
+
+    // The seal asks first.
+    fireEvent.click(screen.getByRole('button', { name: 'Stop receiving and seal case case-a' }));
+    await settle();
+    expect(screen.getByRole('dialog', { name: 'Review scan attempts before sealing' })).toBeTruthy();
+    expect(requestsTo('POST /api/ingest/finalize')).toBe(0);
+  });
+
+  it('shows only the receiver status when the receiver feeds another case', async () => {
+    route('GET /api/ingest', () => receiverFeeding('live'));
+    renderView();
+    await settle();
+
+    const section = screen.getByRole('region', { name: 'Network receiver' });
+    expect({
+      description: within(section).getByText(/^Service receiver destination/).textContent,
+      where: within(section).getByText(/^The receiver's controls/).textContent,
+      seal: screen.queryByRole('button', { name: /seal/i }),
+      received: screen.queryByRole('region', { name: 'Received scans' }),
+      sender: screen.queryByText(/ --remote-log /),
+    }).toEqual({
+      description: 'Service receiver destination · live (not this case)',
+      where: "The receiver's controls (seal, scan deletion, sender instructions) are in Operations "
+        + "while live is open, and on the start page's Network receiver tab while no case is open.",
+      seal: null,
+      received: null,
+      sender: null,
+    });
   });
 });
 
@@ -351,8 +451,7 @@ describe('ServiceOperationsView scans table', () => {
 
   it('lists connected scans first, then the most recently received', async () => {
     vi.setSystemTime(NOW);
-    route('GET /api/ingest', () => receiving(scans));
-    renderView();
+    renderCase(receivedCase(scans));
     await settle();
 
     const section = screen.getByRole('region', { name: 'Scans in this case' });
@@ -393,8 +492,7 @@ describe('ServiceOperationsView scans table', () => {
   });
 
   it('says when no scan is identified yet', async () => {
-    route('GET /api/ingest', () => receiving([]));
-    renderView();
+    renderCase(receivedCase([]));
     await settle();
 
     const section = screen.getByRole('region', { name: 'Scans in this case' });
@@ -414,9 +512,7 @@ describe('ServiceOperationsView scans table', () => {
       { scan_ref: 'scan-b', hostname: 'HOST-B', scan_id: 'scan-b', records: 20, last_received_at: ago(3 * 3600) },
       { scan_ref: 'scan-c', hostname: 'HOST-C', scan_id: 'scan-c', records: 30, last_received_at: ago(50) },
     ];
-    let current = steady;
-    route('GET /api/ingest', () => receiving(current));
-    renderView();
+    const view = renderCase(receivedCase(steady));
     await settle();
     expect(renderedHosts()).toEqual(['HOST-A', 'HOST-B', 'HOST-C']);
 
@@ -428,8 +524,14 @@ describe('ServiceOperationsView scans table', () => {
 
     // The record count of HOST-B changes, and HOST-C now reads "1m ago".
     vi.mocked(getHostnameColor).mockClear();
-    current = steady.map((scan) => (scan.scan_ref === 'scan-b' ? { ...scan, records: 21 } : scan));
-    await advance(5_000);
+    const changed = steady.map((scan) => (scan.scan_ref === 'scan-b' ? { ...scan, records: 21 } : scan));
+    vi.setSystemTime(NOW + 10_000);
+    view.rerender(
+      <MantineProvider theme={theme} env="test">
+        <ServiceOperationsView meta={receivedCase(changed)} />
+      </MantineProvider>,
+    );
+    await settle();
     expect(renderedHosts()).toEqual(['HOST-B', 'HOST-C']);
 
     // Nothing that is shown changes.
@@ -449,8 +551,9 @@ describe('ServiceOperationsView figures', () => {
       observed_host_count: 2,
       storage_volume: { total_bytes: 100 * 1024 ** 3, free_bytes: 30 * 1024 ** 3, available_bytes: 25 * 1024 ** 3 },
     } satisfies OperationsResponse));
-    route('GET /api/ingest', () => receiving(
-      [{ scan_ref: 'scan-a', hostname: 'HOST-A', scan_id: 'scan-a', records: 4 }],
+    // The receiver feeds another case; this one was received earlier.
+    route('GET /api/ingest', () => feeding('live', receiving(
+      [{ scan_ref: 'scan-l', hostname: 'HOST-L', scan_id: 'scan-l', records: 1234 }],
       {
         identified_scans: 1,
         active_connections: 1,
@@ -460,12 +563,12 @@ describe('ServiceOperationsView figures', () => {
         rejected: 2,
         last_received_at: ago(120),
       },
-    ));
-    render(
-      <MantineProvider theme={theme} env="test">
-        <ServiceOperationsView meta={{ ...meta, source_records: 12_000, timeline_timed_rows: 7 }} />
-      </MantineProvider>,
-    );
+    )));
+    renderCase({
+      ...receivedCase([{ scan_ref: 'scan-a', hostname: 'HOST-A', scan_id: 'scan-a', records: 4 }]),
+      source_records: 12_000,
+      timeline_timed_rows: 7,
+    });
     await settle();
 
     const summary = screen.getByLabelText('Case summary');
@@ -517,11 +620,14 @@ describe('ServiceOperationsView times', () => {
 
   it('shows when the storage was measured and the last input arrived in UTC', async () => {
     const lastReceivedAt = '2026-08-24T02:30:00+02:00';
-    route('GET /api/ingest', () => receiving(
-      [{ scan_ref: 'scan-a', hostname: 'HOST-A', scan_id: 'scan-a', records: 4, last_received_at: lastReceivedAt }],
+    // The receiver feeds another case; this one was received earlier.
+    route('GET /api/ingest', () => feeding('live', receiving(
+      [{ scan_ref: 'scan-l', hostname: 'HOST-L', scan_id: 'scan-l', records: 4, last_received_at: lastReceivedAt }],
       { identified_scans: 1, last_received_at: lastReceivedAt },
+    )));
+    renderCase(receivedCase(
+      [{ scan_ref: 'scan-a', hostname: 'HOST-A', scan_id: 'scan-a', records: 4, last_received_at: lastReceivedAt }],
     ));
-    renderView();
     await settle();
 
     expect(screen.getByText(/^Storage measured/).textContent).toBe('Storage measured 2026-06-01 00:00:00 UTC');
