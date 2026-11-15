@@ -26,6 +26,22 @@ func (e *caseOpenElsewhereError) Error() string {
 	return fmt.Sprintf("case %s is already open by another THOR Lens process; stop that process or close the case there", e.name)
 }
 
+// caseOpenElsewhere reports whether a THOR Lens service other than this one
+// has the case in caseDir open, from the case lock. It neither takes the lock
+// nor writes the lock file, which keeps its modification time, the case's last
+// opened time (see caseLastOpened). As lockCase does, it lets a lock that
+// cannot be read pass, and logs that.
+func caseOpenElsewhere(caseDir string) bool {
+	lockPath := filepath.Join(caseDir, caseLockFileName)
+	held, err := filelock.Held(lockPath)
+	if err != nil {
+		log.Warn().Err(err).Str("case", filepath.Base(caseDir)).Str("lock_file", lockPath).
+			Msg("Could not read the case lock; another THOR Lens process that has this case open is not detected")
+		return false
+	}
+	return held
+}
+
 // lockCase takes the process lock on a case directory without waiting. Opening
 // a case marks every pending and running agent run in it as interrupted by a
 // previous service process, which is only true when no other process has the

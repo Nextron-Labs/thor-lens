@@ -45,6 +45,7 @@ func (receiverWithoutScans) RemoveScansIfUnchanged([]ingest.ScanRemoval) ([]inge
 }
 func (receiverWithoutScans) RestoreScans([]ingest.ScanRemoval) error  { return ingest.ErrScanNotFound }
 func (receiverWithoutScans) DiscardRemovedScanSources([]string) error { return ingest.ErrScanNotFound }
+func (receiverWithoutScans) DiscardPendingRemovedScanSources() error  { return nil }
 
 type stubNetworkIngestionReceiver struct {
 	receiverWithoutScans

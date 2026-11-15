@@ -275,6 +275,14 @@ allow switching the receiver destination while records may be arriving. This
 prevents a single receive session from being split silently across cases. One
 case can still receive scans from many hosts concurrently.
 
+A session whose case was published and is gone since is not resumed either: an
+earlier version deleted only the case folder, and so does deleting the folder
+by hand. Such a session keeps its name and its raw records, and the start logs
+where they are. Delete that folder to discard them, or name it with
+`--ingest-case` to seal it again, which publishes the case again from those
+records. The `serve` banner says whether the receiver listens and, when it
+does not (a sealed session, or one whose seal did not finish), why.
+
 The canonical receive session is stored below, including while its projected
 case is available for analysis:
 
@@ -287,6 +295,15 @@ One process at a time receives into a session: it holds an advisory lock on
 process ends. A second `serve` for the same session fails with `ingestion session
 is already open in another process (held by pid=<pid> started=<time>)`, naming
 the process that holds it.
+
+Deleting a received case on the start page deletes its receive session with it:
+the raw records, the manifest and the diagnostics in this directory. THOR Lens
+moves the session into the case it moves aside for deletion, so a deletion that
+stops or fails leaves neither half behind (the next start removes what a
+stopped deletion left after a day without writes). A session of the same name
+that recorded another session ID is not the case's and is kept. While a
+receiver, in this service or another process, has the session open, the case is
+not deleted.
 
 On Linux and macOS, the directory and evidence files use owner-only
 permissions. On Windows they inherit the access rules of the cases directory;
@@ -545,6 +562,10 @@ the deletion can no longer be rolled back, the next live projection update
 finishes the rebuild.
 Its protected receive spool is discarded only after the new case generation is
 published successfully.
+A discard that fails, or that a stopped process never reached, is tried again at
+the next start, when the interrupted rebuild finishes, and after the next scan
+deletion. The deletion's answer then carries a `warning`, which the dialog
+shows instead of reporting a clean deletion.
 
 The seal action can combine several already previewed removals with finalization
 in one request. Lens revalidates every scan, confirmation token, active

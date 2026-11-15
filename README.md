@@ -661,7 +661,7 @@ are shortened visually without changing the stored name.
 | Switch | **Switch case…** in the case-name menu of the case header | Lists the other saved cases, the most recently opened first (with a search when there are more than eight), marks the network receiver's case, and says what switching stops, as **Close case…** does. **Switch** beside a case closes the current case, as **Close** does, and opens that one. If the current case cannot be closed, it stays open and the dialog says why. If the other case does not open, the current case stays closed and **Open case** says why, as a failed **Open** does. |
 | Operations | **Operations** in the case header | Opens the in-case operator dashboard with case and volume capacity, receiver/scans, MCP binding, requests, and workers. When the open case is the receiver's destination, it shows the receiver's controls, as the start page's **Network receiver** tab does. The open case and current analysis state remain available. |
 | Close | **Close case…** in the case-name menu of the case header | Closes the current case for the whole service, interrupts MCP requests, cancels active built-in AI runs, and returns to the case launcher. No case files are deleted and the receiver continues independently. Open a case manually to restore MCP; automatic receiver binding resumes only after a service restart. |
-| Delete | Trash button beside a saved case | Opens a confirmation dialog that names the case and, after confirmation, permanently deletes that case folder. |
+| Delete | Trash button beside a saved case | Opens a confirmation dialog that names the case, repeats the facts of its card with the time range of its events, and counts its saved work. After confirmation it permanently deletes that case folder and, for a case received over the network, its receive session. |
 
 Deleting is deliberately separate from closing and cannot be undone. The warning
 identifies the exact case and explains that all case data is deleted, including:
@@ -677,6 +677,19 @@ case directory first if any of its generated data or analyst work must be kept.
 THOR Lens refuses to delete a case while a case is open or an import is running, and it
 asks for a fresh confirmation if the listed case changed in the meantime. Close
 the current case before deleting a case from the start page.
+
+The dialog counts the tags, comments, verdicts, bookmarks and agent runs saved
+in the case when it opens. When there are any, or they cannot be counted, the
+case name must be typed before the case can be deleted. The counts are read
+from the case's databases read-only, and not at all while another THOR Lens
+process has the case open. A case received over the network also loses the raw
+records its receiver kept outside the case folder, in
+`<cases-dir>/.incoming/<case>/` (see
+[Network ingestion](docs/network-ingestion.md)); the dialog says so. THOR Lens
+moves the case and that receive session aside together before it deletes them,
+so a deletion that fails leaves neither half. A second THOR Lens process can
+share the cases directory: a case that it has open, or whose receive session its
+receiver uses, is not deleted (`409 Conflict`, naming the other process).
 
 MCP routes are exposed by default when serving over HTTP and become available
 after a case is open. The standard MCP HTTP endpoint is
@@ -1098,7 +1111,7 @@ The local HTTP API has these route groups; the web UI uses most of them:
 
 | Group | Routes |
 |-------|--------|
-| Setup and case lifecycle | `GET /api/app-state`, `GET /api/cases`, `GET /api/cases/{name}/system-info`, `POST /api/cases/{name}/activate`, `POST /api/case/close`, `DELETE /api/cases/{name}` |
+| Setup and case lifecycle | `GET /api/app-state`, `GET /api/cases`, `GET /api/cases/{name}/system-info`, `GET /api/cases/{name}/removal-preview`, `POST /api/cases/{name}/activate`, `POST /api/case/close`, `DELETE /api/cases/{name}` |
 | Service operations | `GET /api/operations` |
 | Browser imports | `POST /api/imports`, `GET /api/imports/{id}`, `POST /api/imports/{id}/cancel`, `GET /api/imports/{id}/diagnostics` |
 | Network ingestion | `GET /api/ingest`, `POST /api/ingest/finalize`, `POST /api/ingest/scans/{scan_ref}/removal-preview`, `DELETE /api/ingest/scans/{scan_ref}` |

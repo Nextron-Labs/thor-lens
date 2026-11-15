@@ -87,6 +87,13 @@ export interface IngestScanRemovalPreview {
   expires_at?: string;
 }
 
+// The answer to a received scan's deletion. warning says that the scan left
+// the case but some of its raw records could not be deleted.
+export interface IngestScanRemovalResult {
+  removed_scan?: IngestScanSummary;
+  warning?: string;
+}
+
 export interface IngestFinalizeCleanupScan {
   scan_ref: string;
   confirmation_token: string;
@@ -232,6 +239,28 @@ export interface CaseSummary {
   ingestion?: CaseIngestionMeta;
   // When a service last opened the case; only GET /api/cases sends it.
   last_opened?: string;
+}
+
+// What the delete-case dialog shows besides the facts of the case card.
+export interface CaseRemovalPreview {
+  name: string;
+  min_ts?: string;
+  max_ts?: string;
+  // The raw records the receiver kept for the case are deleted with it.
+  receive_session?: boolean;
+  // Another THOR Lens process has the case open: its work is not counted,
+  // and the case cannot be deleted.
+  open_elsewhere?: boolean;
+  // Missing when the work could not be counted.
+  saved_work?: CaseWorkCounts;
+}
+
+export interface CaseWorkCounts {
+  tags: number;
+  comments: number;
+  verdicts: number;
+  bookmarks: number;
+  agent_runs: number;
 }
 
 export interface CaseSystemInfo {

@@ -81,6 +81,14 @@
     "tool_version",
     "untimed_rows"
   ],
+  "CaseRemovalPreview": [
+    "max_ts",
+    "min_ts",
+    "name",
+    "open_elsewhere",
+    "receive_session",
+    "saved_work"
+  ],
   "CaseSummary": [
     "assessment_source_records",
     "detection_bearing_source_records",
@@ -98,6 +106,13 @@
     "timed_assessment_records",
     "timeline_rows",
     "timeline_timed_rows"
+  ],
+  "CaseWorkCounts": [
+    "agent_runs",
+    "bookmarks",
+    "comments",
+    "tags",
+    "verdicts"
   ],
   "EventDetail": [
     "ai_assessments",
