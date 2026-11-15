@@ -258,6 +258,8 @@
     "materialized_records",
     "population_eligible_scans",
     "projection_error",
+    "projection_failures",
+    "projection_retry_at",
     "projection_status",
     "records",
     "rejected",

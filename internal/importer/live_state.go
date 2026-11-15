@@ -251,66 +251,17 @@ func (l *LiveCase) recoverExistingState() (bool, error) {
 	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return false, ErrLiveCaseConflict
 	}
+	if err := discardLiveBatchStages(l.cfg.CaseDir); err != nil {
+		return false, err
+	}
 	rebuildPending, err := recoverInterruptedLiveRebuild(l.cfg.CaseDir, l.cfg.SessionID, l.cfg.CaseName)
 	if err != nil {
 		return false, err
 	}
 
-	persisted, persistedExists, err := loadLiveState(l.cfg.CaseDir)
+	derived, batches, err := l.deriveExistingState(rebuildPending)
 	if err != nil {
 		return false, err
-	}
-	batches, err := storage.ListLiveBatches(filepath.Join(l.cfg.CaseDir, "events"))
-	if err != nil {
-		return false, err
-	}
-	if len(batches) == 0 {
-		return false, ErrLiveCaseConflict
-	}
-	metadata := make([]liveBatchMetadata, 0, len(batches))
-	for _, batch := range batches {
-		var value liveBatchMetadata
-		if err := json.Unmarshal(batch.Metadata, &value); err != nil || value.BatchID != batch.ID {
-			return false, ErrLiveStateCorrupt
-		}
-		metadata = append(metadata, value)
-	}
-	sort.Slice(metadata, func(i, j int) bool { return metadata[i].Revision < metadata[j].Revision })
-	derived := newLiveProjectionState(l.cfg, metadata[0].ImportTime)
-	for _, batch := range metadata {
-		if err := applyLiveBatchMetadata(&derived, batch); err != nil {
-			return false, err
-		}
-	}
-	stateCurrent := false
-	if persistedExists && !rebuildPending {
-		if persisted.Version != liveProjectionVersion || persisted.SchemaVersion != liveSchemaVersion ||
-			persisted.SessionID != l.cfg.SessionID || persisted.CaseName != l.cfg.CaseName ||
-			persisted.Revision > derived.Revision {
-			return false, ErrLiveStateCorrupt
-		}
-		if persisted.Revision == derived.Revision {
-			stateCurrent = true
-			derived.Ingestion = timeline.CloneIngestionMeta(persisted.Ingestion)
-			derived.Lifecycle = persisted.Lifecycle
-		}
-	}
-	if !stateCurrent {
-		// state.json is missing, a crash came before it took the newest batch,
-		// or a rebuild replaced every batch.
-		if derived.Ingestion, err = loadLiveBatchIngestion(l.cfg.CaseDir, metadata[len(metadata)-1]); err != nil {
-			return false, err
-		}
-	}
-	if meta, metaErr := timeline.LoadCaseMeta(l.cfg.CaseDir); !rebuildPending && metaErr == nil && meta.Ingestion != nil {
-		if meta.Ingestion.SessionID != l.cfg.SessionID {
-			return false, ErrLiveCaseConflict
-		}
-		if strings.EqualFold(meta.Ingestion.Lifecycle, "published") ||
-			strings.EqualFold(meta.Ingestion.Finalization.Status, "published") {
-			derived.Lifecycle = "published"
-			derived.Ingestion = timeline.CloneIngestionMeta(meta.Ingestion)
-		}
 	}
 	l.state = derived
 	if err := materializeLiveProjection(l.cfg.CaseDir, l.state, batches); err != nil {
@@ -323,6 +274,69 @@ func (l *LiveCase) recoverExistingState() (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+// deriveExistingState derives the projection state of an existing case from
+// its committed batches, which it lists and verifies, and from the redundant
+// state.json and meta.json, without writing anything.
+func (l *LiveCase) deriveExistingState(rebuildPending bool) (liveProjectionState, []storage.LiveBatch, error) {
+	persisted, persistedExists, err := loadLiveState(l.cfg.CaseDir)
+	if err != nil {
+		return liveProjectionState{}, nil, err
+	}
+	batches, err := storage.ListLiveBatches(filepath.Join(l.cfg.CaseDir, "events"))
+	if err != nil {
+		return liveProjectionState{}, nil, err
+	}
+	if len(batches) == 0 {
+		return liveProjectionState{}, nil, ErrLiveCaseConflict
+	}
+	metadata := make([]liveBatchMetadata, 0, len(batches))
+	for _, batch := range batches {
+		var value liveBatchMetadata
+		if err := json.Unmarshal(batch.Metadata, &value); err != nil || value.BatchID != batch.ID {
+			return liveProjectionState{}, nil, ErrLiveStateCorrupt
+		}
+		metadata = append(metadata, value)
+	}
+	sort.Slice(metadata, func(i, j int) bool { return metadata[i].Revision < metadata[j].Revision })
+	derived := newLiveProjectionState(l.cfg, metadata[0].ImportTime)
+	for _, batch := range metadata {
+		if err := applyLiveBatchMetadata(&derived, batch); err != nil {
+			return liveProjectionState{}, nil, err
+		}
+	}
+	stateCurrent := false
+	if persistedExists && !rebuildPending {
+		if persisted.Version != liveProjectionVersion || persisted.SchemaVersion != liveSchemaVersion ||
+			persisted.SessionID != l.cfg.SessionID || persisted.CaseName != l.cfg.CaseName ||
+			persisted.Revision > derived.Revision {
+			return liveProjectionState{}, nil, ErrLiveStateCorrupt
+		}
+		if persisted.Revision == derived.Revision {
+			stateCurrent = true
+			derived.Ingestion = timeline.CloneIngestionMeta(persisted.Ingestion)
+			derived.Lifecycle = persisted.Lifecycle
+		}
+	}
+	if !stateCurrent {
+		// state.json is missing, a crash came before it took the newest batch,
+		// or a rebuild replaced every batch.
+		if derived.Ingestion, err = loadLiveBatchIngestion(l.cfg.CaseDir, metadata[len(metadata)-1]); err != nil {
+			return liveProjectionState{}, nil, err
+		}
+	}
+	if meta, metaErr := timeline.LoadCaseMeta(l.cfg.CaseDir); !rebuildPending && metaErr == nil && meta.Ingestion != nil {
+		if meta.Ingestion.SessionID != l.cfg.SessionID {
+			return liveProjectionState{}, nil, ErrLiveCaseConflict
+		}
+		if strings.EqualFold(meta.Ingestion.Lifecycle, "published") ||
+			strings.EqualFold(meta.Ingestion.Finalization.Status, "published") {
+			derived.Lifecycle = "published"
+			derived.Ingestion = timeline.CloneIngestionMeta(meta.Ingestion)
+		}
+	}
+	return derived, batches, nil
 }
 
 func loadLiveState(caseDir string) (liveProjectionState, bool, error) {

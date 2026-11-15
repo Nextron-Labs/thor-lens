@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/rs/zerolog/log"
 )
@@ -74,9 +75,13 @@ type serviceCase struct {
 	runtimeMu    sync.RWMutex
 	runtime      *caseRuntime // guarded by runtimeMu
 
-	bindingMu   sync.Mutex // guards deactivated and lastAttempt
+	bindingMu   sync.Mutex // guards the fields below
 	deactivated bool
 	lastAttempt string
+	// activationFailures counts the automatic activations that failed in a
+	// row, and activationRetryAt is when the next may run (liveRetryDelay).
+	activationFailures int
+	activationRetryAt  time.Time
 }
 
 // wasDeactivated reports whether an operator has closed the service case
@@ -95,6 +100,27 @@ func (s *serviceCase) recordAttempt(reason string) bool {
 	changed := s.lastAttempt != reason
 	s.lastAttempt = reason
 	return changed
+}
+
+// activationDue reports whether an automatic activation may run at now: at
+// once, unless the last one failed and its retry is not due yet.
+func (s *serviceCase) activationDue(now time.Time) bool {
+	s.bindingMu.Lock()
+	defer s.bindingMu.Unlock()
+	return s.activationFailures == 0 || !now.Before(s.activationRetryAt)
+}
+
+// recordActivation schedules the retry of an automatic activation that
+// failed at now, and resets the delay after one that succeeded.
+func (s *serviceCase) recordActivation(now time.Time, err error) {
+	s.bindingMu.Lock()
+	defer s.bindingMu.Unlock()
+	if err == nil {
+		s.activationFailures, s.activationRetryAt = 0, time.Time{}
+		return
+	}
+	s.activationFailures++
+	s.activationRetryAt = now.Add(liveRetryDelay(s.activationFailures))
 }
 
 func (s *serviceCase) binding() (deactivated bool, lastAttempt string) {

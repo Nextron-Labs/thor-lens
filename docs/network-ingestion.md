@@ -371,7 +371,12 @@ or removed.
 Each durable checkpoint is processed by the same normalizer used for file
 imports. A complete immutable Parquet batch and matching metadata generation
 are published atomically, so an API or MCP operation sees either the previous
-generation or the next one, never a half-written update. A crash is recovered
+generation or the next one, never a half-written update. Lens normalizes,
+encodes, writes, syncs and checksums each batch in a staging directory inside
+the case's `.live` directory while API and MCP requests go on; they wait only
+while Lens moves the finished batch into the case and writes the case
+metadata. A batch still staged when the service stops is discarded and staged
+again after the next start. A crash is recovered
 from source offsets and deterministic batch identities without duplicating
 events. Lens verifies the checksums of every committed batch when it opens or
 recovers a case; while the case stays open, publishing a batch reads only that
@@ -424,10 +429,25 @@ received data and retries. Until a retry succeeds, the **Network receiver** tab
 shows **Newly received records are not ready for analysis** below its
 counters, `GET /api/ingest` reports `projection_status: "retrying"` with an
 explanation in `projection_error`, and the service log names the cause.
+Each retry waits twice as long as the one before, from 250 milliseconds up to
+30 seconds, and a success resets the wait. Meanwhile `GET /api/ingest` also
+reports how many attempts failed in a row in `projection_failures` and when
+Lens tries again in `projection_retry_at`. After you fix the cause, such as a
+full disk or a case directory Lens cannot write to, processing resumes at the
+next retry, within 30 seconds. A retry checks the case's checksums without
+holding up API and MCP requests. When the receiver's case cannot be opened
+automatically, Lens retries that the same way.
 
 Finalizing stops that session from accepting more data, projects any remaining
-committed records, and seals the existing case metadata. It does not re-import
-or replace the case, and an already open timeline does not need to be reopened.
+committed records, compacts the case, and seals the existing case metadata.
+Compacting matters for a case that received its records in many small batches:
+Lens projects the receive session again into as few batches as one projection
+writes, each from up to 64 MiB of received data, and swaps them in at once, so
+that queries open far fewer files. It runs while API and MCP requests go on,
+the events and their IDs stay the same, and so do their tags and comments. If
+compacting fails, for example for lack of disk space, the case is sealed with
+the batches it has. The seal does not otherwise re-import or replace the case,
+and an already open timeline does not need to be reopened.
 Sealing is refused with `409 Conflict` while any THOR sender is connected, and
 the setup page keeps its seal button disabled until the last connection ends.
 Lens does not close a connection because it is idle, so a sender or Syslog
