@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/ingest"
+	"github.com/rs/zerolog/log"
 )
 
 var automaticReceiverCaseName = regexp.MustCompile(`^live-thor-network-(\d{4}-\d{2}-\d{2})(?:-([2-9][0-9]*))?$`)
@@ -91,6 +92,15 @@ func selectAutomaticReceiverCase(casesDir string, now time.Time) (string, error)
 		}
 		manifest, ok := readReceiverManifestIdentity(filepath.Join(incomingDir, name), name)
 		if !ok || !isRecoverableReceiverLifecycle(manifest.Lifecycle) {
+			continue
+		}
+		if manifest.Lifecycle == ingest.LifecyclePublished && len(caseNames[strings.ToLower(name)]) == 0 {
+			// The session published its case, and the case was deleted or
+			// moved since, by a version whose case deletion left the
+			// session, or by hand. Resuming it would stop listening and
+			// offer to seal it again, which recreates the case.
+			log.Warn().Str("session", filepath.Join(incomingDir, name)).
+				Msg("Not resuming a receive session whose published case is gone; its raw records remain there. Delete that folder to discard them, or start with --ingest-case " + name + " to publish the case again")
 			continue
 		}
 		caseState := inspectReceiverCaseIdentity(casesDir, caseNames, name, manifest.SessionID)

@@ -84,11 +84,14 @@ func TestIngestionMetaKeepsPopulationEligibilityOfReceivedSessions(t *testing.T)
 			map[string]bool{"scan-a": false, "scan-b": true}},
 		{"finish marker without Report totals", join(withoutTotalsA, cleanB), ingest.HealthHealthy,
 			map[string]bool{"scan-a": false, "scan-b": true}},
-		{"conflicting finish marker", join(cleanA, []string{finishAgain}, cleanB), ingest.HealthDegraded,
-			map[string]bool{"scan-a": false, "scan-b": false}},
-		{"Report totals that do not match", join(overReportedA, cleanB), ingest.HealthDegraded,
-			map[string]bool{"scan-a": false, "scan-b": false}},
-		{"rejected frame", join(cleanA, cleanB, []string{"not-json"}), ingest.HealthDegraded,
+		// Conflicting markers and Report totals are evidence about their own
+		// scan, and a rejected frame about the scans its connection carried,
+		// here both: none of them degrades the session.
+		{"conflicting finish marker", join(cleanA, []string{finishAgain}, cleanB), ingest.HealthHealthy,
+			map[string]bool{"scan-a": false, "scan-b": true}},
+		{"Report totals that do not match", join(overReportedA, cleanB), ingest.HealthHealthy,
+			map[string]bool{"scan-a": false, "scan-b": true}},
+		{"rejected frame", join(cleanA, cleanB, []string{"not-json"}), ingest.HealthHealthy,
 			map[string]bool{"scan-a": false, "scan-b": false}},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {

@@ -375,32 +375,13 @@ func TestScanRemovalWithAnUnencodableCheckpointChangesNothing(t *testing.T) {
 			removedRef := first.receiveAndProjectTwoScans(t)
 			first.stop()
 
-			manifestPath := filepath.Join(casesDir, ".incoming", projectionReconcileCase, "manifest.json")
-			data, err := os.ReadFile(manifestPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var manifest map[string]any
-			if err := json.Unmarshal(data, &manifest); err != nil {
-				t.Fatal(err)
-			}
-			edited := 0
-			for _, raw := range manifest["scans"].(map[string]any) {
-				if scan := raw.(map[string]any); scan["scan_id"] == "scan-kept" {
-					scan["last_error_at"] = "0000-01-01T00:30:00+01:00"
-					edited++
-				}
-			}
-			if data, err = json.MarshalIndent(manifest, "", "  "); err != nil || edited != 1 {
-				t.Fatalf("edit manifest: edited %d scans, %v", edited, err)
-			}
-			if err := os.WriteFile(manifestPath, data, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			editReceiverScan(t, filepath.Join(casesDir, ".incoming", projectionReconcileCase), "scan-kept", func(scan map[string]any) {
+				scan["last_error_at"] = "0000-01-01T00:30:00+01:00"
+			})
 
 			second := openProjectionReconcileStack(t, casesDir, nil)
 			token := second.confirmRemoval(t, removedRef)
-			_, err = path.remove(context.Background(), second.service, removedRef, token)
+			_, err := path.remove(context.Background(), second.service, removedRef, token)
 			if err == nil || !strings.Contains(err.Error(), "year outside of range") {
 				t.Fatalf("removal with an unencodable checkpoint = %v", err)
 			}
@@ -474,5 +455,58 @@ func TestScanRemovalRefusesAScanThatChangedAfterItsCheckedPreview(t *testing.T) 
 			}
 			stack.requireRemovalFinished(t, removedSpool)
 		})
+	}
+}
+
+// editReceiverScan edits, as a person editing the files by hand would, the
+// stored state of the scan with scanID in the receive session at sessionDir:
+// its line in the scan log that the manifest names, and the committed length
+// of that log in the manifest.
+func editReceiverScan(t *testing.T, sessionDir, scanID string, edit func(scan map[string]any)) {
+	t.Helper()
+	manifestPath := filepath.Join(sessionDir, "manifest.json")
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest map[string]any
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	scanLog := manifest["scan_log"].(map[string]any)
+	logPath := filepath.Join(sessionDir, scanLog["file"].(string))
+	data, err = os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var edited bytes.Buffer
+	count := 0
+	for line := range bytes.Lines(data[:int(scanLog["bytes"].(float64))]) {
+		var entry map[string]any
+		if err := json.Unmarshal(line, &entry); err != nil {
+			t.Fatal(err)
+		}
+		if scan, ok := entry["scan"].(map[string]any); ok && scan["scan_id"] == scanID {
+			edit(scan)
+			count++
+		}
+		encoded, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		edited.Write(append(encoded, '\n'))
+	}
+	if count == 0 {
+		t.Fatalf("the scan log holds no scan %s", scanID)
+	}
+	scanLog["bytes"] = edited.Len()
+	if data, err = json.Marshal(manifest); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(logPath, edited.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifestPath, data, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }

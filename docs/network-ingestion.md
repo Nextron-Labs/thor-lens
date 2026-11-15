@@ -116,11 +116,43 @@ allow several networks, for example:
 The open default reduces operational friction during incident response, but it
 is not sender authentication. Malformed or unsupported traffic is not imported
 as evidence: rejected frames within the 4 MiB record limit are retained in
-diagnostic envelopes and make receiver health partial; oversized frames are
-counted and discarded. A sender that constructs valid THOR JSON Log v3 records
-can still submit them. Received records can also contain sensitive host, file,
+diagnostic envelopes, and oversized frames are counted and discarded (see
+[Sender provenance](#sender-provenance) for what they change). A sender that
+constructs valid THOR JSON Log v3 records can still submit them, under any host
+name and scan ID, including the finish marker and Report totals that make a
+scan look complete. Received records can also contain sensitive host, file,
 process, account, and detection data. Use source CIDRs, host firewall rules, or
 both when the listener is reachable from a network that is not trusted.
+
+### Sender provenance
+
+Lens cannot authenticate a sender, but it records where each scan came from.
+Every scan keeps the address of its first and its last sender (`first_peer`,
+`last_peer`, without the port, so a sender that reconnects stays one sender),
+and `several_peers` is set once a record of the scan came from another address.
+The Receiver panel shows the sender below each scan ID, the receive session
+and the sealed case keep these fields, and the service log names every
+accepted and denied connection with its address, at most 20 of each a minute
+with a count of those left out. A scan fed by several senders is kept, because
+a sender may reconnect from another address, but it is not population-eligible:
+Lens cannot tell which sender's records made it look complete, so a completion
+claim from a second sender never counts. Remove the scan, or seal with partial
+permission. Mutual TLS, which would authenticate senders, is not implemented.
+
+A frame that Lens rejects (not a THOR record, truncated, oversized, or not
+kept) is charged to the scans its connection carried: they are no longer
+population-eligible, the other scans are unaffected, and removing such a scan
+clears the cause with it. A frame on a connection that carried no scan, such as
+a port probe, is noise: it is counted in `unattributed_frames` and changes no
+scan and no seal. A scan's conflicting finish markers, unreadable or
+mismatching Report totals, and lines of its spool that recovery cannot read are
+its own too. What no scan carries degrades the session health, and
+`health_causes` counts it: records that name no host or scan, records refused
+by a scan limit, a receipt that stopped after a storage failure and continued
+in a later run, and rejected frames found during recovery. **Acknowledge** in
+the Receiver panel clears the causes the analyst saw and records who did it
+and when in `health_acknowledgements`; a cause that arrived since stays.
+Records that name no host or scan still leave completion partial.
 
 The receiver accepts up to 1,024 concurrent senders by default. Size that limit
 for the intended assessment population with `--ingest-max-connections`; values
@@ -129,6 +161,21 @@ shown separately from evidence coverage so network noise cannot masquerade as
 missing accepted records. A connection that Lens ends itself, because the
 service stops or receiving stops, is not a transport error (see
 [Session and storage model](#session-and-storage-model)).
+
+One source IP address may hold at most half of these connections, 512 by
+default, so that one host, Syslog relay or misbehaving sender cannot take every
+connection and turn the rest of the fleet away. The default is half rather than
+a few because a NAT gateway or a relay presents a whole site as one address: a
+site of up to 512 hosts that scan at once still fits behind one address, and
+the other half stays free for every other source. Set it with
+`--ingest-max-connections-per-source`, from 1 up to `--ingest-max-connections`.
+A connection over either limit is closed at once. One refused for the
+per-source limit is counted in `source_limit_refusals` of `GET /api/ingest`
+(since the service started), and the service log names its address in
+`Network ingestion refused a THOR sender connection: its source address already
+holds the connections one source may hold`, at most once a minute per address.
+One refused because the receiver holds `--ingest-max-connections` is counted as
+a transport error, as before, and logged at most once a minute.
 
 Every open sender connection holds a file descriptor. If the process reaches its
 open-file limit, the receiver keeps listening: it retries after a pause that
@@ -142,11 +189,14 @@ are still arriving share 32 MiB (eight records). These limits have no option,
 except that an `--ingest-max-connections` value below eight lowers the eight
 frames and records to that value. A frame takes its
 share as its bytes arrive, so a sender that stops in the middle of a frame holds
-only what it has sent and does not delay other senders. An oversized frame is
+only what it has sent and does not delay other senders. This holds for an RFC
+6587 octet-counted frame as well: the length it declares reserves nothing
+until those bytes arrive. An oversized frame is
 skipped without being buffered, up to its RFC 6587 length or the next newline,
 and the connection continues with the next frame. An oversized frame, or one
-that the sender leaves incomplete, is counted as rejected evidence, changes
-receiver health, and prevents clean finalization rather than being ignored. A
+that the sender leaves incomplete, is counted as rejected evidence and charged
+to the scans of its connection (see [Sender provenance](#sender-provenance))
+rather than being ignored. A
 frame that is incomplete only because Lens stopped while reading it is not
 rejected evidence.
 
@@ -220,8 +270,10 @@ The setup page keeps four questions separate:
   `Thor Scan finished` message for every identified scan.
 - **Coverage**: THOR's reported Assessment and pre-footer Message totals match
   the records received by Lens.
-- **Receiver health**: Lens preserved the frames it processed without parse,
-  persistence, identity, or recovery warnings.
+- **Receiver health**: Lens recorded no warning that no single scan carries,
+  or the analyst acknowledged it. A warning that a scan carries, such as a
+  rejected frame on its connection, shows on that scan and makes only it
+  ineligible (see [Sender provenance](#sender-provenance)).
 
 A socket close, EOF, inactivity, or service restart never means that THOR
 finished. The finish message is evidence reported by the producer; it is not a
@@ -275,6 +327,14 @@ allow switching the receiver destination while records may be arriving. This
 prevents a single receive session from being split silently across cases. One
 case can still receive scans from many hosts concurrently.
 
+A session whose case was published and is gone since is not resumed either: an
+earlier version deleted only the case folder, and so does deleting the folder
+by hand. Such a session keeps its name and its raw records, and the start logs
+where they are. Delete that folder to discard them, or name it with
+`--ingest-case` to seal it again, which publishes the case again from those
+records. The `serve` banner says whether the receiver listens and, when it
+does not (a sealed session, or one whose seal did not finish), why.
+
 The canonical receive session is stored below, including while its projected
 case is available for analysis:
 
@@ -288,16 +348,26 @@ process ends. A second `serve` for the same session fails with `ingestion sessio
 is already open in another process (held by pid=<pid> started=<time>)`, naming
 the process that holds it.
 
+Deleting a received case on the start page deletes its receive session with it:
+the raw records, the manifest and the diagnostics in this directory. THOR Lens
+moves the session into the case it moves aside for deletion, so a deletion that
+stops or fails leaves neither half behind (the next start removes what a
+stopped deletion left after a day without writes). A session of the same name
+that recorded another session ID is not the case's and is kept. While a
+receiver, in this service or another process, has the session open, the case is
+not deleted.
+
 On Linux and macOS, the directory and evidence files use owner-only
 permissions. On Windows they inherit the access rules of the cases directory;
 restrict that directory where other local users must not read them. The manifest
 contains relative paths and aggregate evidence state; local filesystem paths,
-raw records, certificates, and peer addresses are not returned by the API.
+raw records, and certificates are not returned by the API, and peer addresses
+only as the first and last sender of each scan.
 Received spools remain after publication as the canonical v3 JSON payloads
 accepted from the network. Transport framing and Syslog prefixes are removed.
 Rejected frames within the record size limit are retained byte-for-byte
-inside diagnostic envelopes. Oversized frames are counted and make the session
-partial, but are deliberately not buffered or stored because doing so would
+inside diagnostic envelopes. Oversized frames are counted and charged like
+other rejected frames, but are deliberately not buffered or stored because doing so would
 defeat the receiver's memory and disk safety limit. Removal is intentionally
 not automatic.
 
@@ -318,7 +388,29 @@ can be read, is renamed to `<spool>.cut-<id>` next to the spools and counted as
 a diagnostic; the scan's next record starts a new spool. The receiver sends no
 acknowledgement, so a sender never resends records that a crash lost.
 
+Each scan's spool in `sources/` is named after its host, its scan ID and the
+SHA-256 digest of the scan's identity. Sessions that an earlier version
+started keep the shorter names it gave their spools. Should the spool a new
+scan would get already belong to another scan, which the whole digest makes
+practically impossible, Lens refuses that scan's records: each is kept as a
+rejected frame with the reason `record refused: another scan's spool already
+has the name of this scan's spool`, and the session becomes degraded.
+
+The manifest (`manifest.json`, version 2) holds the session's own state and
+names a scan log, `manifest-scans-<id>.jsonl`, with the length that a
+checkpoint committed. Each line of the log is the whole state of one scan or
+source, and a checkpoint appends only the scans that changed since the
+previous one, so what it writes does not grow with the scans a session received
+earlier. Once the log has grown to twice what it held after its last
+compaction, plus 1 MiB, a checkpoint writes the current state to a new log and
+the old one is removed. Lens upgrades a session that an earlier version wrote
+(manifest version 1, one file) the first time it opens it. An earlier version
+refuses an upgraded session with `unsupported ingestion manifest version 2`
+and changes nothing in it.
+
 Stopping the service, or a receive failure, ends the connections of senders
+
+Stopping the service, **Stop receiving**, or a receive failure, ends the connections of senders
 that are still connected. These are not counted as transport errors, and a
 frame that Lens was still reading on one of them is discarded rather than kept
 as a rejected frame, so it neither changes receiver health nor blocks a clean
@@ -333,7 +425,9 @@ already read when the service stopped is not discarded: it is processed before
 the last checkpoint, so a record is stored and a frame that its sender left
 incomplete is rejected.
 
-If Lens cannot store received data (a full or failing disk), a spool no longer
+If Lens cannot store received data (a failing disk, or a full one while it
+writes a checkpoint; see [Limits on what senders store](#limits-on-what-senders-store)
+for a full disk while it writes a record), a spool no longer
 matches its checkpoint, or a spool that the checkpoint does not list does not
 start with a record of the scan it is named after, it stops receiving from all senders
 and the setup page shows **Receiving stopped** (lifecycle `receive_failed`). The data
@@ -342,7 +436,8 @@ the process can no longer checkpoint safely. The service log has the cause; for
 a spool that fails validation at startup, it names the spool. Fix the cause and
 restart the service: if the spools validate, the session receives again from its last
 checkpoint. Receiver health then stays at least degraded, because records sent
-while receipt was stopped may be missing. Lens records the stop on the last
+while receipt was stopped may be missing, until the analyst acknowledges it
+(`receipt_interrupted`, see [Sender provenance](#sender-provenance)). Lens records the stop on the last
 checkpoint as it happens, without the records received after that checkpoint,
 which the restart replays. If the manifest itself cannot be written, Lens
 leaves a `receive-failed` file in the session directory instead, which the next
@@ -363,7 +458,12 @@ or removed.
 Each durable checkpoint is processed by the same normalizer used for file
 imports. A complete immutable Parquet batch and matching metadata generation
 are published atomically, so an API or MCP operation sees either the previous
-generation or the next one, never a half-written update. A crash is recovered
+generation or the next one, never a half-written update. Lens normalizes,
+encodes, writes, syncs and checksums each batch in a staging directory inside
+the case's `.live` directory while API and MCP requests go on; they wait only
+while Lens moves the finished batch into the case and writes the case
+metadata. A batch still staged when the service stops is discarded and staged
+again after the next start. A crash is recovered
 from source offsets and deterministic batch identities without duplicating
 events. Lens verifies the checksums of every committed batch when it opens or
 recovers a case; while the case stays open, publishing a batch reads only that
@@ -403,20 +503,42 @@ continue with batches of the current format. An earlier version still opens
 such a case for analysis but cannot continue projecting it: it reports the
 projection as retrying until a current version resumes it.
 
+Each month's Parquet file of a batch holds its rows in row groups of at most
+10,000 rows or about 64 MiB of text, as a file import writes them, so a batch
+of wide records needs no more memory than that to write. A batch lists the
+same files as before, and an earlier version reads it like any other. One
+record yields at most 64 timeline rows; a record that names more times keeps
+the rows of its first 64 and gets a `row_limit` import diagnostic, as in a file
+import.
+
 If Lens cannot process a committed checkpoint into the case, it keeps the
 received data and retries. Until a retry succeeds, the **Network receiver** tab
 shows **Newly received records are not ready for analysis** below its
 counters, `GET /api/ingest` reports `projection_status: "retrying"` with an
 explanation in `projection_error`, and the service log names the cause.
+Each retry waits twice as long as the one before, from 250 milliseconds up to
+30 seconds, and a success resets the wait. Meanwhile `GET /api/ingest` also
+reports how many attempts failed in a row in `projection_failures` and when
+Lens tries again in `projection_retry_at`. After you fix the cause, such as a
+full disk or a case directory Lens cannot write to, processing resumes at the
+next retry, within 30 seconds. A retry checks the case's checksums without
+holding up API and MCP requests. When the receiver's case cannot be opened
+automatically, Lens retries that the same way.
 
 Finalizing stops that session from accepting more data, projects any remaining
-committed records, and seals the existing case metadata. It does not re-import
-or replace the case, and an already open timeline does not need to be reopened.
+committed records, compacts the case, and seals the existing case metadata.
+Compacting matters for a case that received its records in many small batches:
+Lens projects the receive session again into as few batches as one projection
+writes, each from up to 64 MiB of received data, and swaps them in at once, so
+that queries open far fewer files. It runs while API and MCP requests go on,
+the events and their IDs stay the same, and so do their tags and comments. If
+compacting fails, for example for lack of disk space, the case is sealed with
+the batches it has. The seal does not otherwise re-import or replace the case,
+and an already open timeline does not need to be reopened.
 Sealing is refused with `409 Conflict` while any THOR sender is connected, and
 the setup page keeps its seal button disabled until the last connection ends.
-Lens does not close a connection because it is idle, so a sender or Syslog
-relay that keeps its connection open must be stopped before the case can be
-sealed. Once Lens accepts a seal request, the seal runs to completion even if the
+Lens does not close a connection because it is idle; to seal while a sender or
+Syslog relay keeps its connection open, stop receiving first (see below). Once Lens accepts a seal request, the seal runs to completion even if the
 browser tab is closed or reloaded; it is bounded at 30 minutes. Stopping the
 service does not cancel a running seal either: the stop waits for it, unlike a
 browser import, which it cancels. A seal that fails is shown as **Sealing
@@ -427,6 +549,83 @@ changes nothing; the session can be sealed after the next start. So is a seal
 while a browser upload or import is running: receipt goes on, no scan is
 removed, and the seal can be tried again once the import has ended. While a
 seal runs, browser uploads and opening, closing or deleting a case wait for it.
+
+The receiver's controls (its status, the THOR sender instructions, the received
+scans with **Delete scan**, and the seal) are on the start page's **Network
+receiver** tab and, while the receiver's case is open, in **Operations**, where
+the case opens when it opens itself. While another case is open, Operations
+shows only the receiver's status and names its case. **Stop receiving and seal
+case** always asks for confirmation. The dialog names the hosts received with
+the number of scans from each, and says that receipt stops for every sender:
+the seal closes the service's listener, so senders are refused until THOR Lens
+restarts, and the restarted receiver writes to a new case (with
+`--ingest-case`, name a new one). A session that is not complete is reviewed
+in the same dialog before it can be sealed as partial.
+
+A connection is idle once it has carried no frame for a minute: no record is
+being read on it, and the last one ended a minute ago or longer. A THOR scan
+that has finished but keeps its connection, or a Syslog relay, is idle; so can
+be a running scan whose modules are quiet. `idle_connections` in
+`GET /api/ingest` counts the idle connections, and a seal refused because of
+connected senders says how many are idle and names the hosts whose scans they
+carried. **Stop receiving** on the **Network receiver** tab
+(`POST /api/ingest/stop`) asks for confirmation, then closes the listener and
+every sender connection without sealing, and the case can be sealed next. A
+record that a sender was still sending is discarded, as when the service stops,
+and records it had not sent yet are not received; the service log has one
+warning with the number of `connections` closed and `discarded_frames`.
+Receiving cannot be resumed in the same process: `GET /api/ingest` reports
+`receipt_stopped: true` and `accepting: false`, and the next start of THOR Lens
+receives into the same session again unless it has been sealed. After Stop
+receiving, and after a seal, Lens no longer listens, so a THOR sender that
+reconnects has its connection refused and what it sends then is not received.
+
+### Limits on what senders store
+
+A sender chooses the hosts, scan IDs, levels and texts its records carry, so
+the receiver bounds what it keeps of them. A record's `meta.level`, and the
+keys of the counts in THOR's Report records, count under the levels those
+Report records count: alerts, warnings, notices, infos and errors. Any other
+level, an empty one included, counts as `unknown`. The record itself is stored
+as it was sent, so the Timeline shows its level unchanged; a scan whose Report
+does not count the same levels shows a count mismatch. The last error text that
+the receiver keeps for a scan is cut to 1 KiB. Host names (255 bytes) and scan
+IDs (512 bytes) were bounded before.
+
+A session holds at most 10,000 scans (`--ingest-max-scans`), the largest
+population the receiver's cost tests cover, and one connection carries at most
+1,000 of them (`--ingest-max-scans-per-connection`). A THOR process sends its
+scan over a connection of its own; the per-connection limit leaves room for a
+Syslog relay that forwards many hosts, while one connection cannot fill more
+than a tenth of a session. A record of a scan beyond either limit is refused:
+it is kept as a receiver diagnostic whose reason names the limit, counted as a
+rejected frame and in `limits.refused_records` of `GET /api/ingest`, and the
+session becomes degraded. The refusal is not remembered: once there is room,
+for example after a scan was removed, the scan's next record is received.
+Removed scans do not count.
+
+Rejected frames are kept in `receiver-diagnostics.jsonl` up to 64 MiB
+(`--ingest-max-diagnostics-mib`). Past that, a rejected frame is still counted
+and charged, but its bytes are not kept; `limits.unstored_diagnostics`
+counts these frames, and the session keeps the count across restarts.
+
+Receipt pauses while the session stores as many bytes as
+`--ingest-max-session-mib` allows (no limit by default), while the disk of the
+cases directory has less than `--ingest-min-free-mib` free (1,024 MiB by
+default), and after a spool write found the disk full. A pause holds senders
+instead of refusing their records: their connections stay open and their next
+frame waits unread, so TCP flow control slows them down and nothing they send
+is lost to the pause. The **Network receiver** panel shows **Receiving paused**
+with the reason, `GET /api/ingest` sets `limits.paused` and
+`limits.pause_reason`, and the service log records the pause and the
+resumption. Receipt resumes by itself, within 100 ms, once the disk has room
+again or removing scans brought the session under its byte limit. Sealing still
+waits until every sender has disconnected. The limits are checked between
+frames, so the session can pass its byte limit by the frames in progress, at
+most eight of 4 MiB by default. The record whose write found the disk full is
+counted as a rejected frame that was not kept: THOR does not resend it. A
+checkpoint that cannot be written on a full disk stops receipt as described
+above, which a restart resumes once there is room.
 
 ### Received scan management
 
@@ -444,8 +643,9 @@ attempt is incomplete, because the same host may also have a successful retry.
 
 1. Open **Operations** from the case header.
 2. Review the **Network receiver** status and counters.
-3. In **Scans in this case**, find **Completion not observed** or a reported
-   error state.
+3. In **Received scans** (while the receiver writes to the case) or **Scans in
+   this case** (a case received earlier), find **Completion not observed** or a
+   reported error state.
 4. Use that row's hostname and scan ID to distinguish the failed attempt from a
    completed retry for the same host. The row also shows its last receipt time,
    record count, and latest THOR error when one was received.
@@ -496,6 +696,10 @@ the deletion can no longer be rolled back, the next live projection update
 finishes the rebuild.
 Its protected receive spool is discarded only after the new case generation is
 published successfully.
+A discard that fails, or that a stopped process never reached, is tried again at
+the next start, when the interrupted rebuild finishes, and after the next scan
+deletion. The deletion's answer then carries a `warning`, which the dialog
+shows instead of reporting a clean deletion.
 
 The seal action can combine several already previewed removals with finalization
 in one request. Lens revalidates every scan, confirmation token, active
@@ -564,6 +768,16 @@ The browser uses these loopback-only control-plane endpoints:
   received records after its preview, even while the removal is checking the
   token, is not removed: the request answers `412 Precondition Failed`, and a
   new preview is needed.
+- `POST /api/ingest/stop` stops receiving without sealing: it closes the
+  listener and every sender connection and returns the status, as
+  `GET /api/ingest` does. A receiver that is not receiving is left as it is.
+- `POST /api/ingest/health/acknowledge` acknowledges the session-level health
+  causes the analyst saw, `{"causes": {"refused_records": 2}}` as
+  `session.health_causes` gave them, and returns the receiver state. Lens
+  clears up to that many of each cause, records the acknowledgement with its
+  time in `session.health_acknowledgements`, and keeps the session degraded
+  for causes that arrived since. It answers `409 Conflict` when the health is
+  not degraded, none of the causes is current, or the receiver case is not open.
 
 The mutation endpoints use the same setup-mutation protection as browser case
 operations. These endpoints are a local control plane; THOR sends evidence to

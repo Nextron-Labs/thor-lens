@@ -65,7 +65,7 @@ func (l *LiveCase) Rebuild(ctx context.Context, checkpoint LiveCheckpoint) (Live
 		}
 		return LiveSnapshot{}, err
 	}
-	if err := l.publishLiveRebuild(next, journal); err != nil {
+	if err := l.publishLiveRebuild(next, journal, nil); err != nil {
 		l.failed = true
 		return LiveSnapshot{}, fmt.Errorf("%w: replace live projection: %v", ErrLiveProjectionFail, err)
 	}
@@ -248,13 +248,19 @@ func (l *LiveCase) writeStagedRebuildBatch(
 	return nil
 }
 
-func (l *LiveCase) publishLiveRebuild(next liveProjectionState, journal liveRebuildJournal) error {
+// publishLiveRebuild verifies the staged batches before the swap and lists
+// and verifies them again after it, which reads and hashes all of them twice.
+// A caller that verified them without the query gate passes them as verified
+// instead (LiveCompaction).
+func (l *LiveCase) publishLiveRebuild(next liveProjectionState, journal liveRebuildJournal, verified []storage.LiveBatch) error {
 	stageRoot, backupDir, journalPath := liveRebuildPaths(l.cfg.CaseDir)
 	eventsDir := filepath.Join(l.cfg.CaseDir, "events")
 	currentBatches := filepath.Join(eventsDir, "batches")
 	replacementBatches := filepath.Join(stageRoot, "events", "batches")
-	if matches, exists, err := liveBatchTreeMatches(filepath.Join(stageRoot, "events"), journal.BatchIDs); err != nil || !exists || !matches {
-		return fmt.Errorf("staged live rebuild is invalid")
+	if verified == nil {
+		if matches, exists, err := liveBatchTreeMatches(filepath.Join(stageRoot, "events"), journal.BatchIDs); err != nil || !exists || !matches {
+			return fmt.Errorf("staged live rebuild is invalid")
+		}
 	}
 	if err := writeAtomicJSON(journalPath, journal, 0o600); err != nil {
 		return err
@@ -275,8 +281,14 @@ func (l *LiveCase) publishLiveRebuild(next liveProjectionState, journal liveRebu
 	if err := syncLiveImportDirectory(eventsDir); err != nil {
 		return err
 	}
-	batches, err := storage.ListLiveBatches(eventsDir)
-	if err != nil || !liveBatchIDsEqual(batches, journal.BatchIDs) {
+	batches := verified
+	if batches == nil {
+		var err error
+		if batches, err = storage.ListLiveBatches(eventsDir); err != nil {
+			return ErrLiveStateCorrupt
+		}
+	}
+	if !liveBatchIDsEqual(batches, journal.BatchIDs) {
 		return ErrLiveStateCorrupt
 	}
 	if err := materializeLiveProjection(l.cfg.CaseDir, next, batches); err != nil {

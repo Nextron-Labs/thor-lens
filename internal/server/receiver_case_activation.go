@@ -2,6 +2,7 @@ package server
 
 import (
 	"strings"
+	"time"
 
 	"github.com/rs/zerolog/log"
 )
@@ -63,8 +64,17 @@ func (h *caseHost) maybeActivateReceiverCase() {
 	if occupied {
 		return
 	}
+	// An activation opens the whole case. One that failed is retried after a
+	// delay that grows with every failure (liveRetryDelay), not at every
+	// projection tick; the checks above still report why the slot is empty.
+	now := time.Now()
+	if !h.activationDue(now) {
+		return
+	}
 
-	if err := h.activateCase(h.ingestion.caseDir); err != nil {
+	err := h.activateCase(h.ingestion.caseDir)
+	h.recordActivation(now, err)
+	if err != nil {
 		if h.recordAttempt(mcpStatusActivationFailed) {
 			log.Warn().Err(err).Str("case", h.ingestion.caseName).Msg("Queryable receiver case could not be activated automatically")
 		}

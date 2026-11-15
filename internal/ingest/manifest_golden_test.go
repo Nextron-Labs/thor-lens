@@ -6,20 +6,153 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
 
-// The receiver manifest is the durable state of a receive session, and a new
-// receiver must read every manifest an older one wrote. The tests in this file
-// pin its keys and values, and the summary the receiver derives from it. They
-// compare without regard to key order: the manifest is only ever decoded by
-// key, and neither it nor the summary is hashed.
+// The receiver manifest and its scan log are the durable state of a receive
+// session, and a new receiver must read every manifest an older one wrote. The
+// tests in this file pin their keys and values, and the summary the receiver
+// derives from them. They compare without regard to key order: the manifest
+// and the log are only ever decoded by key, and none of them is hashed.
 
-// goldenManifest is goldenManifestFixture as the receiver encoded it when this
-// test was written, indented. The decode test reads it as an existing manifest.
+// goldenScanLogFile is the name of the scan log in the goldens.
+const goldenScanLogFile = "manifest-scans-00000000000000aa.jsonl"
+
+// goldenManifestFile is the manifest file (version 2) of goldenManifestFixture,
+// indented, and goldenScanLog the lines of its scan log, each indented.
+const goldenManifestFile = `{
+	"version": 2,
+	"session_id": "session-golden",
+	"case_name": "golden-case",
+	"auto_managed": true,
+	"connections_accepted": 3,
+	"denied_connections": 4,
+	"transport_errors": 5,
+	"lifecycle": "finalization_failed",
+	"health": "degraded",
+	"records": 11,
+	"bytes": 4096,
+	"rejected": 6,
+	"diagnostics": 7,
+	"first_received_at": "2026-10-01T08:00:01Z",
+	"last_received_at": "2026-10-01T08:00:59Z",
+	"finalized_at": "2026-10-01T08:00:58Z",
+	"allow_partial": true,
+	"error": "finalization did not complete and must be retried",
+	"refused_records": 18,
+	"unstored_diagnostics": 19,
+	"scan_log": {
+		"file": "manifest-scans-00000000000000aa.jsonl",
+		"bytes": 1573,
+		"base": 17
+	},
+	"diagnostic_source": {
+		"key": "diagnostic",
+		"relative_path": "receiver-diagnostics.jsonl",
+		"name": "receiver-diagnostics.jsonl",
+		"hostname": "HOST-C",
+		"scan_id": "scan-c",
+		"records": 14,
+		"bytes": 96,
+		"diagnostics": 15,
+		"fallback": true
+	},
+	"unattributed_frames": 20,
+	"health_causes": {
+		"refused_records": 21
+	},
+	"health_acknowledgements": [
+		{
+			"acknowledged_at": "2026-10-01T08:00:57Z",
+			"by": "analyst",
+			"client": "web",
+			"health": "degraded",
+			"causes": {
+				"unidentified_records": 22
+			}
+		}
+	]
+}`
+
+const goldenScanLog = `{
+	"key": "host-a\u0000scan-a",
+	"source": {
+		"key": "host-a\u0000scan-a",
+		"relative_path": "sources/HOST-A_scan-a_00aa.jsonl",
+		"name": "HOST-A_scan-a_00aa.jsonl",
+		"hostname": "HOST-A",
+		"scan_id": "scan-a",
+		"records": 10,
+		"bytes": 4000,
+		"diagnostics": 1,
+		"fallback": true
+	},
+	"scan": {
+		"key": "host-a\u0000scan-a",
+		"scan_ref": "scan-00aa",
+		"hostname": "HOST-A",
+		"scan_id": "scan-a",
+		"records": 10,
+		"first_received_at": "2026-10-01T08:00:02Z",
+		"last_received_at": "2026-10-01T08:00:50Z",
+		"startup_observed_at": "2026-10-01T08:00:03Z",
+		"startup_time_basis": "thor_startup_record_meta_time",
+		"last_error_message": "lock failed",
+		"last_error_at": "2026-10-01T08:00:40Z",
+		"last_error_time_basis": "thor_record_meta_time",
+		"assessments": {
+			"alerts": 2,
+			"warnings": 1
+		},
+		"messages": {
+			"infos": 4
+		},
+		"reported_assessments": {
+			"alerts": 2,
+			"warnings": 1
+		},
+		"reported_messages": {
+			"infos": 5
+		},
+		"finish_observed": true,
+		"completion_marker_count": 2,
+		"finish_observed_at": "2026-10-01T08:00:45Z",
+		"finish_end_time": "2026-10-01T08:00:44Z",
+		"post_finish_records": 8,
+		"conflicting_finish": true,
+		"first_peer": "192.0.2.10",
+		"last_peer": "198.51.100.7",
+		"several_peers": true,
+		"rejected_frames": 23,
+		"footer_started": true
+	}
+}
+{
+	"key": "host-b\u0000scan-b",
+	"removed": {
+		"key": "host-b\u0000scan-b",
+		"scan_ref": "scan-00bb",
+		"hostname": "HOST-B",
+		"scan_id": "scan-b",
+		"records": 12,
+		"bytes": 900,
+		"first_received_at": "2026-10-01T08:00:05Z",
+		"last_received_at": "2026-10-01T08:00:09Z",
+		"removed_at": "2026-10-01T08:00:30Z",
+		"source_name": "HOST-B_scan-b_00bb.jsonl",
+		"source_relative_path": "sources/HOST-B_scan-b_00bb.jsonl",
+		"source_discarded": true,
+		"ignored_records": 13,
+		"last_ignored_at": "2026-10-01T08:00:31Z"
+	}
+}`
+
+// goldenManifest is goldenManifestFixture as a version-1 receiver encoded it,
+// in one file, indented. The decode test reads it as an existing manifest.
 const goldenManifest = `{
 	"version": 1,
 	"session_id": "session-golden",
@@ -199,15 +332,34 @@ const goldenManifestSummary = `{
 			"finish_end_time": "2026-10-01T08:00:44Z",
 			"post_finish_records": 8,
 			"conflicting_finish": true,
+			"first_peer": "192.0.2.10",
+			"last_peer": "198.51.100.7",
+			"several_peers": true,
+			"rejected_frames": 23,
 			"coverage": "count_mismatch",
 			"population_eligible": false
+		}
+	],
+	"unattributed_frames": 20,
+	"health_causes": {
+		"refused_records": 21
+	},
+	"health_acknowledgements": [
+		{
+			"acknowledged_at": "2026-10-01T08:00:57Z",
+			"by": "analyst",
+			"client": "web",
+			"health": "degraded",
+			"causes": {
+				"unidentified_records": 22
+			}
 		}
 	]
 }`
 
 // goldenMinimalManifest is a session with one scan that sent only a startup
-// record, as the receiver encoded it when this test was written: the keys of
-// zero values that it leaves out are missing.
+// record, as a version-1 receiver encoded it: the keys of zero values that it
+// leaves out are missing.
 const goldenMinimalManifest = `{
 	"version": 1,
 	"session_id": "session-minimal",
@@ -320,6 +472,8 @@ func goldenManifestFixture() manifest {
 		Records: 11, Bytes: 4096, Rejected: 6, Diagnostics: 7,
 		FirstReceivedAt: goldenTime(1), LastReceivedAt: goldenTime(59), FinalizedAt: goldenTime(58),
 		AllowPartial: true, Error: "finalization did not complete and must be retried",
+		RefusedRecords: 18, UnstoredDiagnostics: 19,
+		ScanLog: &manifestScanLog{File: goldenScanLogFile, Bytes: 1573, Base: 17},
 		Sources: map[string]*manifestSource{key: {
 			Key: key, RelativePath: "sources/HOST-A_scan-a_00aa.jsonl", SourceEvidence: timeline.SourceEvidence{
 				Name: "HOST-A_scan-a_00aa.jsonl", Hostname: "HOST-A", ScanID: "scan-a",
@@ -337,6 +491,7 @@ func goldenManifestFixture() manifest {
 				ReportedAssessments: map[string]int64{"alerts": 2, "warnings": 1}, ReportedMessages: map[string]int64{"infos": 5},
 				FinishObserved: true, CompletionMarkerCount: 2,
 				FinishObservedAt: goldenTime(45), FinishEndTime: goldenTime(44), PostFinishRecords: 8, ConflictingFinish: true,
+				FirstPeer: "192.0.2.10", LastPeer: "198.51.100.7", SeveralPeers: true, RejectedFrames: 23,
 			},
 			FooterStarted: true,
 		}},
@@ -352,6 +507,11 @@ func goldenManifestFixture() manifest {
 				Records: 14, Bytes: 96, Diagnostics: 15, Fallback: true,
 			},
 		},
+		UnattributedFrames: 20, HealthCauses: map[string]int64{"refused_records": 21},
+		HealthAcknowledgements: []timeline.IngestionHealthAcknowledgement{{
+			AcknowledgedAt: *goldenTime(57), By: "analyst", Client: "web", Health: "degraded",
+			Causes: map[string]int64{"unidentified_records": 22},
+		}},
 	}
 }
 
@@ -360,8 +520,8 @@ func goldenManifestFixture() manifest {
 func goldenMinimalManifestFixture() manifest {
 	const key = "host-a\x00scan-a"
 	return manifest{
-		Version: manifestVersion, SessionID: "session-minimal", CaseName: "golden-case",
-		Lifecycle: LifecycleOpen, Health: HealthHealthy, Records: 1, Bytes: 300,
+		Version: manifestVersionSingleFile, SessionID: "session-minimal", CaseName: "golden-case",
+		Lifecycle: LifecycleOpen, Health: HealthHealthy, Records: 1, Bytes: 300, ScanLog: &manifestScanLog{},
 		FirstReceivedAt: goldenTime(1), LastReceivedAt: goldenTime(1),
 		Sources: map[string]*manifestSource{key: {
 			Key: key, RelativePath: "sources/HOST-A_scan-a_00aa.jsonl", SourceEvidence: timeline.SourceEvidence{
@@ -380,6 +540,47 @@ func goldenMinimalManifestFixture() manifest {
 	}
 }
 
+// singleFileFixture returns what reading state from a version-1 manifest
+// yields: the receiver names no scan log for it until Open upgrades it, and
+// the counters of the receiver limits came later, as did the senders, the
+// rejected frames and the health causes.
+func singleFileFixture(state manifest) manifest {
+	state.Version, state.ScanLog = manifestVersionSingleFile, &manifestScanLog{}
+	state.RefusedRecords, state.UnstoredDiagnostics = 0, 0
+	state.UnattributedFrames, state.HealthCauses, state.HealthAcknowledgements = 0, nil, nil
+	scans := make(map[string]*manifestScan, len(state.Scans))
+	for key, scan := range state.Scans {
+		earlier := cloneManifestScan(scan)
+		earlier.FirstPeer, earlier.LastPeer, earlier.SeveralPeers, earlier.RejectedFrames = "", "", false, 0
+		scans[key] = &earlier
+	}
+	state.Scans = scans
+	return state
+}
+
+// singleFileSummary is the summary of a version-1 manifest: summary without
+// the keys that came later.
+func singleFileSummary(t *testing.T, summary string) string {
+	t.Helper()
+	var value map[string]any
+	if err := json.Unmarshal([]byte(summary), &value); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"unattributed_frames", "health_causes", "health_acknowledgements"} {
+		delete(value, key)
+	}
+	for _, scan := range value["scans"].([]any) {
+		for _, key := range []string{"first_peer", "last_peer", "several_peers", "rejected_frames"} {
+			delete(scan.(map[string]any), key)
+		}
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
 func TestManifestEncodingKeepsEveryKeyAndValue(t *testing.T) {
 	fixture := goldenManifestFixture()
 	requireEveryFieldSet(t, "manifest", reflect.ValueOf(fixture))
@@ -387,27 +588,60 @@ func TestManifestEncodingKeepsEveryKeyAndValue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := canonicalJSON(t, data), canonicalJSON(t, []byte(goldenManifest)); got != want {
+	if got, want := canonicalJSON(t, data), canonicalJSON(t, []byte(goldenManifestFile)); got != want {
 		t.Errorf("manifest encoding\n%s\nwant\n%s", got, want)
+	}
+	scanLog, err := encodeScanLogEntries(fixture, scanLogKeys(fixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if int64(len(scanLog)) != fixture.ScanLog.Bytes || string(scanLog) != compactJSONLines(t, goldenScanLog) {
+		t.Errorf("scan log encoding (%d bytes)\n%s\nwant (%d bytes)\n%s", len(scanLog), scanLog, fixture.ScanLog.Bytes, goldenScanLog)
 	}
 }
 
-// TestExistingManifestsDecodeToTheSameState reads manifests in the encoding of
-// the receiver that wrote the goldens through every reader of a manifest: Open,
-// the committed checkpoint and ReadSessionIdentity.
+// compactJSONLines returns the JSON values in text, compact, one per line.
+func compactJSONLines(t *testing.T, text string) string {
+	t.Helper()
+	decoder := json.NewDecoder(strings.NewReader(text))
+	var lines bytes.Buffer
+	for decoder.More() {
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Compact(&lines, value); err != nil {
+			t.Fatal(err)
+		}
+		lines.WriteByte('\n')
+	}
+	return lines.String()
+}
+
+// TestExistingManifestsDecodeToTheSameState reads manifests in the encodings of
+// the receivers that wrote the goldens through every reader of a manifest:
+// Open, the committed checkpoint and ReadSessionIdentity. Open upgrades a
+// version-1 manifest; what it saves reads back as the same state.
 func TestExistingManifestsDecodeToTheSameState(t *testing.T) {
 	for _, test := range []struct {
-		name, manifest, summary string
-		want                    manifest
+		name    string
+		files   map[string]string
+		summary string
+		want    manifest
 	}{
-		{"every field set", goldenManifest, goldenManifestSummary, goldenManifestFixture()},
-		{"zero values left out", goldenMinimalManifest, goldenMinimalManifestSummary, goldenMinimalManifestFixture()},
+		{"every field set", map[string]string{manifestFileName: goldenManifestFile, goldenScanLogFile: compactJSONLines(t, goldenScanLog)},
+			goldenManifestSummary, goldenManifestFixture()},
+		{"version 1, every field set", map[string]string{manifestFileName: goldenManifest},
+			singleFileSummary(t, goldenManifestSummary), singleFileFixture(goldenManifestFixture())},
+		{"version 1, zero values left out", map[string]string{manifestFileName: goldenMinimalManifest},
+			goldenMinimalManifestSummary, goldenMinimalManifestFixture()},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			sessionDir := t.TempDir()
-			path := filepath.Join(sessionDir, manifestFileName)
-			if err := os.WriteFile(path, []byte(test.manifest), 0o600); err != nil {
-				t.Fatal(err)
+			for name, content := range test.files {
+				if err := os.WriteFile(filepath.Join(sessionDir, name), []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
 			committed, err := readCommittedManifest(sessionDir, test.want.CaseName)
 			if err != nil {
@@ -433,8 +667,14 @@ func TestExistingManifestsDecodeToTheSameState(t *testing.T) {
 			if err != nil || created {
 				t.Fatalf("load manifest: created=%v err=%v", created, err)
 			}
-			if !reflect.DeepEqual(loaded, test.want) {
-				t.Errorf("loaded manifest = %#v\nwant %#v", loaded, test.want)
+			upgraded := test.want
+			upgraded.Version, upgraded.ScanLog = manifestVersion, loaded.ScanLog
+			if !reflect.DeepEqual(loaded, upgraded) || !validScanLogName(loaded.ScanLog.File) {
+				t.Errorf("loaded manifest = %#v\nwant %#v", loaded, upgraded)
+			}
+			reread, err := readCommittedManifest(sessionDir, test.want.CaseName)
+			if err != nil || !reflect.DeepEqual(reread, loaded) {
+				t.Errorf("manifest read after Open = %#v, %v\nwant %#v", reread, err, loaded)
 			}
 		})
 	}

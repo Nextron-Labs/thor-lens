@@ -40,9 +40,10 @@ func TestLiveIngestViewAgreesWithTheSealedCaseOnPopulationEligibility(t *testing
 			map[string]bool{"scan-a": true, "scan-b": true}},
 		// Host A's only finished scan carries conflicting markers. The browser
 		// used to see finish_observed and call the host covered; the sealed
-		// case marks every scan of the degraded session ineligible.
+		// case marks that scan ineligible, and the other one eligible.
 		{"conflicting finish marker", join(cleanA, []string{finishAgain}, cleanB), true,
-			map[string]bool{"scan-a": false, "scan-b": false}},
+			map[string]bool{"scan-a": false, "scan-b": true}},
+		// One connection carried both scans and the rejected frame.
 		{"rejected frame", join(cleanA, cleanB, []string{"not-json"}), true,
 			map[string]bool{"scan-a": false, "scan-b": false}},
 	} {

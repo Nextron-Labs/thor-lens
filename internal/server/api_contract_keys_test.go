@@ -35,10 +35,13 @@ func TestAPIContractKeysMatchTheGoEncoding(t *testing.T) {
 	encoded := map[string][]string{
 		"ServerAppState":        encodedKeys(t, serverAppState{}),
 		"CaseSummary":           encodedKeys(t, caseSummary{}),
+		"CaseRemovalPreview":    encodedKeys(t, caseRemovalPreview{}),
+		"CaseWorkCounts":        encodedKeys(t, storage.CaseWorkCounts{}),
 		"ImportJob":             encodedKeys(t, importJobDTO{}),
 		"MCPInfo":               encodedKeys(t, mcpSetupDTO{}),
 		"NetworkIngestResponse": encodedKeys(t, ingestionServiceDTO{}),
 		"NetworkIngestSnapshot": encodedKeys(t, ingestionSnapshotDTO{}),
+		"IngestReceiverLimits":  encodedKeys(t, ingest.Limits{}),
 		// The receiver snapshot and the case metadata share these interfaces.
 		"IngestScanSummary":   encodedKeys(t, ingest.ScanSummary{}, timeline.IngestionScanMeta{}),
 		"IngestSourceSummary": encodedKeys(t, ingest.SourceSummary{}, timeline.IngestionSourceMeta{}),
@@ -50,6 +53,8 @@ func TestAPIContractKeysMatchTheGoEncoding(t *testing.T) {
 		"AIAssessment": encodedKeys(t, storage.AIAssessment{}),
 		// The values of /api/tags?include=origin.
 		"TagOriginCounts": encodedKeys(t, storage.TagOriginCounts{}),
+		// An entry of the receiver session's health_acknowledgements.
+		"IngestHealthAcknowledgement": encodedKeys(t, timeline.IngestionHealthAcknowledgement{}),
 	}
 	for name, keys := range encoded {
 		if added, removed := keyDifference(keys, listed[name]), keyDifference(listed[name], keys); len(added)+len(removed) > 0 {

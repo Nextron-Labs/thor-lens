@@ -56,6 +56,26 @@ func Acquire(path string) (*Lock, error) {
 	return &Lock{file: file}, nil
 }
 
+// Held reports whether another owner holds the lock on the file at path. See
+// the package documentation of Held.
+func Held(path string) (bool, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	if errors.Is(err, unix.ENOENT) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer unix.Close(fd)
+	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
+			return true, nil
+		}
+		return false, err
+	}
+	return false, unix.Flock(fd, unix.LOCK_UN)
+}
+
 // Close releases the lock. It is safe to call more than once.
 func (l *Lock) Close() error {
 	if l == nil || l.file == nil {

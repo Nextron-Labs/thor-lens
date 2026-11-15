@@ -309,6 +309,13 @@ its first and last 1 KiB, with an `oversize_line` import diagnostic that gives t
 line's length. Format detection skips such a line. The other lines keep their
 line numbers and event IDs.
 
+A record yields one timeline row per time it names, and every row carries the
+whole raw record. A record that names more than 64 times keeps the rows of its
+first 64, in time order, and gets a `row_limit` import diagnostic that says how
+many rows it had and how many were dropped; its `raw_record` still holds every
+time. Real THOR logs have at most 8 rows per record. Network-received cases
+apply the same limit.
+
 The importer writes events to Parquet one month at a time, in row groups of at
 most 10,000 rows or about 64 MiB of text, whichever comes first. When the months
 it has not written yet hold about 256 MiB together, it writes the largest of
@@ -447,6 +454,12 @@ Serve options:
 | `--ingest-allow-cidr` | Restrict receiver connections to this source network. Repeat for additional networks. If omitted, any source that can reach the listener may connect. |
 | `--ingest-log-timezone` | Case-wide timezone for zone-less timestamps extracted from received log-line content. Accepts `Local`, `UTC`, or an IANA name. Receiver default: `UTC`. |
 | `--ingest-max-connections` | Maximum concurrent THOR sender connections. Default: `1024`; accepted range: `1`–`65536`. |
+| `--ingest-max-connections-per-source` | Maximum concurrent THOR sender connections from one source IP address, so that one host or relay cannot take every connection. Default: half of `--ingest-max-connections` (`512`); accepted range: `1` to `--ingest-max-connections`. |
+| `--ingest-max-scans` | Maximum THOR scans one receive session holds. Records of further scans are refused, kept as receiver diagnostics and counted. Default: `10000`; accepted range: `1`–`1000000`. |
+| `--ingest-max-scans-per-connection` | Maximum THOR scans one sender connection carries, as a Syslog relay may. Records of further scans are refused like those past `--ingest-max-scans`. Default: `1000`; at most `--ingest-max-scans`. |
+| `--ingest-max-diagnostics-mib` | MiB of rejected frames a receive session keeps as diagnostics; later ones are counted but not kept. Default: `64`. |
+| `--ingest-max-session-mib` | MiB a receive session may store before receiving pauses until scans are removed. Default: `0`, no limit. |
+| `--ingest-min-free-mib` | Free MiB to leave on the disk of the cases directory; below it receiving pauses until there is room again. Default: `1024`; `0` turns the check off. |
 
 ### Browser imports
 
@@ -572,11 +585,16 @@ receiver is deliberately open to every source that can reach its bind address
 and port. This avoids source-network configuration delays during incident
 response, but the Syslog transport has no Lens client token or sender identity.
 Invalid traffic is not imported as evidence: rejected frames within the size
-limit are retained as diagnostics and make receiver health partial, while
-oversized frames are counted and discarded. A sender that constructs valid THOR
-JSON Log v3 records can still submit them, so restrict the listener with
-`--ingest-allow-cidr`, host firewall rules, or both when the network is not
-trusted.
+limit are retained as diagnostics, while oversized frames are counted and
+discarded. Either makes the scans of its connection ineligible for clean
+population statistics; on a connection that carried no scan, such as a port
+probe, it is counted as noise and changes nothing. A sender that constructs
+valid THOR JSON Log v3 records can still submit them, under any host name and
+scan ID, so restrict the listener with `--ingest-allow-cidr`, host firewall
+rules, or both when the network is not trusted. Lens records the address of
+each scan's first and last sender, flags a scan fed by several addresses, and
+logs accepted and denied connections (see
+[docs/network-ingestion.md](docs/network-ingestion.md#sender-provenance)).
 
 Point THOR at the local convenience receiver with
 `sudo ./thor-linux-64 --remote-log 192.168.178.36:9443:JSON:TCP`, or at the TLS
@@ -604,8 +622,9 @@ silently displaces another open case, whether it was selected with `--case` or o
 in the UI before the first batch arrived. Operations shows both the receiver
 destination and the case MCP is actually serving.
 
-Finalization stops receipt, catches up any remaining committed records, and
-seals the existing case without re-importing it. Partial finalization must be
+Finalization stops receipt, catches up any remaining committed records,
+compacts the Parquet files that many small batches left, and seals the existing
+case; its events and their IDs stay the same. Partial finalization must be
 requested explicitly. The pre-seal review groups attempts by host, identifies
 failed attempts that have a successful same-host retry, and can permanently
 delete selected safe candidates atomically before sealing. A retained failed attempt is reported
@@ -613,6 +632,14 @@ separately when that host also has a completed scan; only a host without any
 usable completed scan makes host coverage partial. Population analysis keeps
 complete and incomplete attempts separate because absence from an incomplete
 scan is not negative evidence.
+
+The receiver's controls (its status, the THOR sender instructions, the received
+scans with **Delete scan**, and the seal) are on the start page's **Network
+receiver** tab and, while the receiver's case is open, in **Operations**, where
+the case opens when it opens itself. Every seal asks for confirmation: the
+dialog names the hosts received with their scan counts and says that receipt
+stops for every sender. THOR Lens receives again only after a restart, into a
+new case.
 
 The destination case is selected when the service starts and is shown, but not
 changed, on the setup page. An unfinished automatically managed receive case is
@@ -643,9 +670,9 @@ are shortened visually without changing the stored name.
 |--------|-------|--------|
 | Open | **Open** beside a saved case | Opens the case and its timeline. A case that another THOR Lens process has open is refused. |
 | Switch | **Switch case…** in the case-name menu of the case header | Lists the other saved cases, the most recently opened first (with a search when there are more than eight), marks the network receiver's case, and says what switching stops, as **Close case…** does. **Switch** beside a case closes the current case, as **Close** does, and opens that one. If the current case cannot be closed, it stays open and the dialog says why. If the other case does not open, the current case stays closed and **Open case** says why, as a failed **Open** does. |
-| Operations | **Operations** in the case header | Opens the in-case operator dashboard with case and volume capacity, receiver/scans, MCP binding, requests, and workers. The open case and current analysis state remain available. |
+| Operations | **Operations** in the case header | Opens the in-case operator dashboard with case and volume capacity, receiver/scans, MCP binding, requests, and workers. When the open case is the receiver's destination, it shows the receiver's controls, as the start page's **Network receiver** tab does. The open case and current analysis state remain available. |
 | Close | **Close case…** in the case-name menu of the case header | Closes the current case for the whole service, interrupts MCP requests, cancels active built-in AI runs, and returns to the case launcher. No case files are deleted and the receiver continues independently. Open a case manually to restore MCP; automatic receiver binding resumes only after a service restart. |
-| Delete | Trash button beside a saved case | Opens a confirmation dialog that names the case and, after confirmation, permanently deletes that case folder. |
+| Delete | Trash button beside a saved case | Opens a confirmation dialog that names the case, repeats the facts of its card with the time range of its events, and counts its saved work. After confirmation it permanently deletes that case folder and, for a case received over the network, its receive session. |
 
 Deleting is deliberately separate from closing and cannot be undone. The warning
 identifies the exact case and explains that all case data is deleted, including:
@@ -661,6 +688,19 @@ case directory first if any of its generated data or analyst work must be kept.
 THOR Lens refuses to delete a case while a case is open or an import is running, and it
 asks for a fresh confirmation if the listed case changed in the meantime. Close
 the current case before deleting a case from the start page.
+
+The dialog counts the tags, comments, verdicts, bookmarks and agent runs saved
+in the case when it opens. When there are any, or they cannot be counted, the
+case name must be typed before the case can be deleted. The counts are read
+from the case's databases read-only, and not at all while another THOR Lens
+process has the case open. A case received over the network also loses the raw
+records its receiver kept outside the case folder, in
+`<cases-dir>/.incoming/<case>/` (see
+[Network ingestion](docs/network-ingestion.md)); the dialog says so. THOR Lens
+moves the case and that receive session aside together before it deletes them,
+so a deletion that fails leaves neither half. A second THOR Lens process can
+share the cases directory: a case that it has open, or whose receive session its
+receiver uses, is not deleted (`409 Conflict`, naming the other process).
 
 MCP routes are exposed by default when serving over HTTP and become available
 after a case is open. The standard MCP HTTP endpoint is
@@ -1082,10 +1122,11 @@ The local HTTP API has these route groups; the web UI uses most of them:
 
 | Group | Routes |
 |-------|--------|
-| Setup and case lifecycle | `GET /api/app-state`, `GET /api/cases`, `GET /api/cases/{name}/system-info`, `POST /api/cases/{name}/activate`, `POST /api/case/close`, `DELETE /api/cases/{name}` |
+| Setup and case lifecycle | `GET /api/app-state`, `GET /api/cases`, `GET /api/cases/{name}/system-info`, `GET /api/cases/{name}/removal-preview`, `POST /api/cases/{name}/activate`, `POST /api/case/close`, `DELETE /api/cases/{name}` |
 | Service operations | `GET /api/operations` |
 | Browser imports | `POST /api/imports`, `GET /api/imports/{id}`, `POST /api/imports/{id}/cancel`, `GET /api/imports/{id}/diagnostics` |
-| Network ingestion | `GET /api/ingest`, `POST /api/ingest/finalize`, `POST /api/ingest/scans/{scan_ref}/removal-preview`, `DELETE /api/ingest/scans/{scan_ref}` |
+| Network ingestion | `GET /api/ingest`, `POST /api/ingest/finalize`, `POST /api/ingest/stop`, `POST /api/ingest/scans/{scan_ref}/removal-preview`, `DELETE /api/ingest/scans/{scan_ref}` |
+| Network ingestion health | `POST /api/ingest/health/acknowledge` (the session-level health causes the analyst saw; see [docs/network-ingestion.md](docs/network-ingestion.md#sender-provenance)) |
 | Case and counts | `GET /api/meta`, `/api/time-kinds`, `/api/hostname-counts`, `/api/filtered-counts` |
 | Buckets | `GET /api/buckets`, `/api/buckets-by-type`, `/api/buckets-by-score` |
 | Events | `GET /api/events`, `GET /api/event/{id}`, `GET /api/reference-targets`, and lane-aware `GET /api/case-events` (`actionable`, `needs_review`, `ai_cleared`, or `dismissed`; annotation `types` include `assessment`; `run_id` keeps one agent run's events; a row that Needs review holds for a benign AI verdict on a score of 60 or higher carries `case_lane_reason: "benign_high_score"`) |
@@ -1544,6 +1585,23 @@ Increase worker count:
 ./thorlens import --log ./audit.jsonl --case demo --workers 8
 ```
 
+### A diagnostic or an error says `internal error`
+
+THOR Lens hit a panic, a bug in its own code, and kept it to the work that hit
+it, so that one record cannot stop the service. A record whose parse panics,
+in a file import or among received records, is kept as an unparsed record with
+an `internal_error` import diagnostic, and the import or projection goes on; a
+received frame whose record parse panics is kept as a receiver diagnostic. A
+panic while an import reads a file or writes its events fails that import with
+`internal error (details in the log)`, a panic in a browser import fails its
+job, a panic on a receiver connection closes that connection and counts a
+transport error, and a panic in the live projection makes it retry after a
+delay that grows from one second to one minute. The panic value and its stack
+are in the service log, at most ten parse panics a minute, and not in the
+case. A restart does not parse such a record again: its unparsed record stays
+in its live batch, and receiver diagnostics are never parsed as records.
+Please report the log entry, with the record if you can share it.
+
 ### A case does not open after its annotations database could not be upgraded
 
 `annotations.sqlite` records its schema version. When a newer THOR Lens opens a
@@ -1599,6 +1657,27 @@ service or a `thorlens import` may be using the same cases directory. To free th
 space sooner, stop every THOR Lens process that uses the cases directory and
 delete them. Do not delete `.replaced-<name>-<UTC time>` directories this way:
 they are cases kept by `import --replace`.
+
+### Newly received records are not ready for analysis
+
+The **Network receiver** tab shows this, and `GET /api/ingest` reports
+`projection_status: "retrying"`, when Lens cannot add received records to the
+case, for example because the disk is full or the case directory is not
+writable. The records stay in the receive session. Lens retries after 250
+milliseconds, then waits twice as long after each failure, up to 30 seconds;
+`projection_failures` counts the failures and `projection_retry_at` gives the
+next attempt. The service log names the cause. Once it is fixed, the next retry
+catches up, within 30 seconds; queries keep working meanwhile.
+
+### The receiver shows Receiving paused
+
+The receive session reached `--ingest-max-session-mib`, the disk of the cases
+directory has less than `--ingest-min-free-mib` free, or a write found the disk
+full; `GET /api/ingest` names the cause in `session.limits.pause_reason`.
+Senders stay connected and their records wait. Free disk space, or remove
+received scans the case does not need, and receiving resumes by itself. To
+change a limit, restart the service with a different value. See
+[Limits on what senders store](docs/network-ingestion.md#limits-on-what-senders-store).
 
 ### MCP client cannot connect
 

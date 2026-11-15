@@ -170,7 +170,8 @@ func TestCloseKeepsAFrameReadBeforeTheStop(t *testing.T) {
 			},
 		},
 		{
-			name: "left incomplete by its sender", rejected: 1, health: HealthDegraded,
+			// Its connection carried no scan, so the frame is noise.
+			name: "left incomplete by its sender", rejected: 1, health: HealthHealthy,
 			send: func(t *testing.T, peer net.Conn) {
 				if _, err := io.WriteString(peer, record[:len(record)/2]); err != nil {
 					t.Fatalf("send: %v", err)

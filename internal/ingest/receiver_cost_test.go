@@ -102,7 +102,8 @@ func BenchmarkReceiverNewScan(b *testing.B) {
 }
 
 // BenchmarkReceiverCheckpoint measures one group checkpoint (fsync of the one
-// dirty spool and the manifest rewrite) with the given number of sources.
+// dirty spool, the scan log write of its scan and the manifest rewrite) with
+// the given number of sources.
 func BenchmarkReceiverCheckpoint(b *testing.B) {
 	for _, sources := range []int{100, 1000, 10000} {
 		b.Run(fmt.Sprintf("sources=%d", sources), func(b *testing.B) {
@@ -119,7 +120,7 @@ func BenchmarkReceiverCheckpoint(b *testing.B) {
 			for range b.N {
 				receiver.dirtyManifest = true
 				if dirty != nil {
-					receiver.dirtySources[dirty.RelativePath] = struct{}{}
+					receiver.markDirtyLocked(dirty)
 				}
 				if err := receiver.flushLocked(); err != nil {
 					b.Fatal(err)
@@ -139,9 +140,9 @@ func BenchmarkReceiverCheckpointLockWait(b *testing.B) {
 		b.Run(fmt.Sprintf("sources=%d", sources), func(b *testing.B) {
 			receiver := openReceiverWithScans(b, sources, true)
 			receiver.stopFlushLoop()
-			var dirty string
+			var dirty *manifestSource
 			for _, source := range receiver.state.Sources {
-				dirty = source.RelativePath
+				dirty = source
 				break
 			}
 			stop := make(chan struct{})
@@ -164,8 +165,7 @@ func BenchmarkReceiverCheckpointLockWait(b *testing.B) {
 			b.ResetTimer()
 			for range b.N {
 				receiver.mu.Lock()
-				receiver.dirtyManifest = true
-				receiver.dirtySources[dirty] = struct{}{}
+				receiver.markDirtyLocked(dirty)
 				request := receiver.checkpointRequestLocked("could not checkpoint received THOR records")
 				receiver.mu.Unlock()
 				receiver.processMu.RLock()

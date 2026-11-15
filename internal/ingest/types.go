@@ -6,6 +6,7 @@ package ingest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/timeline"
@@ -23,6 +24,15 @@ const (
 	minimumRecordBytes        = 1 << 10
 	checkpointRecordLimit     = 256
 	checkpointInterval        = 100 * time.Millisecond
+
+	defaultIdleConnectionAge = time.Minute
+	// DefaultMaxScans is the largest session the receiver cost benchmarks
+	// cover. A THOR process sends one scan over its own connection;
+	// DefaultMaxScansPerConnection leaves room for a relay that forwards many,
+	// while one connection can fill no more than a tenth of a session.
+	DefaultMaxScans              = 10000
+	DefaultMaxScansPerConnection = 1000
+	MaximumScans                 = 1000000
 )
 
 var (
@@ -43,6 +53,25 @@ var (
 	ErrScanRemovalConflict   = errors.New("received scan removal can no longer be restored")
 )
 
+// ActiveConnectionsError is the error Finalize and CheckFinalize refuse a
+// seal with while sender connections are open; it is ErrActiveConnections.
+type ActiveConnectionsError struct {
+	// Connections counts the open sender connections and Idle those of them
+	// that have carried no frame for IdleAge, the IdleConnectionAge.
+	Connections int
+	Idle        int
+	IdleAge     time.Duration
+	// IdleHosts names the hosts whose scans the idle connections carried,
+	// sorted and at most maxNamedIdleHosts of them.
+	IdleHosts []string
+}
+
+func (e *ActiveConnectionsError) Error() string {
+	return fmt.Sprintf("%v: %d open, %d idle", ErrActiveConnections, e.Connections, e.Idle)
+}
+
+func (e *ActiveConnectionsError) Is(target error) bool { return target == ErrActiveConnections }
+
 // Config configures one receiver session. One receiver maps to one future case.
 // AllowedCIDRs is required for a non-loopback listener and is enforced against
 // every accepted connection. TLS authenticates the server, not the sender; the
@@ -60,12 +89,39 @@ type Config struct {
 	AllowedCIDRs      []string
 	MaxRecordBytes    int
 	MaxConnections    int
+	// MaxConnectionsPerSource bounds the connections one source IP address
+	// may hold at once, so that one host, relay or NAT gateway cannot take
+	// every connection. Zero means half of MaxConnections.
+	MaxConnectionsPerSource int
 	// MaxInFlightFrames bounds the frames that are parsed and stored at once.
 	// Frames being received share MaxInFlightFrames x MaxRecordBytes bytes.
 	MaxInFlightFrames int
 	HandshakeTimeout  time.Duration
 	FrameTimeout      time.Duration
-	Finalize          FinalizeFunc
+	// MaxScans bounds the scans one session identifies, and
+	// MaxScansPerConnection the scans one connection carries; zero means the
+	// default. A record of a scan past either limit is refused: it is kept as
+	// a receiver diagnostic and counted in Limits.RefusedRecords.
+	MaxScans              int
+	MaxScansPerConnection int
+	// MaxDiagnosticBytes bounds the diagnostic spool; zero means the default.
+	// A rejected frame past it is counted, in Limits.UnstoredDiagnostics too,
+	// but not kept.
+	MaxDiagnosticBytes int64
+	// MaxSessionBytes bounds the bytes the session stores, and MinFreeBytes
+	// is the free space receipt leaves on the volume of the cases directory;
+	// zero turns either off. Past either, receipt pauses: every sender waits
+	// before its next frame until there is room again.
+	MaxSessionBytes int64
+	MinFreeBytes    int64
+	// FreeSpace returns the bytes that the volume holding path has free for
+	// the receiver; nil asks the operating system.
+	FreeSpace func(path string) (uint64, error)
+	Finalize  FinalizeFunc
+	// IdleConnectionAge is how long a sender connection must have carried no
+	// frame to count as idle; zero means a minute. Idle connections are
+	// counted in the snapshot and named when a seal is refused.
+	IdleConnectionAge time.Duration
 }
 
 // LifecycleState is persisted in the receiver manifest.
@@ -199,6 +255,33 @@ type Summary struct {
 	// GET /api/app-state, sets them to nil, which omits the keys.
 	Sources []SourceSummary `json:"sources,omitzero"`
 	Scans   []ScanSummary   `json:"scans,omitzero"`
+
+	// UnattributedFrames counts the rejected frames of connections that
+	// carried no scan, which change no scan's eligibility. HealthCauses are
+	// the causes of a degraded Health that no scan carries, since the last of
+	// the HealthAcknowledgements (see Receiver.AcknowledgeHealth).
+	UnattributedFrames     int64                                     `json:"unattributed_frames,omitempty"`
+	HealthCauses           map[string]int64                          `json:"health_causes,omitempty"`
+	HealthAcknowledgements []timeline.IngestionHealthAcknowledgement `json:"health_acknowledgements,omitempty"`
+}
+
+// Limits reports the receiver's limits on what senders store, and what they
+// held back. A maximum of zero is off.
+type Limits struct {
+	MaxScans              int   `json:"max_scans"`
+	MaxScansPerConnection int   `json:"max_scans_per_connection"`
+	MaxDiagnosticBytes    int64 `json:"max_diagnostic_bytes"`
+	MaxSessionBytes       int64 `json:"max_session_bytes"`
+	MinFreeBytes          int64 `json:"min_free_bytes"`
+	// RefusedRecords counts the records refused because their scan was past
+	// a scan limit; each is a rejected frame too.
+	RefusedRecords int64 `json:"refused_records"`
+	// UnstoredDiagnostics counts the rejected frames that were counted but
+	// not kept: the diagnostics had reached their limit, or the disk was full.
+	UnstoredDiagnostics int64 `json:"unstored_diagnostics"`
+	// Paused is set while receipt waits for space; PauseReason says for what.
+	Paused      bool   `json:"paused"`
+	PauseReason string `json:"pause_reason,omitempty"`
 }
 
 type Snapshot struct {
@@ -207,6 +290,15 @@ type Snapshot struct {
 	ListenAddress     string         `json:"listen_address,omitempty"`
 	ActiveConnections int            `json:"active_connections"`
 	Error             string         `json:"error,omitempty"`
+	// SourceLimitRefusals counts the connections refused since the service
+	// started because their source address held MaxConnectionsPerSource.
+	SourceLimitRefusals int64 `json:"source_limit_refusals,omitempty"`
+	// IdleConnections counts the active connections that have carried no
+	// frame for IdleConnectionAge, and ReceiptStopped is set while an open
+	// session no longer receives because StopReceipt stopped it.
+	IdleConnections int    `json:"idle_connections,omitempty"`
+	ReceiptStopped  bool   `json:"receipt_stopped,omitempty"`
+	Limits          Limits `json:"limits"`
 	// AutoManaged identifies a receiver session allocated by the server's
 	// automatic case-name workflow. Resumed is true only when that durable
 	// session existed before this receiver process opened it.

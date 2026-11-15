@@ -75,6 +75,24 @@ export interface IngestScanSummary {
   post_finish_records?: number;
   conflicting_finish?: boolean;
   population_eligible?: boolean;
+  // The addresses of the first and last sender the receiver recorded for the
+  // scan; several_peers is set once a record came from another address than
+  // the first. rejected_frames counts the frames the receiver rejected on a
+  // connection that carried the scan. File imports have none of them.
+  first_peer?: string;
+  last_peer?: string;
+  several_peers?: boolean;
+  rejected_frames?: number;
+}
+
+// An analyst's acknowledgement of the causes that degraded a receive
+// session's health.
+export interface IngestHealthAcknowledgement {
+  acknowledged_at?: string;
+  by?: string;
+  client?: string;
+  health?: IngestHealth;
+  causes?: Record<string, number>;
 }
 
 export interface IngestScanRemovalPreview {
@@ -85,6 +103,13 @@ export interface IngestScanRemovalPreview {
   affected_events?: number;
   confirmation_token?: string;
   expires_at?: string;
+}
+
+// The answer to a received scan's deletion. warning says that the scan left
+// the case but some of its raw records could not be deleted.
+export interface IngestScanRemovalResult {
+  removed_scan?: IngestScanSummary;
+  warning?: string;
 }
 
 export interface IngestFinalizeCleanupScan {
@@ -133,6 +158,9 @@ export interface CaseIngestionMeta {
   };
   sources?: IngestSourceSummary[];
   scans?: IngestScanSummary[];
+  unattributed_frames?: number;
+  health_causes?: Record<string, number>;
+  health_acknowledgements?: IngestHealthAcknowledgement[];
 }
 
 // How far the live case has caught up with the received records. "retrying"
@@ -175,6 +203,37 @@ export interface NetworkIngestSnapshot {
   case_available?: boolean;
   projection_status?: LiveProjectionStatus;
   projection_error?: string;
+  // While preparing received records fails: the failures in a row, and when
+  // the next retry is due (each retry waits twice as long, at most 30 s).
+  projection_failures?: number;
+  projection_retry_at?: string;
+  // Connections refused because their source address held its share, the
+  // connections that carried no record for a minute, and whether Stop
+  // receiving stopped this open session.
+  source_limit_refusals?: number;
+  idle_connections?: number;
+  receipt_stopped?: boolean;
+  limits?: IngestReceiverLimits;
+  // Rejected frames of connections that carried no scan: noise that changes
+  // no scan. health_causes are the causes of a degraded health that no scan
+  // carries, since the last acknowledgement.
+  unattributed_frames?: number;
+  health_causes?: Record<string, number>;
+  health_acknowledgements?: IngestHealthAcknowledgement[];
+}
+
+// The receiver's limits on what senders store, and what they held back. A
+// maximum of 0 is off. While paused, senders wait before their next frame.
+export interface IngestReceiverLimits {
+  max_scans?: number;
+  max_scans_per_connection?: number;
+  max_diagnostic_bytes?: number;
+  max_session_bytes?: number;
+  min_free_bytes?: number;
+  refused_records?: number;
+  unstored_diagnostics?: number;
+  paused?: boolean;
+  pause_reason?: string;
 }
 
 export interface NetworkIngestResponse {
@@ -228,6 +287,28 @@ export interface CaseSummary {
   ingestion?: CaseIngestionMeta;
   // When a service last opened the case; only GET /api/cases sends it.
   last_opened?: string;
+}
+
+// What the delete-case dialog shows besides the facts of the case card.
+export interface CaseRemovalPreview {
+  name: string;
+  min_ts?: string;
+  max_ts?: string;
+  // The raw records the receiver kept for the case are deleted with it.
+  receive_session?: boolean;
+  // Another THOR Lens process has the case open: its work is not counted,
+  // and the case cannot be deleted.
+  open_elsewhere?: boolean;
+  // Missing when the work could not be counted.
+  saved_work?: CaseWorkCounts;
+}
+
+export interface CaseWorkCounts {
+  tags: number;
+  comments: number;
+  verdicts: number;
+  bookmarks: number;
+  agent_runs: number;
 }
 
 export interface CaseSystemInfo {

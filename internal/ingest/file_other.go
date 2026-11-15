@@ -29,6 +29,15 @@ func openWriteNoFollow(path string, mode os.FileMode) (*os.File, error) {
 	return os.OpenFile(path, os.O_WRONLY, mode)
 }
 
+// openCreateNoFollow opens path for writing at offsets, creating it if it
+// does not exist, without truncating it.
+func openCreateNoFollow(path string, mode os.FileMode) (*os.File, error) {
+	if err := rejectExistingSymlink(path); err != nil {
+		return nil, err
+	}
+	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE, mode)
+}
+
 // Some platforms do not support opening/fsyncing directories. Atomic rename
 // still protects manifest contents; directory-entry fsync is best-effort there.
 func syncDirectory(string) error { return nil }

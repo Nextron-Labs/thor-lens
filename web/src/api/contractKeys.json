@@ -29,6 +29,8 @@
     "finalization",
     "first_received_at",
     "health",
+    "health_acknowledgements",
+    "health_causes",
     "identified_scans",
     "last_received_at",
     "lifecycle",
@@ -44,6 +46,7 @@
     "sources",
     "transport",
     "transport_errors",
+    "unattributed_frames",
     "unidentified_records"
   ],
   "CaseMeta": [
@@ -81,6 +84,14 @@
     "tool_version",
     "untimed_rows"
   ],
+  "CaseRemovalPreview": [
+    "max_ts",
+    "min_ts",
+    "name",
+    "open_elsewhere",
+    "receive_session",
+    "saved_work"
+  ],
   "CaseSummary": [
     "assessment_source_records",
     "detection_bearing_source_records",
@@ -98,6 +109,13 @@
     "timed_assessment_records",
     "timeline_rows",
     "timeline_timed_rows"
+  ],
+  "CaseWorkCounts": [
+    "agent_runs",
+    "bookmarks",
+    "comments",
+    "tags",
+    "verdicts"
   ],
   "EventDetail": [
     "ai_assessments",
@@ -166,6 +184,24 @@
     "timeline_timed_rows",
     "total_bytes"
   ],
+  "IngestReceiverLimits": [
+    "max_diagnostic_bytes",
+    "max_scans",
+    "max_scans_per_connection",
+    "max_session_bytes",
+    "min_free_bytes",
+    "pause_reason",
+    "paused",
+    "refused_records",
+    "unstored_diagnostics"
+  ],
+  "IngestHealthAcknowledgement": [
+    "acknowledged_at",
+    "by",
+    "causes",
+    "client",
+    "health"
+  ],
   "IngestScanSummary": [
     "active_connections",
     "assessments",
@@ -176,20 +212,24 @@
     "finish_end_time",
     "finish_observed",
     "finish_observed_at",
+    "first_peer",
     "first_received_at",
     "hostname",
     "last_error_at",
     "last_error_message",
     "last_error_time_basis",
+    "last_peer",
     "last_received_at",
     "messages",
     "population_eligible",
     "post_finish_records",
     "records",
+    "rejected_frames",
     "reported_assessments",
     "reported_messages",
     "scan_id",
     "scan_ref",
+    "several_peers",
     "startup_observed_at",
     "startup_time_basis"
   ],
@@ -251,23 +291,32 @@
     "finalized_at",
     "first_received_at",
     "health",
+    "health_acknowledgements",
+    "health_causes",
     "identified_scans",
+    "idle_connections",
     "last_received_at",
     "lifecycle",
+    "limits",
     "listen_address",
     "materialized_records",
     "population_eligible_scans",
     "projection_error",
+    "projection_failures",
+    "projection_retry_at",
     "projection_status",
+    "receipt_stopped",
     "records",
     "rejected",
     "reported_complete_scans",
     "scans",
     "session_id",
     "sessions",
+    "source_limit_refusals",
     "sources",
     "transport",
     "transport_errors",
+    "unattributed_frames",
     "unidentified_records"
   ],
   "ServerAppState": [

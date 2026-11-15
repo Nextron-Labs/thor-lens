@@ -21,8 +21,16 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
+// manifestVersion 2 keeps the sources, scans and removed scans in the scan
+// log that the manifest names (see scan_log.go). Version 1 kept them in the
+// manifest itself; Open upgrades such a session, and the committed-state
+// readers still read it.
 const (
-	manifestVersion     = 1
+	manifestVersion           = 2
+	manifestVersionSingleFile = 1
+)
+
+const (
 	manifestFileName    = "manifest.json"
 	diagnosticFileName  = "receiver-diagnostics.jsonl"
 	sessionLockFileName = ".receiver.lock"
@@ -51,10 +59,20 @@ type manifest struct {
 	FinalizedAt         *time.Time                      `json:"finalized_at,omitempty"`
 	AllowPartial        bool                            `json:"allow_partial"`
 	Error               string                          `json:"error,omitempty"`
-	Sources             map[string]*manifestSource      `json:"sources"`
-	Scans               map[string]*manifestScan        `json:"scans"`
+	RefusedRecords      int64                           `json:"refused_records,omitempty"`
+	UnstoredDiagnostics int64                           `json:"unstored_diagnostics,omitempty"`
+	ScanLog             *manifestScanLog                `json:"scan_log,omitempty"`
+	Sources             map[string]*manifestSource      `json:"sources,omitempty"`
+	Scans               map[string]*manifestScan        `json:"scans,omitempty"`
 	RemovedScans        map[string]*manifestRemovedScan `json:"removed_scans,omitempty"`
 	Diagnostic          *manifestSource                 `json:"diagnostic_source,omitempty"`
+
+	// The rejected frames of connections that carried no scan, the causes of
+	// a degraded health since the last acknowledgement, and the
+	// acknowledgements (see provenance.go and health_acknowledgement.go).
+	UnattributedFrames     int64                                     `json:"unattributed_frames,omitempty"`
+	HealthCauses           map[string]int64                          `json:"health_causes,omitempty"`
+	HealthAcknowledgements []timeline.IngestionHealthAcknowledgement `json:"health_acknowledgements,omitempty"`
 }
 
 type manifestSource struct {
@@ -100,6 +118,7 @@ func newManifest(caseName string, automatic ...bool) (manifest, error) {
 		AutoManaged:  autoManaged,
 		Lifecycle:    LifecycleOpen,
 		Health:       HealthHealthy,
+		ScanLog:      &manifestScanLog{},
 		Sources:      make(map[string]*manifestSource),
 		Scans:        make(map[string]*manifestScan),
 		RemovedScans: make(map[string]*manifestRemovedScan),
@@ -135,7 +154,20 @@ func loadOrCreateManifest(sessionDir, caseName string, automatic bool) (state ma
 	if err := json.Unmarshal(data, &state); err != nil {
 		return manifest{}, false, fmt.Errorf("decode ingestion manifest: %w", err)
 	}
-	if state.Version != manifestVersion {
+	upgrade := false
+	switch state.Version {
+	case manifestVersion:
+		if err := readScanLog(sessionDir, &state); err != nil {
+			return manifest{}, false, fmt.Errorf("read ingestion scan log: %w", err)
+		}
+	case manifestVersionSingleFile:
+		// The sources and scans are in the manifest. Saving it below moves them
+		// into a scan log; a binary that knows only version 1 refuses the
+		// session from then on.
+		upgrade = true
+		state.Version = manifestVersion
+		state.ScanLog = nil
+	default:
 		return manifest{}, false, fmt.Errorf("unsupported ingestion manifest version %d", state.Version)
 	}
 	if state.CaseName != caseName {
@@ -147,7 +179,7 @@ func loadOrCreateManifest(sessionDir, caseName string, automatic bool) (state ma
 	if automatic && !state.AutoManaged {
 		return manifest{}, false, ErrAutomaticCaseConflict
 	}
-	changed := normalizeManifestAdditions(&state)
+	changed := normalizeManifestAdditions(&state) || upgrade
 	if state.Health == "" {
 		state.Health = HealthHealthy
 		changed = true
@@ -162,6 +194,10 @@ func loadOrCreateManifest(sessionDir, caseName string, automatic bool) (state ma
 
 func normalizeManifestAdditions(state *manifest) bool {
 	changed := false
+	if state.ScanLog == nil {
+		state.ScanLog = &manifestScanLog{}
+		changed = true
+	}
 	if state.Sources == nil {
 		state.Sources = make(map[string]*manifestSource)
 		changed = true
@@ -190,6 +226,18 @@ func normalizeManifestAdditions(state *manifest) bool {
 		}
 		if scan.ScanRef == "" {
 			scan.ScanRef = stableScanRef(state.SessionID, key)
+			changed = true
+		}
+		// What a receiver before the bounds kept of sender-chosen levels and
+		// error text.
+		for _, counts := range []*map[string]int64{&scan.Assessments, &scan.Messages, &scan.ReportedAssessments, &scan.ReportedMessages} {
+			if folded, refolded := foldedCounts(*counts); refolded {
+				*counts = folded
+				changed = true
+			}
+		}
+		if message := truncateText(scan.LastErrorMessage, maxErrorMessageBytes); message != scan.LastErrorMessage {
+			scan.LastErrorMessage = message
 			changed = true
 		}
 	}
@@ -222,7 +270,39 @@ func newSessionID() (string, error) {
 	return hex.EncodeToString(value[:]), nil
 }
 
+// saveManifest publishes state in full: it writes every identity to a new
+// scan log and then a manifest that names it. Once that manifest is durable,
+// it points state.ScanLog, which the caller's copy of state shares, at the new
+// log, so that the caller's next checkpoint appends to it. A save that fails
+// leaves the caller's scan log as it was; the new log has a name no manifest
+// used before, so the caller never writes into a log that a published
+// manifest names.
 func saveManifest(sessionDir string, state manifest) error {
+	shared := state.ScanLog
+	if shared != nil {
+		local := *shared
+		state.ScanLog = &local
+	}
+	write, _, err := compactScanLog(&state)
+	if err != nil {
+		return err
+	}
+	if err := writeScanLog(sessionDir, []scanLogWrite{write}); err != nil {
+		return err
+	}
+	if err := saveManifestHeader(sessionDir, state); err != nil {
+		return err
+	}
+	if shared != nil {
+		*shared = *state.ScanLog
+	}
+	return nil
+}
+
+// saveManifestHeader publishes state's manifest file alone. The scan log it
+// names must hold state's sources and scans already, up to its length: state
+// is a committed manifest that changes only outside them.
+func saveManifestHeader(sessionDir string, state manifest) error {
 	data, err := encodeManifest(state)
 	if err != nil {
 		return err
@@ -237,7 +317,11 @@ func saveManifest(sessionDir string, state manifest) error {
 	return syncManifestDirectory(sessionDir)
 }
 
+// encodeManifest encodes the manifest file of state: everything but the
+// sources, scans and removed scans, which are in the scan log it names.
 func encodeManifest(state manifest) ([]byte, error) {
+	state.Version = manifestVersion
+	state.Sources, state.Scans, state.RemovedScans = nil, nil, nil
 	// Compact: every group checkpoint rewrites the whole manifest, and
 	// indenting it doubles the encoding time and adds 40% to its size.
 	data, err := json.Marshal(state)
@@ -305,18 +389,24 @@ func (r *Receiver) markDirtyLocked(source *manifestSource) bool {
 	if source == nil {
 		return false
 	}
+	if source != r.state.Diagnostic {
+		r.dirtyKeys[source.Key] = struct{}{}
+	}
 	r.dirtySources[source.RelativePath] = struct{}{}
 	r.pendingRecords++
 	return r.pendingRecords >= checkpointRecordLimit
 }
 
 // checkpointSnapshot is a receiver state fixed for a group checkpoint: its
-// generation, its encoded manifest, and the spools that must be synced before
-// the manifest may list their bytes.
+// generation, its encoded manifest, the spools that must be synced before the
+// manifest may list their bytes, the scan log writes it makes first and the
+// log its manifest names.
 type checkpointSnapshot struct {
-	generation uint64
-	manifest   []byte
-	spools     []string
+	generation  uint64
+	manifest    []byte
+	spools      []string
+	scanLog     []scanLogWrite
+	scanLogFile string
 }
 
 // checkpointRequest asks for a group checkpoint once the caller has released
@@ -352,6 +442,11 @@ func (r *Receiver) checkpoint(request checkpointRequest) {
 	r.flushMu.Lock()
 	defer r.flushMu.Unlock()
 	r.mu.Lock()
+	if r.transportChangedLocked() {
+		// A denied connection or transport error alone reaches the next
+		// checkpoint, which takes the counters (see snapshotLocked).
+		r.dirtyManifest = true
+	}
 	if r.persistFailed || !r.dirtyManifest || r.generation >= request.need {
 		r.mu.Unlock()
 		return
@@ -371,13 +466,14 @@ func (r *Receiver) checkpoint(request checkpointRequest) {
 	r.inFlight = nil
 	published := false
 	if err == nil {
-		published, err = r.publishCheckpointLocked(snapshot.generation, temp)
+		published, err = r.publishCheckpointLocked(snapshot, temp)
 	}
 	// errCheckpointsStopped means that another checkpoint failed first, and
 	// its caller stops the receiver.
 	if err != nil && !errors.Is(err, errCheckpointsStopped) {
 		r.failLocked(request.failure, err)
 	}
+	sweep := published && r.sweepScanLogs
 	r.mu.Unlock()
 	if !published {
 		return
@@ -385,6 +481,12 @@ func (r *Receiver) checkpoint(request checkpointRequest) {
 	if err := syncManifestDirectory(r.sessionDir); err != nil {
 		r.mu.Lock()
 		r.failLocked(request.failure, err)
+		r.mu.Unlock()
+		return
+	}
+	if sweep {
+		r.mu.Lock()
+		r.sweepScanLogsLocked()
 		r.mu.Unlock()
 	}
 }
@@ -414,18 +516,42 @@ func (r *Receiver) flushLocked() error {
 	if err != nil {
 		return err
 	}
-	if _, err := r.publishCheckpointLocked(snapshot.generation, temp); err != nil {
+	if _, err := r.publishCheckpointLocked(snapshot, temp); err != nil {
 		return err
 	}
-	return syncManifestDirectory(r.sessionDir)
+	if err := syncManifestDirectory(r.sessionDir); err != nil {
+		return err
+	}
+	r.sweepScanLogsLocked()
+	return nil
 }
 
 // snapshotLocked fixes the receiver state for a checkpoint. Its spools are
 // the dirty ones and those of a checkpoint in flight, which may not have
-// synced them yet although this manifest lists their bytes too. The changes
-// count as checkpointed from here on: if the checkpoint fails, its caller
-// stops the receiver.
+// synced them yet although this manifest lists their bytes too; so are its
+// scan log writes: those of the checkpoint in flight, and one that appends
+// the identities that changed or compacts the log. The changes count as
+// checkpointed from here on: if the checkpoint fails, its caller stops the
+// receiver.
 func (r *Receiver) snapshotLocked() (checkpointSnapshot, error) {
+	r.checkpointTransportLocked()
+	var writes []scanLogWrite
+	if r.inFlight != nil {
+		writes = append(writes, r.inFlight.scanLog...)
+	}
+	if len(r.dirtyKeys) > 0 || r.state.ScanLog == nil || r.state.ScanLog.File == "" {
+		keys := make([]string, 0, len(r.dirtyKeys))
+		for key := range r.dirtyKeys {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		write, retired, err := planScanLogWrite(&r.state, keys)
+		if err != nil {
+			return checkpointSnapshot{}, err
+		}
+		writes = append(writes, write)
+		r.sweepScanLogs = r.sweepScanLogs || retired != ""
+	}
 	data, err := encodeManifest(r.state)
 	if err != nil {
 		return checkpointSnapshot{}, err
@@ -444,9 +570,13 @@ func (r *Receiver) snapshotLocked() (checkpointSnapshot, error) {
 	sort.Strings(spools)
 	r.generation++
 	clear(r.dirtySources)
+	clear(r.dirtyKeys)
 	r.dirtyManifest = false
 	r.pendingRecords = 0
-	return checkpointSnapshot{generation: r.generation, manifest: data, spools: spools}, nil
+	return checkpointSnapshot{
+		generation: r.generation, manifest: data, spools: spools,
+		scanLog: writes, scanLogFile: r.state.ScanLog.File,
+	}, nil
 }
 
 // prepareCheckpoint syncs the spools of snapshot and writes its manifest to a
@@ -462,6 +592,9 @@ func (r *Receiver) prepareCheckpoint(snapshot checkpointSnapshot) (string, error
 	}
 	temp := ""
 	err := r.syncSpools(snapshot.spools)
+	if err == nil {
+		err = writeScanLog(r.sessionDir, snapshot.scanLog)
+	}
 	if err == nil {
 		temp, err = writeManifestFile(r.sessionDir, snapshot.manifest)
 	}
@@ -488,21 +621,41 @@ func (r *Receiver) syncSpools(paths []string) error {
 	return nil
 }
 
-// publishCheckpointLocked renames temp, the prepared manifest of the snapshot
-// with generation, into place, and reports whether it did. A newer manifest in
-// place lists the same spool bytes, which its checkpoint synced (see
-// snapshotLocked), so an older snapshot is dropped instead, as is one that a
-// receiver failure overtook: the last manifest stays the recovery boundary.
-func (r *Receiver) publishCheckpointLocked(generation uint64, temp string) (bool, error) {
-	if r.persistFailed || generation <= r.publishedGeneration {
+// publishCheckpointLocked renames temp, the prepared manifest of snapshot,
+// into place, and reports whether it did. A newer manifest in place lists the
+// same spool bytes and scan log writes, which its checkpoint synced and made
+// (see snapshotLocked), so an older snapshot is dropped instead, as is one
+// that a receiver failure overtook: the last manifest stays the recovery
+// boundary.
+func (r *Receiver) publishCheckpointLocked(snapshot checkpointSnapshot, temp string) (bool, error) {
+	if r.persistFailed || snapshot.generation <= r.publishedGeneration {
 		_ = os.Remove(temp)
 		return false, nil
 	}
 	if err := renameManifest(r.sessionDir, temp); err != nil {
 		return false, err
 	}
-	r.publishedGeneration = generation
+	r.publishedGeneration = snapshot.generation
+	r.publishedScanLog = snapshot.scanLogFile
 	return true, nil
+}
+
+// sweepScanLogsLocked removes the scan logs that a compaction replaced, once
+// a later checkpoint is published and its directory synced. It keeps the log
+// of the last published checkpoint, the current log and that of a checkpoint
+// in flight: any of them can still be published or be the recovery boundary.
+// A full save (saveManifest) replaces the log too, and leaves the old one to
+// this sweep or to the next Open.
+func (r *Receiver) sweepScanLogsLocked() {
+	if !r.sweepScanLogs {
+		return
+	}
+	r.sweepScanLogs = false
+	keep := []string{r.publishedScanLog, r.state.ScanLog.File}
+	if r.inFlight != nil {
+		keep = append(keep, r.inFlight.scanLogFile)
+	}
+	removeScanLogs(r.sessionDir, keep...)
 }
 
 func (r *Receiver) flushLoop() {
@@ -514,6 +667,7 @@ func (r *Receiver) flushLoop() {
 	for {
 		select {
 		case <-ticker.C:
+			r.checkSpace()
 			r.processMu.RLock()
 			r.mu.RLock()
 			request := r.checkpointRequestLocked("could not checkpoint received THOR records")
@@ -650,7 +804,7 @@ func (r *Receiver) replaySpoolTails() (changed bool, torn []string, err error) {
 		// before its first append.
 		r.state.Rejected++
 		r.state.Diagnostics++
-		r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+		r.state.addHealthCause(healthCauseRecoveredRejections)
 		changed = true
 	}
 	return changed, torn, nil
@@ -883,6 +1037,9 @@ func (r *Receiver) unlistedSpoolSource(relative string) (source *manifestSource,
 		return nil, false, true
 	}
 	source = sourceForIdentity(key, hostname, scanID, ambiguous)
+	if legacy := spoolName(key, hostname, scanID, legacySpoolDigestBytes); !ambiguous && relative == filepath.Join("sources", legacy) {
+		source = sourceNamed(key, hostname, scanID, legacy)
+	}
 	if source.RelativePath != relative || r.state.Sources[key] != nil {
 		return nil, false, false
 	}
@@ -1023,7 +1180,8 @@ func (r *Receiver) replayRecoveredLine(source *manifestSource, line []byte, diag
 			source.Diagnostics++
 			r.state.Rejected++
 			r.state.Diagnostics++
-			r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+			// Its connection is gone, so the session carries it.
+			r.state.addHealthCause(healthCauseRecoveredRejections)
 			return
 		}
 		r.markRecoveryDiagnostic(source)
@@ -1044,17 +1202,23 @@ func (r *Receiver) replayRecoveredLine(source *manifestSource, line []byte, diag
 	if ambiguous {
 		source.Diagnostics++
 		r.state.Diagnostics++
-		r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+		r.state.addHealthCause(healthCauseUnidentifiedRecords)
 	} else {
 		r.updateScanLocked(key, hostname, scanID, envelope, receivedAt)
 	}
 }
 
+// markRecoveryDiagnostic counts a spool line that recovery could not read,
+// against the scan of the spool if the session lists it.
 func (r *Receiver) markRecoveryDiagnostic(source *manifestSource) {
 	source.Diagnostics++
 	r.state.Rejected++
 	r.state.Diagnostics++
-	r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+	if scan := r.state.Scans[source.Key]; scan != nil && source != r.state.Diagnostic {
+		scan.RejectedFrames++
+		return
+	}
+	r.state.addHealthCause(healthCauseRecoveredRejections)
 }
 
 func isReceiverDiagnosticEnvelope(line []byte) bool {
@@ -1126,13 +1290,66 @@ func sourceForIdentity(key, hostname, scanID string, ambiguous bool) *manifestSo
 			SourceEvidence: timeline.SourceEvidence{Name: "ambiguous.jsonl"},
 		}
 	}
+	return sourceNamed(key, hostname, scanID, spoolName(key, hostname, scanID, sha256.Size))
+}
+
+// legacySpoolDigestBytes is how many bytes of the digest earlier receivers
+// put in a spool name. A session such a receiver started keeps those names:
+// its manifest lists them, and recovery adopts an unlisted spool by either
+// name (see unlistedSpoolSource).
+const legacySpoolDigestBytes = 8
+
+// spoolName names the spool of a scan after its host, its scan ID and the
+// first digestBytes bytes of the SHA-256 of its key, in hex. New spools get
+// the whole digest, so that two scans cannot be given one spool.
+func spoolName(key, hostname, scanID string, digestBytes int) string {
 	digest := sha256.Sum256([]byte(key))
-	shortHash := hex.EncodeToString(digest[:8])
-	name := safeSourceComponent(hostname) + "_" + safeSourceComponent(scanID) + "_" + shortHash + ".jsonl"
+	return safeSourceComponent(hostname) + "_" + safeSourceComponent(scanID) + "_" + hex.EncodeToString(digest[:digestBytes]) + ".jsonl"
+}
+
+func sourceNamed(key, hostname, scanID, name string) *manifestSource {
 	return &manifestSource{
 		Key: key, RelativePath: filepath.Join("sources", name),
 		SourceEvidence: timeline.SourceEvidence{Name: name, Hostname: hostname, ScanID: scanID},
 	}
+}
+
+// spoolOwnerLocked returns the key of a scan other than key whose source has
+// the spool at relative: a listed one, a new one, or one kept for a removed
+// scan. It returns "" when no other scan has it. Names are compared without
+// case, as Windows and macOS compare file names.
+func (r *Receiver) spoolOwnerLocked(key, relative string) string {
+	relative = filepath.Clean(relative)
+	for _, sources := range []map[string]*manifestSource{r.state.Sources, r.newSources} {
+		for owner, source := range sources {
+			if owner != key && source != nil && strings.EqualFold(filepath.Clean(source.RelativePath), relative) {
+				return owner
+			}
+		}
+	}
+	for owner, removed := range r.state.RemovedScans {
+		if owner != key && removed != nil && removed.SourceRelativePath != "" &&
+			strings.EqualFold(filepath.Clean(removed.SourceRelativePath), relative) {
+			return owner
+		}
+	}
+	return ""
+}
+
+// spoolNameTaken reports whether the scan with this identity has no source
+// because the spool it would get is another scan's (see recordSource). Scan
+// removal, restore and discard hold processMu for writing, so no source goes
+// away while a frame is processed, and it answers as recordSource decided.
+func (r *Receiver) spoolNameTaken(key, hostname, scanID string, ambiguous bool) bool {
+	if ambiguous {
+		return false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.state.Sources[key] != nil || r.newSources[key] != nil || r.state.RemovedScans[key] != nil {
+		return false
+	}
+	return r.spoolOwnerLocked(key, sourceForIdentity(key, hostname, scanID, false).RelativePath) != ""
 }
 
 // appendSpool appends line and a newline to the spool at relative, which
@@ -1152,6 +1369,9 @@ func (r *Receiver) appendSpool(relative string, committed int64, line []byte) (i
 	}
 	file, err := openAppendNoFollow(path, 0o600)
 	if err != nil {
+		if IsDiskFull(err) {
+			return 0, fmt.Errorf("open source spool: %w: %w", errNoSpace, err)
+		}
 		return 0, fmt.Errorf("open source spool: %w", err)
 	}
 	if !existed {
@@ -1173,6 +1393,9 @@ func (r *Receiver) appendSpool(relative string, committed int64, line []byte) (i
 		}
 		if rollbackErr != nil {
 			return 0, fmt.Errorf("source spool write and rollback failed: %w", errors.Join(writeErr, closeErr, rollbackErr))
+		}
+		if IsDiskFull(writeErr) || IsDiskFull(closeErr) {
+			return 0, fmt.Errorf("write source spool: %w: %w", errNoSpace, errors.Join(writeErr, closeErr))
 		}
 		if writeErr != nil {
 			return 0, fmt.Errorf("write source spool: %w", writeErr)
@@ -1222,6 +1445,9 @@ func (r *Receiver) appendDiagnostic(frame []byte, reason string) error {
 	}
 	if bytes.Contains(encoded, []byte{'\n'}) {
 		return fmt.Errorf("receiver diagnostic is not newline safe")
+	}
+	if r.state.Diagnostic.Bytes+int64(len(encoded))+1 > r.cfg.MaxDiagnosticBytes {
+		return errDiagnosticsFull
 	}
 	written, err := r.appendSpool(r.state.Diagnostic.RelativePath, r.state.Diagnostic.Bytes, encoded)
 	if err != nil {

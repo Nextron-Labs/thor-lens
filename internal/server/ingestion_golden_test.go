@@ -113,6 +113,10 @@ const goldenIngestionState = `{
 				"finish_end_time": "2026-10-01T09:00:44Z",
 				"post_finish_records": 14,
 				"conflicting_finish": true,
+				"first_peer": "192.0.2.10",
+				"last_peer": "198.51.100.7",
+				"several_peers": true,
+				"rejected_frames": 26,
 				"coverage": "count_mismatch",
 				"population_eligible": true
 			},
@@ -129,15 +133,46 @@ const goldenIngestionState = `{
 				"population_eligible": false
 			}
 		],
+		"unattributed_frames": 27,
+		"health_causes": {
+			"refused_records": 28
+		},
+		"health_acknowledgements": [
+			{
+				"acknowledged_at": "2026-10-01T09:00:57Z",
+				"by": "analyst",
+				"client": "web",
+				"health": "degraded",
+				"causes": {
+					"unidentified_records": 29
+				}
+			}
+		],
 		"transport": "receiving",
 		"listen_address": "127.0.0.1:9443",
 		"active_connections": 15,
 		"error": "a sender sent an oversized frame",
+		"source_limit_refusals": 26,
+		"idle_connections": 27,
+		"receipt_stopped": true,
+		"limits": {
+			"max_scans": 18,
+			"max_scans_per_connection": 19,
+			"max_diagnostic_bytes": 20,
+			"max_session_bytes": 22,
+			"min_free_bytes": 23,
+			"refused_records": 24,
+			"unstored_diagnostics": 25,
+			"paused": true,
+			"pause_reason": "the disk of the cases directory is full"
+		},
 		"case_available": true,
 		"data_revision": 16,
 		"materialized_records": 17,
 		"projection_status": "degraded",
-		"projection_error": "projection failed once"
+		"projection_error": "projection failed once",
+		"projection_failures": 18,
+		"projection_retry_at": "2026-10-01T09:01:00Z"
 	}
 }`
 
@@ -220,6 +255,10 @@ const goldenIngestionMeta = `{
 			"finish_end_time": "2026-10-01T09:00:44Z",
 			"post_finish_records": 14,
 			"conflicting_finish": true,
+			"first_peer": "192.0.2.10",
+			"last_peer": "198.51.100.7",
+			"several_peers": true,
+			"rejected_frames": 26,
 			"coverage": "count_mismatch",
 			"population_eligible": true
 		},
@@ -232,6 +271,21 @@ const goldenIngestionMeta = `{
 			"completion_marker_count": 0,
 			"coverage": "unknown",
 			"population_eligible": false
+		}
+	],
+	"unattributed_frames": 27,
+	"health_causes": {
+		"refused_records": 28
+	},
+	"health_acknowledgements": [
+		{
+			"acknowledged_at": "2026-10-01T09:00:57Z",
+			"by": "analyst",
+			"client": "web",
+			"health": "degraded",
+			"causes": {
+				"unidentified_records": 29
+			}
 		}
 	]
 }`
@@ -279,6 +333,7 @@ func goldenIngestionSnapshot() ingest.Snapshot {
 						FinishObserved:      true, CompletionMarkerCount: 13,
 						FinishObservedAt: goldenIngestionTime(45), FinishEndTime: goldenIngestionTime(44),
 						PostFinishRecords: 14, ConflictingFinish: true,
+						FirstPeer: "192.0.2.10", LastPeer: "198.51.100.7", SeveralPeers: true, RejectedFrames: 26,
 					},
 					Connected: true, ActiveConnections: 12,
 					Coverage:           ingest.CoverageMismatch,
@@ -292,9 +347,19 @@ func goldenIngestionSnapshot() ingest.Snapshot {
 					Coverage: ingest.CoverageUnknown,
 				},
 			},
+			UnattributedFrames: 27, HealthCauses: map[string]int64{"refused_records": 28},
+			HealthAcknowledgements: []timeline.IngestionHealthAcknowledgement{{
+				AcknowledgedAt: *goldenIngestionTime(57), By: "analyst", Client: "web", Health: "degraded",
+				Causes: map[string]int64{"unidentified_records": 29},
+			}},
 		},
 		Transport: ingest.TransportReceiving, ListenAddress: "127.0.0.1:9443", ActiveConnections: 15,
 		Error: "a sender sent an oversized frame", AutoManaged: true, Resumed: true,
+		SourceLimitRefusals: 26, IdleConnections: 27, ReceiptStopped: true,
+		Limits: ingest.Limits{
+			MaxScans: 18, MaxScansPerConnection: 19, MaxDiagnosticBytes: 20, MaxSessionBytes: 22, MinFreeBytes: 23,
+			RefusedRecords: 24, UnstoredDiagnostics: 25, Paused: true, PauseReason: "the disk of the cases directory is full",
+		},
 	}
 }
 
@@ -311,6 +376,7 @@ func newGoldenIngestionHost(t *testing.T) http.Handler {
 		caseName: "incoming", listenAddress: "127.0.0.1:9443", senderAddress: "lens.example.org:9443", transport: "tls",
 		liveSnapshot:     importer.LiveSnapshot{Materialized: true, Revision: 16, ProjectedRecords: 17},
 		projectionStatus: "degraded", projectionError: "projection failed once",
+		projectionFailures: 18, projectionRetryAt: *goldenIngestionTime(60),
 	}
 	return handler
 }

@@ -7,6 +7,7 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -43,17 +44,21 @@ func parseRecord(frame []byte) ([]byte, recordEnvelope, error) {
 		return nil, recordEnvelope{}, fmt.Errorf("unsupported JSON object type")
 	}
 	if !validIdentityField(envelope.Meta.Hostname, 255) || !validIdentityField(envelope.Meta.ScanID, 512) {
-		return nil, recordEnvelope{}, fmt.Errorf("THOR record identity exceeds receiver limits or contains control characters")
+		return nil, recordEnvelope{}, fmt.Errorf("THOR record identity exceeds receiver limits or contains control or format characters")
 	}
 	return payload, envelope, nil
 }
 
+// validIdentityField reports whether a host name or scan ID is at most maxBytes
+// long and free of control characters (Cc) and format characters (Cf). An
+// analyst reads them, and a format character, such as a bidirectional override
+// or a zero width space, makes one identity look like another.
 func validIdentityField(value string, maxBytes int) bool {
 	if len(value) > maxBytes {
 		return false
 	}
 	for _, character := range value {
-		if character < 0x20 || character == 0x7f {
+		if unicode.In(character, unicode.Cc, unicode.Cf) {
 			return false
 		}
 	}
@@ -278,9 +283,14 @@ func canonicalIdentity(hostname, scanID string) (key, displayHost, displayScan s
 	return strings.ToLower(displayHost) + "\x00" + displayScan, displayHost, displayScan, false
 }
 
+// normalizedLevel returns the count key of a THOR level: of a record's
+// meta.level, or of a key in a Report record's counts. THOR's levels are the
+// ones its Report records count (alerts, warnings and notices of assessments;
+// errors, warnings, notices and infos of messages). Both come from the sender,
+// so anything else, an empty level included, counts as "unknown": a sender
+// cannot add keys to the receiver state.
 func normalizedLevel(level string) string {
-	level = strings.ToLower(strings.TrimSpace(level))
-	switch level {
+	switch strings.ToLower(strings.TrimSpace(level)) {
 	case "alert", "alerts":
 		return "alerts"
 	case "warning", "warnings":
@@ -292,11 +302,41 @@ func normalizedLevel(level string) string {
 	case "error", "errors":
 		return "errors"
 	default:
-		if level == "" {
-			return "unknown"
-		}
-		return level
+		return "unknown"
 	}
+}
+
+// maxErrorMessageBytes bounds the last error text the receiver keeps of a
+// scan; the record itself stays whole in its spool.
+const maxErrorMessageBytes = 1024
+
+// truncateText returns text cut at a character boundary to at most limit
+// bytes, an ellipsis included, when it is longer.
+func truncateText(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	const ellipsis = "…"
+	cut := limit - len(ellipsis)
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut] + ellipsis
+}
+
+// foldedCounts returns counts with its keys folded by normalizedLevel, and
+// whether that changed them. Receivers before the fold kept any level a
+// sender sent.
+func foldedCounts(counts map[string]int64) (map[string]int64, bool) {
+	for key := range counts {
+		if normalizedLevel(key) != key {
+			if folded, valid := normalizedCounts(counts); valid {
+				return folded, true
+			}
+			break
+		}
+	}
+	return counts, false
 }
 
 func normalizedCounts(input map[string]int64) (map[string]int64, bool) {

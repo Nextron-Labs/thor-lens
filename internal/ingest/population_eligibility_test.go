@@ -10,7 +10,9 @@ import (
 // afterwards. The expectations are the forensic rule, not an echo of the code:
 // a scan is eligible only while the session health is clean, and only when it
 // reported its finish marker exactly once, with Report totals that match the
-// records received, and nothing after the marker.
+// records received, and nothing after the marker, when its connection carried
+// no rejected frame, and when one sender sent it. One sender sends every
+// frame of a scenario, over one connection.
 type populationScenario struct {
 	name     string
 	frames   []string
@@ -49,20 +51,29 @@ func populationScenarios() []populationScenario {
 			health: HealthHealthy, eligible: []string{"scan-b"},
 		},
 		{
-			// A conflicting marker degrades the whole session, so even the
-			// untouched scan of the other host stops counting.
+			// A conflicting marker is evidence about its own scan: the
+			// untouched scan of the other host still counts.
 			name: "conflicting finish marker", frames: slices.Concat(cleanA, []string{secondFinish}, cleanB),
-			health: HealthDegraded,
+			health: HealthHealthy, eligible: []string{"scan-b"},
 		},
 		{
+			// So are Report totals.
 			name: "Report totals that do not match", frames: slices.Concat(mismatchA, cleanB),
-			health: HealthDegraded,
+			health: HealthHealthy, eligible: []string{"scan-b"},
 		},
 		{
+			// The rejected frame may hold evidence of either scan its
+			// connection carried, and of no other.
 			name: "rejected frame", frames: slices.Concat(cleanA, cleanB, []string{"not-json"}),
-			health: HealthDegraded,
+			health: HealthHealthy,
 		},
 		{
+			name: "rejected frame before the other scan", frames: slices.Concat(cleanA, []string{"not-json"}, cleanB),
+			health: HealthHealthy, eligible: []string{"scan-b"},
+		},
+		{
+			// A record that names no scan may belong to any: the session
+			// carries it.
 			name: "record without scan identity",
 			frames: slices.Concat(cleanA, cleanB, []string{
 				v3Record("THOR assessment", "Info", "Module", "", "", "ambiguous", `{}`),
@@ -80,10 +91,17 @@ func receiverAfterFrames(t *testing.T, frames []string) *Receiver {
 		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(func() { _ = receiver.Close() })
-	for _, frame := range frames {
-		receiver.processFrame([]byte(frame))
-	}
+	sendOverOneConnection(t, receiver, frames)
 	return receiver
+}
+
+// sendOverOneConnection sends frames over one connection of one sender, which
+// ends afterwards.
+func sendOverOneConnection(t *testing.T, receiver *Receiver, frames []string) {
+	t.Helper()
+	connection, end := connectPeer(t, receiver, "192.0.2.10:40000")
+	sendFrames(receiver, connection, frames...)
+	end()
 }
 
 // ruleEligibleScanIDs applies the documented rule to the evidence a snapshot
@@ -92,7 +110,7 @@ func ruleEligibleScanIDs(snapshot Snapshot) []string {
 	var ids []string
 	for _, scan := range snapshot.Scans {
 		if snapshot.Health == HealthHealthy && scan.FinishObserved && scan.Coverage == CoverageConsistent &&
-			scan.PostFinishRecords == 0 && !scan.ConflictingFinish {
+			scan.PostFinishRecords == 0 && !scan.ConflictingFinish && scan.RejectedFrames == 0 && !scan.SeveralPeers {
 			ids = append(ids, scan.ScanID)
 		}
 	}

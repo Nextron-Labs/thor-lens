@@ -19,8 +19,10 @@ func TestCheckFinalizeAgreesWithFinalizeAfterTheRemoval(t *testing.T) {
 		name         string
 		remove       []string
 		allowPartial bool
-		// rejectedFrame adds a diagnostic, which degrades the session.
+		// rejectedFrame adds a diagnostic, and unidentified a record without
+		// a scan identity, which degrades the session: no removal clears it.
 		rejectedFrame bool
+		unidentified  bool
 		stalePreview  bool
 		noFinalizer   bool
 		// corrupt appends a byte to the spool of this kept scan.
@@ -32,7 +34,7 @@ func TestCheckFinalizeAgreesWithFinalizeAfterTheRemoval(t *testing.T) {
 		{name: "partial-without-complete", remove: []string{"complete"}, allowPartial: true},
 		{name: "nothing-left", remove: []string{"failed", "complete"}, allowPartial: true, want: ErrNoRecords},
 		{name: "diagnostics-left", remove: []string{"failed", "complete"}, allowPartial: true, rejectedFrame: true},
-		{name: "degraded-without-failed", remove: []string{"failed"}, rejectedFrame: true, want: ErrIncomplete},
+		{name: "degraded-without-failed", remove: []string{"failed"}, unidentified: true, want: ErrIncomplete},
 		{name: "stale-preview", remove: []string{"failed"}, stalePreview: true, want: ErrScanRemovalConflict},
 		{name: "no-finalizer", remove: []string{"failed"}, noFinalizer: true, want: ErrNoFinalizer},
 		{name: "kept-spool-changed", remove: []string{"failed"}, corrupt: "complete",
@@ -54,6 +56,9 @@ func TestCheckFinalizeAgreesWithFinalizeAfterTheRemoval(t *testing.T) {
 			}
 			if test.rejectedFrame {
 				receiver.processFrame([]byte("not a THOR record"))
+			}
+			if test.unidentified {
+				receiver.processFrame([]byte(v3Record("THOR message", "Info", "Module", "", "", "no identity", `{}`)))
 			}
 			before := receiver.Snapshot()
 			var removing []ScanRemoval

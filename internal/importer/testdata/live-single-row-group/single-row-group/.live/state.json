@@ -1,0 +1,98 @@
+{
+  "version": 1,
+  "schema_version": 1,
+  "session_id": "session-single-row-group",
+  "case_name": "single-row-group",
+  "lifecycle": "open",
+  "revision": 2,
+  "import_time": "2026-11-14T22:19:42.488984Z",
+  "log_timezone": "UTC",
+  "sources": {
+    "HOST-A_scan-a_73e053095b39a970.jsonl": {
+      "name": "HOST-A_scan-a_73e053095b39a970.jsonl",
+      "bytes": 985,
+      "lines": 4,
+      "receiver_records": 4
+    }
+  },
+  "result": {
+    "InputLines": 4,
+    "InputBytes": 985,
+    "NormalizedLines": 3,
+    "FallbackLines": 1,
+    "TimelineRows": 7,
+    "UntimedRows": 2,
+    "SourceRecords": 4,
+    "TimelineTimedRows": 5,
+    "ObservationOnlyRows": 1,
+    "FullyUntimedRows": 1,
+    "AssessmentSourceRecords": 2,
+    "TimedAssessmentRecords": 2,
+    "DetectionBearingSourceRecords": 0,
+    "SourceObjectTypeCounts": {
+      "file": 1,
+      "message": 1,
+      "process start": 1,
+      "unparsed record": 1
+    },
+    "TimeBasisCounts": {
+      "artifact": 2,
+      "none": 2,
+      "occurrence": 3
+    },
+    "RecordKindCounts": {
+      "assessment": 5,
+      "diagnostic": 1,
+      "message": 1
+    },
+    "ExtractedLogTimes": 0,
+    "ParseErrors": 1,
+    "TimestampErrors": 0,
+    "Diagnostics": 1,
+    "ParseErrorReport": "import_diagnostics.jsonl",
+    "SkippedFiles": null,
+    "FileResults": null
+  },
+  "object_type_counts": {
+    "file": 2,
+    "message": 1,
+    "process start": 3,
+    "unparsed record": 1
+  },
+  "hostnames": {
+    "HOST-A": true
+  },
+  "min_ts": "2026-07-20T08:00:00Z",
+  "max_ts": "2026-08-02T12:00:00Z",
+  "ingestion": {
+    "network_received": true,
+    "transport": "",
+    "session_id": "session-single-row-group",
+    "sessions": 0,
+    "connections_accepted": 0,
+    "denied_connections": 0,
+    "transport_errors": 0,
+    "lifecycle": "open",
+    "health": "",
+    "completeness": "",
+    "coverage": "",
+    "records": 4,
+    "bytes": 985,
+    "rejected": 0,
+    "diagnostics": 0,
+    "identified_scans": 0,
+    "reported_complete_scans": 0,
+    "population_eligible_scans": 0,
+    "unidentified_records": 0,
+    "last_received_at": "2026-11-14T22:19:42.532759Z",
+    "finalization": {
+      "status": "open",
+      "finalized_at": "0001-01-01T00:00:00Z",
+      "allow_partial": false
+    }
+  },
+  "batches": [
+    "r000000000001-c05be08d48bff8c66d361808",
+    "r000000000002-8866f6547701e4cb5103fe13"
+  ]
+}

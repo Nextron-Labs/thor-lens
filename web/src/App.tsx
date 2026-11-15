@@ -468,6 +468,7 @@ function App({
     if (view === 'case' && viewMode !== 'case') setShowDetailPanel(false);
     setViewMode(view);
   }, [setShowDetailPanel, viewMode]);
+  const showTimeline = useCallback(() => navigate('timeline'), [navigate]);
 
   // The agent run whose items the Case view shows, until the analyst clears it.
   const [caseRunFilter, setCaseRunFilter] = useState<CaseRunFilter | null>(null);
@@ -1550,6 +1551,7 @@ function App({
             mcpInfo={mcpInfo}
             observedHostCount={observedHostCount}
             onRefreshServiceState={refreshMCPInfo}
+            onShowTimeline={showTimeline}
           />
         )}
       />

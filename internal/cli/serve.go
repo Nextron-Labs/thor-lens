@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -30,6 +31,17 @@ var (
 	serveIngestAllowCIDRs     []string
 	serveIngestLogTimezone    string
 	serveIngestMaxConnections int
+
+	serveIngestMaxConnectionsPerSource int
+)
+
+// The receiver limits, see server.IngestLimits; byte limits in MiB.
+var (
+	serveIngestMaxScans              int
+	serveIngestMaxScansPerConnection int
+	serveIngestMaxDiagnosticsMiB     int64
+	serveIngestMaxSessionMiB         int64
+	serveIngestMinFreeMiB            int64
 )
 
 var serveCmd = &cobra.Command{
@@ -88,6 +100,12 @@ func init() {
 	serveCmd.Flags().StringSliceVar(&serveIngestAllowCIDRs, "ingest-allow-cidr", nil, "Restrict network ingestion to this source CIDR instead of accepting every reachable source (repeatable)")
 	serveCmd.Flags().StringVar(&serveIngestLogTimezone, "ingest-log-timezone", server.DefaultIngestLogTimezone, "Timezone for zone-less timestamps extracted from received log lines (also accepts Local or an IANA name)")
 	serveCmd.Flags().IntVar(&serveIngestMaxConnections, "ingest-max-connections", 1024, "Maximum concurrent THOR sender connections (1-65536)")
+	serveCmd.Flags().IntVar(&serveIngestMaxConnectionsPerSource, "ingest-max-connections-per-source", 0, "Maximum concurrent THOR sender connections from one source IP address (1 to --ingest-max-connections; 0, the default, means half of --ingest-max-connections)")
+	serveCmd.Flags().IntVar(&serveIngestMaxScans, "ingest-max-scans", ingest.DefaultMaxScans, "Maximum THOR scans one receive session holds; records of further scans are refused, kept as diagnostics and counted")
+	serveCmd.Flags().IntVar(&serveIngestMaxScansPerConnection, "ingest-max-scans-per-connection", ingest.DefaultMaxScansPerConnection, "Maximum THOR scans one sender connection carries; records of further scans are refused, kept as diagnostics and counted")
+	serveCmd.Flags().Int64Var(&serveIngestMaxDiagnosticsMiB, "ingest-max-diagnostics-mib", ingest.DefaultMaxDiagnosticBytes>>20, "MiB of rejected frames a receive session keeps as diagnostics; later ones are only counted")
+	serveCmd.Flags().Int64Var(&serveIngestMaxSessionMiB, "ingest-max-session-mib", 0, "MiB a receive session may store before receipt pauses until scans are removed (0: no limit)")
+	serveCmd.Flags().Int64Var(&serveIngestMinFreeMiB, "ingest-min-free-mib", 1024, "Free MiB to leave on the disk of the cases directory; below it receipt pauses until there is room again (0: no check)")
 }
 
 func runServe(cmd *cobra.Command, args []string) error {
@@ -110,7 +128,16 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 	logEvent.Msg("Starting server")
 
-	printServeBanner(cmd.OutOrStdout(), cmd.ErrOrStderr(), cfg)
+	stdout, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
+	if cfg.MCPStdio {
+		printServeBanner(stdout, stderr, cfg, nil)
+	} else {
+		// The banner waits for the receiver, to say whether it listens.
+		bannerCfg := cfg
+		cfg.Started = func(receiver *server.ReceiverStart) {
+			printServeBanner(stdout, stderr, bannerCfg, receiver)
+		}
+	}
 
 	return server.Run(cfg)
 }
@@ -170,10 +197,29 @@ func buildServerConfig() server.Config {
 		IngestAllowCIDRs:     append([]string(nil), serveIngestAllowCIDRs...),
 		IngestLogTimezone:    serveIngestLogTimezone,
 		IngestMaxConnections: serveIngestMaxConnections,
+
+		IngestMaxConnectionsPerSource: serveIngestMaxConnectionsPerSource,
+		IngestLimits: server.IngestLimits{
+			MaxScans: serveIngestMaxScans, MaxScansPerConnection: serveIngestMaxScansPerConnection,
+			MaxDiagnosticBytes: mebibytes(serveIngestMaxDiagnosticsMiB),
+			MaxSessionBytes:    mebibytes(serveIngestMaxSessionMiB),
+			MinFreeBytes:       mebibytes(serveIngestMinFreeMiB),
+		},
 	}
 }
 
-func printServeBanner(stdout, stderr io.Writer, cfg server.Config) {
+// mebibytes converts a count of MiB to bytes. A count too large to convert
+// is passed on negative, so that validation refuses it.
+func mebibytes(count int64) int64 {
+	if count > math.MaxInt64>>20 {
+		return -1
+	}
+	return count << 20
+}
+
+// printServeBanner prints what the service serves. receiver is the state of
+// the network receiver once it was opened, or nil before.
+func printServeBanner(stdout, stderr io.Writer, cfg server.Config, receiver *server.ReceiverStart) {
 	if cfg.MCPStdio {
 		fmt.Fprintln(stderr, "\n🔍 THOR Lens MCP Server (stdio)")
 		fmt.Fprintf(stderr, "   Case: %s\n\n", cfg.CaseDir)
@@ -194,7 +240,11 @@ func printServeBanner(stdout, stderr io.Writer, cfg server.Config) {
 			scheme = "tls"
 			transport = "TLS"
 		}
-		fmt.Fprintf(stdout, "   Ingest: %s://%s (case %s)\n", scheme, cfg.IngestListen, cfg.IngestCase)
+		if receiver != nil && !receiver.Listening {
+			fmt.Fprintf(stdout, "   Ingest: NOT listening on %s://%s (case %s): %s\n", scheme, cfg.IngestListen, cfg.IngestCase, receiver.Reason)
+		} else {
+			fmt.Fprintf(stdout, "   Ingest: %s://%s (case %s)\n", scheme, cfg.IngestListen, cfg.IngestCase)
+		}
 		if cfg.IngestSenderAddress != "" && cfg.IngestSenderAddress != cfg.IngestListen {
 			fmt.Fprintf(stdout, "   Sender target: %s://%s\n", scheme, cfg.IngestSenderAddress)
 		}

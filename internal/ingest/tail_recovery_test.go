@@ -19,10 +19,16 @@ import (
 // a crash after it. It returns the last receiver, open.
 func recoverRepeatedly(t *testing.T, cfg Config, check func(restart string, receiver *Receiver)) *Receiver {
 	t.Helper()
-	path := filepath.Join(cfg.CasesDir, ".incoming", cfg.CaseName, manifestFileName)
-	checkpoint, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	sessionDir := filepath.Join(cfg.CasesDir, ".incoming", cfg.CaseName)
+	// The checkpoint is the manifest and the scan log it names, which a
+	// crash before recovery's checkpoint would have kept.
+	checkpoint := make(map[string][]byte)
+	for _, name := range []string{manifestFileName, readManifest(t, sessionDir).ScanLog.File} {
+		data, err := os.ReadFile(filepath.Join(sessionDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkpoint[name] = data
 	}
 	var receiver *Receiver
 	for index, restart := range []string{"recovery", "recovery after a crash before its checkpoint", "restart after a crash after recovery"} {
@@ -31,8 +37,10 @@ func recoverRepeatedly(t *testing.T, cfg Config, check func(restart string, rece
 		}
 		if index == 1 {
 			// The crash came after recovery delimited and synced the spools.
-			if err := os.WriteFile(path, checkpoint, 0o600); err != nil {
-				t.Fatal(err)
+			for name, data := range checkpoint {
+				if err := os.WriteFile(filepath.Join(sessionDir, name), data, 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
 		opened, err := Open(cfg)
@@ -114,17 +122,17 @@ func TestRecoveryCountsEveryLineOfASpoolTailOnce(t *testing.T) {
 			committed := readSpool(t, spool)
 			appendToSpool(t, spool, test.tail)
 			want := delimited(committed + test.tail)
+			// A line recovery cannot read is charged to the scan of the spool,
+			// and the session stays healthy.
 			health := HealthHealthy
-			if test.diagnostics > 0 {
-				health = HealthDegraded
-			}
 			key, _, _, _ := canonicalIdentity("HOST", "scan")
 			receiver := recoverRepeatedly(t, cfg, func(restart string, receiver *Receiver) {
 				snapshot := receiver.Snapshot()
 				if snapshot.Lifecycle != LifecycleOpen || snapshot.Health != health || snapshot.Records != 1+test.records ||
-					snapshot.Diagnostics != test.diagnostics || snapshot.Rejected != test.diagnostics {
-					t.Errorf("%s: lifecycle=%s health=%s records=%d diagnostics=%d rejected=%d, want open %s records=%d diagnostics=rejected=%d",
-						restart, snapshot.Lifecycle, snapshot.Health, snapshot.Records, snapshot.Diagnostics, snapshot.Rejected,
+					snapshot.Diagnostics != test.diagnostics || snapshot.Rejected != test.diagnostics ||
+					len(snapshot.Scans) != 1 || snapshot.Scans[0].RejectedFrames != test.diagnostics {
+					t.Errorf("%s: lifecycle=%s health=%s records=%d diagnostics=%d rejected=%d scans=%#v, want open %s records=%d diagnostics=rejected=%d, also on the scan",
+						restart, snapshot.Lifecycle, snapshot.Health, snapshot.Records, snapshot.Diagnostics, snapshot.Rejected, snapshot.Scans,
 						health, 1+test.records, test.diagnostics)
 				}
 				if contents := readSpool(t, spool); contents != want {

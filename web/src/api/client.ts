@@ -24,6 +24,8 @@ import type {
   IngestScanRemovalPreview,
   TagOrigin,
   TagOriginCounts,
+  CaseRemovalPreview,
+  IngestScanRemovalResult,
 } from './types';
 
 const API_BASE = '/api';
@@ -163,6 +165,15 @@ export async function getCaseSystemInfo(caseName: string, signal?: AbortSignal):
   });
 }
 
+// What deleting the case destroys besides what the case list says. Ask for it
+// when the delete dialog opens: it reads the case's databases.
+export async function getCaseRemovalPreview(caseName: string, signal?: AbortSignal): Promise<CaseRemovalPreview> {
+  return fetchJSON<CaseRemovalPreview>(`${API_BASE}/cases/${encodeURIComponent(caseName)}/removal-preview`, {
+    cache: 'no-store',
+    signal,
+  });
+}
+
 export async function getNetworkIngest(signal?: AbortSignal): Promise<NetworkIngestResponse> {
   return fetchJSON<NetworkIngestResponse>(`${API_BASE}/ingest`, {
     cache: 'no-store',
@@ -210,6 +221,12 @@ export async function finalizeNetworkIngest(
   }
 }
 
+// Stops receiving without sealing: the receiver closes its listener and every
+// sender connection. Returns the receiver status, as getNetworkIngest does.
+export async function stopNetworkIngest(): Promise<NetworkIngestResponse> {
+  return fetchJSON<NetworkIngestResponse>(`${API_BASE}/ingest/stop`, { method: 'POST' });
+}
+
 export async function previewNetworkIngestScanRemoval(
   scanRef: string,
 ): Promise<IngestScanRemovalPreview> {
@@ -219,10 +236,12 @@ export async function previewNetworkIngestScanRemoval(
   );
 }
 
+// The answer's warning says that some of the scan's raw records could not be
+// deleted.
 export async function removeNetworkIngestScan(
   scanRef: string,
   removalToken: string,
-): Promise<void> {
+): Promise<IngestScanRemovalResult> {
   const response = await fetchWithCaseBinding(`${API_BASE}/ingest/scans/${encodeURIComponent(scanRef)}`, {
     method: 'DELETE',
     headers: { 'If-Match': `"${removalToken}"` },
@@ -230,6 +249,19 @@ export async function removeNetworkIngestScan(
   if (!response.ok) {
     throw await apiResponseError(response);
   }
+  return response.json().catch(() => ({}));
+}
+
+// Acknowledges the session-level health causes the analyst saw, as
+// session.health_causes gave them; causes that arrived since stay.
+export async function acknowledgeNetworkIngestHealth(
+  causes: Record<string, number>,
+): Promise<NetworkIngestResponse> {
+  return fetchJSON<NetworkIngestResponse>(`${API_BASE}/ingest/health/acknowledge`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ causes }),
+  });
 }
 
 interface ImportUploadOptions {
@@ -347,8 +379,8 @@ export async function closeCase(caseActivationID: string): Promise<ServerAppStat
 export async function removeCase(
   caseName: string,
   removalToken: string,
-): Promise<{ removed_case: string }> {
-  return fetchJSON<{ removed_case: string }>(
+): Promise<{ removed_case: string; removed_receive_session?: boolean }> {
+  return fetchJSON<{ removed_case: string; removed_receive_session?: boolean }>(
     `${API_BASE}/cases/${encodeURIComponent(caseName)}`,
     {
       method: 'DELETE',

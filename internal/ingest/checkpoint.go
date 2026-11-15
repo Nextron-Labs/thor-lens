@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -48,13 +49,37 @@ func readCommittedManifest(sessionDir, caseName string) (manifest, error) {
 	return readCommittedManifestFile(filepath.Join(sessionDir, manifestFileName), caseName, os.ReadFile, isTransientFileError, time.Sleep)
 }
 
-// readCommittedManifestFile reads the manifest at path with read. This read
-// runs without a receiver lock, so on Windows it can overlap saveManifest
-// renaming a new manifest over the file, and inspecting or opening the file
-// then fails with a sharing violation or access denied. Both steps retry the
-// errors that transient accepts, as renameWithRetry does; elsewhere transient
-// accepts none and each step runs once.
+// readCommittedManifestFile reads the manifest at path with read, and the
+// committed prefix of the scan log it names. This read runs without a
+// receiver lock, so on Windows it can overlap saveManifest renaming a new
+// manifest over the file, and inspecting or opening the file then fails with
+// a sharing violation or access denied. Both steps retry the errors that
+// transient accepts, as renameWithRetry does; elsewhere transient accepts none
+// and each step runs once. A scan log is only ever written in place, never
+// renamed over; when a compaction removed it after the manifest was read, the
+// manifest is read again.
 func readCommittedManifestFile(path, caseName string, read func(string) ([]byte, error), transient func(error) bool, sleep func(time.Duration)) (manifest, error) {
+	for attempt := 1; ; attempt++ {
+		state, err := readCommittedManifestHeader(path, caseName, read, transient, sleep)
+		if err != nil {
+			return manifest{}, err
+		}
+		if state.Version == manifestVersion {
+			err = readScanLog(filepath.Dir(path), &state)
+		}
+		if err == nil {
+			normalizeManifestAdditions(&state)
+			return state, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) || attempt == scanLogReadAttempts {
+			return manifest{}, fmt.Errorf("read committed ingestion scan log")
+		}
+	}
+}
+
+// readCommittedManifestHeader reads the manifest at path, as
+// readCommittedManifestFile does, without the scan log.
+func readCommittedManifestHeader(path, caseName string, read func(string) ([]byte, error), transient func(error) bool, sleep func(time.Duration)) (manifest, error) {
 	var info os.FileInfo
 	err := retryTransient(func() (err error) {
 		info, err = os.Lstat(path)
@@ -75,10 +100,10 @@ func readCommittedManifestFile(path, caseName string, read func(string) ([]byte,
 	if err := json.Unmarshal(data, &state); err != nil {
 		return manifest{}, fmt.Errorf("decode committed ingestion manifest")
 	}
-	if state.Version != manifestVersion || state.CaseName != caseName || state.SessionID == "" {
+	if (state.Version != manifestVersion && state.Version != manifestVersionSingleFile) ||
+		state.CaseName != caseName || state.SessionID == "" {
 		return manifest{}, fmt.Errorf("committed ingestion manifest identity is invalid")
 	}
-	normalizeManifestAdditions(&state)
 	if state.Health == "" {
 		state.Health = HealthHealthy
 	}

@@ -38,10 +38,18 @@ type Receiver struct {
 	listenAddress string
 	closed        bool
 	serving       bool
+	// receiptStopped is set by StopReceipt.
+	receiptStopped bool
 	// receiptPauses counts the PauseReceipt calls not yet resumed, and
 	// receiptResumed is closed once the last of them resumes.
 	receiptPauses  int
 	receiptResumed chan struct{}
+	// spacePause is set while receipt waits for room (see waitForSpace), and
+	// is closed when it resumes; spaceReason says for what. diskFull is set
+	// after a write found the disk full.
+	spacePause  chan struct{}
+	spaceReason string
+	diskFull    bool
 
 	connectionsMu sync.Mutex
 	connections   map[net.Conn]*connectionState
@@ -77,9 +85,26 @@ type Receiver struct {
 	interruptedConnections atomic.Int64
 	discardedFrames        atomic.Int64
 
-	dirtySources   map[string]struct{}
+	// sourceConnections counts the connections per source address (see
+	// sourceAddress), guarded by connectionsMu. sourceLimitRefusals counts
+	// the connections refused for MaxConnectionsPerSource; the warnings log
+	// refused connections at a bounded rate.
+	sourceConnections       map[string]int
+	sourceLimitRefusals     atomic.Int64
+	sourceLimitWarnings     refusalWarnings
+	connectionLimitWarnings refusalWarnings
+
+	dirtySources map[string]struct{}
+	// dirtyKeys are the identities whose source, scan or removed scan changed
+	// since the last checkpoint: what its scan log write adds.
+	dirtyKeys      map[string]struct{}
 	dirtyManifest  bool
 	pendingRecords int
+	// publishedScanLog is the scan log that the last published checkpoint
+	// names, and sweepScanLogs is set when a compaction left an old log for
+	// sweepScanLogsLocked.
+	publishedScanLog string
+	sweepScanLogs    bool
 	// generation counts the receiver states fixed for a checkpoint,
 	// publishedGeneration is the newest one renamed into place, and inFlight
 	// is the one a checkpoint prepares outside r.mu, if any.
@@ -100,6 +125,15 @@ type Receiver struct {
 
 type connectionState struct {
 	scanKeys map[string]struct{}
+	source   string
+	// inFrame is set while a frame is read or processed, and lastFrame holds
+	// when the connection was taken or its latest frame began or ended, in
+	// Unix nanoseconds (see idle).
+	inFrame   atomic.Bool
+	lastFrame atomic.Int64
+	// peer is the sender's address (see peerAddress) once peerRead is set.
+	peer     string
+	peerRead bool
 }
 
 // Open validates the listener safety policy, recovers durable state, takes an
@@ -144,12 +178,13 @@ func Open(cfg Config) (*Receiver, error) {
 	}
 	receiver := &Receiver{
 		cfg: normalized, sessionDir: sessionDir, allowedCIDRs: prefixes, lock: lock,
-		state: state, connections: make(map[net.Conn]*connectionState),
+		state: state, connections: make(map[net.Conn]*connectionState), sourceConnections: make(map[string]int),
 		framePermits: make(chan struct{}, normalized.MaxInFlightFrames),
 		// One record of the MaxInFlightFrames x MaxRecordBytes budget is the
 		// overdraft, see frameBudget.
 		frameBudget:  newFrameBudget((normalized.MaxInFlightFrames - 1) * normalized.MaxRecordBytes),
-		dirtySources: make(map[string]struct{}), flushStop: make(chan struct{}), flushDone: make(chan struct{}),
+		dirtySources: make(map[string]struct{}), dirtyKeys: make(map[string]struct{}),
+		flushStop: make(chan struct{}), flushDone: make(chan struct{}),
 		shutdown: make(chan struct{}), appendLocks: make(map[string]*sync.Mutex), newSources: make(map[string]*manifestSource),
 	}
 	receiver.deniedConnections.Store(state.DeniedConnections)
@@ -157,6 +192,12 @@ func Open(cfg Config) (*Receiver, error) {
 	spoolsValid, err := receiver.recoverSpools()
 	if err != nil {
 		return nil, err
+	}
+	// A removal that stopped, or failed, before it discarded its scans'
+	// spools left them behind; no removal is in progress yet.
+	if err := receiver.DiscardPendingRemovedScanSources(); err != nil {
+		log.Warn().Err(err).Str("case", normalized.CaseName).
+			Msg("Network ingestion could not discard the spools of removed scans; the next start tries again")
 	}
 	caseSession, caseInspectErr := inspectPublishedCaseSession(normalized.CasesDir, normalized.CaseName)
 	if caseInspectErr != nil {
@@ -180,8 +221,13 @@ func Open(cfg Config) (*Receiver, error) {
 	} else if receiver.state.Lifecycle == LifecycleFinalizing || receiver.state.Lifecycle == LifecyclePublished {
 		// A process can be terminated after persisting the transition but before
 		// publishing. Retain the spools and make the retry state explicit.
-		receiver.state.Lifecycle = LifecycleFinalizationFailed
 		receiver.state.Error = "finalization was interrupted and must be retried"
+		if receiver.state.Lifecycle == LifecyclePublished {
+			// The default receiver start leaves such a session alone (see
+			// selectAutomaticReceiverCase in package server); it was named.
+			receiver.state.Error = "the case this session published is gone; sealing again publishes it from the received records"
+		}
+		receiver.state.Lifecycle = LifecycleFinalizationFailed
 		if err := saveManifest(sessionDir, receiver.state); err != nil {
 			return nil, err
 		}
@@ -208,6 +254,9 @@ func Open(cfg Config) (*Receiver, error) {
 		receiver.listenAddress = listener.Addr().String()
 	}
 	receiver.resumed = !created && receiver.state.AutoManaged && receiver.state.Lifecycle == LifecycleOpen
+	receiver.publishedScanLog = receiver.state.ScanLog.File
+	// The saves above replaced the scan log, and every one of them is durable.
+	removeScanLogs(sessionDir, receiver.publishedScanLog)
 	go receiver.flushLoop()
 	releaseOnError = false
 	return receiver, nil
@@ -232,6 +281,7 @@ func resumeStoppedReceipt(state *manifest) {
 		Msg("Network ingestion continues a session whose receipt stopped in an earlier run")
 	if state.Health == HealthFailed {
 		state.Health = HealthDegraded
+		state.addHealthCause(healthCauseReceiptInterrupted)
 	}
 	if state.FinalizedAt == nil {
 		state.Lifecycle = LifecycleOpen
@@ -334,6 +384,11 @@ func validateConfig(cfg Config) (Config, []netip.Prefix, error) {
 	} else if cfg.MaxConnections < 1 || cfg.MaxConnections > maximumConnections {
 		return Config{}, nil, fmt.Errorf("maximum connections must be between 1 and %d", maximumConnections)
 	}
+	if cfg.MaxConnectionsPerSource == 0 {
+		cfg.MaxConnectionsPerSource = max(1, cfg.MaxConnections/2)
+	} else if cfg.MaxConnectionsPerSource < 1 || cfg.MaxConnectionsPerSource > cfg.MaxConnections {
+		return Config{}, nil, fmt.Errorf("maximum connections per source must be between 1 and the maximum connections (%d)", cfg.MaxConnections)
+	}
 	if cfg.MaxInFlightFrames == 0 {
 		cfg.MaxInFlightFrames = defaultMaxInFlightFrames
 		if cfg.MaxInFlightFrames > cfg.MaxConnections {
@@ -354,6 +409,14 @@ func validateConfig(cfg Config) (Config, []netip.Prefix, error) {
 		cfg.FrameTimeout = defaultFrameTimeout
 	} else if cfg.FrameTimeout < 0 {
 		return Config{}, nil, fmt.Errorf("frame completion timeout must not be negative")
+	}
+	if cfg.IdleConnectionAge == 0 {
+		cfg.IdleConnectionAge = defaultIdleConnectionAge
+	} else if cfg.IdleConnectionAge < 0 {
+		return Config{}, nil, fmt.Errorf("idle connection age must not be negative")
+	}
+	if err := validateLimits(&cfg); err != nil {
+		return Config{}, nil, err
 	}
 	host, _, err := net.SplitHostPort(cfg.ListenAddress)
 	if err != nil {
@@ -466,6 +529,7 @@ func (r *Receiver) Serve(ctx context.Context) error {
 	stop := context.AfterFunc(ctx, func() { _ = r.Close() })
 	defer stop()
 	var retry acceptRetry
+	var accepted, denied connectionLog
 	for {
 		connection, err := listener.Accept()
 		if err != nil {
@@ -489,13 +553,15 @@ func (r *Receiver) Serve(ctx context.Context) error {
 		if !r.remoteAllowed(connection.RemoteAddr()) {
 			_ = connection.Close()
 			r.recordDeniedConnection()
+			r.logConnection(&denied, connection.RemoteAddr(), false)
 			continue
 		}
 		if !r.admitConnection(connection) {
 			_ = connection.Close()
 			continue
 		}
-		go r.handleConnection(connection)
+		r.logConnection(&accepted, connection.RemoteAddr(), true)
+		go r.handleConnectionGuarded(connection)
 	}
 }
 
@@ -565,11 +631,20 @@ func (r *Receiver) remoteAllowed(remote net.Addr) bool {
 
 // addConnection registers connection and reports whether it did. While
 // receipt is paused it registers nothing and returns a channel that is closed
-// when receipt resumes.
+// when receipt resumes. A connection beyond MaxConnections, or beyond
+// MaxConnectionsPerSource from its source address, is refused and counted.
 func (r *Receiver) addConnection(connection net.Conn) (bool, <-chan struct{}) {
+	source := sourceAddress(connection.RemoteAddr())
+	refused, perSource := false, false
+	// Runs after r.mu is released, so the warning is not written under it.
+	defer func() {
+		if refused {
+			r.warnRefusedConnection(source, perSource)
+		}
+	}()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closed || r.state.Lifecycle != LifecycleOpen {
+	if r.closed || r.receiptStopped || r.state.Lifecycle != LifecycleOpen {
 		return false, nil
 	}
 	if r.receiptPauses > 0 {
@@ -579,11 +654,21 @@ func (r *Receiver) addConnection(connection net.Conn) (bool, <-chan struct{}) {
 	if len(r.connections) >= r.cfg.MaxConnections {
 		r.connectionsMu.Unlock()
 		r.transportErrors.Add(1)
+		refused = true
+		return false, nil
+	}
+	if r.sourceConnections[source] >= r.cfg.MaxConnectionsPerSource {
+		r.connectionsMu.Unlock()
+		r.sourceLimitRefusals.Add(1)
+		refused, perSource = true, true
 		return false, nil
 	}
 	r.state.ConnectionsAccepted++
 	r.markDirtyLocked(nil)
-	r.connections[connection] = &connectionState{scanKeys: make(map[string]struct{})}
+	state := &connectionState{scanKeys: make(map[string]struct{}), source: source}
+	state.lastFrame.Store(time.Now().UnixNano())
+	r.connections[connection] = state
+	r.sourceConnections[source]++
 	r.connectionsWG.Add(1)
 	r.connectionsMu.Unlock()
 	return true, nil
@@ -593,6 +678,9 @@ func (r *Receiver) handleConnection(connection net.Conn) {
 	defer func() {
 		_ = connection.Close()
 		r.connectionsMu.Lock()
+		if state := r.connections[connection]; state != nil {
+			r.releaseSourceLocked(state.source)
+		}
 		delete(r.connections, connection)
 		r.connectionsMu.Unlock()
 		r.connectionsWG.Done()
@@ -606,8 +694,11 @@ func (r *Receiver) handleConnection(connection net.Conn) {
 			return
 		}
 	}
+	r.connectionsMu.Lock()
+	state := r.connections[connection]
+	r.connectionsMu.Unlock()
 	reader := bufio.NewReaderSize(connection, 4<<10)
-	for r.receiveFrame(connection, reader) {
+	for r.receiveFrame(connection, state, reader) {
 	}
 }
 
@@ -615,7 +706,8 @@ func (r *Receiver) handleConnection(connection net.Conn) {
 // connection can carry another. The frame buffer is charged to the frame budget
 // as it grows, and the frame permit is taken only once the frame is complete,
 // so a sender that stalls mid-frame holds no permit and only the bytes it sent.
-func (r *Receiver) receiveFrame(connection net.Conn, reader *bufio.Reader) bool {
+// state is the connection's, for its idle time.
+func (r *Receiver) receiveFrame(connection net.Conn, state *connectionState, reader *bufio.Reader) bool {
 	// A quiet THOR module is not transport failure: wait for the next frame
 	// without a deadline.
 	_ = connection.SetReadDeadline(time.Time{})
@@ -623,6 +715,11 @@ func (r *Receiver) receiveFrame(connection net.Conn, reader *bufio.Reader) bool 
 		if !errors.Is(err, io.EOF) {
 			r.recordConnectionError()
 		}
+		return false
+	}
+	state.beginFrame()
+	defer state.endFrame()
+	if !r.waitForSpace() {
 		return false
 	}
 	charge := frameCharge{budget: r.frameBudget, cancel: r.shutdown}
@@ -643,7 +740,7 @@ func (r *Receiver) receiveFrame(connection net.Conn, reader *bufio.Reader) bool 
 	})
 	switch {
 	case errors.Is(err, errFrameTooLarge):
-		r.recordUnpersistedRejection()
+		r.recordUnpersistedRejection(connection)
 		// The bare error means readFrame consumed the whole frame, so the next
 		// frame starts at the reader's position.
 		return err == errFrameTooLarge
@@ -670,7 +767,7 @@ func (r *Receiver) receiveFrame(connection net.Conn, reader *bufio.Reader) bool 
 	r.processMu.RLock()
 	defer r.processMu.RUnlock()
 	if err != nil {
-		r.recordDiagnosticFrame(frame, "invalid or truncated transport frame")
+		r.recordDiagnosticFrame(connection, frame, "invalid or truncated transport frame")
 		return false
 	}
 	r.processFrameFrom(connection, frame)
@@ -684,9 +781,9 @@ func (r *Receiver) receiveFrame(connection net.Conn, reader *bufio.Reader) bool 
 // held from the write to the count, keeps the records of one source in the
 // order of its spool.
 func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
-	payload, envelope, err := parseRecord(frame)
+	payload, envelope, err := parseRecordGuarded(frame)
 	if err != nil {
-		r.recordDiagnosticFrame(frame, err.Error())
+		r.recordDiagnosticFrame(connection, frame, err.Error())
 		return
 	}
 	var checkpoint checkpointRequest
@@ -694,8 +791,17 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 	r.appendsMu.RLock()
 	defer r.appendsMu.RUnlock()
 	key, hostname, scanID, ambiguous := canonicalIdentity(envelope.Meta.Hostname, envelope.Meta.ScanID)
-	source, appendLock := r.recordSource(connection, key, hostname, scanID, ambiguous)
+	source, appendLock, refusal := r.recordSource(connection, key, hostname, scanID, ambiguous)
+	if refusal != "" {
+		r.refuseRecord(frame, refusal)
+		return
+	}
 	if source == nil {
+		if r.spoolNameTaken(key, hostname, scanID, ambiguous) {
+			// Appending it to the other scan's spool would give projection
+			// two sources of one name, and it would stop.
+			r.refuseRecord(frame, "record refused: another scan's spool already has the name of this scan's spool")
+		}
 		return
 	}
 	appendLock.Lock()
@@ -703,6 +809,16 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 	written, appendErr := r.appendSpool(source.RelativePath, source.Bytes, payload)
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if errors.Is(appendErr, errNoSpace) && r.state.Lifecycle == LifecycleOpen && r.noSpaceLocked() {
+		// The spool is as it was. The record is counted as a rejected frame
+		// that could not be kept; the next frames wait until there is room.
+		r.state.Rejected++
+		r.state.Diagnostics++
+		r.state.UnstoredDiagnostics++
+		r.chargeRejectionLocked(connection)
+		r.markDirtyLocked(nil)
+		return
+	}
 	if appendErr != nil {
 		r.failLocked("could not persist received THOR record", appendErr)
 		return
@@ -729,12 +845,14 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 	}
 	r.state.LastReceivedAt = timePointer(now)
 	if ambiguous {
-		r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+		r.state.addHealthCause(healthCauseUnidentifiedRecords)
 		r.state.Diagnostics++
 		source.Diagnostics++
 	} else {
 		r.updateScanLocked(key, hostname, scanID, envelope, now)
+		r.recordPeerLocked(connection, key)
 	}
+	r.checkSessionBytesLocked()
 	if r.markDirtyLocked(source) {
 		checkpoint = r.checkpointRequestLocked("could not checkpoint received THOR record")
 	} else if finishObserved, _, _, _ := exactFinishEvidence(envelope); finishObserved {
@@ -746,37 +864,48 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 
 // recordSource returns the source that a record of the scan with this
 // identity is written to, and the source's append lock, or nil when receipt
-// has stopped or the scan was removed. A record of a listed source needs r.mu
-// for reading only; the first record of a source and a record of a removed
-// scan take it for writing. A new source stays in newSources, which no
-// checkpoint lists, until its first record is counted.
-func (r *Receiver) recordSource(connection net.Conn, key, hostname, scanID string, ambiguous bool) (*manifestSource, *sync.Mutex) {
+// has stopped or the scan was removed; refusal says why a scan limit refuses
+// the record. A record of a listed source needs r.mu for reading only; the
+// first record of a source and a record of a removed scan take it for
+// writing. A new source stays in newSources, which no checkpoint lists, until
+// its first record is counted.
+func (r *Receiver) recordSource(connection net.Conn, key, hostname, scanID string, ambiguous bool) (source *manifestSource, appendLock *sync.Mutex, refusal string) {
 	r.mu.RLock()
-	source, appendLock := r.state.Sources[key], r.appendLocks[key]
+	source, appendLock = r.state.Sources[key], r.appendLocks[key]
 	if r.state.Lifecycle == LifecycleOpen && source != nil && appendLock != nil {
 		// A listed scan is not a removed one: removal moves it from Sources to
 		// RemovedScans.
 		if !ambiguous {
+			if refusal = r.scanLimitRefusalLocked(connection, key); refusal != "" {
+				r.mu.RUnlock()
+				return nil, nil, refusal
+			}
 			r.bindConnectionIdentityLocked(connection, key)
 		}
 		r.mu.RUnlock()
-		return source, appendLock
+		return source, appendLock, ""
 	}
 	r.mu.RUnlock()
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.state.Lifecycle != LifecycleOpen {
-		return nil, nil
+		return nil, nil, ""
 	}
 	if !ambiguous {
+		if r.state.RemovedScans[key] == nil {
+			if refusal = r.scanLimitRefusalLocked(connection, key); refusal != "" {
+				return nil, nil, refusal
+			}
+		}
 		r.bindConnectionIdentityLocked(connection, key)
 		if removed := r.state.RemovedScans[key]; removed != nil {
 			now := time.Now().UTC()
 			removed.IgnoredRecords++
 			removed.LastIgnoredAt = timePointer(now)
 			r.markDirtyLocked(nil)
-			return nil, nil
+			r.dirtyKeys[key] = struct{}{}
+			return nil, nil, ""
 		}
 	}
 	source = r.state.Sources[key]
@@ -786,9 +915,13 @@ func (r *Receiver) recordSource(connection net.Conn, key, hostname, scanID strin
 	if source == nil {
 		if err := ensureManagedDirectory(filepath.Join(r.sessionDir, "sources"), 0o700); err != nil {
 			r.failLocked("could not create protected source spool directory", err)
-			return nil, nil
+			return nil, nil, ""
 		}
 		source = sourceForIdentity(key, hostname, scanID, ambiguous)
+		if r.spoolOwnerLocked(key, source.RelativePath) != "" {
+			// processFrameFrom keeps the record as a receiver diagnostic.
+			return nil, nil, ""
+		}
 		r.newSources[key] = source
 	}
 	appendLock = r.appendLocks[key]
@@ -796,7 +929,7 @@ func (r *Receiver) recordSource(connection net.Conn, key, hostname, scanID strin
 		appendLock = new(sync.Mutex)
 		r.appendLocks[key] = appendLock
 	}
-	return source, appendLock
+	return source, appendLock, ""
 }
 
 func (r *Receiver) updateScanLocked(key, hostname, scanID string, envelope recordEnvelope, receivedAt time.Time) {
@@ -840,7 +973,7 @@ func (r *Receiver) updateScanLocked(key, hostname, scanID string, envelope recor
 			errorAt = receivedAt
 			scan.LastErrorTimeBasis = ScanTimeBasisReceiverReceipt
 		}
-		scan.LastErrorMessage = strings.TrimSpace(envelope.Message)
+		scan.LastErrorMessage = truncateText(strings.TrimSpace(envelope.Message), maxErrorMessageBytes)
 		scan.LastErrorAt = timePointer(errorAt)
 	}
 	finishObserved, _, finishObservedAt, finishEndTime := exactFinishEvidence(envelope)
@@ -861,7 +994,8 @@ func (r *Receiver) updateScanLocked(key, hostname, scanID string, envelope recor
 		if counts, valid := reportCounts(envelope, "assessments"); valid {
 			scan.ReportedAssessments = counts
 		} else {
-			r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+			// Totals that cannot be read are this scan's cause, not the session's.
+			scan.RejectedFrames++
 			r.state.Diagnostics++
 		}
 	}
@@ -869,15 +1003,15 @@ func (r *Receiver) updateScanLocked(key, hostname, scanID string, envelope recor
 		if counts, valid := reportCounts(envelope, "messages"); valid {
 			scan.ReportedMessages = counts
 		} else {
-			r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+			scan.RejectedFrames++
 			r.state.Diagnostics++
 		}
 	}
 	if finishObserved {
 		scan.CompletionMarkerCount++
 		if scan.FinishObserved && scan.FinishEndTime != nil && !scan.FinishEndTime.Equal(finishEndTime) {
+			// ConflictingFinish makes this scan, and no other, ineligible.
 			scan.ConflictingFinish = true
-			r.state.Health = maxHealth(r.state.Health, HealthDegraded)
 			r.state.Diagnostics++
 		}
 		if !scan.FinishObserved {
@@ -917,7 +1051,9 @@ func (r *Receiver) scanConnectionCountsLocked() map[string]int {
 	return counts
 }
 
-func (r *Receiver) recordUnpersistedRejection() {
+// recordUnpersistedRejection counts a frame of connection that was too large
+// to keep, and charges it to the connection's scans.
+func (r *Receiver) recordUnpersistedRejection(connection net.Conn) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.state.Lifecycle != LifecycleOpen {
@@ -925,13 +1061,15 @@ func (r *Receiver) recordUnpersistedRejection() {
 	}
 	r.state.Rejected++
 	r.state.Diagnostics++
-	r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+	r.chargeRejectionLocked(connection)
 	r.markDirtyLocked(nil)
 }
 
-// recordDiagnosticFrame keeps a frame that is not a record. The caller holds
-// processMu for reading, which a checkpoint that the frame asks for needs.
-func (r *Receiver) recordDiagnosticFrame(frame []byte, reason string) {
+// recordDiagnosticFrame keeps a frame of connection that is not a record, and
+// charges it to the connection's scans (see chargeRejectionLocked). The caller
+// holds processMu for reading, which a checkpoint that the frame asks for
+// needs.
+func (r *Receiver) recordDiagnosticFrame(connection net.Conn, frame []byte, reason string) {
 	var checkpoint checkpointRequest
 	defer r.checkpointIfRequested(&checkpoint)
 	r.mu.Lock()
@@ -943,9 +1081,18 @@ func (r *Receiver) recordDiagnosticFrame(frame []byte, reason string) {
 	if r.state.Diagnostic != nil {
 		oldBytes = r.state.Diagnostic.Bytes
 	}
-	if err := r.appendDiagnostic(frame, reason); err != nil {
+	err := r.appendDiagnostic(frame, reason)
+	unstored := errors.Is(err, errDiagnosticsFull) || (errors.Is(err, errNoSpace) && r.noSpaceLocked())
+	if err != nil && !unstored {
 		r.failLocked("could not persist receiver diagnostic", err)
 		return
+	}
+	stored := r.state.Diagnostic
+	if unstored {
+		// Past the diagnostics limit, or on a full disk, a frame is counted
+		// as before but not kept.
+		r.state.UnstoredDiagnostics++
+		stored = nil
 	}
 	r.state.Rejected++
 	r.state.Diagnostics++
@@ -955,8 +1102,8 @@ func (r *Receiver) recordDiagnosticFrame(frame []byte, reason string) {
 		r.state.FirstReceivedAt = timePointer(now)
 	}
 	r.state.LastReceivedAt = timePointer(now)
-	r.state.Health = maxHealth(r.state.Health, HealthDegraded)
-	if r.markDirtyLocked(r.state.Diagnostic) {
+	r.chargeRejectionLocked(connection)
+	if r.markDirtyLocked(stored) {
 		checkpoint = r.checkpointRequestLocked("could not checkpoint receiver diagnostic")
 	}
 }
@@ -969,9 +1116,10 @@ func (r *Receiver) recordTransportError() {
 	r.transportErrors.Add(1)
 }
 
-// stopping reports whether Close or a receive failure is stopping the
-// receiver. Both close r.shutdown before they close the connections, so a
-// connection error seen afterwards is the receiver's own doing.
+// stopping reports whether Close, a receive failure or StopReceipt is
+// stopping the receiver. Each closes r.shutdown before it closes the
+// connections, so a connection error seen afterwards is the receiver's own
+// doing.
 func (r *Receiver) stopping() bool {
 	select {
 	case <-r.shutdown:
