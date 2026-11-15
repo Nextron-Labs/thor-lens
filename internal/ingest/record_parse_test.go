@@ -120,7 +120,7 @@ func referenceParseRecord(frame []byte) ([]byte, recordEnvelope, error) {
 		return nil, recordEnvelope{}, fmt.Errorf("unsupported JSON object type")
 	}
 	if !validIdentityField(envelope.Meta.Hostname, 255) || !validIdentityField(envelope.Meta.ScanID, 512) {
-		return nil, recordEnvelope{}, fmt.Errorf("THOR record identity exceeds receiver limits or contains control characters")
+		return nil, recordEnvelope{}, fmt.Errorf("THOR record identity exceeds receiver limits or contains control or format characters")
 	}
 	var compact bytes.Buffer
 	if err := json.Compact(&compact, payload); err != nil {

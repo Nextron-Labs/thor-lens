@@ -7,6 +7,7 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -43,17 +44,21 @@ func parseRecord(frame []byte) ([]byte, recordEnvelope, error) {
 		return nil, recordEnvelope{}, fmt.Errorf("unsupported JSON object type")
 	}
 	if !validIdentityField(envelope.Meta.Hostname, 255) || !validIdentityField(envelope.Meta.ScanID, 512) {
-		return nil, recordEnvelope{}, fmt.Errorf("THOR record identity exceeds receiver limits or contains control characters")
+		return nil, recordEnvelope{}, fmt.Errorf("THOR record identity exceeds receiver limits or contains control or format characters")
 	}
 	return payload, envelope, nil
 }
 
+// validIdentityField reports whether a host name or scan ID is at most maxBytes
+// long and free of control characters (Cc) and format characters (Cf). An
+// analyst reads them, and a format character, such as a bidirectional override
+// or a zero width space, makes one identity look like another.
 func validIdentityField(value string, maxBytes int) bool {
 	if len(value) > maxBytes {
 		return false
 	}
 	for _, character := range value {
-		if character < 0x20 || character == 0x7f {
+		if unicode.In(character, unicode.Cc, unicode.Cf) {
 			return false
 		}
 	}
