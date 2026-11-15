@@ -245,3 +245,16 @@ func TestArrayArgumentsDeclareStringItems(t *testing.T) {
 		t.Fatalf("checked %d array arguments, want every one of at least 9", checked)
 	}
 }
+
+// mcp-go stores a bound with the type it was given: mcp.Min(1) stores an int,
+// mcp.Min(1.5) a float64. The gate reads every number type a bound can have.
+func TestArgumentSchemaReadsBoundsOfEveryNumberType(t *testing.T) {
+	for _, bounds := range []struct{ minimum, maximum any }{
+		{1, 500}, {int64(1), int64(500)}, {1.0, 500.0},
+	} {
+		schema := compileArgumentSchema(map[string]any{"type": "integer", "minimum": bounds.minimum, "maximum": bounds.maximum})
+		if schema.minimum == nil || *schema.minimum != 1 || schema.maximum == nil || *schema.maximum != 500 {
+			t.Errorf("bounds %T %v..%v compiled to minimum %v maximum %v, want 1..500", bounds.minimum, bounds.minimum, bounds.maximum, schema.minimum, schema.maximum)
+		}
+	}
+}
