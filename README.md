@@ -577,11 +577,16 @@ receiver is deliberately open to every source that can reach its bind address
 and port. This avoids source-network configuration delays during incident
 response, but the Syslog transport has no Lens client token or sender identity.
 Invalid traffic is not imported as evidence: rejected frames within the size
-limit are retained as diagnostics and make receiver health partial, while
-oversized frames are counted and discarded. A sender that constructs valid THOR
-JSON Log v3 records can still submit them, so restrict the listener with
-`--ingest-allow-cidr`, host firewall rules, or both when the network is not
-trusted.
+limit are retained as diagnostics, while oversized frames are counted and
+discarded. Either makes the scans of its connection ineligible for clean
+population statistics; on a connection that carried no scan, such as a port
+probe, it is counted as noise and changes nothing. A sender that constructs
+valid THOR JSON Log v3 records can still submit them, under any host name and
+scan ID, so restrict the listener with `--ingest-allow-cidr`, host firewall
+rules, or both when the network is not trusted. Lens records the address of
+each scan's first and last sender, flags a scan fed by several addresses, and
+logs accepted and denied connections (see
+[docs/network-ingestion.md](docs/network-ingestion.md#sender-provenance)).
 
 Point THOR at the local convenience receiver with
 `sudo ./thor-linux-64 --remote-log 192.168.178.36:9443:JSON:TCP`, or at the TLS
@@ -1091,6 +1096,7 @@ The local HTTP API has these route groups; the web UI uses most of them:
 | Service operations | `GET /api/operations` |
 | Browser imports | `POST /api/imports`, `GET /api/imports/{id}`, `POST /api/imports/{id}/cancel`, `GET /api/imports/{id}/diagnostics` |
 | Network ingestion | `GET /api/ingest`, `POST /api/ingest/finalize`, `POST /api/ingest/scans/{scan_ref}/removal-preview`, `DELETE /api/ingest/scans/{scan_ref}` |
+| Network ingestion health | `POST /api/ingest/health/acknowledge` (the session-level health causes the analyst saw; see [docs/network-ingestion.md](docs/network-ingestion.md#sender-provenance)) |
 | Case and counts | `GET /api/meta`, `/api/time-kinds`, `/api/hostname-counts`, `/api/filtered-counts` |
 | Buckets | `GET /api/buckets`, `/api/buckets-by-type`, `/api/buckets-by-score` |
 | Events | `GET /api/events`, `GET /api/event/{id}`, `GET /api/reference-targets`, and lane-aware `GET /api/case-events` (`actionable`, `needs_review`, `ai_cleared`, or `dismissed`; annotation `types` include `assessment`; `run_id` keeps one agent run's events; a row that Needs review holds for a benign AI verdict on a score of 60 or higher carries `case_lane_reason: "benign_high_score"`) |

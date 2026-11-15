@@ -578,6 +578,16 @@ source-file list is cut, `source_file` names the listed files and ends with
 five lists; when any list is cut, `truncated` is `true` and `hint` points to
 `list_scans`, which pages through every scan and its hostname.
 
+For a network-received case, each `ingestion.scans` entry names the address of
+the scan's first and last sender (`first_peer`, `last_peer`), sets
+`several_peers` when its records came from more than one address, and counts
+the frames rejected on its connections (`rejected_frames`); such a scan is not
+`population_eligible`. `ingestion.health_causes` and
+`ingestion.health_acknowledgements` say why the session health is degraded and
+who acknowledged earlier causes (see
+[Sender provenance](network-ingestion.md#sender-provenance)). The addresses
+are those the receiver saw, not an authenticated sender identity.
+
 ### Event queries
 
 | Tool | Parameters | Result |
