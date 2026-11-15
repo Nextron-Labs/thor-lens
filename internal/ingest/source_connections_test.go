@@ -151,7 +151,18 @@ func TestStopReceiptEndsIdleConnectionsThatKeepTheSealRefused(t *testing.T) {
 	defer partial.Close()
 	record := v3Record("THOR assessment", "Info", "Files", "HOST-B", "scan-b", "one", `{}`)
 	fmt.Fprint(partial, record[:len(record)/2])
-	snapshot := waitSnapshot(t, receiver, func(snapshot Snapshot) bool { return snapshot.ActiveConnections == 2 })
+	// Stopping discards the half record only once the receiver has begun to
+	// read it: wait until the second connection is inside a frame.
+	snapshot := waitSnapshot(t, receiver, func(snapshot Snapshot) bool {
+		receiver.connectionsMu.Lock()
+		defer receiver.connectionsMu.Unlock()
+		for _, state := range receiver.connections {
+			if state != finishedState && state.inFrame.Load() {
+				return snapshot.ActiveConnections == 2
+			}
+		}
+		return false
+	})
 	if snapshot.IdleConnections != 1 || snapshot.ReceiptStopped {
 		t.Fatalf("before stopping: idle connections=%d receipt stopped=%t, want 1 and false", snapshot.IdleConnections, snapshot.ReceiptStopped)
 	}
