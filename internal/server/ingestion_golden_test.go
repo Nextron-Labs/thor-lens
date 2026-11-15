@@ -113,6 +113,10 @@ const goldenIngestionState = `{
 				"finish_end_time": "2026-10-01T09:00:44Z",
 				"post_finish_records": 14,
 				"conflicting_finish": true,
+				"first_peer": "192.0.2.10",
+				"last_peer": "198.51.100.7",
+				"several_peers": true,
+				"rejected_frames": 26,
 				"coverage": "count_mismatch",
 				"population_eligible": true
 			},
@@ -127,6 +131,21 @@ const goldenIngestionState = `{
 				"completion_marker_count": 0,
 				"coverage": "unknown",
 				"population_eligible": false
+			}
+		],
+		"unattributed_frames": 27,
+		"health_causes": {
+			"refused_records": 28
+		},
+		"health_acknowledgements": [
+			{
+				"acknowledged_at": "2026-10-01T09:00:57Z",
+				"by": "analyst",
+				"client": "web",
+				"health": "degraded",
+				"causes": {
+					"unidentified_records": 29
+				}
 			}
 		],
 		"transport": "receiving",
@@ -231,6 +250,10 @@ const goldenIngestionMeta = `{
 			"finish_end_time": "2026-10-01T09:00:44Z",
 			"post_finish_records": 14,
 			"conflicting_finish": true,
+			"first_peer": "192.0.2.10",
+			"last_peer": "198.51.100.7",
+			"several_peers": true,
+			"rejected_frames": 26,
 			"coverage": "count_mismatch",
 			"population_eligible": true
 		},
@@ -243,6 +266,21 @@ const goldenIngestionMeta = `{
 			"completion_marker_count": 0,
 			"coverage": "unknown",
 			"population_eligible": false
+		}
+	],
+	"unattributed_frames": 27,
+	"health_causes": {
+		"refused_records": 28
+	},
+	"health_acknowledgements": [
+		{
+			"acknowledged_at": "2026-10-01T09:00:57Z",
+			"by": "analyst",
+			"client": "web",
+			"health": "degraded",
+			"causes": {
+				"unidentified_records": 29
+			}
 		}
 	]
 }`
@@ -290,6 +328,7 @@ func goldenIngestionSnapshot() ingest.Snapshot {
 						FinishObserved:      true, CompletionMarkerCount: 13,
 						FinishObservedAt: goldenIngestionTime(45), FinishEndTime: goldenIngestionTime(44),
 						PostFinishRecords: 14, ConflictingFinish: true,
+						FirstPeer: "192.0.2.10", LastPeer: "198.51.100.7", SeveralPeers: true, RejectedFrames: 26,
 					},
 					Connected: true, ActiveConnections: 12,
 					Coverage:           ingest.CoverageMismatch,
@@ -303,6 +342,11 @@ func goldenIngestionSnapshot() ingest.Snapshot {
 					Coverage: ingest.CoverageUnknown,
 				},
 			},
+			UnattributedFrames: 27, HealthCauses: map[string]int64{"refused_records": 28},
+			HealthAcknowledgements: []timeline.IngestionHealthAcknowledgement{{
+				AcknowledgedAt: *goldenIngestionTime(57), By: "analyst", Client: "web", Health: "degraded",
+				Causes: map[string]int64{"unidentified_records": 29},
+			}},
 		},
 		Transport: ingest.TransportReceiving, ListenAddress: "127.0.0.1:9443", ActiveConnections: 15,
 		Error: "a sender sent an oversized frame", AutoManaged: true, Resumed: true,
