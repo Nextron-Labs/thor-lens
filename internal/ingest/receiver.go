@@ -44,6 +44,12 @@ type Receiver struct {
 	// receiptResumed is closed once the last of them resumes.
 	receiptPauses  int
 	receiptResumed chan struct{}
+	// spacePause is set while receipt waits for room (see waitForSpace), and
+	// is closed when it resumes; spaceReason says for what. diskFull is set
+	// after a write found the disk full.
+	spacePause  chan struct{}
+	spaceReason string
+	diskFull    bool
 
 	connectionsMu sync.Mutex
 	connections   map[net.Conn]*connectionState
@@ -88,9 +94,17 @@ type Receiver struct {
 	sourceLimitWarnings     refusalWarnings
 	connectionLimitWarnings refusalWarnings
 
-	dirtySources   map[string]struct{}
+	dirtySources map[string]struct{}
+	// dirtyKeys are the identities whose source, scan or removed scan changed
+	// since the last checkpoint: what its scan log write adds.
+	dirtyKeys      map[string]struct{}
 	dirtyManifest  bool
 	pendingRecords int
+	// publishedScanLog is the scan log that the last published checkpoint
+	// names, and sweepScanLogs is set when a compaction left an old log for
+	// sweepScanLogsLocked.
+	publishedScanLog string
+	sweepScanLogs    bool
 	// generation counts the receiver states fixed for a checkpoint,
 	// publishedGeneration is the newest one renamed into place, and inFlight
 	// is the one a checkpoint prepares outside r.mu, if any.
@@ -166,7 +180,8 @@ func Open(cfg Config) (*Receiver, error) {
 		// One record of the MaxInFlightFrames x MaxRecordBytes budget is the
 		// overdraft, see frameBudget.
 		frameBudget:  newFrameBudget((normalized.MaxInFlightFrames - 1) * normalized.MaxRecordBytes),
-		dirtySources: make(map[string]struct{}), flushStop: make(chan struct{}), flushDone: make(chan struct{}),
+		dirtySources: make(map[string]struct{}), dirtyKeys: make(map[string]struct{}),
+		flushStop: make(chan struct{}), flushDone: make(chan struct{}),
 		shutdown: make(chan struct{}), appendLocks: make(map[string]*sync.Mutex), newSources: make(map[string]*manifestSource),
 	}
 	receiver.deniedConnections.Store(state.DeniedConnections)
@@ -236,6 +251,9 @@ func Open(cfg Config) (*Receiver, error) {
 		receiver.listenAddress = listener.Addr().String()
 	}
 	receiver.resumed = !created && receiver.state.AutoManaged && receiver.state.Lifecycle == LifecycleOpen
+	receiver.publishedScanLog = receiver.state.ScanLog.File
+	// The saves above replaced the scan log, and every one of them is durable.
+	removeScanLogs(sessionDir, receiver.publishedScanLog)
 	go receiver.flushLoop()
 	releaseOnError = false
 	return receiver, nil
@@ -392,6 +410,9 @@ func validateConfig(cfg Config) (Config, []netip.Prefix, error) {
 		cfg.IdleConnectionAge = defaultIdleConnectionAge
 	} else if cfg.IdleConnectionAge < 0 {
 		return Config{}, nil, fmt.Errorf("idle connection age must not be negative")
+	}
+	if err := validateLimits(&cfg); err != nil {
+		return Config{}, nil, err
 	}
 	host, _, err := net.SplitHostPort(cfg.ListenAddress)
 	if err != nil {
@@ -691,6 +712,9 @@ func (r *Receiver) receiveFrame(connection net.Conn, state *connectionState, rea
 	}
 	state.beginFrame()
 	defer state.endFrame()
+	if !r.waitForSpace() {
+		return false
+	}
 	charge := frameCharge{budget: r.frameBudget, cancel: r.shutdown}
 	defer charge.release()
 	var deadline time.Time
@@ -760,7 +784,11 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 	r.appendsMu.RLock()
 	defer r.appendsMu.RUnlock()
 	key, hostname, scanID, ambiguous := canonicalIdentity(envelope.Meta.Hostname, envelope.Meta.ScanID)
-	source, appendLock := r.recordSource(connection, key, hostname, scanID, ambiguous)
+	source, appendLock, refusal := r.recordSource(connection, key, hostname, scanID, ambiguous)
+	if refusal != "" {
+		r.refuseRecord(frame, refusal)
+		return
+	}
 	if source == nil {
 		if r.spoolNameTaken(key, hostname, scanID, ambiguous) {
 			// Appending it to the other scan's spool would give projection
@@ -774,6 +802,16 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 	written, appendErr := r.appendSpool(source.RelativePath, source.Bytes, payload)
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if errors.Is(appendErr, errNoSpace) && r.state.Lifecycle == LifecycleOpen && r.noSpaceLocked() {
+		// The spool is as it was. The record is counted as a rejected frame
+		// that could not be kept; the next frames wait until there is room.
+		r.state.Rejected++
+		r.state.Diagnostics++
+		r.state.UnstoredDiagnostics++
+		r.state.Health = maxHealth(r.state.Health, HealthDegraded)
+		r.markDirtyLocked(nil)
+		return
+	}
 	if appendErr != nil {
 		r.failLocked("could not persist received THOR record", appendErr)
 		return
@@ -806,6 +844,7 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 	} else {
 		r.updateScanLocked(key, hostname, scanID, envelope, now)
 	}
+	r.checkSessionBytesLocked()
 	if r.markDirtyLocked(source) {
 		checkpoint = r.checkpointRequestLocked("could not checkpoint received THOR record")
 	} else if finishObserved, _, _, _ := exactFinishEvidence(envelope); finishObserved {
@@ -817,37 +856,48 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 
 // recordSource returns the source that a record of the scan with this
 // identity is written to, and the source's append lock, or nil when receipt
-// has stopped or the scan was removed. A record of a listed source needs r.mu
-// for reading only; the first record of a source and a record of a removed
-// scan take it for writing. A new source stays in newSources, which no
-// checkpoint lists, until its first record is counted.
-func (r *Receiver) recordSource(connection net.Conn, key, hostname, scanID string, ambiguous bool) (*manifestSource, *sync.Mutex) {
+// has stopped or the scan was removed; refusal says why a scan limit refuses
+// the record. A record of a listed source needs r.mu for reading only; the
+// first record of a source and a record of a removed scan take it for
+// writing. A new source stays in newSources, which no checkpoint lists, until
+// its first record is counted.
+func (r *Receiver) recordSource(connection net.Conn, key, hostname, scanID string, ambiguous bool) (source *manifestSource, appendLock *sync.Mutex, refusal string) {
 	r.mu.RLock()
-	source, appendLock := r.state.Sources[key], r.appendLocks[key]
+	source, appendLock = r.state.Sources[key], r.appendLocks[key]
 	if r.state.Lifecycle == LifecycleOpen && source != nil && appendLock != nil {
 		// A listed scan is not a removed one: removal moves it from Sources to
 		// RemovedScans.
 		if !ambiguous {
+			if refusal = r.scanLimitRefusalLocked(connection, key); refusal != "" {
+				r.mu.RUnlock()
+				return nil, nil, refusal
+			}
 			r.bindConnectionIdentityLocked(connection, key)
 		}
 		r.mu.RUnlock()
-		return source, appendLock
+		return source, appendLock, ""
 	}
 	r.mu.RUnlock()
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.state.Lifecycle != LifecycleOpen {
-		return nil, nil
+		return nil, nil, ""
 	}
 	if !ambiguous {
+		if r.state.RemovedScans[key] == nil {
+			if refusal = r.scanLimitRefusalLocked(connection, key); refusal != "" {
+				return nil, nil, refusal
+			}
+		}
 		r.bindConnectionIdentityLocked(connection, key)
 		if removed := r.state.RemovedScans[key]; removed != nil {
 			now := time.Now().UTC()
 			removed.IgnoredRecords++
 			removed.LastIgnoredAt = timePointer(now)
 			r.markDirtyLocked(nil)
-			return nil, nil
+			r.dirtyKeys[key] = struct{}{}
+			return nil, nil, ""
 		}
 	}
 	source = r.state.Sources[key]
@@ -857,12 +907,12 @@ func (r *Receiver) recordSource(connection net.Conn, key, hostname, scanID strin
 	if source == nil {
 		if err := ensureManagedDirectory(filepath.Join(r.sessionDir, "sources"), 0o700); err != nil {
 			r.failLocked("could not create protected source spool directory", err)
-			return nil, nil
+			return nil, nil, ""
 		}
 		source = sourceForIdentity(key, hostname, scanID, ambiguous)
 		if r.spoolOwnerLocked(key, source.RelativePath) != "" {
 			// processFrameFrom keeps the record as a receiver diagnostic.
-			return nil, nil
+			return nil, nil, ""
 		}
 		r.newSources[key] = source
 	}
@@ -871,7 +921,7 @@ func (r *Receiver) recordSource(connection net.Conn, key, hostname, scanID strin
 		appendLock = new(sync.Mutex)
 		r.appendLocks[key] = appendLock
 	}
-	return source, appendLock
+	return source, appendLock, ""
 }
 
 func (r *Receiver) updateScanLocked(key, hostname, scanID string, envelope recordEnvelope, receivedAt time.Time) {
@@ -915,7 +965,7 @@ func (r *Receiver) updateScanLocked(key, hostname, scanID string, envelope recor
 			errorAt = receivedAt
 			scan.LastErrorTimeBasis = ScanTimeBasisReceiverReceipt
 		}
-		scan.LastErrorMessage = strings.TrimSpace(envelope.Message)
+		scan.LastErrorMessage = truncateText(strings.TrimSpace(envelope.Message), maxErrorMessageBytes)
 		scan.LastErrorAt = timePointer(errorAt)
 	}
 	finishObserved, _, finishObservedAt, finishEndTime := exactFinishEvidence(envelope)
@@ -1018,9 +1068,18 @@ func (r *Receiver) recordDiagnosticFrame(frame []byte, reason string) {
 	if r.state.Diagnostic != nil {
 		oldBytes = r.state.Diagnostic.Bytes
 	}
-	if err := r.appendDiagnostic(frame, reason); err != nil {
+	err := r.appendDiagnostic(frame, reason)
+	unstored := errors.Is(err, errDiagnosticsFull) || (errors.Is(err, errNoSpace) && r.noSpaceLocked())
+	if err != nil && !unstored {
 		r.failLocked("could not persist receiver diagnostic", err)
 		return
+	}
+	stored := r.state.Diagnostic
+	if unstored {
+		// Past the diagnostics limit, or on a full disk, a frame is counted
+		// as before but not kept.
+		r.state.UnstoredDiagnostics++
+		stored = nil
 	}
 	r.state.Rejected++
 	r.state.Diagnostics++
@@ -1031,7 +1090,7 @@ func (r *Receiver) recordDiagnosticFrame(frame []byte, reason string) {
 	}
 	r.state.LastReceivedAt = timePointer(now)
 	r.state.Health = maxHealth(r.state.Health, HealthDegraded)
-	if r.markDirtyLocked(r.state.Diagnostic) {
+	if r.markDirtyLocked(stored) {
 		checkpoint = r.checkpointRequestLocked("could not checkpoint receiver diagnostic")
 	}
 }

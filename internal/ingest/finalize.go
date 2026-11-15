@@ -33,6 +33,7 @@ func (r *Receiver) Snapshot() Snapshot {
 	autoManaged := r.state.AutoManaged
 	resumed := r.resumed
 	receiptStopped := r.receiptStopped && lifecycle == LifecycleOpen
+	limits := r.limitsLocked()
 	r.mu.RUnlock()
 	active := r.activeConnections()
 	idle := r.idleConnections(time.Now())
@@ -45,7 +46,7 @@ func (r *Receiver) Snapshot() Snapshot {
 	return Snapshot{
 		Summary: summary, Transport: transport, ListenAddress: listenAddress,
 		ActiveConnections: active, Error: errorMessage, SourceLimitRefusals: r.sourceLimitRefusals.Load(),
-		IdleConnections: idle, ReceiptStopped: receiptStopped,
+		IdleConnections: idle, ReceiptStopped: receiptStopped, Limits: limits,
 		AutoManaged: autoManaged, Resumed: resumed,
 	}
 }

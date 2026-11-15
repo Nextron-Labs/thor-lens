@@ -41,6 +41,7 @@ func TestAPIContractKeysMatchTheGoEncoding(t *testing.T) {
 		"MCPInfo":               encodedKeys(t, mcpSetupDTO{}),
 		"NetworkIngestResponse": encodedKeys(t, ingestionServiceDTO{}),
 		"NetworkIngestSnapshot": encodedKeys(t, ingestionSnapshotDTO{}),
+		"IngestReceiverLimits":  encodedKeys(t, ingest.Limits{}),
 		// The receiver snapshot and the case metadata share these interfaces.
 		"IngestScanSummary":   encodedKeys(t, ingest.ScanSummary{}, timeline.IngestionScanMeta{}),
 		"IngestSourceSummary": encodedKeys(t, ingest.SourceSummary{}, timeline.IngestionSourceMeta{}),

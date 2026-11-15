@@ -50,7 +50,9 @@ func BenchmarkCommittedCheckpoint(b *testing.B) {
 // it also writes the source spools and checkpoints the manifest.
 func openReceiverWithScans(tb testing.TB, scans int, durable bool) *Receiver {
 	tb.Helper()
-	receiver, err := Open(Config{CasesDir: tb.TempDir(), CaseName: "many-scans", ListenAddress: "127.0.0.1:0"})
+	// The benchmarks add scans to these, which the default scan limit would
+	// refuse at 10,000.
+	receiver, err := Open(Config{CasesDir: tb.TempDir(), CaseName: "many-scans", ListenAddress: "127.0.0.1:0", MaxScans: MaximumScans})
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -92,6 +94,7 @@ func openReceiverWithScans(tb testing.TB, scans int, durable bool) *Receiver {
 		}
 		receiver.state.Records++
 		receiver.state.Bytes += int64(len(record))
+		receiver.dirtyKeys[key] = struct{}{}
 	}
 	if durable {
 		receiver.dirtyManifest = true

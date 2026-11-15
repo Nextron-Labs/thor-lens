@@ -28,7 +28,7 @@ func (r *Receiver) recordReceiveStopLocked() {
 	committed, err := readCommittedManifest(r.sessionDir, r.cfg.CaseName)
 	if err == nil {
 		markReceiveStopped(&committed, r.state.Error)
-		err = saveManifest(r.sessionDir, committed)
+		err = saveManifestHeader(r.sessionDir, committed)
 	}
 	if err == nil {
 		r.stopUnrecorded = false
@@ -92,7 +92,7 @@ func adoptReceiveStopMarker(sessionDir string, state *manifest) error {
 		return fmt.Errorf("receive stop marker is not a protected regular file")
 	}
 	markReceiveStopped(state, readReceiveStopMessage(path))
-	if err := saveManifest(sessionDir, *state); err != nil {
+	if err := saveManifestHeader(sessionDir, *state); err != nil {
 		return err
 	}
 	if err := os.Remove(path); err != nil {

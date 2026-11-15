@@ -19,10 +19,16 @@ import (
 // a crash after it. It returns the last receiver, open.
 func recoverRepeatedly(t *testing.T, cfg Config, check func(restart string, receiver *Receiver)) *Receiver {
 	t.Helper()
-	path := filepath.Join(cfg.CasesDir, ".incoming", cfg.CaseName, manifestFileName)
-	checkpoint, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	sessionDir := filepath.Join(cfg.CasesDir, ".incoming", cfg.CaseName)
+	// The checkpoint is the manifest and the scan log it names, which a
+	// crash before recovery's checkpoint would have kept.
+	checkpoint := make(map[string][]byte)
+	for _, name := range []string{manifestFileName, readManifest(t, sessionDir).ScanLog.File} {
+		data, err := os.ReadFile(filepath.Join(sessionDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkpoint[name] = data
 	}
 	var receiver *Receiver
 	for index, restart := range []string{"recovery", "recovery after a crash before its checkpoint", "restart after a crash after recovery"} {
@@ -31,8 +37,10 @@ func recoverRepeatedly(t *testing.T, cfg Config, check func(restart string, rece
 		}
 		if index == 1 {
 			// The crash came after recovery delimited and synced the spools.
-			if err := os.WriteFile(path, checkpoint, 0o600); err != nil {
-				t.Fatal(err)
+			for name, data := range checkpoint {
+				if err := os.WriteFile(filepath.Join(sessionDir, name), data, 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
 		opened, err := Open(cfg)

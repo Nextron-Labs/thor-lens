@@ -37,6 +37,7 @@ import {
 import { CollectionSetupCard } from './CollectionSetupCard';
 import { ReceivedCaseCard } from './ReceivedCaseCard';
 import { ReceiverDataPathStatus } from './ReceiverDataPathStatus';
+import { ReceiverLimitsNotice } from './ReceiverLimitsNotice';
 import { RoleAlert } from './RoleAlert';
 import { ScanRemovalModal } from './ScanRemovalModal';
 import { SealReviewModal } from './SealReviewModal';
@@ -303,6 +304,8 @@ export function NetworkIngestPanel({
             {' '}{refreshError}
           </RoleAlert>
         ) : null}
+
+        <ReceiverLimitsNotice limits={snapshot?.limits} />
 
         {!snapshot ? (
           <Box py="lg" ta="center">

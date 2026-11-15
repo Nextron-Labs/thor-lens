@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -32,6 +33,15 @@ var (
 	serveIngestMaxConnections int
 
 	serveIngestMaxConnectionsPerSource int
+)
+
+// The receiver limits, see server.IngestLimits; byte limits in MiB.
+var (
+	serveIngestMaxScans              int
+	serveIngestMaxScansPerConnection int
+	serveIngestMaxDiagnosticsMiB     int64
+	serveIngestMaxSessionMiB         int64
+	serveIngestMinFreeMiB            int64
 )
 
 var serveCmd = &cobra.Command{
@@ -91,6 +101,11 @@ func init() {
 	serveCmd.Flags().StringVar(&serveIngestLogTimezone, "ingest-log-timezone", server.DefaultIngestLogTimezone, "Timezone for zone-less timestamps extracted from received log lines (also accepts Local or an IANA name)")
 	serveCmd.Flags().IntVar(&serveIngestMaxConnections, "ingest-max-connections", 1024, "Maximum concurrent THOR sender connections (1-65536)")
 	serveCmd.Flags().IntVar(&serveIngestMaxConnectionsPerSource, "ingest-max-connections-per-source", 0, "Maximum concurrent THOR sender connections from one source IP address (1 to --ingest-max-connections; 0, the default, means half of --ingest-max-connections)")
+	serveCmd.Flags().IntVar(&serveIngestMaxScans, "ingest-max-scans", ingest.DefaultMaxScans, "Maximum THOR scans one receive session holds; records of further scans are refused, kept as diagnostics and counted")
+	serveCmd.Flags().IntVar(&serveIngestMaxScansPerConnection, "ingest-max-scans-per-connection", ingest.DefaultMaxScansPerConnection, "Maximum THOR scans one sender connection carries; records of further scans are refused, kept as diagnostics and counted")
+	serveCmd.Flags().Int64Var(&serveIngestMaxDiagnosticsMiB, "ingest-max-diagnostics-mib", ingest.DefaultMaxDiagnosticBytes>>20, "MiB of rejected frames a receive session keeps as diagnostics; later ones are only counted")
+	serveCmd.Flags().Int64Var(&serveIngestMaxSessionMiB, "ingest-max-session-mib", 0, "MiB a receive session may store before receipt pauses until scans are removed (0: no limit)")
+	serveCmd.Flags().Int64Var(&serveIngestMinFreeMiB, "ingest-min-free-mib", 1024, "Free MiB to leave on the disk of the cases directory; below it receipt pauses until there is room again (0: no check)")
 }
 
 func runServe(cmd *cobra.Command, args []string) error {
@@ -184,7 +199,22 @@ func buildServerConfig() server.Config {
 		IngestMaxConnections: serveIngestMaxConnections,
 
 		IngestMaxConnectionsPerSource: serveIngestMaxConnectionsPerSource,
+		IngestLimits: server.IngestLimits{
+			MaxScans: serveIngestMaxScans, MaxScansPerConnection: serveIngestMaxScansPerConnection,
+			MaxDiagnosticBytes: mebibytes(serveIngestMaxDiagnosticsMiB),
+			MaxSessionBytes:    mebibytes(serveIngestMaxSessionMiB),
+			MinFreeBytes:       mebibytes(serveIngestMinFreeMiB),
+		},
 	}
+}
+
+// mebibytes converts a count of MiB to bytes. A count too large to convert
+// is passed on negative, so that validation refuses it.
+func mebibytes(count int64) int64 {
+	if count > math.MaxInt64>>20 {
+		return -1
+	}
+	return count << 20
 }
 
 // printServeBanner prints what the service serves. receiver is the state of

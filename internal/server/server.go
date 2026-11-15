@@ -63,6 +63,7 @@ type Config struct {
 	// IngestMaxConnectionsPerSource bounds the connections of one source
 	// address; zero means half of IngestMaxConnections.
 	IngestMaxConnectionsPerSource int
+	IngestLimits                  IngestLimits
 }
 
 const (
@@ -166,6 +167,9 @@ func ValidateConfig(cfg Config) error {
 	}
 	if cfg.IngestMaxConnectionsPerSource < 0 || cfg.IngestMaxConnectionsPerSource > cfg.IngestMaxConnections {
 		return fmt.Errorf("--ingest-max-connections-per-source must be between 1 and --ingest-max-connections (%d), or 0 for half of it", cfg.IngestMaxConnections)
+	}
+	if err := cfg.IngestLimits.validate(); err != nil {
+		return err
 	}
 	_, portText, err := net.SplitHostPort(listen)
 	if err != nil {
@@ -300,19 +304,20 @@ func run(ctx context.Context, cfg Config) error {
 	}
 	defer host.Close()
 	if strings.TrimSpace(cfg.IngestListen) != "" {
-		receiver, err := ingest.Open(ingest.Config{
-			ListenAddress:     cfg.IngestListen,
-			CasesDir:          host.casesDir,
-			CaseName:          cfg.IngestCase,
-			CaseNameAutomatic: cfg.IngestCaseAutomatic,
-			TLSCertFile:       cfg.IngestTLSCert,
-			TLSKeyFile:        cfg.IngestTLSKey,
-			AllowedCIDRs:      append([]string(nil), cfg.IngestAllowCIDRs...),
-			MaxConnections:    cfg.IngestMaxConnections,
-			Finalize:          host.finalizeReceivedCase,
-
+		receiverConfig := ingest.Config{
+			ListenAddress:           cfg.IngestListen,
+			CasesDir:                host.casesDir,
+			CaseName:                cfg.IngestCase,
+			CaseNameAutomatic:       cfg.IngestCaseAutomatic,
+			TLSCertFile:             cfg.IngestTLSCert,
+			TLSKeyFile:              cfg.IngestTLSKey,
+			AllowedCIDRs:            append([]string(nil), cfg.IngestAllowCIDRs...),
+			MaxConnections:          cfg.IngestMaxConnections,
+			Finalize:                host.finalizeReceivedCase,
 			MaxConnectionsPerSource: cfg.IngestMaxConnectionsPerSource,
-		})
+		}
+		cfg.IngestLimits.apply(&receiverConfig)
+		receiver, err := ingest.Open(receiverConfig)
 		if err != nil {
 			return fmt.Errorf("initialize network ingestion receiver: %w", err)
 		}

@@ -455,6 +455,11 @@ Serve options:
 | `--ingest-log-timezone` | Case-wide timezone for zone-less timestamps extracted from received log-line content. Accepts `Local`, `UTC`, or an IANA name. Receiver default: `UTC`. |
 | `--ingest-max-connections` | Maximum concurrent THOR sender connections. Default: `1024`; accepted range: `1`–`65536`. |
 | `--ingest-max-connections-per-source` | Maximum concurrent THOR sender connections from one source IP address, so that one host or relay cannot take every connection. Default: half of `--ingest-max-connections` (`512`); accepted range: `1` to `--ingest-max-connections`. |
+| `--ingest-max-scans` | Maximum THOR scans one receive session holds. Records of further scans are refused, kept as receiver diagnostics and counted. Default: `10000`; accepted range: `1`–`1000000`. |
+| `--ingest-max-scans-per-connection` | Maximum THOR scans one sender connection carries, as a Syslog relay may. Records of further scans are refused like those past `--ingest-max-scans`. Default: `1000`; at most `--ingest-max-scans`. |
+| `--ingest-max-diagnostics-mib` | MiB of rejected frames a receive session keeps as diagnostics; later ones are counted but not kept. Default: `64`. |
+| `--ingest-max-session-mib` | MiB a receive session may store before receiving pauses until scans are removed. Default: `0`, no limit. |
+| `--ingest-min-free-mib` | Free MiB to leave on the disk of the cases directory; below it receiving pauses until there is room again. Default: `1024`; `0` turns the check off. |
 
 ### Browser imports
 
@@ -1657,6 +1662,16 @@ milliseconds, then waits twice as long after each failure, up to 30 seconds;
 `projection_failures` counts the failures and `projection_retry_at` gives the
 next attempt. The service log names the cause. Once it is fixed, the next retry
 catches up, within 30 seconds; queries keep working meanwhile.
+
+### The receiver shows Receiving paused
+
+The receive session reached `--ingest-max-session-mib`, the disk of the cases
+directory has less than `--ingest-min-free-mib` free, or a write found the disk
+full; `GET /api/ingest` names the cause in `session.limits.pause_reason`.
+Senders stay connected and their records wait. Free disk space, or remove
+received scans the case does not need, and receiving resumes by itself. To
+change a limit, restart the service with a different value. See
+[Limits on what senders store](docs/network-ingestion.md#limits-on-what-senders-store).
 
 ### MCP client cannot connect
 

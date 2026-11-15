@@ -360,6 +360,18 @@ practically impossible, Lens refuses that scan's records: each is kept as a
 rejected frame with the reason `record refused: another scan's spool already
 has the name of this scan's spool`, and the session becomes degraded.
 
+The manifest (`manifest.json`, version 2) holds the session's own state and
+names a scan log, `manifest-scans-<id>.jsonl`, with the length that a
+checkpoint committed. Each line of the log is the whole state of one scan or
+source, and a checkpoint appends only the scans that changed since the
+previous one, so what it writes does not grow with the scans a session received
+earlier. Once the log has grown to twice what it held after its last
+compaction, plus 1 MiB, a checkpoint writes the current state to a new log and
+the old one is removed. Lens upgrades a session that an earlier version wrote
+(manifest version 1, one file) the first time it opens it. An earlier version
+refuses an upgraded session with `unsupported ingestion manifest version 2`
+and changes nothing in it.
+
 Stopping the service, or a receive failure, ends the connections of senders
 
 Stopping the service, **Stop receiving**, or a receive failure, ends the connections of senders
@@ -377,7 +389,9 @@ already read when the service stopped is not discarded: it is processed before
 the last checkpoint, so a record is stored and a frame that its sender left
 incomplete is rejected.
 
-If Lens cannot store received data (a full or failing disk), a spool no longer
+If Lens cannot store received data (a failing disk, or a full one while it
+writes a checkpoint; see [Limits on what senders store](#limits-on-what-senders-store)
+for a full disk while it writes a record), a spool no longer
 matches its checkpoint, or a spool that the checkpoint does not list does not
 start with a record of the scan it is named after, it stops receiving from all senders
 and the setup page shows **Receiving stopped** (lifecycle `receive_failed`). The data
@@ -528,6 +542,53 @@ Receiving cannot be resumed in the same process: `GET /api/ingest` reports
 receives into the same session again unless it has been sealed. After Stop
 receiving, and after a seal, Lens no longer listens, so a THOR sender that
 reconnects has its connection refused and what it sends then is not received.
+
+### Limits on what senders store
+
+A sender chooses the hosts, scan IDs, levels and texts its records carry, so
+the receiver bounds what it keeps of them. A record's `meta.level`, and the
+keys of the counts in THOR's Report records, count under the levels those
+Report records count: alerts, warnings, notices, infos and errors. Any other
+level, an empty one included, counts as `unknown`. The record itself is stored
+as it was sent, so the Timeline shows its level unchanged; a scan whose Report
+does not count the same levels shows a count mismatch. The last error text that
+the receiver keeps for a scan is cut to 1 KiB. Host names (255 bytes) and scan
+IDs (512 bytes) were bounded before.
+
+A session holds at most 10,000 scans (`--ingest-max-scans`), the largest
+population the receiver's cost tests cover, and one connection carries at most
+1,000 of them (`--ingest-max-scans-per-connection`). A THOR process sends its
+scan over a connection of its own; the per-connection limit leaves room for a
+Syslog relay that forwards many hosts, while one connection cannot fill more
+than a tenth of a session. A record of a scan beyond either limit is refused:
+it is kept as a receiver diagnostic whose reason names the limit, counted as a
+rejected frame and in `limits.refused_records` of `GET /api/ingest`, and the
+session becomes degraded. The refusal is not remembered: once there is room,
+for example after a scan was removed, the scan's next record is received.
+Removed scans do not count.
+
+Rejected frames are kept in `receiver-diagnostics.jsonl` up to 64 MiB
+(`--ingest-max-diagnostics-mib`). Past that, a rejected frame is still counted
+and degrades the session, but its bytes are not kept; `limits.unstored_diagnostics`
+counts these frames, and the session keeps the count across restarts.
+
+Receipt pauses while the session stores as many bytes as
+`--ingest-max-session-mib` allows (no limit by default), while the disk of the
+cases directory has less than `--ingest-min-free-mib` free (1,024 MiB by
+default), and after a spool write found the disk full. A pause holds senders
+instead of refusing their records: their connections stay open and their next
+frame waits unread, so TCP flow control slows them down and nothing they send
+is lost to the pause. The **Network receiver** panel shows **Receiving paused**
+with the reason, `GET /api/ingest` sets `limits.paused` and
+`limits.pause_reason`, and the service log records the pause and the
+resumption. Receipt resumes by itself, within 100 ms, once the disk has room
+again or removing scans brought the session under its byte limit. Sealing still
+waits until every sender has disconnected. The limits are checked between
+frames, so the session can pass its byte limit by the frames in progress, at
+most eight of 4 MiB by default. The record whose write found the disk full is
+counted as a rejected frame that was not kept: THOR does not resend it. A
+checkpoint that cannot be written on a full disk stops receipt as described
+above, which a restart resumes once there is room.
 
 ### Received scan management
 

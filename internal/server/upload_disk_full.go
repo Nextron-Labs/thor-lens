@@ -1,14 +1,9 @@
-//go:build !windows
-
 package server
 
-import (
-	"errors"
-	"syscall"
-)
+import "github.com/NextronSystems/thor-lens/internal/ingest"
 
-// isDiskFull reports whether err is the operating system's "no space left on
-// device".
+// isDiskFull reports whether err is the operating system's "disk full",
+// as the network receiver recognises it.
 func isDiskFull(err error) bool {
-	return errors.Is(err, syscall.ENOSPC)
+	return ingest.IsDiskFull(err)
 }
