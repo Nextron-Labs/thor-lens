@@ -183,6 +183,7 @@ func (h *caseHost) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/app-state", h.handleAppState)
 	mux.HandleFunc("GET /api/cases", h.handleListCases)
 	mux.HandleFunc("GET /api/cases/{name}/system-info", h.handleCaseSystemInfo)
+	mux.HandleFunc("GET /api/cases/{name}/removal-preview", h.handleCaseRemovalPreview)
 	mux.HandleFunc("DELETE /api/cases/{name}", h.handleRemoveCase)
 	mux.HandleFunc("POST /api/cases/{name}/activate", h.handleActivateCase)
 	mux.HandleFunc("POST /api/case/close", h.handleCloseCase)
@@ -194,6 +195,7 @@ func (h *caseHost) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/ingest/finalize", h.handleFinalizeIngestion)
 	mux.HandleFunc("POST /api/ingest/scans/{scanRef}/removal-preview", h.handlePreviewIngestionScanRemoval)
 	mux.HandleFunc("DELETE /api/ingest/scans/{scanRef}", h.handleRemoveIngestionScan)
+	mux.HandleFunc("POST /api/ingest/stop", h.handleStopIngestion)
 
 	// Everything else is delegated to the active case. Returning a structured
 	// conflict keeps clients from mistaking the SPA document for API data.

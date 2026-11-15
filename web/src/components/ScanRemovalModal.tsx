@@ -26,6 +26,7 @@ export function ScanRemovalModal({ removal }: { removal: ScanRemoval }) {
     removalPreviewPending,
     removalPending,
     removalError,
+    removalWarning,
     closeRemovalDialog,
     confirmScanRemoval,
   } = removal;
@@ -38,7 +39,7 @@ export function ScanRemovalModal({ removal }: { removal: ScanRemoval }) {
     <Modal
       opened={removalTarget !== null}
       onClose={closeRemovalDialog}
-      title="Delete received scan?"
+      title={removalWarning ? 'Received scan deleted' : 'Delete received scan?'}
       centered
       closeOnClickOutside={!removalPending}
       closeOnEscape={!removalPending}
@@ -119,19 +120,34 @@ export function ScanRemovalModal({ removal }: { removal: ScanRemoval }) {
           </Alert>
         ) : null}
 
+        {removalWarning ? (
+          // The scan is gone from the case; some of its raw records are not.
+          <Alert color="orange" icon={<IconAlertTriangle size={16} />} role="alert">
+            {removalWarning}
+          </Alert>
+        ) : null}
+
         <Group justify="flex-end">
-          <Button variant="default" onClick={closeRemovalDialog} disabled={removalPending}>
-            Cancel
-          </Button>
-          <Button
-            color="red"
-            leftSection={<IconTrash size={14} />}
-            disabled={!removalConfirmationAvailable || removalPreviewPending}
-            loading={removalPending}
-            onClick={() => void confirmScanRemoval()}
-          >
-            {removalScanComplete ? 'Delete complete scan' : 'Delete scan'}
-          </Button>
+          {removalWarning ? (
+            <Button variant="default" onClick={closeRemovalDialog}>
+              Close
+            </Button>
+          ) : (
+            <>
+              <Button variant="default" onClick={closeRemovalDialog} disabled={removalPending}>
+                Cancel
+              </Button>
+              <Button
+                color="red"
+                leftSection={<IconTrash size={14} />}
+                disabled={!removalConfirmationAvailable || removalPreviewPending}
+                loading={removalPending}
+                onClick={() => void confirmScanRemoval()}
+              >
+                {removalScanComplete ? 'Delete complete scan' : 'Delete scan'}
+              </Button>
+            </>
+          )}
         </Group>
       </Stack>
     </Modal>

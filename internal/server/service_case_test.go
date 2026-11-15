@@ -206,11 +206,13 @@ func TestReceiverBindingReportsWhyTheSlotStaysEmpty(t *testing.T) {
 	host.maybeActivateReceiverCase()
 	host.importAdmission.Unlock()
 	requireServiceCase(t, "service operation running", host.appState(), "", mcpBindingModeReceiver, mcpStatusBlockedByOperation)
+	waitForReceiverActivationRetry(t, host)
 	host.maybeActivateReceiverCase()
 	requireServiceCase(t, "case still open elsewhere", host.appState(), "", mcpBindingModeReceiver, mcpStatusActivationFailed)
 	requireActivationWarnings(t, logs, 2)
 
 	elsewhere.Close()
+	waitForReceiverActivationRetry(t, host)
 	host.maybeActivateReceiverCase()
 	requireServiceCase(t, "case released", host.appState(), "reason-case", mcpBindingModeReceiver, mcpStatusReady)
 }
@@ -477,6 +479,19 @@ func requireServiceCase(t *testing.T, step string, state serverAppState, activeC
 		t.Fatalf("%s: mode %q, case %q, MCP available %v, binding %q/%q; want case %q, binding %q/%q",
 			step, state.Mode, gotCase, state.MCP.Available, state.MCP.BindingMode, state.MCP.StatusReason,
 			activeCase, mode, reason)
+	}
+}
+
+// waitForReceiverActivationRetry waits until the retry of a failed automatic
+// activation is due: a failed activation is not retried at once.
+func waitForReceiverActivationRetry(t *testing.T, host *caseHost) {
+	t.Helper()
+	deadline := time.Now().Add(testWaitTimeout)
+	for !host.activationDue(time.Now()) {
+		if time.Now().After(deadline) {
+			t.Fatal("the retry of the failed automatic activation is not due")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

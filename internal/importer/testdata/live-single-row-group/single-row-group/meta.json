@@ -1,0 +1,83 @@
+{
+  "case_name": "single-row-group",
+  "source_file": "HOST-A_scan-a_73e053095b39a970.jsonl",
+  "import_time": "2026-11-14T22:19:42.488984Z",
+  "tool_version": "0.7",
+  "input_lines": 4,
+  "input_bytes": 985,
+  "normalized_lines": 3,
+  "fallback_lines": 1,
+  "parse_errors": 1,
+  "import_diagnostics": 1,
+  "parse_error_report": "import_diagnostics.jsonl",
+  "timeline_rows": 7,
+  "untimed_rows": 2,
+  "source_records": 4,
+  "timeline_timed_rows": 5,
+  "observation_only_rows": 1,
+  "fully_untimed_rows": 1,
+  "assessment_source_records": 2,
+  "timed_assessment_records": 2,
+  "log_timezone": "UTC",
+  "log_timezone_resolved": "UTC",
+  "object_type_counts": {
+    "file": 2,
+    "message": 1,
+    "process start": 3,
+    "unparsed record": 1
+  },
+  "source_object_type_counts": {
+    "file": 1,
+    "message": 1,
+    "process start": 1,
+    "unparsed record": 1
+  },
+  "time_basis_counts": {
+    "artifact": 2,
+    "none": 2,
+    "occurrence": 3
+  },
+  "record_kind_counts": {
+    "assessment": 5,
+    "diagnostic": 1,
+    "message": 1
+  },
+  "min_ts": "2026-07-20T08:00:00Z",
+  "max_ts": "2026-08-02T12:00:00Z",
+  "source_files": [
+    "HOST-A_scan-a_73e053095b39a970.jsonl"
+  ],
+  "source_format": "thor_log",
+  "hostnames": [
+    "HOST-A"
+  ],
+  "ingestion": {
+    "network_received": true,
+    "transport": "",
+    "session_id": "session-single-row-group",
+    "sessions": 0,
+    "connections_accepted": 0,
+    "denied_connections": 0,
+    "transport_errors": 0,
+    "lifecycle": "open",
+    "data_revision": 2,
+    "materialized_records": 4,
+    "health": "",
+    "completeness": "",
+    "coverage": "",
+    "records": 4,
+    "bytes": 985,
+    "rejected": 0,
+    "diagnostics": 0,
+    "identified_scans": 0,
+    "reported_complete_scans": 0,
+    "population_eligible_scans": 0,
+    "unidentified_records": 0,
+    "last_received_at": "2026-11-14T22:19:42.532759Z",
+    "finalization": {
+      "status": "open",
+      "finalized_at": "0001-01-01T00:00:00Z",
+      "allow_partial": false
+    }
+  }
+}

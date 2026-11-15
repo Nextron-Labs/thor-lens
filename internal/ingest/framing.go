@@ -47,16 +47,7 @@ func readFrame(reader *bufio.Reader, maxBytes int, grow func(int) error) ([]byte
 					}
 					return nil, errFrameTooLarge
 				}
-				if growErr := grow(int(length)); growErr != nil {
-					return nil, growErr
-				}
-				frame := make([]byte, int(length))
-				n, readErr := io.ReadFull(reader, frame)
-				if readErr != nil {
-					raw := append(append(append([]byte(nil), digits...), ' '), frame[:n]...)
-					return raw, fmt.Errorf("truncated RFC6587 payload: %w", readErr)
-				}
-				return frame, nil
+				return readOctetFrame(reader, append(digits, ' '), int(length), grow)
 			}
 			if next == '\n' {
 				// A line of digits alone is a newline frame, not a length.
@@ -74,6 +65,36 @@ func readFrame(reader *bufio.Reader, maxBytes int, grow func(int) error) ([]byte
 		return append([]byte(nil), digits...), fmt.Errorf("invalid RFC6587 frame length")
 	}
 	return readNewlineFrame(reader, []byte{first}, maxBytes, grow)
+}
+
+// readOctetFrame reads the length bytes of an RFC 6587 payload after its
+// prefix, the length and the space. The buffer holds the prefix and grows as
+// the payload arrives, as a newline frame's does, so a sender that stops in
+// the middle of a frame holds only what it has sent, not what it declared. A
+// frame that ends early is returned with its prefix, for its diagnostic.
+func readOctetFrame(reader *bufio.Reader, prefix []byte, length int, grow func(int) error) ([]byte, error) {
+	total := len(prefix) + length
+	frame, err := appendFrame(nil, prefix, len(prefix), grow)
+	if err != nil {
+		return nil, err
+	}
+	for len(frame) < total {
+		if _, readErr := reader.Peek(1); readErr != nil {
+			return frame, fmt.Errorf("truncated RFC6587 payload: %w", readErr)
+		}
+		// Peek does not wait for bytes that are buffered already.
+		chunk, _ := reader.Peek(min(reader.Buffered(), total-len(frame)))
+		need := len(frame) + len(chunk)
+		room := need
+		if need < total {
+			room = min(need+need/4, total)
+		}
+		if frame, err = appendFrame(frame, chunk, room, grow); err != nil {
+			return nil, err
+		}
+		_, _ = reader.Discard(len(chunk))
+	}
+	return frame[len(prefix):], nil
 }
 
 func readNewlineFrame(reader *bufio.Reader, prefix []byte, maxBytes int, grow func(int) error) ([]byte, error) {

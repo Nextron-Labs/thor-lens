@@ -7,6 +7,12 @@
 //
 // The holder writes its owner text, "pid=<pid> started=<time>", into the lock
 // file, and Acquire reports it when another owner holds the lock.
+//
+// Held reports whether an owner holds a lock without taking it: it neither
+// creates nor writes the lock file, whose modification time therefore stays
+// the time its holder took it, and a missing lock file is not held. Where the
+// kernel owns the lock, Held takes it for a moment when it is free, so an
+// Acquire at that very moment fails as if it were held.
 package filelock
 
 import (

@@ -38,6 +38,8 @@ type Receiver struct {
 	listenAddress string
 	closed        bool
 	serving       bool
+	// receiptStopped is set by StopReceipt.
+	receiptStopped bool
 	// receiptPauses counts the PauseReceipt calls not yet resumed, and
 	// receiptResumed is closed once the last of them resumes.
 	receiptPauses  int
@@ -83,6 +85,15 @@ type Receiver struct {
 	interruptedConnections atomic.Int64
 	discardedFrames        atomic.Int64
 
+	// sourceConnections counts the connections per source address (see
+	// sourceAddress), guarded by connectionsMu. sourceLimitRefusals counts
+	// the connections refused for MaxConnectionsPerSource; the warnings log
+	// refused connections at a bounded rate.
+	sourceConnections       map[string]int
+	sourceLimitRefusals     atomic.Int64
+	sourceLimitWarnings     refusalWarnings
+	connectionLimitWarnings refusalWarnings
+
 	dirtySources map[string]struct{}
 	// dirtyKeys are the identities whose source, scan or removed scan changed
 	// since the last checkpoint: what its scan log write adds.
@@ -114,6 +125,12 @@ type Receiver struct {
 
 type connectionState struct {
 	scanKeys map[string]struct{}
+	source   string
+	// inFrame is set while a frame is read or processed, and lastFrame holds
+	// when the connection was taken or its latest frame began or ended, in
+	// Unix nanoseconds (see idle).
+	inFrame   atomic.Bool
+	lastFrame atomic.Int64
 }
 
 // Open validates the listener safety policy, recovers durable state, takes an
@@ -158,7 +175,7 @@ func Open(cfg Config) (*Receiver, error) {
 	}
 	receiver := &Receiver{
 		cfg: normalized, sessionDir: sessionDir, allowedCIDRs: prefixes, lock: lock,
-		state: state, connections: make(map[net.Conn]*connectionState),
+		state: state, connections: make(map[net.Conn]*connectionState), sourceConnections: make(map[string]int),
 		framePermits: make(chan struct{}, normalized.MaxInFlightFrames),
 		// One record of the MaxInFlightFrames x MaxRecordBytes budget is the
 		// overdraft, see frameBudget.
@@ -172,6 +189,12 @@ func Open(cfg Config) (*Receiver, error) {
 	spoolsValid, err := receiver.recoverSpools()
 	if err != nil {
 		return nil, err
+	}
+	// A removal that stopped, or failed, before it discarded its scans'
+	// spools left them behind; no removal is in progress yet.
+	if err := receiver.DiscardPendingRemovedScanSources(); err != nil {
+		log.Warn().Err(err).Str("case", normalized.CaseName).
+			Msg("Network ingestion could not discard the spools of removed scans; the next start tries again")
 	}
 	caseSession, caseInspectErr := inspectPublishedCaseSession(normalized.CasesDir, normalized.CaseName)
 	if caseInspectErr != nil {
@@ -195,8 +218,13 @@ func Open(cfg Config) (*Receiver, error) {
 	} else if receiver.state.Lifecycle == LifecycleFinalizing || receiver.state.Lifecycle == LifecyclePublished {
 		// A process can be terminated after persisting the transition but before
 		// publishing. Retain the spools and make the retry state explicit.
-		receiver.state.Lifecycle = LifecycleFinalizationFailed
 		receiver.state.Error = "finalization was interrupted and must be retried"
+		if receiver.state.Lifecycle == LifecyclePublished {
+			// The default receiver start leaves such a session alone (see
+			// selectAutomaticReceiverCase in package server); it was named.
+			receiver.state.Error = "the case this session published is gone; sealing again publishes it from the received records"
+		}
+		receiver.state.Lifecycle = LifecycleFinalizationFailed
 		if err := saveManifest(sessionDir, receiver.state); err != nil {
 			return nil, err
 		}
@@ -352,6 +380,11 @@ func validateConfig(cfg Config) (Config, []netip.Prefix, error) {
 	} else if cfg.MaxConnections < 1 || cfg.MaxConnections > maximumConnections {
 		return Config{}, nil, fmt.Errorf("maximum connections must be between 1 and %d", maximumConnections)
 	}
+	if cfg.MaxConnectionsPerSource == 0 {
+		cfg.MaxConnectionsPerSource = max(1, cfg.MaxConnections/2)
+	} else if cfg.MaxConnectionsPerSource < 1 || cfg.MaxConnectionsPerSource > cfg.MaxConnections {
+		return Config{}, nil, fmt.Errorf("maximum connections per source must be between 1 and the maximum connections (%d)", cfg.MaxConnections)
+	}
 	if cfg.MaxInFlightFrames == 0 {
 		cfg.MaxInFlightFrames = defaultMaxInFlightFrames
 		if cfg.MaxInFlightFrames > cfg.MaxConnections {
@@ -372,6 +405,11 @@ func validateConfig(cfg Config) (Config, []netip.Prefix, error) {
 		cfg.FrameTimeout = defaultFrameTimeout
 	} else if cfg.FrameTimeout < 0 {
 		return Config{}, nil, fmt.Errorf("frame completion timeout must not be negative")
+	}
+	if cfg.IdleConnectionAge == 0 {
+		cfg.IdleConnectionAge = defaultIdleConnectionAge
+	} else if cfg.IdleConnectionAge < 0 {
+		return Config{}, nil, fmt.Errorf("idle connection age must not be negative")
 	}
 	if err := validateLimits(&cfg); err != nil {
 		return Config{}, nil, err
@@ -516,7 +554,7 @@ func (r *Receiver) Serve(ctx context.Context) error {
 			_ = connection.Close()
 			continue
 		}
-		go r.handleConnection(connection)
+		go r.handleConnectionGuarded(connection)
 	}
 }
 
@@ -586,11 +624,20 @@ func (r *Receiver) remoteAllowed(remote net.Addr) bool {
 
 // addConnection registers connection and reports whether it did. While
 // receipt is paused it registers nothing and returns a channel that is closed
-// when receipt resumes.
+// when receipt resumes. A connection beyond MaxConnections, or beyond
+// MaxConnectionsPerSource from its source address, is refused and counted.
 func (r *Receiver) addConnection(connection net.Conn) (bool, <-chan struct{}) {
+	source := sourceAddress(connection.RemoteAddr())
+	refused, perSource := false, false
+	// Runs after r.mu is released, so the warning is not written under it.
+	defer func() {
+		if refused {
+			r.warnRefusedConnection(source, perSource)
+		}
+	}()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closed || r.state.Lifecycle != LifecycleOpen {
+	if r.closed || r.receiptStopped || r.state.Lifecycle != LifecycleOpen {
 		return false, nil
 	}
 	if r.receiptPauses > 0 {
@@ -600,11 +647,21 @@ func (r *Receiver) addConnection(connection net.Conn) (bool, <-chan struct{}) {
 	if len(r.connections) >= r.cfg.MaxConnections {
 		r.connectionsMu.Unlock()
 		r.transportErrors.Add(1)
+		refused = true
+		return false, nil
+	}
+	if r.sourceConnections[source] >= r.cfg.MaxConnectionsPerSource {
+		r.connectionsMu.Unlock()
+		r.sourceLimitRefusals.Add(1)
+		refused, perSource = true, true
 		return false, nil
 	}
 	r.state.ConnectionsAccepted++
 	r.markDirtyLocked(nil)
-	r.connections[connection] = &connectionState{scanKeys: make(map[string]struct{})}
+	state := &connectionState{scanKeys: make(map[string]struct{}), source: source}
+	state.lastFrame.Store(time.Now().UnixNano())
+	r.connections[connection] = state
+	r.sourceConnections[source]++
 	r.connectionsWG.Add(1)
 	r.connectionsMu.Unlock()
 	return true, nil
@@ -614,6 +671,9 @@ func (r *Receiver) handleConnection(connection net.Conn) {
 	defer func() {
 		_ = connection.Close()
 		r.connectionsMu.Lock()
+		if state := r.connections[connection]; state != nil {
+			r.releaseSourceLocked(state.source)
+		}
 		delete(r.connections, connection)
 		r.connectionsMu.Unlock()
 		r.connectionsWG.Done()
@@ -627,8 +687,11 @@ func (r *Receiver) handleConnection(connection net.Conn) {
 			return
 		}
 	}
+	r.connectionsMu.Lock()
+	state := r.connections[connection]
+	r.connectionsMu.Unlock()
 	reader := bufio.NewReaderSize(connection, 4<<10)
-	for r.receiveFrame(connection, reader) {
+	for r.receiveFrame(connection, state, reader) {
 	}
 }
 
@@ -636,7 +699,8 @@ func (r *Receiver) handleConnection(connection net.Conn) {
 // connection can carry another. The frame buffer is charged to the frame budget
 // as it grows, and the frame permit is taken only once the frame is complete,
 // so a sender that stalls mid-frame holds no permit and only the bytes it sent.
-func (r *Receiver) receiveFrame(connection net.Conn, reader *bufio.Reader) bool {
+// state is the connection's, for its idle time.
+func (r *Receiver) receiveFrame(connection net.Conn, state *connectionState, reader *bufio.Reader) bool {
 	// A quiet THOR module is not transport failure: wait for the next frame
 	// without a deadline.
 	_ = connection.SetReadDeadline(time.Time{})
@@ -646,6 +710,8 @@ func (r *Receiver) receiveFrame(connection net.Conn, reader *bufio.Reader) bool 
 		}
 		return false
 	}
+	state.beginFrame()
+	defer state.endFrame()
 	if !r.waitForSpace() {
 		return false
 	}
@@ -708,7 +774,7 @@ func (r *Receiver) receiveFrame(connection net.Conn, reader *bufio.Reader) bool 
 // held from the write to the count, keeps the records of one source in the
 // order of its spool.
 func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
-	payload, envelope, err := parseRecord(frame)
+	payload, envelope, err := parseRecordGuarded(frame)
 	if err != nil {
 		r.recordDiagnosticFrame(frame, err.Error())
 		return
@@ -724,6 +790,11 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 		return
 	}
 	if source == nil {
+		if r.spoolNameTaken(key, hostname, scanID, ambiguous) {
+			// Appending it to the other scan's spool would give projection
+			// two sources of one name, and it would stop.
+			r.recordDiagnosticFrame(frame, "record refused: another scan's spool already has the name of this scan's spool")
+		}
 		return
 	}
 	appendLock.Lock()
@@ -839,6 +910,10 @@ func (r *Receiver) recordSource(connection net.Conn, key, hostname, scanID strin
 			return nil, nil, ""
 		}
 		source = sourceForIdentity(key, hostname, scanID, ambiguous)
+		if r.spoolOwnerLocked(key, source.RelativePath) != "" {
+			// processFrameFrom keeps the record as a receiver diagnostic.
+			return nil, nil
+		}
 		r.newSources[key] = source
 	}
 	appendLock = r.appendLocks[key]
@@ -1028,9 +1103,10 @@ func (r *Receiver) recordTransportError() {
 	r.transportErrors.Add(1)
 }
 
-// stopping reports whether Close or a receive failure is stopping the
-// receiver. Both close r.shutdown before they close the connections, so a
-// connection error seen afterwards is the receiver's own doing.
+// stopping reports whether Close, a receive failure or StopReceipt is
+// stopping the receiver. Each closes r.shutdown before it closes the
+// connections, so a connection error seen afterwards is the receiver's own
+// doing.
 func (r *Receiver) stopping() bool {
 	select {
 	case <-r.shutdown:

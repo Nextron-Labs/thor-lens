@@ -7,7 +7,7 @@ import type {
   IngestScanSummary,
 } from '../api/types';
 import type { HostCoverageSummary } from '../utils/hostCoverage';
-import { buildHostScanReviews, readableError } from '../utils/ingestView';
+import { buildHostScanReviews, readableError, receivedHosts } from '../utils/ingestView';
 
 // One seal removes at most this many scans (maxFinalizeCleanupScans on the
 // server), so the seal review checks only that many cleanup candidates.
@@ -21,10 +21,12 @@ export interface CleanupPreviewState {
 }
 
 /**
- * The review of scan attempts before a receive session is sealed: which failed
- * or unfinished attempts of a host that has a successful scan may be removed,
- * the server's removal check for each of them, the analyst's selection, and
- * the seal with that selection.
+ * The dialog every seal of a receive session goes through. It confirms the
+ * seal of a session that is complete ('confirm'), or reviews the scan attempts
+ * of one that would be sealed as partial ('review'): which failed or
+ * unfinished attempts of a host that has a successful scan may be removed, the
+ * server's removal check for each of them, the analyst's selection, and the
+ * seal with that selection. Either names the hosts received.
  */
 export function useSealReview({
   scans,
@@ -44,6 +46,7 @@ export function useSealReview({
   triggerRefresh: () => void;
 }) {
   const [confirmationOpen, setConfirmationOpen] = useState(false);
+  const [sealMode, setSealMode] = useState<'confirm' | 'review'>('review');
   const [finalizePending, setFinalizePending] = useState(false);
   const [selectedCleanupRefs, setSelectedCleanupRefs] = useState<string[]>([]);
   const [cleanupPreviews, setCleanupPreviews] = useState<Record<string, CleanupPreviewState>>({});
@@ -54,6 +57,7 @@ export function useSealReview({
     () => buildHostScanReviews(scans, hostnames),
     [hostnames, scans],
   );
+  const sessionHosts = useMemo(() => receivedHosts(scans, hostnames), [hostnames, scans]);
   const scanReviewGroups = useMemo(
     () => hostScanReviews.filter((group) => group.attemptsNeedingReview.length > 0),
     [hostScanReviews],
@@ -153,8 +157,15 @@ export function useSealReview({
   };
 
   const openFinalizeReview = () => {
+    setSealMode('review');
     setConfirmationOpen(true);
     void loadCleanupPreviews();
+  };
+
+  // A complete session has no attempt to review: the dialog only confirms.
+  const openSealConfirmation = () => {
+    setSealMode('confirm');
+    setConfirmationOpen(true);
   };
 
   const removableCleanupRefs = cleanupCandidateScans.flatMap((scan) => {
@@ -206,6 +217,8 @@ export function useSealReview({
 
   return {
     confirmationOpen,
+    sealMode,
+    sessionHosts,
     finalizePending,
     selectedCleanupRefs,
     cleanupPreviews,
@@ -221,6 +234,7 @@ export function useSealReview({
     cleanupFinalizeAllowsPartial,
     closeFinalizeReview,
     openFinalizeReview,
+    openSealConfirmation,
     performFinalize,
     toggleCleanupSelection,
     toggleAllCleanupCandidates,

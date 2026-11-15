@@ -181,6 +181,49 @@ export function buildHostScanReviews(
     .sort((left, right) => left.hostname.localeCompare(right.hostname));
 }
 
+export interface ReceivedHost {
+  hostname: string;
+  scans: number;
+  // False for the scans without a host name, named "Unknown host".
+  identified: boolean;
+}
+
+/**
+ * The hosts a session received from, by name, each with its number of scans,
+ * as the seal dialog names them. A host known only from a connection has no
+ * scan. Scans without a host name are counted together as "Unknown host",
+ * listed last and not counted in identifiedHosts.
+ */
+export function receivedHosts(
+  scans: IngestScanSummary[],
+  hostnames: string[],
+): { identifiedHosts: number; hosts: ReceivedHost[] } {
+  const hosts = new Map<string, ReceivedHost>();
+  hostnames.forEach((hostname) => {
+    const key = normalizeHostname(hostname);
+    if (key && !hosts.has(key)) hosts.set(key, { hostname: hostname.trim(), scans: 0, identified: true });
+  });
+  let unknownHostScans = 0;
+  scans.forEach((scan) => {
+    const key = normalizeHostname(scan.hostname);
+    if (!key) {
+      unknownHostScans += 1;
+      return;
+    }
+    const host = hosts.get(key) ?? { hostname: scan.hostname?.trim() ?? key, scans: 0, identified: true };
+    host.scans += 1;
+    hosts.set(key, host);
+  });
+  const identified = [...hosts.values()]
+    .sort((left, right) => left.hostname.localeCompare(right.hostname));
+  return {
+    identifiedHosts: identified.length,
+    hosts: unknownHostScans > 0
+      ? [...identified, { hostname: 'Unknown host', scans: unknownHostScans, identified: false }]
+      : identified,
+  };
+}
+
 export function scanRemovalBlockReason(scan: IngestScanSummary): string | undefined {
   if (!scan.scan_ref) {
     return 'This receiver has not provided a stable reference for this scan yet.';

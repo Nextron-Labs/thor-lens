@@ -22,6 +22,14 @@ otherwise the host total remains unknown rather than displaying a misleading
 zero. Like the Timeline, Operations, Agents, and the receiver show times in UTC
 and name the zone: `2026-08-24 12:33:17 UTC`.
 
+When the open case is the network receiver's destination, Operations shows the
+receiver's controls in place of its read-only receiver figures, as the start
+page's **Network receiver** tab does: the receiver's status, the THOR sender
+instructions, **Received scans** with **Delete scan**, and **Stop receiving and
+seal case**, which always asks for confirmation. When the receiver writes to
+another case, Operations shows only the receiver's status and says where its
+controls are.
+
 ## Case setup
 
 Starting `./thorlens serve` without `--case` opens the setup page. It can:
@@ -63,7 +71,8 @@ Deleting a saved case deletes its case directory and cannot be undone; see
 [`../README.md`](../README.md#managing-cases) for the complete distinction.
 
 To identify an incomplete network scan, open **Operations** and review the
-**Scans in this case** table below the **Network receiver** section. The
+**Received scans** table of the receiver's case, or the **Scans in this case**
+table of a case received earlier. The
 coverage banner inside a case is an aggregate summary; that table is the
 authoritative place to find the **Completion not observed** row (or a reported
 error state), including its hostname, scan ID, last receipt time, record count,
