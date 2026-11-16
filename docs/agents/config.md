@@ -333,16 +333,53 @@ Forensic evidence may contain sensitive hostnames, user names, paths, and IP
 addresses. The four `strip_*` settings redact those classes from structured
 evidence before built-in agent model calls, including calls to local models.
 They also apply to investigation relationships and to the mission and goal text
-sent to the model. Hostname matching in free text uses hostnames
-already observed in the run's evidence.
+sent to the model.
 They do not alter the original case evidence or configure external MCP clients.
 
-| UI toggle | Configuration key | Recognized evidence |
-|---|---|---|
-| Hostnames | `strip_hostnames` | Host/computer fields and occurrences of the event hostname. |
-| Usernames | `strip_usernames` | User fields and recognized usernames in home-folder paths. |
-| File paths | `strip_paths` | Path/directory fields and recognized Windows or Unix absolute paths in text. |
-| IP addresses | `strip_ips` | IPv4 addresses in evidence text. |
+Redaction replaces each identity with a pseudonym that stays the same for the
+whole run: the first user it masks is `USER_1` in every field, path, and
+command line of every request, and `HOST_n`, `DIR_n`, and `IP_n` work the same
+way, so the model can still tell that two events concern the same user or
+host. Spellings that differ only in case share a pseudonym. Redaction masks
+only the identifying part of a value, never a whole command line or URL, so
+file names, arguments, hashes, rule names, URLs, and standard system locations
+stay visible to the model. Earlier versions replaced every path, including the
+rest of a command line after a drive letter, with `[REDACTED_PATH]`, and missed
+the process `owner`, `DOMAIN\user`, UNC hosts, and the eventlog `Computer`
+field.
+
+| UI toggle | Configuration key | Masked | Kept |
+|---|---|---|---|
+| Hostnames | `strip_hostnames` | Host and computer fields (`hostname`, `Computer`, `WorkstationName`, `server`, and similar), the event hostname, the host of a UNC path (`\\fileserver\share`), the domain of an account, the host a THOR log or audit trail is named after (`WS01_thor_2026-08-06_0912.txt`), and each of these names wherever no letter or digit touches it in later text, also in a file name such as `WS01_report.txt`. | `localhost`. |
+| Usernames | `strip_usernames` | User, owner, and account fields (a process `owner`, `TargetUserName`, `SamAccountName`, and similar), `DOMAIN\user` and `user@domain` in text, the user folder of a path (`C:\Users\alice`, `/home/alice`), and each of these users wherever no letter or digit touches it in later text. | Built-in principals and folders such as `NT AUTHORITY\SYSTEM`, `BUILTIN\Users`, `Administrator`, `Public`, and `Default`. |
+| File paths | `strip_paths` | Each directory name of a path that is not a standard location, and the share of a UNC path. | The drive, standard directories (`Windows`, `System32`, `Program Files`, `ProgramData`, `AppData`, `Temp`, `/usr`, `/etc`, and similar), administrative shares (`C$`, `ADMIN$`, `IPC$`, `SYSVOL`), and the file name. |
+| IP addresses | `strip_ips` | IPv4 addresses. | `0.0.0.0`, loopback addresses, and `255.255.255.255`. |
+
+The domain of an account (`CORP` in `CORP\alice`) and a computer account
+(`WS01$`) name a domain or a computer, so they are masked like hosts when
+Hostnames or Usernames is on. A local account's domain is its computer's name
+and gets that computer's pseudonym. A host or user is masked in free text
+once the run has seen it in one of these places, so a name that first appears
+only in a file name or message, before any field names it, reaches the model
+until then; and a short user name that is also an ordinary word, such as
+`admin`, is masked as that word too. In text, `DOMAIN\user` is recognized when
+it stands alone and the domain is written in upper case, as Windows writes
+NetBIOS names, or is a host already seen in the run. A path is recognized after
+a drive letter, a UNC prefix, or a `/` that starts a word; a directory name
+with blanks counts as one only when its words contain no dot and do not start
+with `-`, so that `Program Files` is one directory and the arguments after a
+file name are not.
+
+What the model writes with these pseudonyms is turned back into the real names
+before THOR Lens stores it: the assessment summary, each tag and comment the
+agent adds, and the reason and model-written relationship recorded with them,
+so analysts read `CORP\alice`, not `HOST_2\USER_1`. Only pseudonyms that the
+run issued are replaced; text that only looks like one, such as `USER_99` when
+the run masked three users, is stored as the model wrote it. A tag that the
+real name would make invalid, for example with a blank or a backslash, keeps
+the pseudonym. The run's trace shows the model's text as written, with
+pseudonyms, and a follow-up search the model proposes searches for the text it
+wrote.
 
 Masking can remove context useful for analysis. Pattern-based redaction reduces exposure but is not
 a guarantee that arbitrary sensitive content in commands or raw data will be

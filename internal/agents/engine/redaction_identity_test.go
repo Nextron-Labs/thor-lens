@@ -243,3 +243,40 @@ func TestStoredAssessmentAndAnnotationsHoldRealIdentities(t *testing.T) {
 		t.Errorf("model saw the real identities: %s", seen)
 	}
 }
+
+// Rehydration stores real names, so a later request finds them in the
+// existing annotations of the events it shows: a user or host the run masked
+// once is masked there too, also inside a tag.
+func TestRedactionMasksRehydratedNamesInExistingAnnotations(t *testing.T) {
+	engine := redactionTestEngine(allRedaction, nil)
+	first := llm.EventData{EventID: "first", Hostname: "WS-ALICE-01", Details: map[string]interface{}{"owner": `CORP\alice`}}
+	engine.redactLLMRequest(&first, nil)
+	owner := detailString(t, first.Details, "owner")
+	user := owner[strings.IndexByte(owner, '\\')+1:]
+	stored := engine.rehydrate("Started by " + owner + " on " + first.Hostname)
+
+	later := llm.EventData{EventID: "later", Annotations: &llm.ExistingAnnotations{
+		Tags: []llm.ExistingTag{{Name: engine.rehydrate(user + "-session"), Category: "agent",
+			Provenance: &llm.ExistingAnnotationProvenance{Reason: stored}}},
+		Comments: []llm.ExistingComment{{Text: "[AI agent] " + stored, Category: "agent"}},
+	}}
+	engine.redactLLMRequest(&later, nil)
+	payload, _ := json.Marshal(later)
+	if strings.Contains(string(payload), "alice") || strings.Contains(string(payload), "WS-ALICE-01") ||
+		!strings.Contains(string(payload), `"name":"`+user+`-session"`) {
+		t.Fatalf("existing annotations = %s, want the real names masked as %s and the host's pseudonym", payload, user)
+	}
+}
+
+// THOR names its logs after the scanned host, and those files are evidence on
+// the hosts THOR Lens cases come from; the host is masked in the file name and
+// everywhere after it.
+func TestRedactionFindsTheHostInTHORLogNames(t *testing.T) {
+	engine := redactionTestEngine(agentconfig.RedactionConfig{StripHostnames: true}, nil)
+	name := engine.redactLLMText(`C:\Users\alice\Downloads\Win-2025-for-th_audit_2026-08-06_0912.jsonl.gz`)
+	later := engine.redactLLMText("Win-2025-for-th_thor_2026-08-06_0912.html was found on WIN-2025-FOR-TH")
+	if name != `C:\Users\alice\Downloads\HOST_1_audit_2026-08-06_0912.jsonl.gz` ||
+		later != "HOST_1_thor_2026-08-06_0912.html was found on HOST_1" {
+		t.Fatalf("redacted %q and %q, want the host of the THOR log names masked as HOST_1", name, later)
+	}
+}

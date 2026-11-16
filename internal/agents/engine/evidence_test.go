@@ -87,13 +87,14 @@ func TestRedactEventDataAppliesConfiguredFields(t *testing.T) {
 	}
 
 	data := engine.prepareEventData(event)
-	if data.Hostname != "[REDACTED_HOSTNAME]" || data.Entity != "[REDACTED_PATH]" {
+	if data.Hostname != "HOST_1" || data.Entity != `C:\Users\USER_1\payload.exe` {
 		t.Fatalf("top-level redaction failed: %#v", data)
 	}
-	if data.Title != "[REDACTED_HOSTNAME] connected to [REDACTED_IP]" {
+	if data.Title != "HOST_1 connected to IP_1" {
 		t.Fatalf("title redaction = %q", data.Title)
 	}
-	if data.Details["hostname"] != "[REDACTED_HOSTNAME]" || data.Details["path"] != "[REDACTED_PATH]" {
+	if data.Details["hostname"] != "HOST_1" || data.Details["username"] != "USER_1" ||
+		data.Details["path"] != `C:\Users\USER_1\payload.exe` || data.Details["ip"] != "IP_1" {
 		t.Fatalf("detail redaction failed: %#v", data.Details)
 	}
 }

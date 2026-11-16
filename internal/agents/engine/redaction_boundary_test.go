@@ -166,8 +166,8 @@ func TestScoreShadowRedactedClaimsRemainExactAndPreserveRawProof(t *testing.T) {
 
 func TestNormalizedWindowsUsernamesAreRedactedWithoutHidingPath(t *testing.T) {
 	for _, path := range []string{`c:/users/alice/secret.exe`, `C:\Users\alice\secret.exe`} {
-		got := newHostnameRedactor(agentconfig.RedactionConfig{StripUsernames: true}).redactString("shared path " + path)
-		if strings.Contains(got, "alice") || !strings.Contains(got, "secret.exe") || !strings.Contains(got, "[REDACTED_USER]") {
+		got := redactionTestEngine(agentconfig.RedactionConfig{StripUsernames: true}, nil).redactLLMText("shared path " + path)
+		if strings.Contains(got, "alice") || !strings.Contains(got, "secret.exe") || !strings.Contains(got, "USER_1") {
 			t.Fatalf("username-only redaction = %q", got)
 		}
 	}
@@ -196,7 +196,7 @@ func TestDeterministicAdmissionRedactionKeepsRawAuthority(t *testing.T) {
 	if err := engine.investigateEvent(context.Background(), todo); err != nil {
 		t.Fatal(err)
 	}
-	if got := model.event.Investigation.Relationship; strings.Contains(got, "alice") || !strings.Contains(got, "[REDACTED_PATH]") {
+	if got := model.event.Investigation.Relationship; strings.Contains(got, "alice") || !strings.Contains(got, "/DIR_1/secret.exe") {
 		t.Fatalf("admission relationship was not redacted: %q", got)
 	}
 	if len(client.tagsAdded) != 1 || len(client.provenance) != 1 || client.provenance[0].Relationship != admission.Relationship {
