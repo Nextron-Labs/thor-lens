@@ -390,7 +390,7 @@ func TestLiveProjectionMatchesWholeFileImportForEveryCounter(t *testing.T) {
 		"timeline_timed_rows", "observation_only_rows", "fully_untimed_rows", "assessment_source_records",
 		"timed_assessment_records", "detection_bearing_source_records", "extracted_log_times",
 		"object_type_counts", "source_object_type_counts", "time_basis_counts", "record_kind_counts",
-		"min_ts", "max_ts", "hostnames", "source_files", "source_format",
+		"min_ts", "max_ts", "hostnames", "source_files", "source_format", "format_version",
 	} {
 		if wholeMeta[key] == "" {
 			t.Fatalf("whole-file meta.json has no %s", key)
