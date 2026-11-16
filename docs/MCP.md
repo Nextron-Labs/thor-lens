@@ -989,6 +989,12 @@ check compares the canonical tags, so a run that resends, after an upgrade, a
 bundle with a variant that an earlier version applied gets a `conflict`
 instead of `already_applied`; nothing is written either way.
 
+An analyst folds such variants into one tag, or renames a tag, with **Merge
+tags…** in the Timeline's Tags filter (see
+[timeline-ui.md](timeline-ui.md#filters)). A merge rewrites agent tags too:
+each keeps the run that added it, so undoing the run still removes it, and
+`list_tags` then lists the merged tag alone. MCP has no merge tool.
+
 ### Bulk write results
 
 `bulk_add_tag` and `bulk_add_to_selection` check all their event IDs with one

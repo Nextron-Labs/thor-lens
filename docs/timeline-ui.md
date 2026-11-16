@@ -174,6 +174,20 @@ any tag. AI agents store each tag in one
 [canonical form](MCP.md#canonical-tags), such as `cobalt-strike` for
 `CobaltStrike`; tags an analyst types keep their spelling.
 
+**Merge tags…** below the tag list folds spellings of one finding into one
+tag, such as the variants that cases tagged before the canonical forms keep,
+or renames a tag. The dialog starts with the Tags search and lists each tag
+with its events and whether a human, AI, or both added it. Choose the tags and
+type the name they get under **Merge into**, which starts as the chosen tag on
+the most events; the summary names the human and AI tags the merge changes.
+Every event with a chosen tag then has that name instead, and an event that
+already had it keeps one. A human tag stays a human tag, and an AI tag stays
+with its run, so undoing the run still removes it. A tag filter on a merged
+tag moves to the new name. The notice's **Undo** reverts the whole merge,
+including the tags that folded into a name the event already had; it is
+refused once a merged tag was removed or a merged tag's run was undone
+meanwhile. `case:not-relevant` cannot be merged.
+
 Selecting a counted value lists the events counted for it, and excluding it
 lists the rest. Object Types ignores case and the blanks around a type, so it
 lists each type once, under its most common spelling. Hosts lists every

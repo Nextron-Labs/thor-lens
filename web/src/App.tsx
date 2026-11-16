@@ -302,6 +302,8 @@ function App({
     configuredMinDate,
     configuredMaxDate,
     clearAllTags,
+    mergeTags,
+    undoTagMerge,
     noteAnnotationsChanged,
     setEventCommentCount,
   } = useAppState({ caseName: activeCaseName, timelineActive: timelineShown });
@@ -695,6 +697,17 @@ function App({
     }
     setCaseRefreshVersion((version) => version + 1);
   }, [clearAllTags, reportFailure]);
+
+  // A merge the server refuses throws to the merge dialog, which shows why.
+  const handleMergeTags = useCallback(async (sources: string[], target: string) => {
+    const merge = await mergeTags(sources, target);
+    setCaseRefreshVersion((version) => version + 1);
+    const merged = merge.sources.length === 1 ? `Tag “${merge.sources[0]}”` : `${merge.sources.length} tags`;
+    showUndo(`${merged} merged into “${merge.target}”`, async () => {
+      await undoTagMerge(merge.merge_id);
+      setCaseRefreshVersion((version) => version + 1);
+    });
+  }, [mergeTags, showUndo, undoTagMerge]);
 
   const handleAddExclusion = useCallback(async (
     pattern: string,
@@ -1262,6 +1275,7 @@ function App({
       onRetryFacetCounts={() => void retryFacetCounts()}
       refreshing={loading}
       onRemoveExclusionFilter={(id) => void handleRemoveExclusion(id)}
+      onMergeTags={handleMergeTags}
     />
   );
 

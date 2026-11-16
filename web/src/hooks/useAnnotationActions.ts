@@ -88,6 +88,40 @@ export function useAnnotationActions({
     timelineShownRef,
   ]);
 
+  // A merge and its Undo rewrite tags across the case and reload what
+  // clearAllTags reloads. A tag filter on a merged tag follows it to the
+  // target; changing the filter reloads the list, as there.
+  const reloadRewrittenTags = useCallback(async (rename: (tag: string) => string) => {
+    noteAnnotationsChanged();
+    await refreshTags();
+    const selectedTags = [...new Set(filters.selectedTags.map(rename))];
+    const filterChanged = selectedTags.join('\n') !== filters.selectedTags.join('\n');
+    if (filterChanged) setFilters((prev) => ({ ...prev, selectedTags }));
+    if (selectedEvent) await loadEventDetail(selectedEvent.event_id);
+    if (!filterChanged && timelineShownRef.current) loadEvents(listFilter);
+  }, [
+    filters.selectedTags,
+    selectedEvent,
+    loadEventDetail,
+    loadEvents,
+    listFilter,
+    noteAnnotationsChanged,
+    refreshTags,
+    setFilters,
+    timelineShownRef,
+  ]);
+
+  const mergeTags = useCallback(async (sources: string[], target: string) => {
+    const merge = await api.mergeTags(sources, target);
+    await reloadRewrittenTags((tag) => (merge.sources.includes(tag) ? merge.target : tag));
+    return merge;
+  }, [reloadRewrittenTags]);
+
+  const undoTagMerge = useCallback(async (mergeId: number) => {
+    await api.undoTagMerge(mergeId);
+    await reloadRewrittenTags((tag) => tag);
+  }, [reloadRewrittenTags]);
+
   // Exclusion filter operations
   // Resolves to the filter this call created, or undefined when the pattern was
   // already saved: that filter is not this call's to undo.
@@ -161,6 +195,8 @@ export function useAnnotationActions({
     addTagToEvent,
     removeTagFromEvent,
     clearAllTags,
+    mergeTags,
+    undoTagMerge,
     addExclusionFilter,
     removeExclusionFilter,
     setHumanBookmark,
