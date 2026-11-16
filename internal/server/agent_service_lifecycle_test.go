@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NextronSystems/thor-lens/internal/agents/config"
 	"github.com/NextronSystems/thor-lens/internal/agents/scenario"
 	"github.com/NextronSystems/thor-lens/internal/agents/status"
 	"github.com/NextronSystems/thor-lens/internal/storage"
@@ -205,7 +204,7 @@ func TestAgentRunStartReadsTheServiceSettingsUnderItsLock(t *testing.T) {
 		}
 	}()
 	for range 20 {
-		if _, err := service.StartRun(context.Background(), "mission.yaml", &config.Config{}, true, 0); err != nil {
+		if _, err := service.StartRun(context.Background(), "mission.yaml", startableAgentConfig(), true, 0); err != nil {
 			t.Errorf("StartRun() error = %v", err)
 		}
 	}
@@ -278,7 +277,7 @@ func TestAgentRunStartWritesTheRunWithoutHoldingTheServiceLock(t *testing.T) {
 	release := holdStatusWriteLock(t, service.caseDir)
 	started := make(chan error, 1)
 	go func() {
-		_, err := service.StartRun(context.Background(), "mission.yaml", &config.Config{}, true, 0)
+		_, err := service.StartRun(context.Background(), "mission.yaml", startableAgentConfig(), true, 0)
 		started <- err
 	}()
 	waitForGoroutineIn(t, createRunFunction, "the start to wait for the status database")
@@ -308,7 +307,7 @@ func TestAgentServiceCloseDuringAStartInterruptsTheRun(t *testing.T) {
 	}
 	started := make(chan start, 1)
 	go func() {
-		runID, err := service.StartRun(context.Background(), "mission.yaml", &config.Config{}, true, 0)
+		runID, err := service.StartRun(context.Background(), "mission.yaml", startableAgentConfig(), true, 0)
 		started <- start{runID, err}
 	}()
 	waitForGoroutineIn(t, createRunFunction, "the start to wait for the status database")
