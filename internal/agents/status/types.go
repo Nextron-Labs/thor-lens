@@ -22,6 +22,9 @@ type AgentRun struct {
 	AnnotationRevertStatus string          `json:"annotation_revert_status,omitempty"`
 	Limits                 *AgentRunLimits `json:"limits,omitempty"`
 	Stats                  *AgentStats     `json:"stats,omitempty"` // Statistics for terminal or active runs
+	// TraceEntriesTrimmed counts the entries trace retention removed from
+	// the run's stored trace (see TraceRetention).
+	TraceEntriesTrimmed int64 `json:"trace_entries_trimmed,omitempty"`
 }
 
 // AgentRunLimits is the effective execution budget captured when a run starts.

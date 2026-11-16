@@ -34,6 +34,9 @@ func parseTimeString(s string) time.Time {
 // StatusStore manages agent execution status in SQLite
 type StatusStore struct {
 	db *sql.DB
+	// traceRetention bounds each run's stored trace. Tests of this package
+	// lower it before they use the store.
+	traceRetention TraceRetention
 }
 
 // ErrRunNotFound is wrapped by the error of GetRun and DeleteRun when no run
@@ -71,7 +74,7 @@ func NewStatusStore(caseDir string) (*StatusStore, error) {
 		return nil, fmt.Errorf("failed to open status database: %w", err)
 	}
 
-	store := &StatusStore{db: db}
+	store := &StatusStore{db: db, traceRetention: DefaultTraceRetention}
 	if err := store.migrate(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("failed to migrate status database: %w", err)
@@ -201,6 +204,7 @@ func (s *StatusStore) migrate() error {
 		"ALTER TABLE agent_runs ADD COLUMN max_actions INTEGER NOT NULL DEFAULT 0",
 		"ALTER TABLE agent_runs ADD COLUMN max_steps INTEGER NOT NULL DEFAULT 0",
 		"ALTER TABLE agent_runs ADD COLUMN max_depth INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE agent_runs ADD COLUMN trace_entries_trimmed INTEGER NOT NULL DEFAULT 0",
 		"ALTER TABLE agent_stats ADD COLUMN mcp_calls INTEGER DEFAULT 0",
 		"ALTER TABLE agent_stats ADD COLUMN http_requests INTEGER DEFAULT 0",
 		"ALTER TABLE agent_stats ADD COLUMN input_tokens INTEGER DEFAULT 0",
@@ -578,6 +582,7 @@ const runSelect = `SELECT r.id, r.run_id, r.scenario_id, r.scenario_name, r.scen
 		r.started_at, r.completed_at, r.error_message, r.dry_run,
 		r.annotations_reverted_at, r.annotation_revert_status,
 		r.max_runtime_seconds, r.max_llm_calls, r.max_actions, r.max_steps, r.max_depth,
+		r.trace_entries_trimmed,
 		COALESCE(s.events_analyzed, 0), COALESCE(s.tags_applied, 0),
 		COALESCE(s.comments_added, 0), COALESCE(s.bookmarks_set, 0),
 		COALESCE(s.llm_calls, 0), COALESCE(s.http_requests, 0),
@@ -607,6 +612,7 @@ func scanRun(row rowScanner) (AgentRun, error) {
 		&startedAt, &completedAt, &errorMsg, &run.DryRun,
 		&annotationsRevertedAt, &run.AnnotationRevertStatus,
 		&limits.MaxRuntimeSeconds, &limits.MaxLLMCalls, &limits.MaxActions, &limits.MaxSteps, &limits.MaxDepth,
+		&run.TraceEntriesTrimmed,
 		&stats.EventsAnalyzed, &stats.TagsApplied, &stats.CommentsAdded, &stats.BookmarksSet,
 		&stats.LLMCalls, &stats.HTTPRequests, &stats.InputTokens, &stats.OutputTokens, &stats.TotalTokens,
 		&stats.MCPCalls, &stats.TodosProcessed, &stats.TodosSkipped, &stats.TodosFailed,
@@ -851,6 +857,9 @@ func (s *StatusStore) SaveInvestigationTrace(runID string, entries []Investigati
 			return err
 		}
 	}
+	if err := trimInvestigationTrace(tx, runID, s.traceRetention); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -875,6 +884,13 @@ func (s *StatusStore) AppendInvestigationTrace(runID string, entry Investigation
 	}
 	if err := insertInvestigationTrace(tx, runID, entry); err != nil {
 		return 0, err
+	}
+	// A run's sequences are unique and positive: while they stay at or below
+	// the bound, so does the number of entries.
+	if entry.Sequence > int64(s.traceRetention.MaxEntries) {
+		if err := trimInvestigationTrace(tx, runID, s.traceRetention); err != nil {
+			return 0, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err

@@ -115,6 +115,9 @@ func (h *APIHandler) HandleGetAgentRun(w http.ResponseWriter, r *http.Request) {
 	if run.Limits != nil {
 		response["limits"] = run.Limits
 	}
+	if run.TraceEntriesTrimmed > 0 {
+		response["trace_entries_trimmed"] = run.TraceEntriesTrimmed
+	}
 
 	if run.CompletedAt != nil {
 		response["completed_at"] = run.CompletedAt
@@ -286,13 +289,17 @@ func (h *APIHandler) HandleGetAgentThinking(w http.ResponseWriter, r *http.Reque
 		writeAgentError(w, r, "Failed to load agent run thinking", err)
 		return
 	}
-	writeJSON(w, map[string]interface{}{
+	answer := map[string]interface{}{
 		"entries":     page.Entries,
 		"count":       len(page.Entries),
 		"total":       page.Total,
 		"more_before": page.MoreBefore,
 		"more_after":  page.MoreAfter,
-	})
+	}
+	if page.TrimmedEntries > 0 {
+		answer["trimmed_entries"] = page.TrimmedEntries
+	}
+	writeJSON(w, answer)
 }
 
 // HandleGetAgentRunAnnotations returns the annotations attributed to one

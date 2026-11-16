@@ -15,12 +15,16 @@ type ThinkingLogPage struct {
 	Total      int
 	MoreBefore bool
 	MoreAfter  bool
+	// TrimmedEntries counts the entries trace retention removed from the
+	// run's stored trace.
+	TrimmedEntries int64
 }
 
 // GetThinkingLogPage returns one page of a run's stored trace, also while
 // its worker is active: the worker stores each entry as the run adds it.
 func (s *AgentService) GetThinkingLogPage(runID string, query status.InvestigationTraceQuery) (*ThinkingLogPage, error) {
-	if _, err := s.statusStore.GetRun(runID); err != nil {
+	run, err := s.statusStore.GetRun(runID)
+	if err != nil {
 		return nil, err
 	}
 	page, err := s.statusStore.QueryInvestigationTrace(runID, query)
@@ -28,10 +32,11 @@ func (s *AgentService) GetThinkingLogPage(runID string, query status.Investigati
 		return nil, err
 	}
 	result := &ThinkingLogPage{
-		Entries:    make([]ThinkingLogEntry, 0, len(page.Entries)),
-		Total:      page.Total,
-		MoreBefore: page.MoreBefore,
-		MoreAfter:  page.MoreAfter,
+		Entries:        make([]ThinkingLogEntry, 0, len(page.Entries)),
+		Total:          page.Total,
+		MoreBefore:     page.MoreBefore,
+		MoreAfter:      page.MoreAfter,
+		TrimmedEntries: run.TraceEntriesTrimmed,
 	}
 	for _, entry := range page.Entries {
 		result.Entries = append(result.Entries, ThinkingLogEntry{
