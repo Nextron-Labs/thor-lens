@@ -23,11 +23,19 @@ import (
 
 const maxTodoAttempts = 2
 
+// maxRevisionRetries bounds how often one attempt at an event analyzes it
+// again because its annotations changed during the analysis. Such a retry is
+// not a failure of the attempt: in a batch of runs it is another run's write.
+const maxRevisionRetries = 3
+
 // Common errors
 var (
 	ErrStopped      = errors.New("engine stopped")
 	ErrLimitReached = errors.New("limit reached")
 	errTodoSkipped  = errors.New("todo skipped")
+	// errAnnotationsChanged reports an event whose annotations changed while
+	// the model analyzed it.
+	errAnnotationsChanged = errors.New("event annotations changed during analysis; retrying with fresh analyst context")
 )
 
 const (
@@ -1162,11 +1170,7 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 	if err != nil {
 		return err
 	}
-	analyzed, err := e.analyze(ctx, todo, event)
-	if err != nil {
-		return err
-	}
-	event, dismissed, err := e.refreshBeforeMutation(ctx, todo, annotationRevision)
+	analyzed, event, dismissed, err := e.analyzeCurrent(ctx, todo, event, annotationRevision)
 	if err != nil || dismissed {
 		return err
 	}
@@ -1373,9 +1377,41 @@ func (e *Engine) decideActions(ctx context.Context, todo *TodoItem, analyzed *ev
 	return nil
 }
 
+// analyzeCurrent analyzes the event and re-reads it. When its annotations
+// changed during the analysis (another run wrote to it, or an analyst did),
+// the analysis did not see them, so the event is analyzed again as re-read,
+// at most maxRevisionRetries times; these retries do not use one of the
+// todo's attempts. It returns the analysis and the event as last read, or
+// dismissed for an event an analyst dismissed meanwhile.
+func (e *Engine) analyzeCurrent(ctx context.Context, todo *TodoItem, event *mcpclient.Event, annotationRevision string) (*eventAnalysis, *mcpclient.Event, bool, error) {
+	for retry := 0; ; retry++ {
+		analyzed, err := e.analyze(ctx, todo, event)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		current, dismissed, err := e.refreshBeforeMutation(ctx, todo, annotationRevision)
+		if errors.Is(err, errAnnotationsChanged) && retry < maxRevisionRetries {
+			e.thinkingLog.AddWithContext(PhaseAnalyzing, "Annotations changed during analysis",
+				fmt.Sprintf("Analyzing the event again with its current annotations (%d of at most %d); this does not use one of the todo's attempts.",
+					retry+1, maxRevisionRetries),
+				todo.EventID, todo.ID)
+			if err := e.checkControlPoint(ctx); err != nil {
+				return nil, nil, false, err
+			}
+			event, annotationRevision = current, e.annotationRevision(current)
+			continue
+		}
+		if err != nil || dismissed {
+			return nil, nil, dismissed, err
+		}
+		return analyzed, current, false, nil
+	}
+}
+
 // refreshBeforeMutation re-reads the todo's event after the analysis. It
 // reports an event an analyst dismissed meanwhile, which is then processed,
-// and fails when the event's annotations changed.
+// and returns the re-read event with errAnnotationsChanged when the event's
+// annotations changed.
 func (e *Engine) refreshBeforeMutation(ctx context.Context, todo *TodoItem, annotationRevision string) (*mcpclient.Event, bool, error) {
 	eventID := todo.EventID
 
@@ -1403,7 +1439,7 @@ func (e *Engine) refreshBeforeMutation(ctx context.Context, todo *TodoItem, anno
 		return nil, true, nil
 	}
 	if freshRevision := e.annotationRevision(freshEvent); freshRevision != annotationRevision {
-		return nil, false, fmt.Errorf("event annotations changed during analysis; retrying with fresh analyst context")
+		return freshEvent, false, errAnnotationsChanged
 	}
 	return freshEvent, false, nil
 }

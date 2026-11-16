@@ -96,6 +96,11 @@ func TestInvestigateEventStopsAtEachPhase(t *testing.T) {
 	// An analyst's confirmation is context for the worker, not a stop.
 	confirmed := phaseEvent()
 	confirmed.CaseDisposition = &mcpclient.CaseDisposition{Disposition: "confirmed", Reason: "malicious"}
+	commented := func(comment string) *mcpclient.Event {
+		event := phaseEvent()
+		event.Comments = []mcpclient.Comment{{Comment: comment, Category: "human"}}
+		return event
+	}
 	tests := []struct {
 		name      string
 		noEventID bool
@@ -176,8 +181,21 @@ func TestInvestigateEventStopsAtEachPhase(t *testing.T) {
 			wantTags:        1,
 		},
 		{
-			name:    "confirmed during analysis",
-			details: []eventDetail{{event: phaseEvent()}, {event: confirmed}},
+			// The event is analyzed again with the confirmation, which does
+			// not use one of the todo's attempts.
+			name:            "confirmed during analysis",
+			details:         []eventDetail{{event: phaseEvent()}, {event: confirmed}},
+			wantProcessed:   true,
+			wantAssessments: 1,
+			wantTags:        1,
+			wantTrace:       "Analyzing the event again with its current annotations (1 of at most 3); this does not use one of the todo's attempts.",
+		},
+		{
+			name: "annotations change during every analysis",
+			details: []eventDetail{
+				{event: phaseEvent()}, {event: commented("first")}, {event: commented("second")},
+				{event: commented("third")}, {event: commented("fourth")},
+			},
 			wantErr: "event annotations changed during analysis; retrying with fresh analyst context",
 		},
 		{
