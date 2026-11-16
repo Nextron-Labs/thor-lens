@@ -45,7 +45,7 @@ import { usePolling } from '../hooks/usePolling';
 import { formatCount, formatTokenCount } from '../utils/agentBudget';
 import { formatUtcDateTime, formatUtcTime } from '../utils/eventTime';
 import { getThorScoreColor } from '../utils/thorScore';
-import { DeleteRunModal, UndoRunModal, type UndoRunResult } from './AgentRunModals';
+import { DeleteRunModal, StopRunModal, UndoRunModal, type UndoRunResult } from './AgentRunModals';
 
 interface AgentRunCardProps {
   run: AgentRun;
@@ -380,13 +380,16 @@ export const AgentRunCard = memo(function AgentRunCard({
   const [progress, setProgress] = useState<AgentProgress | null>(null);
   const [isPaused, setIsPaused] = useState(false);
   const [controlError, setControlError] = useState<string | null>(null);
-  const [confirming, setConfirming] = useState<'delete' | 'undo' | null>(null);
+  const [confirming, setConfirming] = useState<'stop' | 'delete' | 'undo' | null>(null);
   const [confirmError, setConfirmError] = useState<string | null>(null);
   const [undoResult, setUndoResult] = useState<UndoRunResult | null>(null);
 
   const statusColor = getStatusColor(run.status);
   const isRunning = run.status === 'running';
   const isActive = isRunning || run.status === 'pending';
+  // The last poll's control state holds only while the run runs: a paused
+  // run that was stopped, here or elsewhere, is no longer paused.
+  const paused = isRunning && isPaused;
 
   // Poll for thinking log and progress every 2 s when running. A hidden page
   // skips the poll and fetches once when it is shown again. When the run
@@ -463,20 +466,24 @@ export const AgentRunCard = memo(function AgentRunCard({
 
   // A failed stop, pause or resume leaves the run as it was; show the failure
   // on the card instead of only logging it.
-  const reportControlError = (action: 'stop' | 'pause' | 'resume', err: unknown) => {
+  const reportControlError = (action: 'pause' | 'resume', err: unknown) => {
     console.error(`Failed to ${action} agent:`, err);
     setControlError(`Could not ${action} the agent: ${err instanceof Error ? err.message : String(err)}`);
   };
 
+  // Stop asks first in a dialog, which shows a failure: a stopped run
+  // cannot be resumed.
   const handleStop = async () => {
     if (stopping) return;
     setStopping(true);
-    setControlError(null);
+    setConfirmError(null);
     try {
       await stopAgentRun(run.run_id);
+      setConfirming(null);
       onStop?.();
     } catch (err) {
-      reportControlError('stop', err);
+      console.error('Failed to stop agent:', err);
+      setConfirmError(`Could not stop the agent: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setStopping(false);
     }
@@ -510,9 +517,9 @@ export const AgentRunCard = memo(function AgentRunCard({
     }
   };
 
-  // Delete and undo ask in a dialog, which also shows a failure and, for
-  // undo, the result.
-  const openConfirmation = (action: 'delete' | 'undo') => {
+  // Stop, delete and undo ask in a dialog, which also shows a failure and,
+  // for undo, the result.
+  const openConfirmation = (action: 'stop' | 'delete' | 'undo') => {
     setConfirmError(null);
     setUndoResult(null);
     setConfirming(action);
@@ -521,7 +528,7 @@ export const AgentRunCard = memo(function AgentRunCard({
   // A request in flight keeps the dialog open; the undo result can be closed
   // while the run list refreshes.
   const closeConfirmation = () => {
-    if (deleting || (reverting && !undoResult)) return;
+    if (stopping || deleting || (reverting && !undoResult)) return;
     setConfirming(null);
   };
 
@@ -594,7 +601,7 @@ export const AgentRunCard = memo(function AgentRunCard({
           <Box style={{ flex: 1 }}>
             <Group gap="xs" mb={4}>
               <Badge color={statusColor} variant="filled" size="sm" leftSection={getStatusIcon(run.status)}>
-                {isPaused ? 'paused' : run.status}
+                {paused ? 'paused' : run.status}
               </Badge>
               {run.dry_run && (
                 <Badge color="gray" variant="outline" size="xs">
@@ -626,7 +633,7 @@ export const AgentRunCard = memo(function AgentRunCard({
             </Text>
           </Box>
           <Group gap="xs">
-            {isRunning && !isPaused && (
+            {isRunning && !paused && (
               <Tooltip label="Pause agent">
                 <ActionIcon
                   variant="subtle"
@@ -640,7 +647,7 @@ export const AgentRunCard = memo(function AgentRunCard({
                 </ActionIcon>
               </Tooltip>
             )}
-            {isPaused && (
+            {paused && (
               <Tooltip label="Resume agent">
                 <ActionIcon
                   variant="subtle"
@@ -654,13 +661,13 @@ export const AgentRunCard = memo(function AgentRunCard({
                 </ActionIcon>
               </Tooltip>
             )}
-            {(isRunning || isPaused) && (
+            {isRunning && (
               <Tooltip label="Stop agent">
                 <ActionIcon
                   variant="subtle"
                   color="red"
                   size="sm"
-                  onClick={handleStop}
+                  onClick={() => openConfirmation('stop')}
                   loading={stopping}
                   aria-label="Stop agent"
                 >
@@ -668,7 +675,7 @@ export const AgentRunCard = memo(function AgentRunCard({
                 </ActionIcon>
               </Tooltip>
             )}
-            {!isRunning && !isPaused && (
+            {!isRunning && (
               <>
                 {!run.dry_run && !run.annotation_revert_status && (
                   <Tooltip label="Undo run changes">
@@ -724,6 +731,14 @@ export const AgentRunCard = memo(function AgentRunCard({
           </Alert>
         )}
 
+        <StopRunModal
+          run={run}
+          opened={confirming === 'stop'}
+          busy={stopping}
+          error={confirmError}
+          onClose={closeConfirmation}
+          onConfirm={() => void handleStop()}
+        />
         <DeleteRunModal
           run={run}
           opened={confirming === 'delete'}
