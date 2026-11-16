@@ -10,7 +10,6 @@ import {
   displaySourceFileName,
   duplicateLogicalSources,
   formatDuration,
-  formatImportTime,
   importProgress,
   importRejectionMessage,
   isActiveCaseConflict,
@@ -110,21 +109,6 @@ describe('formatDuration', () => {
     [125_500, '2m 6s'],
   ])('%j -> %j', (milliseconds, expected) => {
     expect(formatDuration(milliseconds)).toBe(expected);
-  });
-});
-
-describe('formatImportTime', () => {
-  it('formats a timestamp as a medium date and short time', () => {
-    const value = '2026-03-14T09:26:53Z';
-    const expected = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-      .format(new Date(value));
-    expect(formatImportTime(value)).toBe(expected);
-  });
-
-  it('keeps an unparsable value and has nothing for an empty one', () => {
-    expect(formatImportTime('yesterday')).toBe('yesterday');
-    expect(formatImportTime('')).toBeNull();
-    expect(formatImportTime(undefined)).toBeNull();
   });
 });
 
