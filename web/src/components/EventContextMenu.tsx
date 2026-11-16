@@ -17,7 +17,7 @@ import {
 import type { EventSummary } from '../api/types';
 import { SHORTCUTS, shortcutKeyName, type KeyboardHandlers } from '../hooks/shortcuts';
 import { extractParentPath } from '../hooks/useKeyboard';
-import { entityPath } from '../utils/entityPath';
+import { entityPath, onlyArguments } from '../utils/entityPath';
 import { getEventTimeState } from '../utils/eventTime';
 import { AnchoredMenu } from './AnchoredMenu';
 
@@ -78,6 +78,17 @@ function looksLikeRegistryKey(value: string): boolean {
   return REGISTRY_PREFIXES.some((prefix) => upper.startsWith(prefix));
 }
 
+// The name of a process whose command line THOR kept without its program
+// (ctfmon.exe's `/QuitInfo:…`): its title, when that is one word. A process
+// without a name is titled by its type, a standard log's finding by its
+// message.
+function nameOfProcessWithoutProgram(event: EventSummary): string {
+  const lowerType = event.object_type.toLowerCase();
+  const title = event.title.trim();
+  if (!lowerType.includes('process') || !onlyArguments(event.entity)) return '';
+  return /^\S+$/.test(title) && title.toLowerCase() !== lowerType ? title : '';
+}
+
 function buildRelatedElements(event: EventSummary): RelatedElementOption[] {
   const elements: RelatedElementOption[] = [];
   const entity = event.entity?.trim();
@@ -106,9 +117,12 @@ function buildRelatedElements(event: EventSummary): RelatedElementOption[] {
         icon: <IconFile size={14} />,
       });
     }
-  } else if (looksLikePath(entity)) {
-    // The program or file a command line or detection summary names.
-    const filename = getBasename(entityPath(entity));
+  } else {
+    // The program or file a command line or detection summary names, or the
+    // name of a process whose command line names neither.
+    const filename = getBasename(
+      (looksLikePath(entity) ? entityPath(entity) : '') || nameOfProcessWithoutProgram(event),
+    );
     if (filename) {
       elements.push({
         type: 'filename',
