@@ -475,8 +475,13 @@ function App({
   // The agent run whose items the Case view shows, until the analyst clears it.
   const [caseRunFilter, setCaseRunFilter] = useState<CaseRunFilter | null>(null);
   const clearCaseRunFilter = useCallback(() => setCaseRunFilter(null), []);
+  // View in Case opens a fresh Case view: the default lane, every annotation
+  // type and category, newest first, whatever the analyst left it on, so
+  // that a lane or filter chosen earlier does not hide the run's items.
+  const [caseViewKey, setCaseViewKey] = useState(0);
   const viewRunInCase = useCallback((run: AgentRun) => {
     setCaseRunFilter({ runId: run.run_id, label: run.scenario_name });
+    setCaseViewKey((key) => key + 1);
     navigate('case');
   }, [navigate]);
 
@@ -1449,6 +1454,7 @@ function App({
 
   const casePanel = (
     <CaseView
+      key={caseViewKey}
       selectedEventId={selectedEvent?.event_id || null}
       refreshVersion={caseRefreshVersion}
       onSelectEvent={selectEvent}
