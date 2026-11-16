@@ -304,6 +304,12 @@ func run(ctx context.Context, cfg Config) error {
 	}
 	defer listeners.close()
 
+	if written, err := seedBuiltInScenarios(cfg.ScenarioDir); err != nil {
+		log.Warn().Err(err).Str("directory", cfg.ScenarioDir).
+			Msg("Could not write the missing built-in scenarios; Agent Management lists the scenarios that are there")
+	} else if written > 0 {
+		log.Info().Int("written", written).Str("directory", cfg.ScenarioDir).Msg("Wrote the missing built-in scenarios")
+	}
 	host, err := newCaseHost(cfg)
 	if err != nil {
 		return err
