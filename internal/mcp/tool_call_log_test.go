@@ -167,3 +167,69 @@ func TestToolPanicIsLogged(t *testing.T) {
 		t.Errorf("panic log = %v, want the panic value and its stack", panics[0])
 	}
 }
+
+// Each write tool reports what it changed in its own reply; the mutation log
+// counts it the same way for all of them.
+func TestMutationLogCountsWhatEachWriteToolChanged(t *testing.T) {
+	handler := newContractHandler(t)
+	handler.SetAgentRuns(acceptAnyAgentRun{})
+	eventID := eventIDForObject(t, handler, `file:C:\Temp\evil.exe`)
+	logs := captureMCPLog(t)
+	var selectionID, filterID any
+	for _, step := range []struct {
+		tool      string
+		arguments func() map[string]any
+		events    float64
+		changed   float64
+		result    string
+		runID     string
+	}{
+		{"add_tag", func() map[string]any { return map[string]any{"event_id": eventID, "tag": "probe"} }, 1, 1, "applied", ""},
+		{"remove_tag", func() map[string]any { return map[string]any{"event_id": eventID, "tag": "probe"} }, 1, 1, "applied", ""},
+		{"remove_tag", func() map[string]any { return map[string]any{"event_id": eventID, "tag": "probe"} }, 1, 0, "unchanged", ""},
+		{"add_tag", func() map[string]any { return map[string]any{"event_id": "00000000000000ff", "tag": "probe"} }, 1, 0, "error", ""},
+		{"set_bookmark", func() map[string]any { return map[string]any{"event_id": eventID, "label": "first"} }, 1, 1, "applied", ""},
+		{"set_bookmark", func() map[string]any { return map[string]any{"event_id": eventID, "label": "second"} }, 1, 1, "applied", ""},
+		{"set_bookmark", func() map[string]any { return map[string]any{"event_id": eventID, "label": "second"} }, 1, 0, "unchanged", ""},
+		{"remove_bookmark", func() map[string]any { return map[string]any{"event_id": eventID} }, 1, 1, "applied", ""},
+		{"add_comment", func() map[string]any { return map[string]any{"event_id": eventID, "comment": "probe"} }, 1, 1, "applied", ""},
+		{"create_selection", func() map[string]any { return map[string]any{"name": "probe"} }, 0, 1, "applied", ""},
+		{"add_to_selection", func() map[string]any { return map[string]any{"selection_id": selectionID, "event_id": eventID} }, 1, 1, "applied", ""},
+		{"bulk_add_to_selection", func() map[string]any {
+			return map[string]any{"selection_id": selectionID, "event_ids": []any{eventID}}
+		}, 1, 0, "unchanged", ""},
+		{"remove_from_selection", func() map[string]any { return map[string]any{"selection_id": selectionID, "event_id": eventID} }, 1, 1, "applied", ""},
+		{"add_exclusion_filter", func() map[string]any { return map[string]any{"pattern": "no-event-has-this"} }, 0, 1, "applied", ""},
+		{"remove_exclusion_filter", func() map[string]any { return map[string]any{"id": filterID} }, 0, 1, "applied", ""},
+		{"begin_agent_run", func() map[string]any { return map[string]any{"scenario_id": "s1"} }, 0, 1, "applied", "run-test"},
+		{"end_agent_run", func() map[string]any { return map[string]any{"run_id": "run-test"} }, 0, 1, "applied", "run-test"},
+	} {
+		before := len(logs.lines(t))
+		result := dispatchTool(t, handler, step.tool, step.arguments())
+		if result.IsError != (step.result == "error") {
+			t.Fatalf("%s = %s", step.tool, result.Text)
+		}
+		switch step.tool {
+		case "create_selection":
+			selectionID = decodeJSONObject(t, result.Text)["selection_id"]
+		case "add_exclusion_filter":
+			filterID = decodeJSONObject(t, result.Text)["id"]
+		}
+		lines := logs.lines(t)[before:]
+		if len(lines) != 1 {
+			t.Fatalf("%s logged %d lines, want 1:\n%s", step.tool, len(lines), logs)
+		}
+		want := map[string]any{"tool": step.tool, "events": step.events, "changed": step.changed, "result": step.result}
+		if step.runID != "" {
+			want["run_id"] = step.runID
+		}
+		for field, value := range want {
+			if lines[0][field] != value {
+				t.Errorf("%s log field %s = %v, want %v: %v", step.tool, field, lines[0][field], value, lines[0])
+			}
+		}
+		if step.tool == "add_exclusion_filter" && lines[0]["hidden_events"] != 0.0 {
+			t.Errorf("add_exclusion_filter log = %v, want hidden_events 0", lines[0])
+		}
+	}
+}
