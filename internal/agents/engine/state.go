@@ -19,6 +19,7 @@ type InvestigationState struct {
 	QueuedEvents    map[string]bool // Event IDs already waiting for investigation
 	failedEvents    map[string]bool // Event IDs whose todos exhausted their retries
 	rootSeedEvents  map[string]struct{}
+	current         *TodoItem // the todo being processed; nil between todos
 	Stats           ExecutionStats
 	StartedAt       time.Time
 	mu              sync.RWMutex
@@ -217,6 +218,9 @@ func (s *InvestigationState) requeueTodo(item *TodoItem) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.current == item {
+		s.current = nil
+	}
 	if item.EventID != "" && (item.Type == "investigate" || item.Type == "event") {
 		if s.ProcessedEvents[item.EventID] || s.QueuedEvents[item.EventID] || s.failedEvents[item.EventID] {
 			return false
@@ -228,11 +232,13 @@ func (s *InvestigationState) requeueTodo(item *TodoItem) bool {
 	return true
 }
 
-// PopTodo removes and returns the highest priority todo
+// PopTodo removes and returns the highest priority todo, which is the todo
+// being processed until it is requeued or finishTodo is called.
 func (s *InvestigationState) PopTodo() *TodoItem {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	s.current = nil
 	if s.todoQueue.Len() == 0 {
 		return nil
 	}
@@ -244,7 +250,15 @@ func (s *InvestigationState) PopTodo() *TodoItem {
 	if todo.EventID != "" {
 		delete(s.QueuedEvents, todo.EventID)
 	}
+	s.current = todo
 	return todo
+}
+
+// finishTodo records that no todo is being processed.
+func (s *InvestigationState) finishTodo() {
+	s.mu.Lock()
+	s.current = nil
+	s.mu.Unlock()
 }
 
 // HasPendingTodos returns true if there are todos remaining
@@ -262,8 +276,8 @@ func (s *InvestigationState) GetProgress() TodoProgress {
 
 	pending := s.todoQueue.Len()
 	current := ""
-	if item := s.todoQueue.Peek(); item != nil {
-		current = item.Description
+	if s.current != nil {
+		current = s.current.Description
 	}
 
 	return TodoProgress{

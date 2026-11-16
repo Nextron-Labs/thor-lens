@@ -132,20 +132,25 @@ func TestInvestigateEventStopsAtEachPhase(t *testing.T) {
 			setup:   func(e *Engine) { e.llmClient.(*phaseModel).analysis.Summary = " " },
 			wantErr: "LLM returned an invalid analysis: summary is required",
 		},
+		// The assessment is recorded before the decision, so the steps of the
+		// decision keep it.
 		{
 			name:    "no model call left for the decision",
 			setup:   func(e *Engine) { e.limits.maxLLMCalls = 1 },
 			wantErr: "limit reached: max LLM calls (1)", wantIs: ErrLimitReached,
+			wantAssessments: 1,
 		},
 		{
-			name:    "decision fails",
-			model:   phaseModel{decideErr: errors.New("model unavailable")},
-			wantErr: "LLM action decision failed: model unavailable",
+			name:            "decision fails",
+			model:           phaseModel{decideErr: errors.New("model unavailable")},
+			wantErr:         "LLM action decision failed: model unavailable",
+			wantAssessments: 1,
 		},
 		{
-			name:    "no action plan",
-			model:   phaseModel{noPlan: true},
-			wantErr: "LLM returned an empty action plan",
+			name:            "no action plan",
+			model:           phaseModel{noPlan: true},
+			wantErr:         "LLM returned an empty action plan",
+			wantAssessments: 1,
 		},
 		{
 			name:    "refresh fails",

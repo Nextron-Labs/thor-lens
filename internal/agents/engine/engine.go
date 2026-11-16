@@ -133,6 +133,8 @@ type Engine struct {
 
 	// Control
 	control controller
+	// runClock measures the active time of the current run; Run sets it.
+	runClock *activeClock
 
 	// Limits
 	limits struct {
@@ -276,9 +278,11 @@ func (e *Engine) Run(ctx context.Context, sc *scenario.Scenario, runID string) e
 		}
 	}()
 
-	// Create deadline context
-	ctx, cancel := context.WithTimeout(ctx, e.limits.maxRuntime)
-	defer cancel()
+	// The run context ends after max_runtime of active time: time spent
+	// paused does not count.
+	ctx, clock := newActiveClock(ctx, e.limits.maxRuntime)
+	e.runClock = clock
+	defer clock.stop()
 
 	// Phase 1: Parse mission into goals and initial todos
 	e.debugLog("--- PHASE 1: PARSE MISSION ---")
@@ -350,7 +354,7 @@ func (e *Engine) finishRun(ctx context.Context, err error) error {
 			e.setControlState(StateStopped)
 			return nil
 		}
-		if ctx.Err() != nil && errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(context.Cause(ctx), errMaxRuntime) || (ctx.Err() != nil && errors.Is(err, context.DeadlineExceeded)) {
 			e.debugLog("Investigation reached time limit")
 			e.limitReached = true
 			e.completionReason = fmt.Sprintf("max runtime (%s) reached", e.limits.maxRuntime)
@@ -565,6 +569,7 @@ func (e *Engine) investigationLoop(ctx context.Context) error {
 	iteration := 0
 	for {
 		iteration++
+		e.state.finishTodo()
 		e.debugLog("Loop iteration %d - pending todos: %d", iteration, e.state.GetProgress().Pending)
 
 		// Check control state
@@ -1148,8 +1153,10 @@ func priorityFromScore(score float64) int {
 }
 
 // investigateEvent investigates a single event in phases: it loads the event,
-// lets the model analyze it and decide on actions, re-reads it and records the
-// assessment, gates and applies the actions, and expands the event's branch.
+// lets the model analyze it, re-reads it and records the assessment, lets the
+// model decide on actions, gates and applies them, and expands the event's
+// branch. The assessment is recorded before the follow-up call that decides
+// the actions, so a failure of that call does not discard it.
 func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 	event, annotationRevision, err := e.loadForAnalysis(ctx, todo)
 	if err != nil {
@@ -1166,6 +1173,9 @@ func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 	assessmentOutcome, err := e.recordEventAssessment(ctx, todo.EventID, todo, analyzed.eventData.Investigation, analyzed.analysis)
 	if err != nil {
 		return fmt.Errorf("persist AI assessment: %w", err)
+	}
+	if err := e.decideActions(ctx, todo, analyzed); err != nil {
+		return err
 	}
 	plan := e.planMutations(todo, event, analyzed, assessmentOutcome)
 	if err := e.applyMutations(ctx, todo, event, analyzed, plan); err != nil {
@@ -1250,12 +1260,12 @@ type eventAnalysis struct {
 	contextData   []llm.EventData   // the bounded context the model saw
 	eventData     llm.EventData
 	seedEventID   string
+	goals         []llm.GoalData
 	analysis      *llm.Analysis
-	actionPlan    *llm.ActionPlan
+	actionPlan    *llm.ActionPlan // set by decideActions
 }
 
-// analyze collects the event's context and lets the model analyze the event
-// and decide on actions.
+// analyze collects the event's context and lets the model analyze the event.
 func (e *Engine) analyze(ctx context.Context, todo *TodoItem, event *mcpclient.Event) (*eventAnalysis, error) {
 	eventID := todo.EventID
 
@@ -1333,29 +1343,34 @@ func (e *Engine) analyze(ctx context.Context, todo *TodoItem, event *mcpclient.E
 	e.thinkingLog.AddWithContext(PhaseAnalyzing,
 		fmt.Sprintf("Analysis: %s (%s)", analysis.Summary, analysis.Severity),
 		analysis.Reasoning, eventID, todo.ID)
-
-	// Decide on actions
-	if err := e.beginLLMCall(); err != nil {
-		return nil, err
-	}
-	actionPlan, err := e.llmClient.DecideActions(ctx, eventData, analysis, goalData)
-	if err != nil {
-		return nil, fmt.Errorf("LLM action decision failed: %w", err)
-	}
-	if actionPlan == nil {
-		return nil, fmt.Errorf("LLM returned an empty action plan")
-	}
-	e.thinkingLog.AddWithContext(PhaseDeciding,
-		fmt.Sprintf("Decided on %d actions", len(actionPlan.Actions)),
-		actionPlan.Explanation, eventID, todo.ID)
 	return &eventAnalysis{
 		contextEvents: contextEvents,
 		contextData:   contextData,
 		eventData:     eventData,
 		seedEventID:   seedEventID,
+		goals:         goalData,
 		analysis:      analysis,
-		actionPlan:    actionPlan,
 	}, nil
+}
+
+// decideActions lets the model decide on actions for the analyzed event, the
+// analysis's follow-up call.
+func (e *Engine) decideActions(ctx context.Context, todo *TodoItem, analyzed *eventAnalysis) error {
+	if err := e.beginLLMCall(); err != nil {
+		return err
+	}
+	actionPlan, err := e.llmClient.DecideActions(ctx, analyzed.eventData, analyzed.analysis, analyzed.goals)
+	if err != nil {
+		return fmt.Errorf("LLM action decision failed: %w", err)
+	}
+	if actionPlan == nil {
+		return fmt.Errorf("LLM returned an empty action plan")
+	}
+	e.thinkingLog.AddWithContext(PhaseDeciding,
+		fmt.Sprintf("Decided on %d actions", len(actionPlan.Actions)),
+		actionPlan.Explanation, todo.EventID, todo.ID)
+	analyzed.actionPlan = actionPlan
+	return nil
 }
 
 // refreshBeforeMutation re-reads the todo's event after the analysis. It

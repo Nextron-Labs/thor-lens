@@ -45,8 +45,11 @@ func (e *Engine) checkControlPoint(ctx context.Context) error {
 		switch state {
 		case StatePaused:
 			e.thinkingLog.Add(PhasePaused, "Agent paused", "Waiting for resume...")
+			// Time spent paused does not count against max_runtime.
+			e.runClock.pause()
 			select {
 			case <-resumed:
+				e.runClock.resume()
 				e.thinkingLog.Add(PhaseResumed, "Agent resumed", "Continuing investigation...")
 				continue // Resume has moved the state on; evaluate it again
 			case <-e.control.stopCh:
