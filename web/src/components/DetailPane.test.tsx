@@ -643,6 +643,15 @@ describe('DetailPane tabs', () => {
       ['Source Record', 'thor.jsonl:42'],
       ['Object Id', `object-${RICH_ID}`],
     ]);
+    expect(panel.querySelector('.overview-score-level')).toBeNull();
+  });
+
+  it('names THOR\'s stored level on the overview when it is not the band of the score', () => {
+    renderInspector({ root: detail('00000000000000c2', 'warned', { score: 85, level: 'Warning' }) });
+    const panel = shownPanel();
+
+    expect(within(panel).getByText('Aggregated score from findings').previousElementSibling?.textContent).toBe('Alert');
+    expect(panel.querySelector('.overview-score-level')?.textContent).toBe('THOR level: Warning');
   });
 
   it('colours the score badge of the header by its band, with black text', () => {
