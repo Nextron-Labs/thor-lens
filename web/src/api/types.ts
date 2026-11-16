@@ -802,6 +802,8 @@ export interface AgentRun {
   limits?: AgentRunLimits;
   stats?: AgentStats;
   steps?: AgentStep[];
+  // The entries trace retention removed from the run's stored trace.
+  trace_entries_trimmed?: number;
 }
 
 export interface AgentRunLimits {

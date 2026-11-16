@@ -548,7 +548,11 @@ export async function downloadCaseExport(
   const blob = await response.blob();
   const disposition = response.headers.get('Content-Disposition') || '';
   const reportedName = /filename="([^"\\]+)"/i.exec(disposition)?.[1];
-  const filename = reportedName || `thor-lens-case.${format}`;
+  saveBlobAs(blob, reportedName || `thor-lens-case.${format}`);
+}
+
+// Hands blob to the browser as a download named filename.
+export function saveBlobAs(blob: Blob, filename: string): void {
   const objectURL = URL.createObjectURL(blob);
   try {
     const link = document.createElement('a');
