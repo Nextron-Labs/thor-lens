@@ -464,8 +464,8 @@ func TestEnsureLineageEvidenceSkipsWhatDoesNotFit(t *testing.T) {
 	if want := []string{"seed", "small"}; !slices.Equal(got, want) {
 		t.Fatalf("lineage context = %v, want %v", got, want)
 	}
-	if result[0].Details != nil || result[1].Details == nil {
-		t.Fatalf("details sent: seed %v, small %v; want only the required seed shrunk", result[0].Details != nil, result[1].Details != nil)
+	if len(result[0].Details) == 0 || len(result[0].Details) >= 40 || result[1].Details == nil {
+		t.Fatalf("details sent: seed %d of 40 fields, small %v; want only the required seed shrunk", len(result[0].Details), result[1].Details != nil)
 	}
 }
 
@@ -475,7 +475,7 @@ func TestAdmitWithinBudget(t *testing.T) {
 	rich := small("rich")
 	rich.Details = map[string]interface{}{"blob": strings.Repeat("d", 2000)}
 	shrunk := rich
-	omitEventDetails(&shrunk)
+	fitEventData(&shrunk, 0)
 	// room is the budget that fits primary and exactly the given events.
 	room := func(events ...llm.EventData) int {
 		total := encodedSize(primary)
@@ -501,9 +501,9 @@ func TestAdmitWithinBudget(t *testing.T) {
 			want: []string{"a", "b"}, wantRead: 3,
 		},
 		{
-			name:       "a required event loses its details to fit",
+			name:       "a required event loses its details to fit into half the room left",
 			candidates: []llm.EventData{rich, small("a")},
-			required:   "rich", maxEvents: 5, maxBytes: room(shrunk, small("a")),
+			required:   "rich", maxEvents: 5, maxBytes: room(shrunk, shrunk, small("a")),
 			want: []string{"rich", "a"}, wantRead: 2,
 		},
 		{
@@ -535,7 +535,7 @@ func TestAdmitWithinBudget(t *testing.T) {
 			var got []string
 			for _, event := range admitted {
 				got = append(got, event.EventID)
-				if event.EventID == test.required && event.Details != nil {
+				if event.EventID == test.required && len(event.Details) > 0 {
 					t.Fatalf("required event %s was admitted with its details", event.EventID)
 				}
 			}

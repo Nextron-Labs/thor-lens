@@ -273,6 +273,22 @@ example of a proxy's error page.
 | `max_events_per_expansion` | 10 | Maximum events admitted by one evidence expansion. |
 | `max_context_tokens` | 8000 | Approximate evidence-context budget for a model call. Local Ollama also sizes its context window from it. |
 
+When the analyzed event alone exceeds `max_context_tokens`, it is cut step by
+step, the evidence that costs least first, until it fits: existing comments
+beyond a quarter of the budget, the oldest agent comment first and then the
+oldest analyst comment; detail and reference values longer than 1,024 bytes
+and detail lists longer than 20 entries; the same at 256 bytes and 5 entries;
+references beyond the first five; the remaining references; detail fields,
+the largest first, so that the command, path, and hashes stay longest; reason
+values longer than 256 bytes; and only then the THOR reasons. Each step leaves
+a note in the event's `evidence_notes`, and the run's trace records an
+"Evidence trimmed to fit the budget" entry that lists the steps and says
+whether the reasons were kept in full. A required lineage event, the seed or
+parent of a score-shadow child, that does not fit is cut the same way into
+half the room that is left. Earlier versions dropped the details, reasons, and
+references of such an event all at once, so the findings with the most THOR
+reasons were judged on their title and score.
+
 Scenario limits separately bound wall time, task attempts, model calls,
 relationship depth, repetition, and annotation actions. See
 [`scenarios.md`](scenarios.md).

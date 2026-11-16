@@ -38,8 +38,13 @@ func (e *Engine) buildLLMEvidence(event *mcpclient.Event, contextEvents []mcpcli
 	primary := e.prepareEventData(event)
 	primary.Investigation = investigation
 	maxEvents, maxBytes := e.evidenceLimits()
-	if encodedSize(primary) > maxBytes {
-		omitEventDetails(&primary)
+	before := encodedSize(primary)
+	if notes := fitEventData(&primary, maxBytes); len(notes) > 0 {
+		details := fmt.Sprintf("%d bytes fitted to the %d-byte evidence budget: %s", before, maxBytes, strings.Join(notes, "; "))
+		if primary.Reasons != nil && !strings.HasPrefix(notes[len(notes)-1], "reasons:") {
+			details += "; reasons kept in full"
+		}
+		e.thinkingLog.AddWithContext(PhaseAnalyzing, "Evidence trimmed to fit the budget", details, event.EventID, "")
 	}
 
 	prioritized := prioritizeContextEvents(event, contextEvents)
@@ -56,8 +61,10 @@ func (e *Engine) buildLLMEvidence(event *mcpclient.Event, contextEvents []mcpcli
 // order, while primary and the admitted events together stay within maxBytes.
 // A candidate that does not fit is skipped, so one unusually large event cannot
 // hide all later evidence. candidate returns the evidence at index and whether
-// it is required; a required one that does not fit gets its details omitted
-// first. Once maxEvents are admitted, no further candidate is prepared.
+// it is required; a required one that does not fit is first cut step by step
+// (fitEventData) into half the room that is left, so the other context keeps
+// the other half. Once maxEvents are admitted, no further candidate is
+// prepared.
 func admitWithinBudget(
 	primary llm.EventData,
 	count, maxEvents, maxBytes int,
@@ -71,7 +78,7 @@ func admitWithinBudget(
 		if used+size > maxBytes && required {
 			// Preserve the identifying lineage fields when one unusually rich
 			// event would otherwise displace the lineage entirely.
-			omitEventDetails(&data)
+			fitEventData(&data, (maxBytes-used)/2)
 			size = encodedSize(data)
 		}
 		if used+size > maxBytes {
@@ -146,26 +153,6 @@ func (e *Engine) ensureLineageEvidence(primary llm.EventData, context []llm.Even
 	return admitWithinBudget(primary, len(candidates), maxEvents, maxBytes, func(index int) (llm.EventData, bool) {
 		return candidates[index].data, candidates[index].required
 	})
-}
-
-// omitEventDetails drops the raw fields of an event that does not fit the
-// evidence budget on its own, and tells the model so.
-func omitEventDetails(data *llm.EventData) {
-	var omitted []string
-	if data.Details != nil {
-		omitted = append(omitted, "details")
-	}
-	if data.Reasons != nil {
-		omitted = append(omitted, "reasons")
-	}
-	if data.References != nil {
-		omitted = append(omitted, "references")
-	}
-	data.Details, data.Reasons, data.References = nil, nil, nil
-	if len(omitted) > 0 {
-		note := strings.Join(omitted, ", ") + " omitted: this event alone exceeds the evidence budget"
-		data.EvidenceNotes = append(data.EvidenceNotes[:len(data.EvidenceNotes):len(data.EvidenceNotes)], note)
-	}
 }
 
 // noteOmittedContext tells the model how many collected context events the
