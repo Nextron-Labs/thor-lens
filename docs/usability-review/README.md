@@ -476,7 +476,10 @@ added this review), H3 in #289, H4 in #290, H2 and M5 in #291, M2 in #292, M3
 in #293, M1 and M8's Case view part in #294, the rest of M8 in #295, M6 in
 #296, M7 in #297, M4 in #298 and #299, L2 and L10 in #301, L4 and L9 in #302,
 L3 and L6 in #303, L5 and L11 in #304, and L7 and L8 in #300. Follow-ups are
-listed in those PRs.
+listed in those PRs. Eleven of them are fixed in #338 (merging and renaming
+tags), #339 (host and object-type colours, and THOR's level on the Overview)
+and #340 (five small fixes); #301's follow-up about the filter chips at 375 px
+was already fixed by #300.
 
 ## Side note
 

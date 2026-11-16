@@ -545,17 +545,25 @@ describe('TimelineHistogram chart states', () => {
 
 describe('TimelineHistogram width', () => {
   it('reports how many bars fit the measured width and sizes the bars to it', () => {
+    // Each width is a resize of its own: the chart settles before the next.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const settledWidth = (width: number) => {
+      reportWidth(width);
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+    };
     const onMaxBucketsChange = vi.fn();
     renderHistogram({ buckets: COUNT_FILTERED, onMaxBucketsChange });
 
-    reportWidth(400);
+    settledWidth(400);
     expect(onMaxBucketsChange).toHaveBeenLastCalledWith(131);
     // No room for the empty bucket between: the server's two buckets, at the
     // smallest width.
-    reportWidth(0);
+    settledWidth(0);
     expect(onMaxBucketsChange).toHaveBeenLastCalledWith(1);
     expect(bucketCells().map((cell) => cell.style.width)).toEqual(['2px', '2px']);
-    reportWidth(60);
+    settledWidth(60);
     expect(onMaxBucketsChange).toHaveBeenLastCalledWith(17);
     expect(bucketCells()[0].style.width).toBe('12.25px');
   });

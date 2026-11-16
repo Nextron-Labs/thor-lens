@@ -202,3 +202,13 @@ export function entityPath(entity: string): string {
   const program = tokens.find((token) => !SWITCH.test(token.text));
   return program && FILE_NAME.test(program.text) ? program.text : '';
 }
+
+// Whether an entity is a command line's arguments without its program, as
+// THOR keeps the command line of some processes:
+// `/QuitInfo:00000000000002B0;000000000000029C;` (ctfmon.exe). A command line
+// starts with its program, so these start with a switch. A word in which a
+// path starts (-/bin/sh, --pid-file=/run/x.pid) is not a switch.
+export function onlyArguments(entity: string): boolean {
+  const [first] = tokenize(entity);
+  return Boolean(first) && !first.quoted && SWITCH.test(first.text) && !pathStart(first.text);
+}

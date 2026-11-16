@@ -484,11 +484,14 @@ and **Exclude path** use too: `C:\WINDOWS\System32\` and `Taskmgr.exe` for
 `"C:\WINDOWS\System32\Taskmgr.exe" /2`, and `ctfmon.exe` without a location
 for `Sigma rule … · \ctfmon.exe · /QuitInfo:`. Switches such as `/2`, `-k`, or
 `--user` are not paths; an unquoted Windows path keeps its spaces.
+A process whose command line THOR kept without its program, such as
+ctfmon.exe's `/QuitInfo:…`, offers its name from the title as the **Filename**.
 
 - **±30 min** and **Based on time** select the event, list the window oldest
   first, and bring the event into view; scrolling up loads the rows before it.
   The order lasts until a reset or until you choose one, and it does not replace
-  the order stored for the case.
+  the order stored for the case. Both are disabled for an event without a
+  timeline time.
 - **Location**, **Entity**, and the other search actions keep the order. They
   bring the selected row into view when the search lists it on its first page,
   and otherwise show the top of the list.
