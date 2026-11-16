@@ -603,10 +603,16 @@ func (s *AgentService) GetRunStatus(runID string) (*status.AgentRun, error) {
 
 // ListRuns returns list of runs
 func (s *AgentService) ListRuns(statusFilter string, limit int) ([]status.AgentRun, error) {
+	return s.ListRunsAfter(statusFilter, limit, "")
+}
+
+// ListRunsAfter returns the runs after afterRunID, or the newest runs when it
+// is empty; see status.StatusStore.ListRunsAfter.
+func (s *AgentService) ListRunsAfter(statusFilter string, limit int, afterRunID string) ([]status.AgentRun, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	return s.statusStore.ListRuns(statusFilter, limit)
+	return s.statusStore.ListRunsAfter(statusFilter, limit, afterRunID)
 }
 
 // GetRunSteps returns steps for a run

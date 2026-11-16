@@ -663,16 +663,45 @@ func (s *StatusStore) GetRun(runID string) (*AgentRun, error) {
 
 // ListRuns lists runs with optional status filter
 func (s *StatusStore) ListRuns(statusFilter string, limit int) ([]AgentRun, error) {
-	var query string
-	var args []interface{}
+	return s.ListRunsAfter(statusFilter, limit, "")
+}
 
+// ListRunsAfter lists at most limit runs, newest first (runs that started in
+// the same second by creation, newest first), with an optional status
+// filter. A non-empty afterRunID starts the list after that run, so the last
+// run of one page reads the next; its error wraps ErrRunNotFound when no run
+// has that ID.
+func (s *StatusStore) ListRunsAfter(statusFilter string, limit int, afterRunID string) ([]AgentRun, error) {
+	var conditions []string
+	var args []interface{}
 	if statusFilter != "" {
-		query = runSelect + " WHERE r.status = ? ORDER BY r.started_at DESC LIMIT ?"
-		args = []interface{}{statusFilter, limit}
-	} else {
-		query = runSelect + " ORDER BY r.started_at DESC LIMIT ?"
-		args = []interface{}{limit}
+		conditions = append(conditions, "r.status = ?")
+		args = append(args, statusFilter)
 	}
+	if afterRunID != "" {
+		var startedAt sql.NullString
+		var id int64
+		err := s.db.QueryRow("SELECT started_at, id FROM agent_runs WHERE run_id = ?", afterRunID).Scan(&startedAt, &id)
+		if err == sql.ErrNoRows {
+			return nil, fmt.Errorf("%w: %s", ErrRunNotFound, afterRunID)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("failed to list runs: %w", err)
+		}
+		if startedAt.Valid {
+			conditions = append(conditions, "(r.started_at < ? OR (r.started_at = ? AND r.id < ?) OR r.started_at IS NULL)")
+			args = append(args, startedAt.String, startedAt.String, id)
+		} else {
+			conditions = append(conditions, "r.started_at IS NULL AND r.id < ?")
+			args = append(args, id)
+		}
+	}
+	query := runSelect
+	if len(conditions) > 0 {
+		query += " WHERE " + strings.Join(conditions, " AND ")
+	}
+	query += " ORDER BY r.started_at DESC, r.id DESC LIMIT ?"
+	args = append(args, limit)
 
 	rows, err := s.db.Query(query, args...)
 	if err != nil {

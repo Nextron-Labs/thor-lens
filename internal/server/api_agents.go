@@ -56,7 +56,8 @@ func writeAgentConfigFileError(w http.ResponseWriter, r *http.Request, msg strin
 	writeError(w, http.StatusInternalServerError, fmt.Sprintf("%s: %v", msg, err))
 }
 
-// HandleListAgentRuns lists agent runs
+// HandleListAgentRuns lists agent runs, newest first. after_run, the ID of
+// the last run of a page, lists the runs after it.
 func (h *APIHandler) HandleListAgentRuns(w http.ResponseWriter, r *http.Request) {
 	statusFilter := r.URL.Query().Get("status")
 	limit := 500 // Increased default to show more historical runs
@@ -66,7 +67,12 @@ func (h *APIHandler) HandleListAgentRuns(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	runs, err := h.agentService.ListRuns(statusFilter, limit)
+	afterRun := r.URL.Query().Get("after_run")
+	runs, err := h.agentService.ListRunsAfter(statusFilter, limit, afterRun)
+	if errors.Is(err, status.ErrRunNotFound) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("after_run names no run: %s; list from the start", afterRun))
+		return
+	}
 	if err != nil {
 		writeInternalError(w, r, "Failed to list agent runs", err)
 		return
