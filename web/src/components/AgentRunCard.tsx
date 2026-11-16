@@ -48,6 +48,11 @@ interface AgentRunCardProps {
   run: AgentRun;
   // What the run left in the case; absent until it is loaded.
   outcome?: AgentRunOutcome;
+  // The outcome is loading, or failed to load and why.
+  outcomeLoading?: boolean;
+  outcomeError?: string;
+  // Loads the run's outcome again after a failure.
+  onRetryOutcome?: (runId: string) => void;
   onStop?: () => void;
   onDelete?: () => void;
   onAnnotationsReverted?: () => void | Promise<void>;
@@ -164,10 +169,16 @@ function outcomeHeading(run: AgentRun): string {
 function RunOutcome({
   run,
   outcome,
+  loading,
+  error,
+  onRetry,
   onViewInCase,
 }: {
   run: AgentRun;
   outcome?: AgentRunOutcome;
+  loading?: boolean;
+  error?: string;
+  onRetry?: (runId: string) => void;
   onViewInCase?: (run: AgentRun) => void;
 }) {
   const headingId = useId();
@@ -194,7 +205,7 @@ function RunOutcome({
       summary = 'No findings: the run left no assessments or annotations in the case.';
     }
   }
-  if (summary === null) return null;
+  if (summary === null && !loading && !error) return null;
   const caseItems = !run.dry_run && run.status !== 'pending' && outcome ? outcome.case_events : 0;
   const top = caseItems > 0 && outcome ? outcome.top : [];
 
@@ -216,7 +227,31 @@ function RunOutcome({
           </Button>
         ) : null}
       </Group>
-      <Text size="sm" fw={600}>{summary}</Text>
+      {summary !== null ? (
+        <Text size="sm" fw={600}>{summary}</Text>
+      ) : loading && !error ? (
+        <Text size="xs" c="dimmed">Loading the outcome…</Text>
+      ) : null}
+      {error ? (
+        <Group gap="xs" wrap="nowrap" align="flex-start">
+          <Text size="xs" c="forensicRed.4" style={{ minWidth: 0 }}>
+            {`The outcome could not be loaded: ${error}`}
+          </Text>
+          {onRetry ? (
+            <Button
+              size="compact-xs"
+              variant="light"
+              color="gray"
+              aria-label="Retry loading the outcome"
+              loading={loading}
+              onClick={() => onRetry(run.run_id)}
+              style={{ flexShrink: 0 }}
+            >
+              Retry
+            </Button>
+          ) : null}
+        </Group>
+      ) : null}
       {caseItems > 0 && outcome ? (
         <Text size="xs" c="dimmed">
           {`Review: ${formatCount(outcome.decisions.open)} open · ${formatCount(outcome.decisions.confirmed)} confirmed · ${formatCount(outcome.decisions.dismissed)} dismissed`}
@@ -329,6 +364,9 @@ function getStatusIcon(status: AgentRun['status']) {
 export const AgentRunCard = memo(function AgentRunCard({
   run,
   outcome,
+  outcomeLoading,
+  outcomeError,
+  onRetryOutcome,
   onStop,
   onDelete,
   onAnnotationsReverted,
@@ -650,7 +688,14 @@ export const AgentRunCard = memo(function AgentRunCard({
           onConfirm={() => void handleRevertAnnotations()}
         />
 
-        <RunOutcome run={run} outcome={outcome} onViewInCase={onViewInCase} />
+        <RunOutcome
+          run={run}
+          outcome={outcome}
+          loading={outcomeLoading}
+          error={outcomeError}
+          onRetry={onRetryOutcome}
+          onViewInCase={onViewInCase}
+        />
 
         {/* The budgets an analyst watches, against the limits captured when
             the worker started. Run details holds the other counters. */}
