@@ -254,9 +254,10 @@ model rejects the larger limit, the call fails with an error that names
 `llm.max_output_tokens` and its value. Reasoning models count their hidden reasoning against the same limit
 and can stop before they write any answer, so they usually need a higher value.
 
-The answer to a structured request is the first JSON object in the model's
-text that fits the expected structure. Prose, code fences, or a value of
-another shape before it are passed over, and so is reasoning that the model
+The answer to a structured request is the last JSON object in the model's
+text that fits the expected structure, so an example or a draft the model
+writes before its answer is not taken for it. Prose, code fences, or a value
+of another shape around it are passed over, and so is reasoning that the model
 writes before `</think>` when the server does not separate it: a draft of the
 answer there never counts. A JSON object that is broken or cut off is not
 searched for a smaller object inside it; the answer counts as malformed
@@ -265,6 +266,15 @@ structured output.
 A provider response larger than 8 MiB fails the request without a retry.
 Errors quote at most the first 1,024 characters of a provider response, for
 example of a proxy's error page.
+
+Each attempt is a request to the provider and counts against the scenario's
+`max_llm_calls` and `max_llm_tokens`: with `retry_attempts: 2` and
+`structured_output_retries: 1`, one model call can take up to four requests.
+A provider that refuses the key, its access, or the model fails the run at
+once, and five calls in a row that fail at the provider fail it too (see
+[`scenarios.md`](scenarios.md#limits-and-outcomes)). The run's error names the
+HTTP status and the provider's message, cut to 300 characters, with the
+configured key and anything that looks like a key replaced by `[redacted]`.
 
 ## Evidence context limits
 
