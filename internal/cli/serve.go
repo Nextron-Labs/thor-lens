@@ -23,6 +23,7 @@ var (
 	serveMCPPort              int
 	serveMCPLegacySSE         bool
 	serveScenarioDir          string
+	serveMaxAgentRuns         int
 	serveIngestListen         string
 	serveIngestSenderAddress  string
 	serveIngestCase           string
@@ -92,6 +93,7 @@ func init() {
 	serveCmd.Flags().IntVar(&serveMCPPort, "mcp-port", -1, "MCP HTTP port (default=same as the web UI, 0=disabled, N=separate loopback-only port). Preferred endpoint: http://127.0.0.1:<port>/mcp")
 	serveCmd.Flags().BoolVar(&serveMCPLegacySSE, "mcp-legacy-sse", false, "Also serve the legacy MCP SSE transport at /mcp/sse and /mcp/message for older clients (off by default; prefer /mcp)")
 	serveCmd.Flags().StringVar(&serveScenarioDir, "scenario-dir", "", "Path to scenarios directory (default: ./scenarios)")
+	serveCmd.Flags().IntVar(&serveMaxAgentRuns, "max-agent-runs", server.DefaultMaxAgentRuns, fmt.Sprintf("Agent runs that may be active at once (1-%d); a start over it is refused with 429", server.MaxAgentRunsLimit))
 	serveCmd.Flags().StringVar(&serveIngestListen, "ingest-listen", "", "Listen address for receiving THOR Syslog JSON/SYSLOGJSON (accepts every reachable source over TCP without TLS encryption by default)")
 	serveCmd.Flags().StringVar(&serveIngestSenderAddress, "ingest-sender-address", "", "Address THOR senders should connect to when it differs from the listen address, for example with Docker, NAT, or port forwarding")
 	serveCmd.Flags().StringVar(&serveIngestCase, "ingest-case", "", "Case name for received logs (default: resume one unfinished automatic session or create live-thor-network-YYYY-MM-DD[-N])")
@@ -109,6 +111,11 @@ func init() {
 }
 
 func runServe(cmd *cobra.Command, args []string) error {
+	// A server.Config without the setting gets the default; the flag must
+	// name a cap.
+	if serveMaxAgentRuns < 1 {
+		return usageErrorf("--max-agent-runs must be between 1 and %d", server.MaxAgentRunsLimit)
+	}
 	cfg := buildServerConfig()
 	var err error
 	cfg, err = server.ApplyReceiverDefaults(cfg)
@@ -189,6 +196,7 @@ func buildServerConfig() server.Config {
 		MCPPort:              serveMCPPort,
 		MCPLegacySSE:         serveMCPLegacySSE,
 		ScenarioDir:          serveScenarioDir,
+		MaxAgentRuns:         serveMaxAgentRuns,
 		IngestListen:         serveIngestListen,
 		IngestSenderAddress:  serveIngestSenderAddress,
 		IngestCase:           serveIngestCase,

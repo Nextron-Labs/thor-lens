@@ -166,3 +166,19 @@ func TestBatchLargerThanTheCapIsRefused(t *testing.T) {
 		t.Fatalf("stored runs = %d, want none", stored)
 	}
 }
+
+// --max-agent-runs reaches the service as its cap.
+func TestAgentRunCapFollowsTheSetting(t *testing.T) {
+	handler, service := newAdmissionTestHandler(t, "lifecycle", "other")
+	service.SetMaxActiveRuns(1)
+
+	if code, body := startRun(handler, "lifecycle.yaml"); code != http.StatusOK {
+		t.Fatalf("first start: status = %d, body = %s", code, body)
+	}
+	if code, body := startRun(handler, "lifecycle.yaml"); code != http.StatusTooManyRequests || !strings.Contains(body, "1 of 1 agent runs are active") {
+		t.Fatalf("second start: status = %d, body = %s; want 429", code, body)
+	}
+	if code, body := startBatch(handler, "lifecycle.yaml", "other.yaml"); code != http.StatusBadRequest || !strings.Contains(body, "at most 1 runs") {
+		t.Fatalf("batch of 2: status = %d, body = %s; want 400", code, body)
+	}
+}

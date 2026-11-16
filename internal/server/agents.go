@@ -34,6 +34,11 @@ type AgentService struct {
 	closing  bool // set by BeginClose and Close: no run starts any more
 	closed   bool // set by Close
 	mu       sync.RWMutex
+
+	// maxActiveRuns caps the active runs (see agent_admission.go), and
+	// admittedRuns counts the starts in progress that hold a place.
+	maxActiveRuns int
+	admittedRuns  int
 }
 
 // HasActiveRuns reports whether an agent worker can still read or annotate the
@@ -198,8 +203,9 @@ func (s *AgentService) Close() error {
 	return s.statusStore.Close()
 }
 
-// StartRun starts a new agent execution (single scenario)
-func (s *AgentService) StartRun(ctx context.Context, scenarioPath string, agentConfig *config.Config, dryRun bool, maxActions int) (string, error) {
+// startAdmittedRun starts a new agent execution (single scenario) that holds
+// a place among the active runs (see StartRun).
+func (s *AgentService) startAdmittedRun(ctx context.Context, scenarioPath string, agentConfig *config.Config, dryRun bool, maxActions int) (string, error) {
 	// Workers reach the case only through MCP; a server started with MCP
 	// disabled has no URL to give them.
 	s.mu.RLock()
@@ -521,16 +527,29 @@ type BatchRunFailure struct {
 	Error        string `json:"error"`
 }
 
-// StartBatchRuns starts multiple agent executions in parallel. It returns the
-// IDs of the runs that started and the scenarios that did not; the error is
-// set only when no run started.
+// StartBatchRuns starts multiple agent executions in parallel, one for each
+// scenario file however often the request names it. The cap of active runs
+// admits the batch whole or refuses it whole. It returns the IDs of the runs
+// that started and the scenarios that did not; the error is set only when no
+// run started.
 func (s *AgentService) StartBatchRuns(ctx context.Context, scenarioPaths []string, agentConfig *config.Config, dryRun bool, maxActions int) ([]string, []BatchRunFailure, error) {
+	scenarioPaths, err := s.batchScenarioPaths(scenarioPaths)
+	if err != nil {
+		return nil, nil, err
+	}
+	admission, err := s.admitBatch(len(scenarioPaths))
+	if err != nil {
+		return nil, nil, err
+	}
+	defer admission.releaseAll()
+
 	var runIDs []string
 	var startErrors []error
 	failed := []BatchRunFailure{}
 
 	for _, scenarioPath := range scenarioPaths {
-		runID, err := s.StartRun(ctx, scenarioPath, agentConfig, dryRun, maxActions)
+		runID, err := s.startAdmittedRun(ctx, scenarioPath, agentConfig, dryRun, maxActions)
+		admission.releaseOne()
 		if err != nil {
 			startErrors = append(startErrors, fmt.Errorf("%s: %w", scenarioPath, err))
 			failed = append(failed, BatchRunFailure{ScenarioPath: scenarioPath, Error: err.Error()})

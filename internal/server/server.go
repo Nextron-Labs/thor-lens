@@ -45,6 +45,7 @@ type Config struct {
 	MCPPort             int    // MCP HTTP port (-1=default same as web UI, 0=disabled, N=separate loopback port)
 	MCPLegacySSE        bool   // Also serve the legacy SSE transport at /mcp/sse and /mcp/message
 	ScenarioDir         string // Optional: path to scenarios directory (default: ./scenarios in current working directory)
+	MaxAgentRuns        int    // Agent runs that may be active at once (0: DefaultMaxAgentRuns)
 	IngestListen        string
 	IngestSenderAddress string
 	IngestCase          string
@@ -139,6 +140,9 @@ func ValidateConfig(cfg Config) error {
 	}
 	if cfg.MCPLegacySSE && (cfg.MCPStdio || cfg.MCPPort == 0) {
 		return fmt.Errorf("--mcp-legacy-sse needs MCP over HTTP; it cannot be used with --mcp-stdio or --mcp-port 0")
+	}
+	if cfg.MaxAgentRuns < 0 || cfg.MaxAgentRuns > MaxAgentRunsLimit {
+		return fmt.Errorf("--max-agent-runs must be between 1 and %d", MaxAgentRunsLimit)
 	}
 	if err := importer.ValidateLogTimezone(cfg.IngestLogTimezone); err != nil {
 		return fmt.Errorf("invalid --ingest-log-timezone: %w", err)
