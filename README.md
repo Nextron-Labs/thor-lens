@@ -362,6 +362,15 @@ into a private staging directory and swaps the result in only after every event,
 diagnostic, and metadata write has succeeded; if the import fails, the existing
 case stays exactly as it was.
 
+`--replace` and `--discard-previous` act only on a THOR Lens case: a folder with
+a `meta.json` file and an `events` folder, as every import and every
+network-received case writes. Anything else at the case path, such as a folder
+of evidence or a file that happens to have the case's name, a link, or a folder
+that has only one of the two, is refused with or without the flags, before
+anything is imported, and stays as it was (see [import says the path is not a
+THOR Lens case](#import-says-the-path-is-not-a-thor-lens-case)). A case whose
+`meta.json` is damaged can still be replaced.
+
 `--replace` refuses a case that a THOR Lens service has open, before it imports
 anything: close the case in that service, or stop it, and run the import again.
 While the import runs it holds the case lock itself, so a service that tries to
@@ -1650,6 +1659,17 @@ hidden `.replaced-<name>-<UTC time>` directory next to the new case, and the
 import summary prints its path. [Replacing a case](#replacing-a-case) describes
 how to copy the notes into the new case and how to delete the old directory.
 With `--discard-previous` the previous case is deleted instead.
+
+### import says the path is not a THOR Lens case
+
+`thorlens import` stops before it imports anything with `<path> already exists
+and is not a THOR Lens case (<reason>); choose another case name, or move it
+away yourself`. Something other than a case has the case's name in the cases
+directory: a folder without `meta.json` (`it has no meta.json file`) or without
+an `events` folder (`it has no events folder`), a file (`it is not a folder`), or
+a link (`it is a link`). `--replace` and `--discard-previous` never move or
+delete it. Check what it is, then import under another case name, or move or
+delete it yourself and run the import again.
 
 ### Hidden directories in the cases directory use disk space
 

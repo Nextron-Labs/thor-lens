@@ -38,7 +38,9 @@ func ValidateLogTimezone(name string) error {
 // completed successfully and been synced to disk. With Config.Replace, an
 // existing case is moved to a hidden sibling directory and kept, unless
 // Config.DiscardPrevious deletes it; a case that another THOR Lens process has
-// open is refused before the import starts. When Config.Context is cancelled
+// open is refused before the import starts. Anything at the case path that is
+// not a THOR Lens case (see requireCase) is refused with or without
+// Config.Replace and left alone. When Config.Context is cancelled
 // before the case is published, Run removes the staging and publishes nothing.
 func Run(cfg Config) (*Result, error) {
 	return runWithWriterFactory(cfg, func(eventsDir string) (eventWriter, error) {
@@ -72,6 +74,11 @@ func runWithWriterFactory(cfg Config, writerFactory eventWriterFactory) (*Result
 	caseExists, err := pathExists(caseDir)
 	if err != nil {
 		return nil, fmt.Errorf("inspect case directory: %w", err)
+	}
+	if caseExists {
+		if err := requireCase(caseDir); err != nil {
+			return nil, err
+		}
 	}
 	if caseExists && !cfg.Replace {
 		return nil, fmt.Errorf("%w: %s (use --replace to replace it)", ErrCaseExists, caseDir)
@@ -175,6 +182,59 @@ func resolveLogTimezone(name string) (*time.Location, string, error) {
 		return nil, "", fmt.Errorf("load log timezone %q: %w", name, err)
 	}
 	return location, name, nil
+}
+
+// notACaseError reports that the case path is taken by something that is not
+// a THOR Lens case. Run never moves or deletes it, with or without
+// Config.Replace, so the message does not suggest --replace. It matches
+// ErrCaseExists, as the case name is taken all the same.
+type notACaseError struct {
+	path   string
+	reason string
+}
+
+func (e *notACaseError) Error() string {
+	return fmt.Sprintf("%s already exists and is not a THOR Lens case (%s); choose another case name, or move it away yourself", e.path, e.reason)
+}
+
+func (e *notACaseError) Is(target error) bool { return target == ErrCaseExists }
+
+// requireCase returns a *notACaseError unless caseDir is a THOR Lens case: a
+// directory, not a link, that holds the meta.json file and the events folder
+// that every import and every live case write. Neither is followed if it is a
+// link. A directory that has only one of them is refused too: an import that
+// fails leaves nothing at the case path, as it publishes the case by renaming
+// its staging, so such a directory is not one of the cases that THOR Lens
+// writes. meta.json is not parsed: a case whose metadata is damaged can still
+// be replaced.
+func requireCase(caseDir string) error {
+	info, err := os.Lstat(caseDir)
+	switch {
+	case err != nil:
+		return fmt.Errorf("inspect case directory: %w", err)
+	case info.Mode()&os.ModeSymlink != 0:
+		return &notACaseError{path: caseDir, reason: "it is a link"}
+	case !info.IsDir():
+		return &notACaseError{path: caseDir, reason: "it is not a folder"}
+	}
+	for _, part := range []struct {
+		name   string
+		folder bool
+	}{{name: "meta.json"}, {name: "events", folder: true}} {
+		info, err := os.Lstat(filepath.Join(caseDir, part.name))
+		if err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("inspect case directory: %w", err)
+		}
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || info.IsDir() != part.folder ||
+			(!part.folder && !info.Mode().IsRegular()) {
+			what := "meta.json file"
+			if part.folder {
+				what = "events folder"
+			}
+			return &notACaseError{path: caseDir, reason: "it has no " + what}
+		}
+	}
+	return nil
 }
 
 func pathExists(path string) (bool, error) {
