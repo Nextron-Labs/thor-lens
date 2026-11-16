@@ -885,61 +885,11 @@ func (s *StatusStore) AppendInvestigationTrace(runID string, entry Investigation
 // GetInvestigationTrace returns the most recent entries in chronological
 // order. It remains available after the worker has left memory.
 func (s *StatusStore) GetInvestigationTrace(runID string, limit int) ([]InvestigationTraceEntry, error) {
-	if limit <= 0 {
-		limit = 50
-	}
-	if limit > 5000 {
-		limit = 5000
-	}
-	rows, err := s.db.Query(`
-		SELECT id, run_id, sequence, timestamp, phase, kind, summary, details,
-		       event_id, todo_id, tool_name, query, result_count, decision, metadata_json
-		FROM (
-			SELECT id, run_id, sequence, timestamp, phase, kind, summary, details,
-			       event_id, todo_id, tool_name, query, result_count, decision, metadata_json
-			FROM agent_investigation_trace
-			WHERE run_id = ?
-			ORDER BY sequence DESC
-			LIMIT ?
-		)
-		ORDER BY sequence ASC`, runID, limit)
+	page, err := s.QueryInvestigationTrace(runID, InvestigationTraceQuery{Limit: limit})
 	if err != nil {
-		return nil, fmt.Errorf("get investigation trace: %w", err)
+		return nil, err
 	}
-	defer rows.Close()
-
-	entries := make([]InvestigationTraceEntry, 0)
-	for rows.Next() {
-		var entry InvestigationTraceEntry
-		var timestamp string
-		var details, eventID, todoID, toolName, query, decision, metadataJSON sql.NullString
-		var resultCount sql.NullInt64
-		if err := rows.Scan(
-			&entry.ID, &entry.RunID, &entry.Sequence, &timestamp, &entry.Phase,
-			&entry.Kind, &entry.Summary, &details, &eventID, &todoID, &toolName,
-			&query, &resultCount, &decision, &metadataJSON,
-		); err != nil {
-			return nil, fmt.Errorf("scan investigation trace: %w", err)
-		}
-		entry.Timestamp = parseTimeString(timestamp)
-		entry.Details = details.String
-		entry.EventID = eventID.String
-		entry.TodoID = todoID.String
-		entry.ToolName = toolName.String
-		entry.Query = query.String
-		entry.Decision = decision.String
-		if resultCount.Valid {
-			value := int(resultCount.Int64)
-			entry.ResultCount = &value
-		}
-		if metadataJSON.Valid && metadataJSON.String != "" {
-			if err := json.Unmarshal([]byte(metadataJSON.String), &entry.Metadata); err != nil {
-				return nil, fmt.Errorf("parse investigation trace metadata: %w", err)
-			}
-		}
-		entries = append(entries, entry)
-	}
-	return entries, rows.Err()
+	return page.Entries, nil
 }
 
 // AddLog adds a log entry

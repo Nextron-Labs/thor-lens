@@ -259,26 +259,39 @@ func (h *APIHandler) HandleResumeAgentRun(w http.ResponseWriter, r *http.Request
 	writeJSON(w, map[string]string{"status": "ok"})
 }
 
-// HandleGetAgentThinking gets the thinking log for a run
+// HandleGetAgentThinking gets the thinking log for a run: the newest entries
+// of an active worker's live log, or a page of the stored trace. after and
+// before page through the stored trace by sequence number; phase, kind and q
+// narrow it. Each of them reads the stored trace, also of an active run.
 func (h *APIHandler) HandleGetAgentThinking(w http.ResponseWriter, r *http.Request) {
 	runID := r.PathValue("run_id")
 
-	limit := 50
-	if limitStr := r.URL.Query().Get("limit"); limitStr != "" {
-		if parsed, err := strconv.Atoi(limitStr); err == nil && parsed > 0 {
-			limit = parsed
+	query, paged, err := parseTraceQuery(r.URL.Query())
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !paged {
+		if entries, live := h.agentService.liveThinkingLog(runID, query.Limit); live {
+			writeJSON(w, map[string]interface{}{
+				"entries": entries,
+				"count":   len(entries),
+			})
+			return
 		}
 	}
 
-	entries, err := h.agentService.GetThinkingLog(runID, limit)
+	page, err := h.agentService.GetThinkingLogPage(runID, query)
 	if err != nil {
 		writeAgentError(w, r, "Failed to load agent run thinking", err)
 		return
 	}
-
 	writeJSON(w, map[string]interface{}{
-		"entries": entries,
-		"count":   len(entries),
+		"entries":     page.Entries,
+		"count":       len(page.Entries),
+		"total":       page.Total,
+		"more_before": page.MoreBefore,
+		"more_after":  page.MoreAfter,
 	})
 }
 
