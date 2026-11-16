@@ -964,6 +964,9 @@ export interface ScenariosResponse {
   directory: string;
   count: number;
   errors?: string[]; // Validation and loading errors
+  // The runs that may be active at once (serve --max-agent-runs), which is
+  // also the most scenarios one batch may name.
+  max_active_runs?: number;
 }
 
 export interface ScenarioDocument {

@@ -76,8 +76,11 @@ function maxActionsPlaceholder(selected: ScenarioInfo[]): string {
   return `Scenario defaults: ${defaults.map(formatCount).join(' / ')}`;
 }
 
-function parallelText(selectedCount: number): string {
-  if (selectedCount === 0) return 'Up to 10 agents run in parallel, one scenario each';
+// The cap of active runs when the server does not name it (its default).
+const DEFAULT_MAX_ACTIVE_RUNS = 4;
+
+function parallelText(selectedCount: number, maxActiveRuns: number): string {
+  if (selectedCount === 0) return `Up to ${maxActiveRuns} agents run in parallel, one scenario each`;
   if (selectedCount === 1) return '1 agent runs one scenario';
   return `${selectedCount} agents run in parallel, one scenario each`;
 }
@@ -159,6 +162,8 @@ export function AgentTaskModal({ opened, onClose, onStart, runs = [] }: AgentTas
   const [agentConfig, setAgentConfig] = useState<AgentConfigResponse | null>(null);
   // Why the agent configuration could not be loaded; a start needs it.
   const [configFailure, setConfigFailure] = useState<string | null>(null);
+  // A batch names at most as many scenarios as may run at once.
+  const [maxActiveRuns, setMaxActiveRuns] = useState(DEFAULT_MAX_ACTIVE_RUNS);
 
   const loadScenarios = useCallback(async () => {
     setLoading(true);
@@ -181,6 +186,7 @@ export function AgentTaskModal({ opened, onClose, onStart, runs = [] }: AgentTas
 
       setScenarios(loadedScenarios);
       setScenarioDir(loadedDir);
+      setMaxActiveRuns(data.max_active_runs ?? DEFAULT_MAX_ACTIVE_RUNS);
       // Always show validation errors if present
       if (loadedErrors.length > 0) {
         setValidationErrors(loadedErrors);
@@ -364,7 +370,7 @@ export function AgentTaskModal({ opened, onClose, onStart, runs = [] }: AgentTas
               label={
                 <Box>
                   <Text size="sm" fw={500}>Multiple Agents, One Scenario Each</Text>
-                  <Text size="xs" c="dimmed">{parallelText(selectedScenarios.length)}</Text>
+                  <Text size="xs" c="dimmed">{parallelText(selectedScenarios.length, maxActiveRuns)}</Text>
                 </Box>
               }
             />
@@ -390,11 +396,11 @@ export function AgentTaskModal({ opened, onClose, onStart, runs = [] }: AgentTas
           <Stack gap="xs">
             <MultiSelect
               label="Scenarios"
-              placeholder="Select up to 10 scenarios"
+              placeholder={`Select up to ${maxActiveRuns} scenarios`}
               data={scenarioOptions}
               value={selectedScenarios}
               onChange={setSelectedScenarios}
-              maxValues={10}
+              maxValues={maxActiveRuns}
               searchable
               clearable
             />

@@ -128,7 +128,7 @@ beforeEach(() => {
       headers: { 'Content-Type': 'application/json' },
     });
     if (url.pathname === '/api/agents/scenarios') {
-      return json({ scenarios: [neighborhood, persistence], directory: 'scenarios', count: 2, errors: [] });
+      return json({ scenarios: [neighborhood, persistence], directory: 'scenarios', count: 2, errors: [], max_active_runs: 3 });
     }
     if (url.pathname === '/api/agents/config') {
       return configAnswer instanceof Response ? configAnswer : json(configAnswer);
@@ -212,7 +212,8 @@ describe('AgentTaskModal before a start', () => {
     renderModal();
     const modal = await dialog();
     fireEvent.click(within(modal).getByRole('radio', { name: /Multiple Agents/ }));
-    expect(within(modal).getByText('Up to 10 agents run in parallel, one scenario each')).toBeTruthy();
+    // The server's cap of active runs, which also caps a batch.
+    expect(within(modal).getByText('Up to 3 agents run in parallel, one scenario each')).toBeTruthy();
 
     const picker = within(modal).getByRole('textbox', { name: 'Scenarios' });
     fireEvent.click(picker);

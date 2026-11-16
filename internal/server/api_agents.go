@@ -660,11 +660,14 @@ func (h *APIHandler) HandleListScenarios(w http.ResponseWriter, r *http.Request)
 	}
 
 	// Include scenario directory info and validation errors in response
+	// max_active_runs is the most scenarios a batch may name: Start Agent
+	// offers no more.
 	response := map[string]interface{}{
-		"scenarios": result.Scenarios,
-		"directory": result.Directory,
-		"count":     len(result.Scenarios),
-		"errors":    result.Errors,
+		"scenarios":       result.Scenarios,
+		"directory":       result.Directory,
+		"count":           len(result.Scenarios),
+		"errors":          result.Errors,
+		"max_active_runs": h.agentService.MaxActiveRuns(),
 	}
 
 	log.Debug().
