@@ -344,28 +344,28 @@ func TestRunResolvesLimitsFromScenarioAndFlags(t *testing.T) {
 		{
 			name:   "scenario limits",
 			limits: allScenarioLimits,
-			want:   []string{"Engine limits: maxRuntime=7m0s, maxLLMCalls=7, maxActions=77, maxTodos=1000, maxSteps=70, maxDepth=3, patternThreshold=6"},
+			want:   []string{"Engine limits: maxRuntime=7m0s, maxLLMCalls=7, maxLLMTokens=750000, maxActions=77, maxTodos=1000, maxSteps=70, maxDepth=3, patternThreshold=6"},
 		},
 		{
 			name:   "--max-actions wins over the scenario",
 			limits: allScenarioLimits,
 			flags:  []string{"--max-actions", "3"},
-			want:   []string{"Max actions: 3", "Engine limits: maxRuntime=7m0s, maxLLMCalls=7, maxActions=3, maxTodos=1000, maxSteps=70, maxDepth=3, patternThreshold=6"},
+			want:   []string{"Max actions: 3", "Engine limits: maxRuntime=7m0s, maxLLMCalls=7, maxLLMTokens=750000, maxActions=3, maxTodos=1000, maxSteps=70, maxDepth=3, patternThreshold=6"},
 		},
 		{
 			name: "defaults",
-			want: []string{"Engine limits: maxRuntime=30m0s, maxLLMCalls=100, maxActions=500, maxTodos=1000, maxSteps=1000, maxDepth=4, patternThreshold=5"},
+			want: []string{"Engine limits: maxRuntime=30m0s, maxLLMCalls=100, maxLLMTokens=750000, maxActions=500, maxTodos=1000, maxSteps=1000, maxDepth=4, patternThreshold=5"},
 		},
 		{
 			name:   "steps follow the discovery cap",
 			limits: "limits:\n  max_total_actions: 77\n  max_todos: 2500\n",
-			want:   []string{"Engine limits: maxRuntime=30m0s, maxLLMCalls=100, maxActions=77, maxTodos=2500, maxSteps=2500, maxDepth=4, patternThreshold=5"},
+			want:   []string{"Engine limits: maxRuntime=30m0s, maxLLMCalls=100, maxLLMTokens=750000, maxActions=77, maxTodos=2500, maxSteps=2500, maxDepth=4, patternThreshold=5"},
 		},
 		{
 			name:   "unusable values fall back to the defaults",
 			limits: "limits:\n  max_runtime: 0s\n  max_llm_calls: -1\n  max_total_actions: -1\n  skip_pattern_threshold: -1\n",
 			flags:  []string{"--max-actions", "-4"},
-			want:   []string{"Engine limits: maxRuntime=30m0s, maxLLMCalls=100, maxActions=500, maxTodos=1000, maxSteps=1000, maxDepth=4, patternThreshold=5"},
+			want:   []string{"Engine limits: maxRuntime=30m0s, maxLLMCalls=100, maxLLMTokens=750000, maxActions=500, maxTodos=1000, maxSteps=1000, maxDepth=4, patternThreshold=5"},
 		},
 	}
 	for _, tt := range tests {

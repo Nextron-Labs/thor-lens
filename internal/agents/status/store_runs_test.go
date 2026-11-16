@@ -23,7 +23,7 @@ func TestStatusStoreReadsEveryRunColumn(t *testing.T) {
 	store := newRunTestStore(t)
 
 	const runID = "run-full"
-	limits := AgentRunLimits{MaxRuntimeSeconds: 3600, MaxLLMCalls: 300, MaxActions: 80, MaxSteps: 360, MaxDepth: 5}
+	limits := AgentRunLimits{MaxRuntimeSeconds: 3600, MaxLLMCalls: 300, MaxLLMTokens: 3000, MaxActions: 80, MaxSteps: 360, MaxDepth: 5}
 	if err := store.CreateRunWithLimits(runID, "scenario-id", "Full run", "full.yaml", true, limits); err != nil {
 		t.Fatalf("CreateRunWithLimits() error = %v", err)
 	}

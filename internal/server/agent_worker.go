@@ -602,6 +602,7 @@ func effectiveRunLimits(sc *scenario.Scenario, requestedMaxActions int) status.A
 	return status.AgentRunLimits{
 		MaxRuntimeSeconds: int64(limits.MaxRuntime / time.Second),
 		MaxLLMCalls:       limits.MaxLLMCalls,
+		MaxLLMTokens:      limits.MaxLLMTokens,
 		MaxActions:        limits.MaxActions,
 		MaxSteps:          limits.MaxSteps,
 		MaxDepth:          limits.MaxDepth,
@@ -616,6 +617,7 @@ func (w *AgentWorker) engineLimits() agentruntime.Limits {
 	return agentruntime.Limits{
 		MaxRuntime:       time.Duration(w.limits.MaxRuntimeSeconds) * time.Second,
 		MaxLLMCalls:      w.limits.MaxLLMCalls,
+		MaxLLMTokens:     w.limits.MaxLLMTokens,
 		MaxActions:       w.limits.MaxActions,
 		MaxTodos:         scenarioLimits.MaxTodos,
 		MaxSteps:         w.limits.MaxSteps,

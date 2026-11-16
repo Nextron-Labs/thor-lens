@@ -201,6 +201,7 @@ func (s *StatusStore) migrate() error {
 		"ALTER TABLE agent_runs ADD COLUMN max_actions INTEGER NOT NULL DEFAULT 0",
 		"ALTER TABLE agent_runs ADD COLUMN max_steps INTEGER NOT NULL DEFAULT 0",
 		"ALTER TABLE agent_runs ADD COLUMN max_depth INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE agent_runs ADD COLUMN max_llm_tokens INTEGER NOT NULL DEFAULT 0",
 		"ALTER TABLE agent_stats ADD COLUMN mcp_calls INTEGER DEFAULT 0",
 		"ALTER TABLE agent_stats ADD COLUMN http_requests INTEGER DEFAULT 0",
 		"ALTER TABLE agent_stats ADD COLUMN input_tokens INTEGER DEFAULT 0",
@@ -285,10 +286,10 @@ func (s *StatusStore) CreateRunWithLimits(runID, scenarioID, scenarioName, scena
 	_, err = tx.Exec(
 		`INSERT INTO agent_runs (
 			run_id, scenario_id, scenario_name, scenario_path, status, dry_run,
-			max_runtime_seconds, max_llm_calls, max_actions, max_steps, max_depth
-		) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)`,
+			max_runtime_seconds, max_llm_calls, max_actions, max_steps, max_depth, max_llm_tokens
+		) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`,
 		runID, scenarioID, scenarioName, scenarioPath, dryRun,
-		limits.MaxRuntimeSeconds, limits.MaxLLMCalls, limits.MaxActions, limits.MaxSteps, limits.MaxDepth,
+		limits.MaxRuntimeSeconds, limits.MaxLLMCalls, limits.MaxActions, limits.MaxSteps, limits.MaxDepth, limits.MaxLLMTokens,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to create run: %w", err)
@@ -577,7 +578,7 @@ const runSelect = `SELECT r.id, r.run_id, r.scenario_id, r.scenario_name, r.scen
 		r.llm_provider, r.llm_model, r.status,
 		r.started_at, r.completed_at, r.error_message, r.dry_run,
 		r.annotations_reverted_at, r.annotation_revert_status,
-		r.max_runtime_seconds, r.max_llm_calls, r.max_actions, r.max_steps, r.max_depth,
+		r.max_runtime_seconds, r.max_llm_calls, r.max_actions, r.max_steps, r.max_depth, r.max_llm_tokens,
 		COALESCE(s.events_analyzed, 0), COALESCE(s.tags_applied, 0),
 		COALESCE(s.comments_added, 0), COALESCE(s.bookmarks_set, 0),
 		COALESCE(s.llm_calls, 0), COALESCE(s.http_requests, 0),
@@ -606,7 +607,7 @@ func scanRun(row rowScanner) (AgentRun, error) {
 		&run.LLMProvider, &run.LLMModel, &run.Status,
 		&startedAt, &completedAt, &errorMsg, &run.DryRun,
 		&annotationsRevertedAt, &run.AnnotationRevertStatus,
-		&limits.MaxRuntimeSeconds, &limits.MaxLLMCalls, &limits.MaxActions, &limits.MaxSteps, &limits.MaxDepth,
+		&limits.MaxRuntimeSeconds, &limits.MaxLLMCalls, &limits.MaxActions, &limits.MaxSteps, &limits.MaxDepth, &limits.MaxLLMTokens,
 		&stats.EventsAnalyzed, &stats.TagsApplied, &stats.CommentsAdded, &stats.BookmarksSet,
 		&stats.LLMCalls, &stats.HTTPRequests, &stats.InputTokens, &stats.OutputTokens, &stats.TotalTokens,
 		&stats.MCPCalls, &stats.TodosProcessed, &stats.TodosSkipped, &stats.TodosFailed,
@@ -774,7 +775,7 @@ func hasStats(stats AgentStats) bool {
 }
 
 func hasLimits(limits AgentRunLimits) bool {
-	return limits.MaxRuntimeSeconds > 0 || limits.MaxLLMCalls > 0 ||
+	return limits.MaxRuntimeSeconds > 0 || limits.MaxLLMCalls > 0 || limits.MaxLLMTokens > 0 ||
 		limits.MaxActions > 0 || limits.MaxSteps > 0 || limits.MaxDepth > 0
 }
 

@@ -435,14 +435,14 @@ const goldenScenarioList = `{
 		{"id": "mission", "path": "built-in/mission.yaml", "name": "Mission \u003cone\u003e", "description": "Review \u0026 report",
 			"version": "2", "steps": 0, "goal_count": 1, "annotation_context": "human_only",
 			"limits": {"max_total_actions": 25},
-			"effective_limits": {"max_runtime_seconds": 1800, "max_llm_calls": 100, "max_actions": 25, "max_steps": 1000, "max_depth": 4}},
+			"effective_limits": {"max_runtime_seconds": 1800, "max_llm_calls": 100, "max_llm_tokens": 750000, "max_actions": 25, "max_steps": 1000, "max_depth": 4}},
 		{"id": "mission", "path": "built-in/mission.yaml", "name": "Mission \u003cone\u003e", "description": "Review \u0026 report",
 			"version": "2", "steps": 0, "goal_count": 1, "annotation_context": "human_only",
 			"limits": {"max_total_actions": 25},
-			"effective_limits": {"max_runtime_seconds": 1800, "max_llm_calls": 100, "max_actions": 25, "max_steps": 1000, "max_depth": 4}},
+			"effective_limits": {"max_runtime_seconds": 1800, "max_llm_calls": 100, "max_llm_tokens": 750000, "max_actions": 25, "max_steps": 1000, "max_depth": 4}},
 		{"id": "batch-mission", "path": "custom/second.yml", "name": "Batch mission", "description": "", "version": "1", "steps": 0,
 			"goal_count": 0, "annotation_context": "all",
-			"effective_limits": {"max_runtime_seconds": 1800, "max_llm_calls": 100, "max_actions": 500, "max_steps": 1000, "max_depth": 4}}
+			"effective_limits": {"max_runtime_seconds": 1800, "max_llm_calls": 100, "max_llm_tokens": 750000, "max_actions": 500, "max_steps": 1000, "max_depth": 4}}
 	]
 }`
 

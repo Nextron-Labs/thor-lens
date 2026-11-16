@@ -63,6 +63,13 @@ func (p *budgetProvider) snapshot() (int, []int64) {
 	return p.requests, append([]int64(nil), p.usage...)
 }
 
+// finishLoop works through the engine's queue and ends the run as Run does,
+// so a run stopped at a limit ends without an error.
+func finishLoop(engine *Engine) error {
+	ctx := context.Background()
+	return engine.finishRun(ctx, engine.investigationLoop(ctx))
+}
+
 func sum(values []int64) int64 {
 	var total int64
 	for _, value := range values {
@@ -124,8 +131,8 @@ func TestModelRetriesCountAsCalls(t *testing.T) {
 			engine := newBudgetEngine(t, provider, 1)
 			engine.limits.maxLLMCalls = 2
 
-			if err := engine.investigationLoop(context.Background()); err != nil {
-				t.Fatalf("investigationLoop() error = %v", err)
+			if err := finishLoop(engine); err != nil {
+				t.Fatalf("investigation error = %v", err)
 			}
 
 			requests, _ := provider.snapshot()
@@ -163,8 +170,8 @@ func TestTokenBudgetStopsBeforeTheRequestThatWouldExceedIt(t *testing.T) {
 	engine := newBudgetEngine(t, limited, 2)
 	engine.limits.maxLLMTokens = budget
 
-	if err := engine.investigationLoop(context.Background()); err != nil {
-		t.Fatalf("investigationLoop() error = %v", err)
+	if err := finishLoop(engine); err != nil {
+		t.Fatalf("investigation error = %v", err)
 	}
 
 	requests, usage = limited.snapshot()
@@ -196,8 +203,8 @@ func TestTokenBudgetCountsRetries(t *testing.T) {
 	engine := newBudgetEngine(t, limited, 1)
 	engine.limits.maxLLMTokens = usage[0]
 
-	if err := engine.investigationLoop(context.Background()); err != nil {
-		t.Fatalf("investigationLoop() error = %v", err)
+	if err := finishLoop(engine); err != nil {
+		t.Fatalf("investigation error = %v", err)
 	}
 
 	requests, _ := limited.snapshot()

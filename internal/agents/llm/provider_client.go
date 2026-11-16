@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 )
@@ -50,18 +51,30 @@ func newProviderClient(config ProviderConfig, provider Provider, baseURL, model 
 }
 
 // postJSON sends request to path under the base URL and decodes a 200 OK
-// response into response. setHeaders adds the provider's authentication. A
-// request the provider did not answer usably fails with a *ProviderError.
-func (c *providerClient) postJSON(ctx context.Context, path string, request, response interface{}, setHeaders func(*http.Request)) error {
+// response into response. setHeaders adds the provider's authentication.
+// Each attempt first passes the context's request gate with the request's
+// estimate (its size plus maxOutputTokens), and a refusal is returned as the
+// gate's error. A request the provider did not answer usably fails with a
+// *ProviderError.
+func (c *providerClient) postJSON(ctx context.Context, path string, request, response interface{}, maxOutputTokens int, setHeaders func(*http.Request)) error {
 	body, err := json.Marshal(request)
 	if err != nil {
 		return fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	respBody, statusCode, err := doLLMJSONRequest(ctx, c.httpClient, c.baseURL+path, body, c.requestAttempts, func(req *http.Request) {
+	estimate := estimateTokens(len(body)) + int64(maxOutputTokens)
+	respBody, statusCode, err := doLLMJSONRequest(ctx, c.httpClient, c.baseURL+path, body, c.requestAttempts, func(req *http.Request) error {
+		if err := passRequestGate(ctx, estimate); err != nil {
+			return err
+		}
 		c.telemetry.recordHTTPRequest()
 		setHeaders(req)
+		return nil
 	})
+	var refused *requestRefusedError
+	if errors.As(err, &refused) {
+		return refused.err
+	}
 	if err != nil {
 		err = fmt.Errorf("failed to send request: %w", err)
 		if ctx.Err() != nil {
@@ -79,6 +92,17 @@ func (c *providerClient) postJSON(ctx context.Context, path string, request, res
 		return &ProviderError{Status: statusCode, err: responseParseError(statusCode, respBody, err)}
 	}
 	return nil
+}
+
+// recordUsage records the tokens the provider reported for one answer. An
+// answer that reports none, as some OpenAI-compatible servers send, is
+// estimated at four bytes a token: promptBytes, the size of the prompts, as
+// input and answerBytes, the size of the answer's text, as output.
+func (c *providerClient) recordUsage(model string, inputTokens, outputTokens, totalTokens int64, promptBytes, answerBytes int) {
+	if inputTokens <= 0 && outputTokens <= 0 && totalTokens <= 0 {
+		inputTokens, outputTokens = estimateTokens(promptBytes), estimateTokens(answerBytes)
+	}
+	c.telemetry.recordUsage(model, inputTokens, outputTokens, totalTokens)
 }
 
 // setBearerToken authenticates a request with the API key, when one is set.

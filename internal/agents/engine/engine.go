@@ -146,12 +146,13 @@ type Engine struct {
 
 	// Limits
 	limits struct {
-		maxRuntime  time.Duration
-		maxLLMCalls int
-		maxActions  int
-		maxTodos    int
-		maxSteps    int
-		maxDepth    int
+		maxRuntime   time.Duration
+		maxLLMCalls  int
+		maxActions   int
+		maxTodos     int
+		maxSteps     int
+		maxDepth     int
+		maxLLMTokens int64 // input plus output tokens; zero is no budget
 	}
 
 	// Callback for progress updates
@@ -198,6 +199,7 @@ type EngineConfig struct {
 	DebugMode          bool
 	MaxRuntime         time.Duration
 	MaxLLMCalls        int
+	MaxLLMTokens       int64
 	MaxActions         int
 	MaxTodos           int
 	MaxSteps           int
@@ -225,6 +227,9 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 	}
 	if cfg.MaxLLMCalls <= 0 {
 		cfg.MaxLLMCalls = DefaultMaxLLMCalls
+	}
+	if cfg.MaxLLMTokens <= 0 {
+		cfg.MaxLLMTokens = DefaultMaxLLMTokens
 	}
 	if cfg.MaxActions <= 0 {
 		cfg.MaxActions = DefaultMaxActions
@@ -260,6 +265,7 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 
 	e.limits.maxRuntime = cfg.MaxRuntime
 	e.limits.maxLLMCalls = cfg.MaxLLMCalls
+	e.limits.maxLLMTokens = cfg.MaxLLMTokens
 	e.limits.maxActions = cfg.MaxActions
 	e.limits.maxTodos = cfg.MaxTodos
 	e.limits.maxSteps = cfg.MaxSteps
@@ -489,12 +495,13 @@ func (e *Engine) parseMission(ctx context.Context) error {
 	e.thinkingLog.Add(PhasePlanning, "Parsing mission", "Analyzing mission to extract goals and initial investigation tasks...")
 
 	// Call LLM to parse mission
-	if err := e.beginLLMCall(); err != nil {
+	callCtx, call, err := e.startLLMCall(ctx)
+	if err != nil {
 		return err
 	}
-	plan, err := e.llmClient.ParseMission(ctx, e.redactLLMText(e.scenario.Mission))
-	if failed := e.noteProviderOutcome(err); failed != nil {
-		return failed
+	plan, err := e.llmClient.ParseMission(callCtx, e.redactLLMText(e.scenario.Mission))
+	if stop := call.end(err); stop != nil {
+		return stop
 	}
 	if err != nil {
 		e.debugLog("LLM ParseMission failed: %v", err)
@@ -1336,12 +1343,13 @@ func (e *Engine) analyze(ctx context.Context, todo *TodoItem, event *mcpclient.E
 		fmt.Sprintf("Analyzing event with %d context events", len(contextData)),
 		event.Title, eventID, todo.ID)
 
-	if err := e.beginLLMCall(); err != nil {
+	callCtx, call, err := e.startLLMCall(ctx)
+	if err != nil {
 		return nil, err
 	}
-	analysis, err := e.llmClient.AnalyzeEvent(ctx, eventData, contextData)
-	if failed := e.noteProviderOutcome(err); failed != nil {
-		return nil, failed
+	analysis, err := e.llmClient.AnalyzeEvent(callCtx, eventData, contextData)
+	if stop := call.end(err); stop != nil {
+		return nil, stop
 	}
 	if err != nil {
 		return nil, fmt.Errorf("LLM analysis failed: %w", err)
@@ -1370,12 +1378,13 @@ func (e *Engine) analyze(ctx context.Context, todo *TodoItem, event *mcpclient.E
 // decideActions lets the model decide on actions for the analyzed event, the
 // analysis's follow-up call.
 func (e *Engine) decideActions(ctx context.Context, todo *TodoItem, analyzed *eventAnalysis) error {
-	if err := e.beginLLMCall(); err != nil {
+	callCtx, call, err := e.startLLMCall(ctx)
+	if err != nil {
 		return err
 	}
-	actionPlan, err := e.llmClient.DecideActions(ctx, analyzed.eventData, analyzed.analysis, analyzed.goals)
-	if failed := e.noteProviderOutcome(err); failed != nil {
-		return failed
+	actionPlan, err := e.llmClient.DecideActions(callCtx, analyzed.eventData, analyzed.analysis, analyzed.goals)
+	if stop := call.end(err); stop != nil {
+		return stop
 	}
 	if err != nil {
 		return fmt.Errorf("LLM action decision failed: %w", err)

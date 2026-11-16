@@ -9,8 +9,12 @@ import "time"
 const (
 	DefaultMaxRuntime  = 30 * time.Minute
 	DefaultMaxLLMCalls = 100
-	DefaultMaxActions  = 500
-	DefaultMaxTodos    = 1000
+	// DefaultMaxLLMTokens fits DefaultMaxLLMCalls of the about 7,500 tokens
+	// (input plus output) an analysis or decision request used in the
+	// built-in scenarios' runs.
+	DefaultMaxLLMTokens = 750_000
+	DefaultMaxActions   = 500
+	DefaultMaxTodos     = 1000
 	// DefaultMaxSteps is the step budget of a run that sets neither a step nor
 	// a todo budget; NewEngine otherwise uses the todo budget.
 	DefaultMaxSteps         = DefaultMaxTodos

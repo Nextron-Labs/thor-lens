@@ -27,14 +27,17 @@ type httpRetryPolicy struct {
 	wait func(context.Context, time.Duration) error
 }
 
-func doLLMJSONRequest(ctx context.Context, client *http.Client, url string, body []byte, attempts int, configure func(*http.Request)) ([]byte, int, error) {
+// doLLMJSONRequest posts body to url, retrying a failed transport and a
+// retryable status up to attempts times. configure prepares each attempt's
+// request; an error from it ends the call before that request is sent.
+func doLLMJSONRequest(ctx context.Context, client *http.Client, url string, body []byte, attempts int, configure func(*http.Request) error) ([]byte, int, error) {
 	return doLLMJSONRequestWithRetryPolicy(ctx, client, url, body, attempts, configure, httpRetryPolicy{
 		now:  time.Now,
 		wait: waitForRetryDelay,
 	})
 }
 
-func doLLMJSONRequestWithRetryPolicy(ctx context.Context, client *http.Client, url string, body []byte, attempts int, configure func(*http.Request), retryPolicy httpRetryPolicy) ([]byte, int, error) {
+func doLLMJSONRequestWithRetryPolicy(ctx context.Context, client *http.Client, url string, body []byte, attempts int, configure func(*http.Request) error, retryPolicy httpRetryPolicy) ([]byte, int, error) {
 	attempts = configuredRequestAttempts(attempts)
 
 	var lastErr error
@@ -51,7 +54,9 @@ func doLLMJSONRequestWithRetryPolicy(ctx context.Context, client *http.Client, u
 		}
 		req.Header.Set("Content-Type", "application/json")
 		if configure != nil {
-			configure(req)
+			if err := configure(req); err != nil {
+				return nil, 0, err
+			}
 		}
 
 		resp, err := client.Do(req)
