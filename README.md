@@ -44,9 +44,6 @@ work separate from the immutable evidence.
   editing, execution, and evaluation.
 - [`docs/test-data.md`](docs/test-data.md) describes the approved shared audit
   trail, demo logs, fixtures, and ground truth.
-
-- [`docs/test-data.md`](docs/test-data.md) describes demo logs, fixtures, and
-  ground truth.
 - [`docs/operations.md`](docs/operations.md) covers the data directory,
   upgrades, backups, sizing, and hardening.
 
