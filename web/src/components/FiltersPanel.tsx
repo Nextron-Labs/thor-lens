@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useLocalStorage } from '@mantine/hooks';
 import { Alert, Box, TextInput, Text, Checkbox, Stack, Group, Button, SegmentedControl, ScrollArea, Slider, Collapse, Badge, ActionIcon, Tooltip, CloseButton, Loader, UnstyledButton, VisuallyHidden } from '@mantine/core';
-import { IconAlertTriangle, IconSearch, IconFlame, IconFilter, IconChevronDown, IconChevronRight, IconTrash, IconBookmark, IconTag, IconRefresh, IconMessageCircle, IconRobot, IconUser } from '@tabler/icons-react';
+import { IconAlertTriangle, IconSearch, IconFlame, IconFilter, IconChevronDown, IconChevronRight, IconTrash, IconBookmark, IconTag, IconRefresh, IconMessageCircle, IconRobot, IconUser, IconArrowMerge } from '@tabler/icons-react';
 import type { Filters } from '../hooks/useAppState';
 import type { AnnotationCategory, ExclusionFilter, ScanState, TagOrigin } from '../api/types';
 import { getComparisonHostnameColor } from '../theme';
@@ -9,6 +9,7 @@ import { NO_TIMELINE_TIME_KINDS } from '../utils/caseCoverage';
 import { exclusionOrigin } from '../utils/exclusionMatches';
 import { hasMeaningfulFacetValue } from '../utils/facets';
 import { formatMinScore, getThorScoreBand, scoreBandColor, THOR_SCORE_BANDS } from '../utils/thorScore';
+import { TagMergeDialog } from './TagMergeDialog';
 import { canonicalTimeKind, mergeTimeKindCounts, timeKindLabel, timeKindRawValues } from '../utils/timeKind';
 
 // Truncate string in the middle, showing start and end
@@ -52,6 +53,9 @@ interface FiltersPanelProps {
   onRetryFacetCounts: () => void;
   refreshing: boolean;
   onRemoveExclusionFilter: (id: number) => void;
+  // Merges the tags named in sources into target; rejects with the reason.
+  // Without it the Tags section offers no merge.
+  onMergeTags?: (sources: string[], target: string) => Promise<void>;
 }
 
 // One Min score shortcut at the start of each score band.
@@ -392,6 +396,7 @@ function TagOriginMarker({ origin }: { origin: TagOrigin }) {
 // an origin choice narrow the list; neither filters the evidence, and the
 // selected tags stay listed. The section remembers per viewer whether it is
 // open, and the list scrolls once it is taller than TAG_LIST_MAX_HEIGHT.
+// Merge tags… opens the merge dialog with the search typed here.
 function TagsSection({
   tagCounts,
   tagOrigins = {},
@@ -399,6 +404,7 @@ function TagsSection({
   logic,
   onSelectedChange,
   onLogicChange,
+  onMergeTags,
 }: {
   tagCounts: Record<string, number>;
   tagOrigins?: Record<string, TagOrigin>;
@@ -406,7 +412,9 @@ function TagsSection({
   logic: 'or' | 'and';
   onSelectedChange: (selected: string[]) => void;
   onLogicChange: (logic: 'or' | 'and') => void;
+  onMergeTags?: (sources: string[], target: string) => Promise<void>;
 }) {
+  const [merging, setMerging] = useState(false);
   const [expanded, setExpanded] = useLocalStorage({
     key: 'thor-lens:filters-tags-expanded:v1',
     defaultValue: true,
@@ -487,6 +495,14 @@ function TagsSection({
         <Text size="xs" c="dimmed">No tag matches “{search}”.</Text>
       ) : narrowed ? (
         <Text size="xs" c="dimmed" mt={4}>{listed.length} of {tags.length} tags</Text>
+      ) : null}
+      {onMergeTags ? (
+        <>
+          <Button variant="subtle" size="compact-xs" mt={4} leftSection={<IconArrowMerge size={12} />} onClick={() => setMerging(true)}>
+            Merge tags…
+          </Button>
+          <TagMergeDialog opened={merging} initialSearch={search} onClose={() => setMerging(false)} onMerge={onMergeTags} />
+        </>
       ) : null}
     </FacetSection>
   );
@@ -596,6 +612,7 @@ export function FiltersPanel({
   onRetryFacetCounts,
   refreshing,
   onRemoveExclusionFilter,
+  onMergeTags,
 }: FiltersPanelProps) {
   const [exclusionsExpanded, setExclusionsExpanded] = useState(false);
   const [typesExpanded, setTypesExpanded] = useState(false);
@@ -1049,6 +1066,7 @@ export function FiltersPanel({
               logic={filters.tagLogic}
               onSelectedChange={(selectedTags) => onFiltersChange({ ...filters, selectedTags })}
               onLogicChange={(tagLogic) => onFiltersChange({ ...filters, tagLogic })}
+              onMergeTags={onMergeTags}
             />
           )}
 

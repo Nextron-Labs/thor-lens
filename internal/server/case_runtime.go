@@ -369,6 +369,8 @@ func registerCaseAPIRoutes(mux *http.ServeMux, api *APIHandler, agentsAvailable 
 	mux.HandleFunc("GET /api/buckets-by-score", api.HandleBucketsByScore)
 	mux.HandleFunc("GET /api/tags", api.HandleListAllTags)
 	mux.HandleFunc("DELETE /api/tags", api.HandleClearAllTags)
+	mux.HandleFunc("POST /api/tags/merge", api.HandleMergeTags)
+	mux.HandleFunc("POST /api/tags/merge/{id}/undo", api.HandleUndoTagMerge)
 	mux.HandleFunc("GET /api/time-kinds", api.HandleTimeKinds)
 	mux.HandleFunc("GET /api/hostname-counts", api.HandleHostnameCounts)
 	mux.HandleFunc("GET /api/filtered-counts", api.HandleFilteredCounts)

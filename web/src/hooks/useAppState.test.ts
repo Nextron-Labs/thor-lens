@@ -1821,6 +1821,7 @@ describe('useAppState requests', () => {
         'loading',
         'loadingEarlier',
         'loadingMore',
+        'mergeTags',
         'meta',
         'noteAnnotationsChanged',
         'noteExclusionFiltersVersion',
@@ -1866,6 +1867,7 @@ describe('useAppState requests', () => {
         'toggleBookmark',
         'totalEvents',
         'uiConfig',
+        'undoTagMerge',
       ]);
     });
 

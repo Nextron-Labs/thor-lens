@@ -808,11 +808,12 @@ func TestAnnotationsStoreOpensDatabasesOfEarlierReleases(t *testing.T) {
 // The newest shape before versioning is the schema of version 2, which
 // differs from version 1 only in a CHECK constraint that the shape leaves
 // out: the first opening must leave its tables and rows as they are. Only
-// versions 2 and 3 change it. Version 2 rebuilds the disposition tables to
+// versions 2 to 4 change it. Version 2 rebuilds the disposition tables to
 // allow the confirmed status, which rewrites their schema entries and moves
 // the history's sequence entry. Version 3 adds columns to comments and
 // exclusion_filters, which rewrites their schema entries and leaves the new
-// columns NULL in every row, and adds idx_comments_live.
+// columns NULL in every row, and adds idx_comments_live. Version 4 adds the
+// empty tag_merges table.
 func TestAnnotationsStoreLeavesCurrentUnversionedDatabaseRows(t *testing.T) {
 	schemas := historicAnnotationSchemas()
 	current := schemas[len(schemas)-1]
@@ -840,6 +841,10 @@ func TestAnnotationsStoreLeavesCurrentUnversionedDatabaseRows(t *testing.T) {
 			after[table][index] = row
 		}
 	}
+	if merges, found := after["tag_merges"]; !found || len(merges) != 0 {
+		t.Fatalf("tag_merges after the first opening = %q (found %v), want an empty table", merges, found)
+	}
+	delete(after, "tag_merges")
 	for _, dump := range []map[string][]string{before, after} {
 		// A versioned store records its schema version on this first opening.
 		delete(dump, "pragma user_version")
@@ -847,6 +852,7 @@ func TestAnnotationsStoreLeavesCurrentUnversionedDatabaseRows(t *testing.T) {
 			return strings.Contains(entry, "case_disposition") ||
 				strings.HasPrefix(entry, `[]interface {}{"table", "comments", `) ||
 				strings.HasPrefix(entry, `[]interface {}{"table", "exclusion_filters", `) ||
+				strings.HasPrefix(entry, `[]interface {}{"table", "tag_merges", `) ||
 				strings.Contains(entry, "idx_comments_live")
 		})
 		slices.Sort(dump["sqlite_sequence"])
@@ -1237,8 +1243,8 @@ func TestAnnotationsMigration3RecordsExclusionOriginAndCommentDeletion(t *testin
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	var version int
-	if err := store.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 3 {
-		t.Fatalf("schema version = %d, err = %v; want 3", version, err)
+	if err := store.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != len(annotationMigrations) {
+		t.Fatalf("schema version = %d, err = %v; want %d", version, err, len(annotationMigrations))
 	}
 
 	requireLines := func(what, query string, want ...string) {

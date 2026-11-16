@@ -666,6 +666,38 @@ export async function getHumanTagCount(
   return { tags: count, names };
 }
 
+// The case's tags with the events that carry each one, and those that an
+// analyst and AI tagged.
+export async function getTagOriginCounts(signal?: AbortSignal): Promise<Record<string, TagOriginCounts>> {
+  return fetchJSON<Record<string, TagOriginCounts>>(`${API_BASE}/tags?include=origin`, { cache: 'no-store', signal });
+}
+
+// What a merge did: undoTagMerge takes merge_id. human and agent count the
+// tags it renamed by origin, collapsed those it dropped because their event
+// already had the target.
+export interface TagMerge {
+  merge_id: number;
+  target: string;
+  sources: string[];
+  human: number;
+  agent: number;
+  collapsed: number;
+}
+
+// Gives every tag named in sources, an analyst's or AI's, the name target.
+export async function mergeTags(sources: string[], target: string): Promise<TagMerge> {
+  const res = await fetchOK(`${API_BASE}/tags/merge`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sources, target }),
+  });
+  return res.json();
+}
+
+export async function undoTagMerge(mergeId: number): Promise<void> {
+  await fetchOK(`${API_BASE}/tags/merge/${mergeId}/undo`, { method: 'POST' });
+}
+
 // Resolves to whether the tag was added: false when the event already had it.
 export async function addTag(eventId: string, tag: string): Promise<boolean> {
   const res = await fetchOK(`${API_BASE}/event/${eventId}/tags`, {
