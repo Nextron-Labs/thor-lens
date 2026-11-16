@@ -889,10 +889,12 @@ type ScenarioListEntry struct {
 	EffectiveLimits status.AgentRunLimits `json:"effective_limits"`
 }
 
-// ScenarioDocument is the editable representation of a scenario file.
+// ScenarioDocument is the editable representation of a scenario file. Hash
+// identifies the content; a save sends it back (see SaveScenario).
 type ScenarioDocument struct {
 	Path    string `json:"path"`
 	Content string `json:"content"`
+	Hash    string `json:"hash"`
 }
 
 // ReadScenario returns the YAML source for a scenario inside the configured directory.
@@ -909,12 +911,19 @@ func (s *AgentService) ReadScenario(scenarioPath string) (*ScenarioDocument, err
 	if err != nil {
 		return nil, agentErrorf(fileErrorKind(err), "failed to read scenario: %w", err)
 	}
-	return &ScenarioDocument{Path: clientPath, Content: string(content)}, nil
+	return &ScenarioDocument{Path: clientPath, Content: string(content), Hash: scenarioContentHash(content)}, nil
 }
 
 // SaveScenario validates and atomically replaces an existing scenario file.
-func (s *AgentService) SaveScenario(scenarioPath, content string) (*scenario.Scenario, error) {
+// baseHash is the hash of the content the editor loaded (see ReadScenario): a
+// save is refused as a conflict when the file changed since, and an empty
+// baseHash saves without that check. A built-in scenario is backed up first.
+func (s *AgentService) SaveScenario(scenarioPath, content, baseHash string) (*ScenarioSaveResult, error) {
 	resolvedPath, err := s.resolveScenarioPath(scenarioPath)
+	if err != nil {
+		return nil, err
+	}
+	clientPath, err := s.scenarioClientPath(resolvedPath)
 	if err != nil {
 		return nil, err
 	}
@@ -926,15 +935,11 @@ func (s *AgentService) SaveScenario(scenarioPath, content string) (*scenario.Sce
 		return nil, agentErrorf(errAgentInvalidRequest, "scenario validation failed: %w", err)
 	}
 
-	if _, err := os.Stat(resolvedPath); err != nil {
-		return nil, agentErrorf(fileErrorKind(err), "failed to inspect scenario: %w", err)
+	hash, backup, err := s.saveScenarioFile(resolvedPath, clientPath, []byte(content), baseHash)
+	if err != nil {
+		return nil, err
 	}
-	// The file exists, so it keeps its permission bits.
-	if err := writeFileAtomic(resolvedPath, []byte(content), 0o644); err != nil {
-		return nil, fmt.Errorf("failed to save scenario: %w", err)
-	}
-
-	return parsed, nil
+	return &ScenarioSaveResult{Scenario: parsed, Hash: hash, Backup: backup}, nil
 }
 
 // ListScenarios returns available scenarios with validation errors
