@@ -120,13 +120,24 @@ required flag, and an unexpected argument.
 `make build` builds the web UI and the main `thorlens` binary. The web UI build
 is not committed: `make build` writes it to `internal/server/static/dist/`,
 which Git ignores, and embeds it in the binary. A plain `go build ./cmd/thorlens`
-or `go install` needs no Node.js, but that binary serves a page at `/` that says
-it was built without its web interface, and logs a warning when it starts; the
-HTTP API and MCP work as usual. Build the standalone agent CLI separately with:
+or `go install ./cmd/thorlens` in the clone needs no Node.js, but that binary
+serves a page at `/` that says it was built without its web interface, and logs
+a warning when it starts; the HTTP API and MCP work as usual. Build the
+standalone agent CLI separately with:
 
 ```bash
 make build-agents
 ```
+
+The Go module path, `github.com/NextronSystems/thor-lens`, is not the address
+of the repository, `github.com/Nextron-Labs/thor-lens`. Build from a clone.
+`go install github.com/Nextron-Labs/thor-lens/cmd/thorlens@latest` fails
+because the module declares the other path, and
+`go install github.com/NextronSystems/thor-lens/cmd/thorlens@latest` works only
+with read access to the private repository and
+`GOPRIVATE=github.com/NextronSystems/thor-lens`, through GitHub's redirect.
+It downloads the whole module, the 65 MB test log in `testdata/audit/`
+included, and builds the binary without its web interface.
 
 ## Importing Logs
 
