@@ -149,6 +149,18 @@ type InvestigationContext struct {
 	// for this event, so missing evidence is not mistaken for the absence of
 	// related activity.
 	EvidenceGaps []string `json:"evidence_gaps,omitempty"`
+	// CaseTags are the case's most used tags, for the model to reuse rather
+	// than write new spellings of. Analysts and agents wrote them, so the
+	// clients send them with the evidence, not in the engine context.
+	CaseTags            []CaseTag `json:"case_tags,omitempty"`
+	OmittedCaseTagCount int       `json:"omitted_case_tag_count,omitempty"`
+}
+
+// CaseTag is one of the case's existing tags and the number of events that
+// carry it.
+type CaseTag struct {
+	Tag   string `json:"tag"`
+	Count int64  `json:"count"`
 }
 
 // ToolRequest is a structured, engine-executed request for an allow-listed

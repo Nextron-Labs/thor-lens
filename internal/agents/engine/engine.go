@@ -159,6 +159,7 @@ type runState struct {
 	discoveryAdmissions map[string]discoveryAdmission
 	discoveryReads      discoveryReads
 	pseudonyms          *pseudonyms // created by the first redaction
+	caseTags            caseTagVocabulary
 
 	completionReason string
 	limitReached     bool
@@ -280,6 +281,7 @@ func (e *Engine) Run(ctx context.Context, sc *scenario.Scenario, runID string) e
 	// Create deadline context
 	ctx, cancel := context.WithTimeout(ctx, e.limits.maxRuntime)
 	defer cancel()
+	e.loadCaseTags(ctx)
 
 	// Phase 1: Parse mission into goals and initial todos
 	e.debugLog("--- PHASE 1: PARSE MISSION ---")

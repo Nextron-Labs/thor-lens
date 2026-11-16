@@ -37,6 +37,7 @@ const (
 func (e *Engine) buildLLMEvidence(event *mcpclient.Event, contextEvents []mcpclient.Event, investigation *llm.InvestigationContext) (llm.EventData, []llm.EventData) {
 	primary := e.prepareEventData(event)
 	primary.Investigation = investigation
+	e.attachCaseTags(investigation)
 	maxEvents, maxBytes := e.evidenceLimits()
 	before := encodedSize(primary)
 	if notes := fitEventData(&primary, maxBytes); len(notes) > 0 {
@@ -968,6 +969,9 @@ func (r *redactor) eventData(data *llm.EventData) {
 		}
 		for index, gap := range investigation.EvidenceGaps {
 			investigation.EvidenceGaps[index] = r.text(gap, false)
+		}
+		for index := range investigation.CaseTags {
+			investigation.CaseTags[index].Tag = r.text(investigation.CaseTags[index].Tag, false)
 		}
 	}
 	if annotations := data.Annotations; annotations != nil {

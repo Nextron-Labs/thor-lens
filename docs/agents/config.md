@@ -299,11 +299,11 @@ Ollama runs each prompt in a context window of `num_ctx` tokens and cuts a
 longer prompt without an error, so the model answers on part of the
 instructions and evidence. Its default window is small (4096 tokens on
 machines with less than 24 GiB of VRAM), while an analysis call at the default
-limits sends about 2,800 tokens of instructions and up to 8,000 tokens of
+limits sends about 3,100 tokens of instructions and up to 8,000 tokens of
 evidence, and reserves 4,096 tokens for the answer.
 
 Every local Ollama request therefore sets `num_ctx` from
-`max_context_tokens` and `max_output_tokens`: about 3,400 tokens for the
+`max_context_tokens` and `max_output_tokens`: about 3,800 tokens for the
 longest instructions and a corrective retry, plus `max_context_tokens`, plus a
 quarter of both for evidence such as hashes and paths that needs more tokens
 than the estimate of 4 characters per token, plus `max_output_tokens`, rounded
@@ -312,9 +312,9 @@ up to a multiple of 1,024.
 | `max_context_tokens` | `max_output_tokens` | `num_ctx` |
 |---:|---:|---:|
 | 4000 | 4096 | 14,336 |
-| 8000 (default) | 4096 (default) | 18,432 |
-| 16000 | 4096 | 28,672 |
-| 8000 | 16384 | 30,720 |
+| 8000 (default) | 4096 (default) | 19,456 |
+| 16000 | 4096 | 29,696 |
+| 8000 | 16384 | 31,744 |
 
 - The request's `num_ctx` takes precedence over `OLLAMA_CONTEXT_LENGTH` and a
   Modelfile `num_ctx` for these calls.
@@ -348,8 +348,8 @@ requests, so add `/v1` to its base URL.
 Forensic evidence may contain sensitive hostnames, user names, paths, and IP
 addresses. The four `strip_*` settings redact those classes from structured
 evidence before built-in agent model calls, including calls to local models.
-They also apply to investigation relationships and to the mission and goal text
-sent to the model.
+They also apply to investigation relationships, to the case's existing tags
+shown to the model, and to the mission and goal text sent to the model.
 They do not alter the original case evidence or configure external MCP clients.
 
 Redaction replaces each identity with a pseudonym that stays the same for the
