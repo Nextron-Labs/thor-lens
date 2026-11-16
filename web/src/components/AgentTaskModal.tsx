@@ -167,11 +167,11 @@ export function AgentTaskModal({ opened, onClose, onStart, runs = [] }: AgentTas
     setPartialStart(null);
     setConfigFailure(null);
     try {
-      const [data, config] = await Promise.all([
+      // The configuration is kept also when the scenarios fail to load.
+      const [data] = await Promise.all([
         listScenarios(),
-        getAgentConfig().catch((err: unknown) => {
+        getAgentConfig().then(setAgentConfig, (err: unknown) => {
           setConfigFailure(err instanceof Error ? err.message : String(err));
-          return null;
         }),
       ]);
       // Defensive: ensure scenarios is always an array (backend might return null)
@@ -181,8 +181,6 @@ export function AgentTaskModal({ opened, onClose, onStart, runs = [] }: AgentTas
 
       setScenarios(loadedScenarios);
       setScenarioDir(loadedDir);
-      setAgentConfig(config);
-      
       // Always show validation errors if present
       if (loadedErrors.length > 0) {
         setValidationErrors(loadedErrors);
