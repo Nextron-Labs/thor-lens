@@ -76,6 +76,64 @@ func TestServiceSeedsMissingBuiltInScenariosAndKeepsEditedOnes(t *testing.T) {
 	}
 }
 
+// A service with a data directory reads its scenarios from there and saves
+// its agent configuration there, wherever it was started; it used to write
+// config/agent_config.yaml below its working directory.
+func TestServiceKeepsItsFilesInTheDataDirectory(t *testing.T) {
+	casesDir := filepath.Join(t.TempDir(), "cases")
+	caseDir := importServiceCaseFixture(t, casesDir, "data-dir")
+	setHomeDir(t, t.TempDir())
+	dataDir := t.TempDir()
+	workDir := t.TempDir()
+	t.Chdir(workDir)
+
+	baseURL := startRuntimePathsService(t, Config{CaseDir: caseDir, CasesDir: casesDir, DataDir: dataDir})
+
+	var listed struct {
+		Directory string `json:"directory"`
+	}
+	getRuntimePathsJSON(t, baseURL+"/api/agents/scenarios", &listed)
+	if want := filepath.Join(dataDir, "scenarios"); listed.Directory != want {
+		t.Fatalf("scenario directory = %q, want %q", listed.Directory, want)
+	}
+
+	request, err := http.NewRequest(http.MethodPost, baseURL+"/api/agents/config", bytes.NewReader([]byte(`{}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-THOR-Lens-Request", "1")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/agents/config status = %d", response.StatusCode)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "config", "agent_config.yaml")); err != nil {
+		t.Fatalf("the agent configuration was not saved in the data directory: %v", err)
+	}
+	if entries, err := os.ReadDir(workDir); err != nil || len(entries) != 0 {
+		t.Fatalf("the service wrote %d entries to its working directory (read error %v), want none", len(entries), err)
+	}
+}
+
+func getRuntimePathsJSON(t *testing.T, url string, value any) {
+	t.Helper()
+	response, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s status = %d", url, response.StatusCode)
+	}
+	if err := json.NewDecoder(response.Body).Decode(value); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // startRuntimePathsService runs the service with cfg on a free loopback port,
 // without MCP, until the test ends, and returns its URL.
 func startRuntimePathsService(t *testing.T, cfg Config) string {

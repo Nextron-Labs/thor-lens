@@ -91,6 +91,7 @@ func newCaseRuntime(cfg Config, caseDir string) (*caseRuntime, error) {
 		log.Warn().Err(agentErr).Msg("Failed to initialize agent service (agents will not be available)")
 	} else {
 		agentService.SetAssessmentStore(annotations)
+		agentService.SetConfigPath(cfg.AgentConfigPath())
 		// Built-in runs register where MCP checks run provenance.
 		runtime.agentRuns = agentService.runs
 		// With MCP disabled the service gets no URL and refuses to start runs.

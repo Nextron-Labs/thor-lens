@@ -39,12 +39,12 @@ const (
 // Config holds server configuration
 type Config struct {
 	CaseDir             string
-	CasesDir            string // Root used by the no-case launcher for imports and saved cases (default: ./cases)
+	CasesDir            string // Root used by the no-case launcher for imports and saved cases (default: <DataDir>/cases)
 	Port                int
 	MCPStdio            bool   // Enable MCP over stdio
 	MCPPort             int    // MCP HTTP port (-1=default same as web UI, 0=disabled, N=separate loopback port)
 	MCPLegacySSE        bool   // Also serve the legacy SSE transport at /mcp/sse and /mcp/message
-	ScenarioDir         string // Optional: path to scenarios directory (default: ./scenarios in current working directory)
+	ScenarioDir         string // Optional: path to scenarios directory (default: <DataDir>/scenarios)
 	IngestListen        string
 	IngestSenderAddress string
 	IngestCase          string
@@ -64,6 +64,11 @@ type Config struct {
 	// address; zero means half of IngestMaxConnections.
 	IngestMaxConnectionsPerSource int
 	IngestLimits                  IngestLimits
+
+	// DataDir holds the agent configuration (config/), the scenarios
+	// (scenarios/) and the default cases directory (cases/). The default is the
+	// working directory. See ResolveRuntimePaths.
+	DataDir string
 }
 
 const (
@@ -258,6 +263,10 @@ func Run(cfg Config) error {
 
 func run(ctx context.Context, cfg Config) error {
 	var err error
+	cfg, err = ResolveRuntimePaths(cfg)
+	if err != nil {
+		return err
+	}
 	cfg, err = ApplyReceiverDefaults(cfg)
 	if err != nil {
 		return err
@@ -295,9 +304,6 @@ func run(ctx context.Context, cfg Config) error {
 	}
 	defer listeners.close()
 
-	if strings.TrimSpace(cfg.CasesDir) == "" {
-		cfg.CasesDir = "cases"
-	}
 	host, err := newCaseHost(cfg)
 	if err != nil {
 		return err
