@@ -973,6 +973,13 @@ object-based ground truth:
   --ground-truth ./testdata/audit/<ground-truth>.yaml
 ```
 
+`evaluate` needs a case directory (one with `meta.json`) and one of its runs.
+`thorlens-agents` exits as `thorlens` does: `1` when a command fails, such as a
+scenario that does not validate or a failed run, and `2` for a mistake in the
+command line; an interrupted run exits with `130` or `143`. Earlier versions
+exited with `2` for a scenario that did not validate and with `1` for
+command-line mistakes.
+
 Starting a run sends the evidence it uses to the configured model provider, local or cloud. Enabling and selecting a cloud provider (OpenAI, Anthropic, OpenRouter, or cloud Ollama) is the operator's decision, so review the provider's retention terms and your data handling requirements first, and use the redaction settings to mask hostnames, user names, paths, and IP addresses. The former `--allow-cloud` flag is still accepted and ignored.
 
 Detailed agent docs:
@@ -1315,6 +1322,27 @@ when the request does not override `max_actions` (`max_runtime_seconds`,
 `max_llm_calls`, `max_actions`, `max_steps`, `max_depth`, as in a run's
 `limits`). Its `limits` remain the values the file declares. Earlier versions
 sent neither field.
+
+`GET /api/agents/scenarios/content` also answers `hash`, the SHA-256 of the
+file's content. `PUT /api/agents/scenarios/content` takes it back as
+`base_hash` and answers `409` without writing anything when the file changed on
+disk since; without `base_hash` it saves without that check, as earlier
+versions did. A save answers the new content's `hash`, and, when it replaced a
+built-in scenario (a file under `built-in/`), `backup`: the `path` of the copy
+it kept of the replaced file, relative to the scenario directory
+(`.backups/built-in/<name>.yaml.<UTC time>.bak`), and `kept`, how many backups
+of each scenario are kept (5). Scenario listing skips `.backups/`.
+
+Before `POST /api/agents/runs` or `POST /api/agents/runs/batch` accepts a
+start, the server resolves the default provider as the run would, without
+contacting it. No default provider, a provider that is not supported, a
+missing API key (including a `${NAME}` key whose variable is not set) and a
+base URL that is not an absolute `http` or `https` URL answer `400` with the
+reason, and no run is recorded; earlier versions accepted such a start, and
+the run failed at once. An undo (`revert-annotations`) answers `"status":
+"partial"` only when something was left in the case; a run whose annotations
+the analyst removed since is undone `completed`, where earlier versions
+reported its annotations as skipped legacy changes.
 
 `GET /api/agents/runs/{id}/outcome` answers what a run left in the case:
 `verdicts` counts its assessments that were not undone by verdict

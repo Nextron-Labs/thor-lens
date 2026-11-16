@@ -296,10 +296,23 @@ the selected YAML. Saving an existing file:
 2. preserves the file permissions; and
 3. atomically replaces the file only after validation succeeds.
 
-An invalid edit does not replace the existing scenario. Save or cancel changes
-before switching files. The editor updates existing files; create a new YAML
-file inside the configured scenario directory, then select **Refresh** to make
-it available.
+An invalid edit does not replace the existing scenario. The editor updates
+existing files; create a new YAML file inside the configured scenario
+directory, then select **Refresh** to make it available.
+
+Unsaved edits stay in the editor while you visit another view and come back,
+for as long as the case is open; reloading or closing the browser tab asks
+first. **Cancel** and opening another scenario ask before they discard
+unsaved edits. A save names the content the editor loaded (by its SHA-256
+hash): when the file changed on disk since, for example in another tab or an
+editor, the save is refused, the edits stay in the editor, and **Discard
+edits and reload** loads the current file. Before a save replaces a built-in
+scenario (a file under `built-in/`), the server copies the current file to
+`.backups/built-in/<name>.yaml.<UTC time>.bak` in the scenario directory and
+keeps the newest five backups of each scenario; the editor says so while you
+edit a built-in and names the backup after the save. Scenario listing and
+validation skip `.backups/`, so a backup is never offered as a scenario; to
+restore one, copy it back over the scenario file.
 
 ## Validate from the command line
 
@@ -317,6 +330,14 @@ Directory validation is recursive. `validate` exits unsuccessfully when it
 finds invalid YAML; `list` reports invalid files but still lists valid ones.
 Both exit unsuccessfully for a `--scenario-dir` that does not exist.
 
+`thorlens-agents` exits as `thorlens` does: `0` on success, `1` when the
+command fails (a scenario that does not validate, a failed or partial run,
+unmet `evaluate --require-success` criteria), and `2` when the command line is
+wrong (an unknown command or flag, a missing flag, an invalid flag value such
+as a `--server` that is not an http URL). An interrupted run exits with `130`
+or `143` (see below). Earlier versions exited with `2` for a scenario that
+does not validate and with `1` for command-line mistakes.
+
 ## Run a scenario
 
 ### Agent Management
@@ -328,7 +349,24 @@ Both exit unsuccessfully for a `--scenario-dir` that does not exist.
 5. Monitor effective limits, status, progress, investigation trace, steps,
    provider/model, token and request counts, and annotations.
 
-Active runs can be paused, resumed, or stopped. A completed non-dry run can
+Before it starts, the Start Agent dialog shows **Where evidence goes**: the
+default provider and model, the host of the endpoint the run sends evidence
+to, whether that endpoint is **Local** or **Cloud**, and which of hostnames,
+user names, file paths and IP addresses are redacted and which are sent as
+they are. An endpoint is local when its host is `localhost` or a loopback,
+private or link-local address (`127.0.0.0/8`, `::1`, `10.0.0.0/8`,
+`172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `fc00::/7`,
+`fe80::/10`); any other host, a host name on the local network included, and
+Ollama Cloud count as cloud. **Start** is disabled, with the reason, when no
+default provider is set up, the provider is not enabled or has no API key, or
+the agent configuration cannot be loaded. The server checks the same before it
+accepts a start, without contacting the provider, and refuses a start it could
+not carry out with `400` (see the README's HTTP API).
+
+Active runs can be paused, resumed, or stopped. **Pause** takes one click and
+can be undone with **Resume**. **Stop** first asks in a dialog that names the
+run, its runtime, tokens and LLM calls so far, and says that a stopped run
+cannot be resumed. A completed non-dry run can
 undo its attributable annotation changes while retaining the run and trace for
 audit. A stopped run shows as cancelled at once, but its worker can still be
 finishing a model or tool call; undoing its changes is refused until it has
@@ -381,6 +419,10 @@ prints the summary as **Investigation Interrupted**, and exits with `130`
 Earlier versions ended at once on the first signal and left the run without a
 summary.
 
+`--debug` writes `agent-debug-<time>.log` to the working directory with the
+run's statistics and thinking log, which quote case evidence, so the file is
+readable by its owner only (mode `0600`).
+
 The CLI reaches the case only through MCP, and MCP deliberately offers no way to
 write structured assessments, so a CLI run stores none and says so before it
 starts. Its decisions therefore do not appear as assessments in Case review,
@@ -407,6 +449,12 @@ name, time kind, and normalized timestamp.
 
 `--require-success` makes unmet criteria produce a non-zero exit status. Without
 it, the command always prints the JSON report when evaluation succeeds.
+
+`--case` must be a case directory (one with `meta.json`), and `--run-id` one of
+its runs: a run with a record in the case (runs from Agent Management) or with
+annotations attributed to it, also ones removed since (runs of the CLI).
+Anything else is an error, where earlier versions scored it as a run that
+annotated nothing.
 
 Ground-truth version 1 contains:
 
