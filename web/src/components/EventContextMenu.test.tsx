@@ -94,6 +94,20 @@ describe('EventContextMenu', () => {
     ]);
   });
 
+  // As the details' ±30 min: an untimed row's ts is the Unix epoch, and an
+  // invalid one is no time either.
+  it.each<[string, Partial<EventSummary>]>([
+    ['untimed', { ts: '1970-01-01T00:00:00Z', ts_precision: 'none', time_kind: 'UNTIMED' }],
+    ['invalid', { ts: '0001-01-01T00:00:00Z' }],
+  ])('disables Based on time for an %s event', (_state, time) => {
+    const handlers = renderMenu({ ...EVENT, ...time });
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Based on time' }));
+
+    expect({ item: items()[3], pivots: handlers.onShowRelatedTime.mock.calls.length })
+      .toEqual({ item: 'Based on time (disabled)', pivots: 0 });
+  });
+
   it('disables the entity copy and exclusions for an event without an entity', () => {
     renderMenu({ ...EVENT, object_type: 'mutex', entity: '' });
     expect(items().slice(-4)).toEqual([
