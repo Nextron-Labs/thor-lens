@@ -18,6 +18,7 @@ import type { EventSummary } from '../api/types';
 import { SHORTCUTS, shortcutKeyName, type KeyboardHandlers } from '../hooks/shortcuts';
 import { extractParentPath } from '../hooks/useKeyboard';
 import { entityPath } from '../utils/entityPath';
+import { getEventTimeState } from '../utils/eventTime';
 import { AnchoredMenu } from './AnchoredMenu';
 
 type RelatedElementType = 'username' | 'filename' | 'registryKey';
@@ -196,6 +197,8 @@ function OpenEventContextMenu({
   const parentPath = isPath ? extractParentPath(event.entity) : '';
   const canShowLocation = Boolean(parentPath && parentPath !== event.entity);
   const relatedElements = buildRelatedElements(event);
+  // As the details' ±30 min: an untimed event's ts is no time.
+  const hasTimestamp = getEventTimeState(event) === 'timed';
   const bookmarked = event.bookmark_categories?.includes('human') || false;
 
   // The analyst's actions, each with the key that does it to the selected
@@ -289,9 +292,12 @@ function OpenEventContextMenu({
       </Menu.Item>
       <Menu.Item
         leftSection={<IconClock size={14} />}
+        disabled={!hasTimestamp}
         onClick={() => {
-          onShowRelatedTime(event.ts);
-          close();
+          if (hasTimestamp) {
+            onShowRelatedTime(event.ts);
+            close();
+          }
         }}
       >
         Based on time
