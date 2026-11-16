@@ -3,6 +3,7 @@
 package filelock
 
 import (
+	"errors"
 	"os"
 	"time"
 )
@@ -42,6 +43,11 @@ func Acquire(path string) (*Lock, error) {
 		return nil, err
 	}
 	return &Lock{file: file, path: path}, nil
+}
+
+// AcquireShared returns errors.ErrUnsupported: an owner file has one owner.
+func AcquireShared(path string) (*Lock, error) {
+	return nil, errors.ErrUnsupported
 }
 
 // Held reports whether another owner holds the lock on the file at path: here,

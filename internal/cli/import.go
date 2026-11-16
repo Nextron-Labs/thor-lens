@@ -45,7 +45,7 @@ Imports are staged and published only after all evidence and diagnostics are
 written successfully and synced to disk. Ctrl-C or SIGTERM stops an import and
 deletes what it staged; nothing is published. Existing cases are rejected
 unless --replace is used, and --replace refuses a case that a THOR Lens service
-has open. Anything else with the case's name, such as a folder without
+or an MCP stdio session has open. Anything else with the case's name, such as a folder without
 meta.json and events, is refused with or without --replace and left alone.
 
 --replace keeps the previous case, with its tags, comments, bookmarks, and agent

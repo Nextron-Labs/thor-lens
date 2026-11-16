@@ -371,11 +371,20 @@ anything is imported, and stays as it was (see [import says the path is not a
 THOR Lens case](#import-says-the-path-is-not-a-thor-lens-case)). A case whose
 `meta.json` is damaged can still be replaced.
 
-`--replace` refuses a case that a THOR Lens service has open, before it imports
-anything: close the case in that service, or stop it, and run the import again.
-While the import runs it holds the case lock itself, so a service that tries to
-open the old case meanwhile reports that the case is open in another THOR Lens
-process.
+`--replace` refuses a case that a THOR Lens service or an MCP stdio session
+(`thorlens serve --mcp-stdio`) has open, before it imports anything: close the
+case in that service, or stop it or the session, and run the import again (see
+[import --replace says the case is open](#import---replace-says-the-case-is-open)).
+While the import runs it holds the case locks itself, so a service that tries
+to open the old case meanwhile reports that the case is open in another THOR
+Lens process, and a stdio session that starts meanwhile stops with `case <name>
+is being replaced by thorlens import --replace`. On Linux and macOS it holds
+them until the new case is in place. Windows cannot rename a folder in which a
+file is open, so there the import lets go of the locks right before it renames
+the old case away; a process that opens the case in that moment keeps files in
+it open, Windows refuses the rename, and the import fails with the case as it
+was. Either way, nothing goes on writing to the old case after it was renamed.
+MCP stdio sessions of earlier versions take no lock and are not detected.
 
 The previous case is kept, not deleted. It is renamed, not copied, to the hidden
 directory `<cases-dir>/.replaced-<name>-<UTC time>`, for example
@@ -1679,6 +1688,17 @@ hidden `.replaced-<name>-<UTC time>` directory next to the new case, and the
 import summary prints its path. [Replacing a case](#replacing-a-case) describes
 how to copy the notes into the new case and how to delete the old directory.
 With `--discard-previous` the previous case is deleted instead.
+
+### import --replace says the case is open
+
+`thorlens import --replace` stops before it imports anything with `case <path>
+is open in another THOR Lens process` when a `thorlens serve` has the case open,
+or with `case <path> is open in an MCP stdio session (thorlens serve
+--mcp-stdio)` when an MCP client has started a stdio session on it. Close the
+case in the web interface or stop that service, or end the session (for most
+clients, quit the client or turn the server off in its settings), and run the
+import again. Each stdio session holds a shared lock, `.thorlens.shared.lock`
+in the case directory, until it exits; the file itself stays and is harmless.
 
 ### import says the path is not a THOR Lens case
 
