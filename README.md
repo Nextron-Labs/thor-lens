@@ -44,6 +44,8 @@ work separate from the immutable evidence.
   editing, execution, and evaluation.
 - [`docs/test-data.md`](docs/test-data.md) describes demo logs, fixtures, and
   ground truth.
+- [`docs/operations.md`](docs/operations.md) covers the data directory,
+  upgrades, backups, sizing, and hardening.
 
 ## Screenshots
 
@@ -414,7 +416,10 @@ Start THOR Lens without a case to import an audit trail or select a saved case:
 ```
 
 The server listens on the fixed loopback address `127.0.0.1` and HTTP port
-`8080` by default, and stores browser imports below `./cases/`. The port and
+`8080` by default, and stores browser imports below `./cases/`. It keeps its
+cases, scenarios and agent configuration below its working directory, or below
+`--data-dir` when that is given, and prints their absolute paths at start (see
+[Operations](docs/operations.md#where-the-files-are)). The port and
 cases directory can be changed explicitly; the HTTP bind address remains
 loopback-only:
 
@@ -441,9 +446,12 @@ Serve options:
 | Option | Description |
 |--------|-------------|
 | `--case, -c` | Optional path to an imported case directory to open immediately. |
-| `--cases-dir` | Directory containing saved cases and receiving browser imports. Default: `./cases`. |
+| `--cases-dir` | Directory containing saved cases and receiving browser imports. Default: `<data-dir>/cases`. |
 | `--port, -p` | Local HTTP server port. Default: `8080`. |
-| `--scenario-dir` | Path to scenarios for the agent UI. Default: `./scenarios`. |
+| `--scenario-dir` | Path to scenarios for the agent UI. Default: `<data-dir>/scenarios`. Missing built-in scenarios are written there at start; existing files are never replaced. |
+| `--data-dir` | Directory for the agent configuration (`config/agent_config.yaml`), the scenarios (`scenarios/`) and the cases (`cases/`). Default: the working directory. |
+| `--query-memory-mib` | MiB of memory each query engine may hold before it spills to disk. Default: `0`, half of the machine's memory. |
+| `--query-temp-dir` | Directory below which query engines spill, each in a directory of its own that is removed when it closes. Default: the operating system's temporary directory. |
 | `--mcp-stdio` | Run MCP over stdio only; no web server is started. Requires `--case`. |
 | `--mcp-port` | MCP HTTP port. Default: same as the web UI; `0` disables MCP, and with it the start of built-in agent runs; a positive different port starts a separate loopback-only MCP listener. Preferred endpoint: `/mcp`. |
 | `--mcp-legacy-sse` | Also serve the legacy SSE transport at `/mcp/sse` and `/mcp/message` for clients that cannot use `/mcp`. Off by default; without it those routes answer `404`. Cannot be combined with `--mcp-stdio` or `--mcp-port 0`. |
@@ -909,8 +917,10 @@ when the engine's mutation policy permits it.
 
 Agents support:
 
-- Mission-based YAML scenarios in `./scenarios/`.
-- Built-in scenarios under `./scenarios/built-in/`.
+- Mission-based YAML scenarios in the scenario directory (`./scenarios/`, or
+  `scenarios/` in `--data-dir`).
+- Built-in scenarios under `built-in/` in it, which every start writes when
+  they are missing.
 - Validated viewing and editing of existing scenario files in the Agent Management UI.
 - Deterministic score-shadow correlation for connecting high-score seeds with related low-score evidence.
 - Deterministic candidate discovery that bounds the initial evidence set before

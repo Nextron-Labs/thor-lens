@@ -11,7 +11,11 @@ application workflow, execution behavior, and run evaluation.
 ## Discovery and file safety
 
 By default, `thorlens serve` recursively discovers `.yaml` and `.yml` files
-under `./scenarios`. Use `--scenario-dir <path>` to select another root.
+under `scenarios/` in its data directory (`--data-dir`, by default the working
+directory). Use `--scenario-dir <path>` to select another root. The built-in
+scenarios are part of the binary: every start writes the ones missing from
+`built-in/` below that root and never replaces a file that is there (see
+[Operations](../operations.md#where-the-files-are)).
 
 - Hidden sub-directories and sub-directories whose names begin with `test-`
   are skipped; the root itself is always scanned.

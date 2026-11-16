@@ -20,6 +20,8 @@ and day-to-day use; the pages here cover individual subsystems in more detail.
   execution, and run evaluation
 - [Demo and test logs](test-data.md): release-log curation, local fixtures,
   importing, ground truth, and raw-record compatibility
+- [Operations](operations.md): the data directory, upgrade and downgrade,
+  backup, durability, sizing, and hardening
 
 ## Runtime components
 
