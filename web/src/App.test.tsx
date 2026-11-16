@@ -244,6 +244,14 @@ async function respond(method: string, url: URL, body?: string): Promise<Respons
     }
     const outcome = server.agentOutcomes.get(path.match(/^\/api\/agents\/runs\/([^/]+)\/outcome$/)?.[1] ?? '');
     if (outcome) return json(outcome);
+    // The Agents page loads the outcomes of its runs in one request.
+    if (path === '/api/agents/run-outcomes') {
+      const runIDs = url.searchParams.getAll('run_id');
+      return json({
+        outcomes: runIDs.flatMap((runID) => server.agentOutcomes.get(runID) ?? []),
+        not_found: runIDs.filter((runID) => !server.agentOutcomes.has(runID)),
+      });
+    }
     const detail = path.match(/^\/api\/event\/([0-9a-f]{16})$/);
     if (detail) {
       await server.detailGates.get(detail[1]);
