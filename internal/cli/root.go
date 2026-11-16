@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
+	"github.com/NextronSystems/thor-lens/internal/logging"
 	"github.com/NextronSystems/thor-lens/internal/version"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
@@ -19,7 +21,19 @@ const (
 	exitUsage   = 2 // the command line is wrong
 )
 
-var debugMode bool
+var (
+	debugMode bool
+	logLevel  string
+	logFormat string
+)
+
+// logLevels are the values of --log-level.
+var logLevels = map[string]zerolog.Level{
+	"debug": zerolog.DebugLevel,
+	"info":  zerolog.InfoLevel,
+	"warn":  zerolog.WarnLevel,
+	"error": zerolog.ErrorLevel,
+}
 
 var rootCmd = &cobra.Command{
 	Use:   "thorlens",
@@ -47,14 +61,8 @@ is wrong.`,
 	SilenceErrors: true,
 	SilenceUsage:  true,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-		// Configure logging based on debug flag
-		if debugMode {
-			zerolog.SetGlobalLevel(zerolog.DebugLevel)
-			log.Logger = log.Output(zerolog.ConsoleWriter{Out: os.Stderr})
-			log.Debug().Msg("Debug logging enabled")
-		} else {
-			zerolog.SetGlobalLevel(zerolog.InfoLevel)
-			log.Logger = log.Output(zerolog.ConsoleWriter{Out: os.Stderr, TimeFormat: "3:04PM"})
+		if err := configureLogging(); err != nil {
+			return err
 		}
 		// cobra checks the required flags only after this hook. Checking them
 		// here reports a missing one as a flag error.
@@ -63,6 +71,31 @@ is wrong.`,
 		}
 		return nil
 	},
+}
+
+// configureLogging sets the level and format of the process log on stderr
+// from --log-level and --log-format. --debug is --log-level debug, and wins
+// over a --log-level given with it.
+func configureLogging() error {
+	level, ok := logLevels[strings.ToLower(logLevel)]
+	if !ok {
+		return usageErrorf("invalid --log-level %q: use debug, info, warn or error", logLevel)
+	}
+	if debugMode {
+		level = zerolog.DebugLevel
+	}
+	var json bool
+	switch strings.ToLower(logFormat) {
+	case "console":
+	case "json":
+		json = true
+	default:
+		return usageErrorf("invalid --log-format %q: use console or json", logFormat)
+	}
+	zerolog.SetGlobalLevel(level)
+	log.Logger = logging.New(os.Stderr, json)
+	log.Debug().Msg("Debug logging enabled")
+	return nil
 }
 
 // Execute runs the command line of the process. It prints an error as one line
@@ -127,7 +160,9 @@ func noArguments(hint string) cobra.PositionalArgs {
 }
 
 func init() {
-	rootCmd.PersistentFlags().BoolVar(&debugMode, "debug", false, "Enable debug logging")
+	rootCmd.PersistentFlags().BoolVar(&debugMode, "debug", false, "Enable debug logging (same as --log-level debug, and wins over another --log-level)")
+	rootCmd.PersistentFlags().StringVar(&logLevel, "log-level", "info", "Lowest level logged: debug, info, warn or error")
+	rootCmd.PersistentFlags().StringVar(&logFormat, "log-format", "console", "Log line format: console (colored only on a terminal) or json (one object per line); times are UTC with milliseconds")
 	rootCmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return flagError(err)
 	})
