@@ -43,7 +43,13 @@ import {
   type StructuredScalar,
   type StructuredValue,
 } from '../utils/structuredData';
-import { getThorScoreColor, getThorScoreLabel } from '../utils/thorScore';
+import {
+  getThorLevelBand,
+  getThorScoreBand,
+  getThorScoreColor,
+  getThorScoreLabel,
+  scoreBandColor,
+} from '../utils/thorScore';
 import { timeKindLabel } from '../utils/timeKind';
 
 const URL_PATTERN = /^https?:\/\//i;
@@ -640,6 +646,11 @@ export function OverviewDetails({
   // A process's entity is its command line, and a file's its path.
   if (!keyFields.some(([, value]) => value === entity)) fields.push(['entity', entity]);
   fields.push(['object_id', objectId]);
+  // THOR's own level, when it names another band than the score's: THOR
+  // writes an Alert only for a reason that scores 80 or more, so weaker
+  // reasons that add up to 81–90 stay a Warning in its log.
+  const levelBand = level ? getThorLevelBand(level) : null;
+  const otherLevelBand = levelBand !== getThorScoreBand(score) ? levelBand : null;
 
   return (
     <Stack gap="xs">
@@ -668,6 +679,14 @@ export function OverviewDetails({
             <Text size="xs" c="dimmed">
               Aggregated score from findings
             </Text>
+            {otherLevelBand ? (
+              <Text size="xs" className="overview-score-level">
+                THOR level:{' '}
+                <Text span inherit fw={700} style={{ color: scoreBandColor(otherLevelBand, 'css') }}>
+                  {level}
+                </Text>
+              </Text>
+            ) : null}
           </Box>
         </Box>
       ) : null}

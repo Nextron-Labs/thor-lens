@@ -282,6 +282,21 @@ other minimum works as before. The host strip and its legend use teal, aqua,
 blue, and lavender, with a light gray for **Other**, which no score color comes
 near. A host keeps its color when another host joins the breakdown.
 
+Hosts and object types use no yellow, orange, red, or pink, so neither looks
+like a score. Outside the timeline, in **Operations**, the receiver panels, the
+seal and scan deletion dialogs, and the case summary, a host's swatch comes from
+its name: the comparison color the host prefers in the timeline, or a deeper or
+lighter shade of it (deep teal, cerulean, pale periwinkle, or plum), so the host
+has the same swatch in each of these views. The **Type** column, the bucket
+tooltip, and the Case view's item icons give each object type its own color from
+green through blue to violet, with black text on the Type badge: green for
+execution evidence such as processes, AmCache, and the shim cache, blue for the
+registry, and violet for persistence such as services, scheduled tasks, and
+autoruns. Log lines and types without a color of their own are gray. When THOR's
+stored level names another band than the score, the **Overview** score card adds
+it, for example `THOR level: Warning` on an Alert card for a record that weaker
+reasons score 81 to 90; when the two agree, the card shows only the band.
+
 THOR Lens chooses a bar size from the visible width and range. The Bar size
 selector can override it with an available minute, hour, day, week, month, or
 year interval. Drag across the plot to select a range, click a bucket to zoom,
