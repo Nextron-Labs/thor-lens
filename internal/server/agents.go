@@ -649,7 +649,9 @@ func (s *AgentService) RevertRunAnnotations(runID string) (string, storage.Agent
 	if err != nil {
 		return "", storage.AgentAnnotationRevertResult{}, err
 	}
-	countLegacyRevertSkips(run, &result)
+	if err := countLegacyRevertSkips(annotations, run, &result); err != nil {
+		return "", storage.AgentAnnotationRevertResult{}, err
+	}
 	revertStatus := "completed"
 	if result.Skipped > 0 {
 		revertStatus = "partial"
@@ -673,7 +675,9 @@ func (s *AgentService) PreviewRunRevert(runID string) (storage.AgentAnnotationRe
 	if err != nil {
 		return storage.AgentAnnotationRevertResult{}, err
 	}
-	countLegacyRevertSkips(run, &result)
+	if err := countLegacyRevertSkips(annotations, run, &result); err != nil {
+		return storage.AgentAnnotationRevertResult{}, err
+	}
 	return result, nil
 }
 
@@ -726,17 +730,28 @@ func (s *AgentService) revertableRun(runID string) (*storage.AnnotationsStore, *
 }
 
 // countLegacyRevertSkips counts the annotations a run's record says it made
-// as skipped when no provenance of the run was found: an earlier version
-// wrote them without provenance, and the undo cannot find them.
-func countLegacyRevertSkips(run *status.AgentRun, result *storage.AgentAnnotationRevertResult) {
+// as skipped when the run left no provenance at all: an earlier version wrote
+// them without provenance, and the undo cannot find them. A run with
+// provenance whose undo found nothing open has nothing left in the case: the
+// analyst removed what it added.
+func countLegacyRevertSkips(annotations *storage.AnnotationsStore, run *status.AgentRun, result *storage.AgentAnnotationRevertResult) error {
 	observedAnnotations := result.TagsRemoved + result.TagsPreserved + result.CommentsRemoved +
 		result.BookmarksRemoved + result.BookmarksRestored + result.BookmarksPreserved + result.Skipped
-	if observedAnnotations == 0 && run != nil && run.Stats != nil {
-		legacyActions := run.Stats.TagsApplied + run.Stats.CommentsAdded + run.Stats.BookmarksSet
-		if legacyActions > 0 {
-			result.Skipped = legacyActions
-		}
+	if observedAnnotations != 0 || run == nil || run.Stats == nil {
+		return nil
 	}
+	legacyActions := run.Stats.TagsApplied + run.Stats.CommentsAdded + run.Stats.BookmarksSet
+	if legacyActions == 0 {
+		return nil
+	}
+	records, err := annotations.GetAnnotationProvenance(storage.AnnotationProvenanceFilter{RunID: run.RunID, Limit: 1})
+	if err != nil {
+		return err
+	}
+	if len(records) == 0 {
+		result.Skipped = legacyActions
+	}
+	return nil
 }
 
 // AnnotationOnlyRuns lists the runs that still have changes in the case but
