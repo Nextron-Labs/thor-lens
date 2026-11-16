@@ -252,6 +252,7 @@ var annotationMigrations = []func(*sql.Tx) error{
 	migrateUnversionedAnnotations,            // to version 1
 	migrateCaseVerdicts,                      // to version 2
 	migrateExclusionOriginAndCommentDeletion, // to version 3
+	migrateTagMerges,                         // to version 4
 }
 
 // oldestReadableAnnotationVersion is the oldest schema version this build
@@ -262,10 +263,12 @@ var annotationMigrations = []func(*sql.Tx) error{
 // of exclusion filters and the deletion time of comments. A read of them
 // checks schemaAtLeast(3) and, on an older database, reads every filter as
 // one whose origin was not recorded and every comment as live, which is all
-// such a database can hold.
+// such a database can hold. Version 4 adds the tag_merges table, which only a
+// tag merge and its Undo use, and SQLite refuses both on such a database.
 //
-// A build older than version 3 refuses a version 3 database
-// (annotationSchemaTooNewError) instead of writing to it.
+// A build older than version 3 refuses a version 3 database, and one older
+// than version 4 a version 4 database (annotationSchemaTooNewError), instead
+// of writing to it.
 const oldestReadableAnnotationVersion = 1
 
 // migrate brings the database to the schema version of this build. Opening a
@@ -603,6 +606,23 @@ func migrateExclusionOriginAndCommentDeletion(tx *sql.Tx) error {
 	}
 	if _, err := tx.Exec("CREATE INDEX IF NOT EXISTS idx_comments_live ON comments(deleted_at, category, event_id)"); err != nil {
 		return fmt.Errorf("create the live comment index: %w", err)
+	}
+	return nil
+}
+
+// migrateTagMerges adds tag_merges, which records each merge of tags with
+// what it changed, as JSON, so that one Undo reverts it (see MergeTags).
+func migrateTagMerges(tx *sql.Tx) error {
+	if _, err := tx.Exec(`
+		CREATE TABLE IF NOT EXISTS tag_merges (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			target TEXT NOT NULL,
+			sources TEXT NOT NULL,
+			changes TEXT NOT NULL,
+			created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+			undone_at TEXT
+		)`); err != nil {
+		return fmt.Errorf("create the tag merge table: %w", err)
 	}
 	return nil
 }

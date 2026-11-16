@@ -1131,6 +1131,8 @@ The local HTTP API has these route groups; the web UI uses most of them:
 | Buckets | `GET /api/buckets`, `/api/buckets-by-type`, `/api/buckets-by-score` |
 | Events | `GET /api/events`, `GET /api/event/{id}`, `GET /api/reference-targets`, and lane-aware `GET /api/case-events` (`actionable`, `needs_review`, `ai_cleared`, or `dismissed`; annotation `types` include `assessment`; `run_id` keeps one agent run's events; a row that Needs review holds for a benign AI verdict on a score of 60 or higher carries `case_lane_reason: "benign_high_score"`) |
 | Tags and comments | `GET/POST /api/event/{id}/tags`, `DELETE /api/event/{id}/tags/{tag}`, `GET/POST /api/event/{id}/comments`, `DELETE /api/event/{id}/comments/{commentId}`, `POST /api/event/{id}/comments/{commentId}/restore`, `GET/DELETE /api/tags` |
+| Tag merge | `POST /api/tags/merge` (gives the chosen tags one name; see below) |
+| Tag merge Undo | `POST /api/tags/merge/{id}/undo` (reverts that merge) |
 | Bookmarks | `PUT/DELETE /api/event/{id}/bookmark` |
 | Case disposition | `PUT/DELETE /api/event/{id}/case-disposition` (an analyst's verdict; see below) |
 | Selections | `GET/POST /api/selections`, `GET/POST /api/selections/{id}/events`, `DELETE /api/selections/{id}/events/{eventId}` |
@@ -1382,6 +1384,20 @@ each tag. With `include=origin` each tag maps to `{"count": <events>, "human":
 analyst tagged, and those an agent tagged, so an event both tagged counts in
 `human` and in `agent`. Any other `include` value answers `400`. The web UI
 asks for the origins to mark each tag in its Tags filter.
+
+`POST /api/tags/merge` with `{"sources": ["<tag>", ...], "target": "<tag>"}`
+gives every tag named in `sources`, an analyst's or an agent's, the name
+`target`, in one transaction; an event that already carries `target` in that
+origin keeps one, and an agent tag keeps its run provenance. It answers
+`{"merge_id", "target", "sources", "human", "agent", "collapsed"}`: the tags it
+changed by origin, and how many of them folded into an existing `target`.
+`POST /api/tags/merge/{merge_id}/undo` restores the tags and their provenance
+as they were. The target follows the rules of `POST /api/event/{id}/tags`
+(`400`); a source that no event carries answers `404`, as does the Undo of an
+unknown merge or one already undone, and an Undo after a merged tag was
+removed or its run undone answers `409`. `case:not-relevant` cannot be merged. The merge record
+is schema version 4 of `annotations.sqlite`, which opening a case writes; a
+build that supports only version 3 then refuses the case.
 
 The web UI polls the case summaries, so they leave out lists that can be large.
 In a received case, `ingestion.scans` and `ingestion.sources` hold one entry per
