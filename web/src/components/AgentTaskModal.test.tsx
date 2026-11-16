@@ -101,8 +101,26 @@ const history: AgentRun[] = [
 
 let started: Array<{ url: string; body: Record<string, unknown> }>;
 
+const noRedaction = { strip_hostnames: false, strip_usernames: false, strip_paths: false, strip_ips: false };
+
+// An agent configuration whose default provider is enabled with settings.
+function agentConfig(provider: string, settings: Record<string, unknown>, redaction = noRedaction) {
+  const off = { enabled: false, model: '' };
+  return {
+    default_provider: provider,
+    providers: { openai: off, anthropic: off, openrouter: off, ollama: off, gemini: off, [provider]: { enabled: true, ...settings } },
+    llm: { timeout_seconds: 120, retry_attempts: 2, structured_output_retries: 1, max_output_tokens: 4096 },
+    default_limits: { max_events_per_expansion: 10, max_context_tokens: 8000 },
+    safety: { redaction },
+  };
+}
+
+// GET /api/agents/config: a body, or a Response for an error.
+let configAnswer: unknown;
+
 beforeEach(() => {
   started = [];
+  configAnswer = agentConfig('ollama', { model: 'gemma4:31b', base_url: 'http://localhost:11434', has_key: false });
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(String(input), window.location.origin);
     const json = (body: unknown) => new Response(JSON.stringify(body), {
@@ -111,6 +129,9 @@ beforeEach(() => {
     });
     if (url.pathname === '/api/agents/scenarios') {
       return json({ scenarios: [neighborhood, persistence], directory: 'scenarios', count: 2, errors: [] });
+    }
+    if (url.pathname === '/api/agents/config') {
+      return configAnswer instanceof Response ? configAnswer : json(configAnswer);
     }
     if (url.pathname === '/api/agents/runs' || url.pathname === '/api/agents/runs/batch') {
       started.push({ url: url.pathname, body: JSON.parse(String(init.body)) });
@@ -207,5 +228,115 @@ describe('AgentTaskModal before a start', () => {
     expect(within(sweep).getByText(/^No past runs of this scenario on this case/)).toBeTruthy();
     expect(within(modal).getByRole('textbox', { name: 'Max actions' }).getAttribute('placeholder'))
       .toBe('Scenario defaults: 4,500 / 150');
+  });
+});
+
+// The dialog says where the case's evidence goes before the analyst starts:
+// the provider and model, the endpoint's host, whether that host is local
+// (loopback or private network) or cloud, and what is redacted.
+describe('AgentTaskModal destination', () => {
+  async function destination() {
+    const modal = await dialog();
+    const group = await within(modal).findByRole('group', { name: 'Where evidence goes' });
+    return { modal, group };
+  }
+
+  function texts(group: HTMLElement): string[] {
+    return Array.from(group.querySelectorAll('p, span'))
+      .filter((node) => node.children.length === 0)
+      .map((node) => node.textContent ?? '');
+  }
+
+  it('names a local provider, its endpoint and that nothing is redacted', async () => {
+    renderModal();
+    const { modal, group } = await destination();
+
+    expect(texts(group)).toEqual(expect.arrayContaining([
+      'Provider: Ollama · gemma4:31b',
+      'Endpoint: localhost:11434',
+      'Local endpoint',
+      'Evidence from this case goes to localhost:11434, on this machine or its private network.',
+      'Redacted: nothing. Sent as they are: hostnames, user names, file paths, IP addresses.',
+    ]));
+    expect(within(modal).getByRole('button', { name: 'Start Agent' }).hasAttribute('disabled')).toBe(false);
+  });
+
+  it('says that evidence leaves the machine for a cloud provider', async () => {
+    configAnswer = agentConfig('openai', { model: 'gpt-5.6-terra', has_key: true },
+      { ...noRedaction, strip_hostnames: true, strip_usernames: true });
+    renderModal();
+    const { group } = await destination();
+
+    expect(texts(group)).toEqual(expect.arrayContaining([
+      'Provider: OpenAI · gpt-5.6-terra',
+      'Endpoint: api.openai.com',
+      'Cloud endpoint',
+      'Evidence from this case leaves this machine for api.openai.com.',
+      'Redacted: hostnames, user names. Sent as they are: file paths, IP addresses.',
+    ]));
+  });
+
+  it('counts loopback and private network addresses as local and any other host as cloud', async () => {
+    for (const [baseUrl, want] of [
+      ['https://192.168.1.20:11434', 'Local endpoint'],
+      ['https://10.0.0.5', 'Local endpoint'],
+      ['http://[::1]:11434', 'Local endpoint'],
+      ['https://172.32.0.1', 'Cloud endpoint'],
+      ['https://ollama.example.org', 'Cloud endpoint'],
+    ]) {
+      configAnswer = agentConfig('ollama', { model: 'gemma4:31b', base_url: baseUrl });
+      renderModal();
+      const { group } = await destination();
+      expect(texts(group), baseUrl).toContain(want);
+      cleanup();
+    }
+  });
+
+  it('cannot start without a provider and says why', async () => {
+    configAnswer = { ...agentConfig('ollama', {}), default_provider: '' };
+    (configAnswer as { providers: Record<string, { enabled: boolean }> }).providers.ollama.enabled = false;
+    renderModal();
+    const modal = await dialog();
+
+    const reason = await within(modal).findByRole('alert', { name: 'Start is unavailable' });
+    expect(reason.textContent).toContain('No model provider is set up. Choose one in Configure LLM.');
+    expect(within(modal).getByRole('button', { name: 'Start Agent' }).hasAttribute('disabled')).toBe(true);
+    expect(within(modal).queryByRole('group', { name: 'Where evidence goes' })).toBeNull();
+  });
+
+  it('cannot start a provider that has no API key', async () => {
+    configAnswer = agentConfig('anthropic', { model: 'claude-sonnet-4-6', has_key: false });
+    renderModal();
+    const modal = await dialog();
+
+    const reason = await within(modal).findByRole('alert', { name: 'Start is unavailable' });
+    expect(reason.textContent).toContain('Anthropic has no API key. Add one in Configure LLM.');
+    expect(within(modal).getByRole('button', { name: 'Start Agent' }).hasAttribute('disabled')).toBe(true);
+  });
+
+  it('cannot start when the configuration does not load', async () => {
+    configAnswer = new Response(JSON.stringify({ error: 'disk I/O error' }), {
+      status: 500,
+      statusText: 'Internal Server Error',
+      headers: { 'Content-Type': 'application/json' },
+    });
+    renderModal();
+    const modal = await dialog();
+
+    const reason = await within(modal).findByRole('alert', { name: 'Start is unavailable' });
+    expect(reason.textContent).toContain('The agent configuration could not be loaded: API error: 500 Internal Server Error: disk I/O error');
+    expect(within(modal).getByRole('button', { name: 'Start Agent' }).hasAttribute('disabled')).toBe(true);
+  });
+
+  it('cannot start when the stored configuration file does not load', async () => {
+    configAnswer = { ...agentConfig('ollama', { model: 'gemma4:31b' }), load_error: 'config/agent_config.yaml: yaml: line 3: bad indentation' };
+    renderModal();
+    const modal = await dialog();
+
+    const reason = await within(modal).findByRole('alert', { name: 'Start is unavailable' });
+    expect(reason.textContent).toContain(
+      'The stored agent configuration does not load: config/agent_config.yaml: yaml: line 3: bad indentation. Fix it in Configure LLM.',
+    );
+    expect(within(modal).getByRole('button', { name: 'Start Agent' }).hasAttribute('disabled')).toBe(true);
   });
 });
