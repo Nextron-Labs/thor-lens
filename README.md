@@ -398,7 +398,8 @@ for good.
 To carry the old notes over, stop `thorlens serve` and, before you open the new
 case, copy the stores from the kept directory. Notes belong to event IDs, which
 stay the same when the same log files (same names and content) are imported
-under the same case name. Copy every file that starts with the store name: after
+under the same case name; for inputs that share a file name, the folders that
+tell them apart count as part of the name (see [Architecture](#architecture)). Copy every file that starts with the store name: after
 an unclean shutdown the `-wal` file holds recent notes that the main file does
 not yet contain.
 
@@ -1491,6 +1492,25 @@ SQLite annotations, dispositions, and AI assessments ---------^
 ```
 
 Every timeline event has a deterministic `event_id` derived from stable event fields, so annotations can survive re-imports when the underlying evidence is unchanged. `import --replace` keeps the previous case's annotation stores so they can be carried over; see [Replacing a case](#replacing-a-case).
+
+The ID also depends on the case name and on the name of the input file, which
+`source_file` and `meta.json`'s `source_files` record. An input is named by its
+file name; for the ID a `.gz`, `.zst`, or `.zstd` suffix does not count, so a
+compressed and a decompressed copy get the same IDs. When inputs of one import
+share a file name, each is named instead by the shortest end of its absolute
+path that none of the others has, in forward slashes on every platform:
+`--log ev/hostA/thor.jsonl --log ev/hostB/thor.jsonl` names them
+`hostA/thor.jsonl` and `hostB/thor.jsonl` from any working directory and
+however the paths are typed (`./ev/...`, `ev/...`, or absolute). A file given
+twice, once relative and once absolute, is imported twice, as `thor.jsonl` and
+`thor.jsonl#input-2`. No local path is stored beyond the folders that tell the
+inputs apart. Inputs whose file names differ, and single inputs, keep the bare
+file name, as browser imports (which refuse two files of the same name) and
+network-received cases (whose source files never share a name) always do. A
+case imported by an earlier version from inputs that share a file name keeps
+its IDs and `source_file` values, the paths as they were typed, until it is
+imported again; the new import gives those inputs new IDs, so notes on their
+events do not carry over.
 
 ## Troubleshooting
 

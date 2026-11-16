@@ -635,8 +635,9 @@ func TestDuplicateLogicalBasenamesUseReversibleSourcePaths(t *testing.T) {
 		}
 		gotSources[event.SourceFile] = true
 	}
-	for _, path := range paths {
-		want := filepath.ToSlash(filepath.Clean(path))
+	// The shortest path suffix that tells the inputs apart, never the
+	// absolute path.
+	for _, want := range []string{"host-a/input.jsonl", "host-b/input.jsonl"} {
 		if !gotSources[want] {
 			t.Fatalf("source provenance = %#v, missing reversible path %q", gotSources, want)
 		}
