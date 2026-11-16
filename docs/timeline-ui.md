@@ -170,7 +170,9 @@ one origin, **All**, **Human**, and **AI** narrow the list to the tags that
 origin added. Neither the search nor the origin choice filters the evidence:
 selecting a tag finds every event that carries it, whoever added it, while
 **Show Only**'s **Tagged** finds the events that an analyst or AI tagged with
-any tag.
+any tag. AI agents store each tag in one
+[canonical form](MCP.md#canonical-tags), such as `cobalt-strike` for
+`CobaltStrike`; tags an analyst types keep their spelling.
 
 Selecting a counted value lists the events counted for it, and excluding it
 lists the rest. Object Types ignores case and the blanks around a type, so it
