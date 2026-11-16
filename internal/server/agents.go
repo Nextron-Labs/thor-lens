@@ -218,6 +218,9 @@ func (s *AgentService) StartRun(ctx context.Context, scenarioPath string, agentC
 		return "", agentErrorf(errAgentInvalidRequest, "invalid agent configuration: %w", err)
 	}
 	agentConfig = &normalizedConfig
+	if err := checkRunProvider(agentConfig); err != nil {
+		return "", err
+	}
 
 	resolvedPath, err := s.resolveScenarioPath(scenarioPath)
 	if err != nil {
