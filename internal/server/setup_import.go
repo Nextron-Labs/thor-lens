@@ -432,11 +432,13 @@ func (h *caseHost) registerImportJob(upload *uploadedImport) (*importJobState, *
 	if _, err := os.Lstat(upload.caseDir); err == nil {
 		return nil, &apiError{status: http.StatusConflict, msg: "a case with this name already exists"}
 	} else if !os.IsNotExist(err) {
+		log.Error().Err(err).Msg("Could not inspect the destination case of a browser import")
 		return nil, internalError("could not inspect destination case")
 	}
 
 	jobID, err := newImportJobID()
 	if err != nil {
+		log.Error().Err(err).Msg("Could not create a browser import job")
 		return nil, internalError("could not create import job")
 	}
 	ctx, cancel := context.WithCancel(h.shutdownContext())
@@ -517,6 +519,7 @@ func (h *caseHost) reserveUploadCase(caseName string) (int, string) {
 	if _, err := os.Lstat(caseDir); err == nil {
 		return http.StatusConflict, "a case with this name already exists"
 	} else if !os.IsNotExist(err) {
+		log.Error().Err(err).Msg("Could not inspect the destination case of a browser upload")
 		return http.StatusInternalServerError, "could not inspect destination case"
 	}
 	h.jobsMu.Lock()
@@ -934,7 +937,7 @@ func (h *caseHost) handleImportDiagnostics(w http.ResponseWriter, r *http.Reques
 			writeJSON(w, response)
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "could not read import diagnostics")
+		writeInternalError(w, r, "could not read import diagnostics", err)
 		return
 	}
 	defer file.Close()
@@ -946,7 +949,7 @@ func (h *caseHost) handleImportDiagnostics(w http.ResponseWriter, r *http.Reques
 			if errors.Is(err, io.EOF) {
 				break
 			}
-			writeError(w, http.StatusInternalServerError, "could not parse import diagnostics")
+			writeInternalError(w, r, "could not parse import diagnostics", err)
 			return
 		}
 		rawLine := record.RawLine

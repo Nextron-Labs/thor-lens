@@ -214,8 +214,8 @@ func (h *caseHost) registerRoutes(mux *http.ServeMux) {
 	if err != nil {
 		// getStaticHandler only fails for an invalid embedded filesystem, which is
 		// a build error. Preserve Run's error-returning API through this handler.
-		mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
-			writeError(w, http.StatusInternalServerError, "web interface is not available")
+		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			writeInternalError(w, r, "web interface is not available", err)
 		})
 		log.Error().Err(err).Msg("Failed to setup static file handler")
 		return
