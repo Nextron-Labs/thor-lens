@@ -388,8 +388,6 @@ start beyond that is refused with a message that says so; a batch starts each
 scenario file once, all of its runs or none, and cannot name more scenarios
 than may be active at once.
 
-Active runs can be paused, resumed, or stopped. A completed non-dry run can
-
 Before it starts, the Start Agent dialog shows **Where evidence goes**: the
 default provider and model, the host of the endpoint the run sends evidence
 to, whether that endpoint is **Local** or **Cloud**, and which of hostnames,
