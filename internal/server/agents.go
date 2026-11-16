@@ -880,7 +880,11 @@ func (s *AgentService) SaveConfig(cfg *config.Config) error {
 		return fmt.Errorf("failed to back up the unreadable config file: %w", err)
 	}
 
-	// Write to file with restricted permissions (contains API keys)
+	// The file holds API keys: a new one is private, and an existing one is
+	// made private first, since the replacement keeps its permission bits.
+	if err := restrictExistingFile(configPath, 0o600); err != nil {
+		return fmt.Errorf("failed to restrict the config file's permissions: %w", err)
+	}
 	if err := writeFileAtomic(configPath, data, 0600); err != nil {
 		return fmt.Errorf("failed to write config file: %w", err)
 	}
