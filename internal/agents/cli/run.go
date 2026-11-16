@@ -562,8 +562,9 @@ func writeDebugLog(report runReport, thinking []engine.ThinkingEntry) (string, e
 			fmt.Fprintf(f, "  Details: %s\n", entry.Details)
 		}
 	}
-	// One write reports every failure, a full disk included.
-	if err := os.WriteFile(logFile, []byte(f.String()), 0o666); err != nil {
+	// One write reports every failure, a full disk included. The log holds
+	// evidence as the model saw it, so only the user may read it.
+	if err := os.WriteFile(logFile, []byte(f.String()), 0o600); err != nil {
 		return "", err
 	}
 	return logFile, nil
