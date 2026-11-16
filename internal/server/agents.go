@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/agents/config"
+	agentruntime "github.com/NextronSystems/thor-lens/internal/agents/runtime"
 	"github.com/NextronSystems/thor-lens/internal/agents/scenario"
 	"github.com/NextronSystems/thor-lens/internal/agents/status"
 	"github.com/NextronSystems/thor-lens/internal/storage"
@@ -249,6 +250,9 @@ func (s *AgentService) startAdmittedRun(ctx context.Context, scenarioPath string
 	}
 	if sc.Mission == "" {
 		return "", agentErrorf(errAgentInvalidRequest, "step-based scenarios are not implemented; use a mission-based scenario")
+	}
+	if err := agentruntime.ValidateLimits(sc, maxActions, "max_actions"); err != nil {
+		return "", agentErrorf(errAgentInvalidRequest, "%w", err)
 	}
 
 	// Generate run ID

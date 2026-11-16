@@ -320,6 +320,9 @@ func loadRunScenario() (*scenario.Scenario, error) {
 	if !hasMission && hasSteps {
 		return nil, fmt.Errorf("step-based scenarios are not implemented; use a mission-based scenario")
 	}
+	if err := agentruntime.ValidateLimits(sc, runMaxActions, "--max-actions"); err != nil {
+		return nil, err
+	}
 	return sc, nil
 }
 
