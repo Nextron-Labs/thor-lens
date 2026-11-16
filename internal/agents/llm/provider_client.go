@@ -50,7 +50,8 @@ func newProviderClient(config ProviderConfig, provider Provider, baseURL, model 
 }
 
 // postJSON sends request to path under the base URL and decodes a 200 OK
-// response into response. setHeaders adds the provider's authentication.
+// response into response. setHeaders adds the provider's authentication. A
+// request the provider did not answer usably fails with a *ProviderError.
 func (c *providerClient) postJSON(ctx context.Context, path string, request, response interface{}, setHeaders func(*http.Request)) error {
 	body, err := json.Marshal(request)
 	if err != nil {
@@ -62,15 +63,20 @@ func (c *providerClient) postJSON(ctx context.Context, path string, request, res
 		setHeaders(req)
 	})
 	if err != nil {
-		return fmt.Errorf("failed to send request: %w", err)
+		err = fmt.Errorf("failed to send request: %w", err)
+		if ctx.Err() != nil {
+			// The run ended the request; the provider did not fail.
+			return err
+		}
+		return &ProviderError{err: err}
 	}
 
 	if statusCode != http.StatusOK {
-		return responseStatusError(statusCode, respBody)
+		return &ProviderError{Status: statusCode, Message: providerMessage(respBody, c.apiKey), err: responseStatusError(statusCode, respBody)}
 	}
 
 	if err := json.Unmarshal(respBody, response); err != nil {
-		return responseParseError(statusCode, respBody, err)
+		return &ProviderError{Status: statusCode, err: responseParseError(statusCode, respBody, err)}
 	}
 	return nil
 }

@@ -172,6 +172,9 @@ type runState struct {
 	completionReason string
 	limitReached     bool
 	stepsTaken       int
+	// providerFailures counts the model calls in a row that failed at the
+	// provider (see noteProviderOutcome).
+	providerFailures int
 }
 
 func newRunState() runState {
@@ -490,6 +493,9 @@ func (e *Engine) parseMission(ctx context.Context) error {
 		return err
 	}
 	plan, err := e.llmClient.ParseMission(ctx, e.redactLLMText(e.scenario.Mission))
+	if failed := e.noteProviderOutcome(err); failed != nil {
+		return failed
+	}
 	if err != nil {
 		e.debugLog("LLM ParseMission failed: %v", err)
 		return fmt.Errorf("LLM failed to parse mission: %w", err)
@@ -682,9 +688,10 @@ func (e *Engine) investigationLoop(ctx context.Context) error {
 // without consuming a retry or terminally failing the popped todo. Only the run
 // context ends the run: a request-scoped timeout such as http.Client.Timeout
 // also satisfies errors.Is(err, context.DeadlineExceeded), but while the run
-// context is alive it fails just this todo.
+// context is alive it fails just this todo. A model provider that cannot
+// serve the run ends it too, and fails it (see finishRun).
 func (e *Engine) todoInterruption(ctx context.Context, err error) error {
-	if errors.Is(err, ErrLimitReached) || errors.Is(err, ErrStopped) {
+	if errors.Is(err, ErrLimitReached) || errors.Is(err, ErrStopped) || errors.Is(err, errProviderFailed) {
 		return err
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
@@ -1333,6 +1340,9 @@ func (e *Engine) analyze(ctx context.Context, todo *TodoItem, event *mcpclient.E
 		return nil, err
 	}
 	analysis, err := e.llmClient.AnalyzeEvent(ctx, eventData, contextData)
+	if failed := e.noteProviderOutcome(err); failed != nil {
+		return nil, failed
+	}
 	if err != nil {
 		return nil, fmt.Errorf("LLM analysis failed: %w", err)
 	}
@@ -1364,6 +1374,9 @@ func (e *Engine) decideActions(ctx context.Context, todo *TodoItem, analyzed *ev
 		return err
 	}
 	actionPlan, err := e.llmClient.DecideActions(ctx, analyzed.eventData, analyzed.analysis, analyzed.goals)
+	if failed := e.noteProviderOutcome(err); failed != nil {
+		return failed
+	}
 	if err != nil {
 		return fmt.Errorf("LLM action decision failed: %w", err)
 	}
