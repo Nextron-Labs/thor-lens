@@ -461,6 +461,27 @@ Serve options:
 | `--ingest-max-session-mib` | MiB a receive session may store before receiving pauses until scans are removed. Default: `0`, no limit. |
 | `--ingest-min-free-mib` | Free MiB to leave on the disk of the cases directory; below it receiving pauses until there is room again. Default: `1024`; `0` turns the check off. |
 
+Logging options apply to `serve` and `import` alike and go before or after the
+command name:
+
+| Option | Description |
+|--------|-------------|
+| `--log-level` | Lowest level that is logged: `debug`, `info`, `warn` or `error`. Default: `info`. |
+| `--log-format` | `console` (default): one readable line per entry, colored only when stderr is a terminal. `json`: one JSON object per line, with the time under `time`, the level under `level` and the text under `message`. |
+| `--debug` | The same as `--log-level debug`. It wins over a `--log-level` given with it, so adding `--debug` to a service's command line always logs debug lines. |
+
+The log goes to stderr. Every line starts with the time in UTC to the
+millisecond, such as `2026-11-16T09:12:03.418Z`, so the log of a receiver that
+runs for days can be ordered and compared with other logs. A log redirected to
+a file or a pipe has no color codes. `serve` logs each HTTP request once it is
+answered, with its method, its path without the query string, its status and
+`duration_ms`: at `info` a request that changes something (an `/api` request
+other than `GET`, `HEAD` or `OPTIONS`) and every `4xx` and `5xx` answer, at
+`debug` everything else, such as the web UI's polling and the static files.
+Query strings and bodies are never logged: they can hold search terms and
+evidence. Earlier versions logged times as `3:04PM` in local time, wrote color
+codes into redirected logs and logged a request only when it failed with `500`.
+
 ### Browser imports
 
 The start page accepts one or more THOR JSONL, JSON, LOG, Gzip, or Zstandard-compressed
@@ -1140,6 +1161,7 @@ The local HTTP API has these route groups; the web UI uses most of them:
 | Exports | `GET /api/case-events/export` with `format=csv` or `format=html` (the default); `POST /api/export/selection/{id}` and `POST /api/export/query` are not implemented and answer `501` |
 | Config | `GET/POST /api/config` |
 | Agents | `/api/agents/...` for scenario editing, config, runs, progress, traces, annotations, rollback, pause/resume/stop, and deletion |
+| Health | `GET/HEAD /healthz` (outside `/api`; answers with or without a case; see [Monitoring the service](#monitoring-the-service)) |
 
 The API handlers answer an error with its status and the JSON body
 `{"error": "<message>"}`. A `500` says what failed and, when you can fix the
@@ -1513,6 +1535,27 @@ different one:
 ```bash
 ./thorlens serve --case ./cases/demo --port 9000
 ```
+
+### Monitoring the service
+
+`GET /healthz` (or `HEAD`) on the web port tells a monitoring probe whether the
+service runs. It needs no case and no request header, answers while a case
+opens or closes, and passes the same Host check as every route, so probe
+`http://127.0.0.1:8080/healthz` or `localhost`, directly or through an SSH
+tunnel. It answers `200` with a small JSON object: `status` (`ok`), `version`,
+`case_active`, and, when the service runs a receiver, `receiver` with its
+`lifecycle`, `health`, `transport`, `active_connections`, `receipt_paused`,
+`receipt_stopped` and `projection_status`:
+
+```json
+{"status":"ok","version":"0.7","case_active":true,"receiver":{"lifecycle":"open","health":"healthy","transport":"idle","active_connections":0,"receipt_paused":false,"receipt_stopped":false,"projection_status":"current"}}
+```
+
+It names no case, path or evidence. Once the service has begun to stop it
+answers `503` with `status` `stopping`, until its port closes. A probe that
+gets no answer or a `503` sees a service that is down or going down; look at
+the service log for why. Run the service with `--log-format json` when the log
+goes to a log collector.
 
 ### Case is already open by another THOR Lens process
 
