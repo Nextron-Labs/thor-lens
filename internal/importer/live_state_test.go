@@ -117,6 +117,7 @@ const (
 	// goldenLiveMeta is meta.json derived from that state, with the build
 	// dependent tool_version replaced by TOOL.
 	goldenLiveMeta = `{
+  "format_version": 1,
   "case_name": "golden",
   "source_file": "one.jsonl, two.jsonl",
   "import_time": "2026-08-22T10:41:00Z",
