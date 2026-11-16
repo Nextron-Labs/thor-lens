@@ -1,0 +1,105 @@
+[
+  {
+    "name": "single",
+    "inputs": [
+      "single/audit.jsonl"
+    ],
+    "source_files": [
+      "audit.jsonl"
+    ],
+    "events": [
+      {
+        "event_id": "e6a700d6caabf082",
+        "source_file": "audit.jsonl",
+        "source_line": 1
+      },
+      {
+        "event_id": "a2e123be93c2cd14",
+        "source_file": "audit.jsonl",
+        "source_line": 2
+      },
+      {
+        "event_id": "d3f2d73b3fc90f3a",
+        "source_file": "audit.jsonl",
+        "source_line": 3
+      }
+    ]
+  },
+  {
+    "name": "single-gzip",
+    "inputs": [
+      "single-gzip/audit.jsonl.gz"
+    ],
+    "source_files": [
+      "audit.jsonl.gz"
+    ],
+    "events": [
+      {
+        "event_id": "e6a700d6caabf082",
+        "source_file": "audit.jsonl.gz",
+        "source_line": 1
+      },
+      {
+        "event_id": "a2e123be93c2cd14",
+        "source_file": "audit.jsonl.gz",
+        "source_line": 2
+      },
+      {
+        "event_id": "d3f2d73b3fc90f3a",
+        "source_file": "audit.jsonl.gz",
+        "source_line": 3
+      }
+    ]
+  },
+  {
+    "name": "distinct-names",
+    "inputs": [
+      "host1/scan.jsonl",
+      "host2/other.jsonl"
+    ],
+    "source_files": [
+      "scan.jsonl",
+      "other.jsonl"
+    ],
+    "events": [
+      {
+        "event_id": "2333d48ed4fcb06a",
+        "source_file": "other.jsonl",
+        "source_line": 1
+      },
+      {
+        "event_id": "fac10be7f3fee199",
+        "source_file": "scan.jsonl",
+        "source_line": 1
+      }
+    ]
+  },
+  {
+    "name": "distinct-name-next-to-shared-names",
+    "inputs": [
+      "a/shared.jsonl",
+      "b/shared.jsonl",
+      "c/unique.jsonl"
+    ],
+    "source_files": [
+      "unique.jsonl"
+    ],
+    "events": [
+      {
+        "event_id": "b9689cbb43f0df02",
+        "source_file": "unique.jsonl",
+        "source_line": 1
+      },
+      {
+        "event_id": "8da12965d41d2444",
+        "source_file": "unique.jsonl",
+        "source_line": 2
+      },
+      {
+        "event_id": "c18a48d376b9efdc",
+        "source_file": "unique.jsonl",
+        "source_line": 3
+      }
+    ]
+  }
+]
