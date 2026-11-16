@@ -234,28 +234,32 @@ export const theme = createTheme({
   },
 });
 
+// One colour per object type, from green through blue to violet. None is the
+// yellow, orange or red of a score band or the pink next to red, and black
+// badge text reads on each. Execution evidence (process, AmCache, shim cache)
+// is green, the registry blue and persistence violet.
 const objectTypeColors: Record<string, string> = {
   file: '#35dcff',
-  process: '#42e925',
-  'registry key': '#ffd21f',
-  'registry value': '#ff9f1c',
-  'registry scheduled task': '#ff7a18',
+  process: '#11c558',
+  'registry key': '#0584dc',
+  'registry value': '#3dbadb',
+  'registry scheduled task': '#748cc6',
   'windows service': '#b82cff',
-  'scheduled task': '#ff2678',
-  'autorun entry': '#ff5bd6',
+  'scheduled task': '#ae60da',
+  'autorun entry': '#dcbcf1',
   'eventlog entry': '#7b8cff',
   'log line': '#8da2b0',
   'wmi element': '#b88cff',
-  'amcache entry': '#74f54b',
+  'amcache entry': '#7aee93',
   'powershell module analysis cache module entry': '#54d6a0',
-  'shim cache entry': '#ffbd00',
-  'shim cache': '#f5ca52',
-  'shim database entry': '#e9a83a',
-  'shellbag entry': '#ff6b6b',
+  'shim cache entry': '#a7e0ad',
+  'shim cache': '#affebf',
+  'shim database entry': '#65ae7c',
+  'shellbag entry': '#956dad',
   'srum resource usage entry': '#df99ff',
   'jump list entry': '#80ebff',
   'web page visit': '#00f0c8',
-  'web download': '#9cff38',
+  'web download': '#309745',
 };
 
 export function getObjectTypeColor(type: string): string {
@@ -283,17 +287,6 @@ export function getObjectTypeColor(type: string): string {
   return '#8da2b0';
 }
 
-const hostnameColors = [
-  '#35dcff',
-  '#42e925',
-  '#ffd21f',
-  '#ff4f92',
-  '#cc5cff',
-  '#00f0c8',
-  '#ff9f1c',
-  '#7b8cff',
-] as const;
-
 // The colours of the (at most four) hosts the timeline compares: teal, aqua,
 // blue and lavender. They share no hue family with the grey-yellow-red score
 // colours, which the strip sits on, and stay apart from them and from each
@@ -304,6 +297,19 @@ const hostnameComparisonColors = [
   '#7fe6ff',
   '#4f82fb',
   '#c59ef4',
+] as const;
+
+// The host swatches outside the timeline: the four comparison colours, then
+// a deeper or lighter shade of each (deep teal, cerulean, pale periwinkle and
+// plum), so a host's swatch is the colour its name prefers in the timeline or
+// a shade of it. The four shades keep the comparison colours' distance from
+// the score colours and stay apart from each other under each dichromacy.
+const hostnameColors = [
+  ...hostnameComparisonColors,
+  '#21a594',
+  '#28afd3',
+  '#acc3f9',
+  '#9f64ba',
 ] as const;
 
 export const NEUTRAL_HOST_COLOR = '#909496';
@@ -338,10 +344,10 @@ export function getComparisonHostnameColor(
   return NEUTRAL_HOST_COLOR;
 }
 
-// Supporting host swatches are derived from the hostname so they remain stable
-// in filters, table rows, and details. The timeline deliberately does not use
-// this eight-color hash for larger categorical sets; explicit breakdowns use
-// the collision-free palette above instead.
+// The swatch of a host in Operations, the receiver panels, the seal and
+// scan-deletion dialogs and the case summary, hashed from its name so it is
+// the same in each of them. The timeline's filters, rows, details and host
+// breakdown use the collision-free comparison colours above instead.
 export function getHostnameColor(hostname: string): string {
   const normalized = hostname.trim().toLowerCase();
   if (!normalized) return '#8da2b0';
