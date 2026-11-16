@@ -83,6 +83,34 @@ notices:
 check-licenses:
 	node .github/scripts/third-party.mjs --check
 
+# Run the gates that every pull request's CI runs (.github/workflows/test.yml
+# and build.yml), with the same commands: the required-file and .gitignore
+# check, gofmt, go vet, go test -race, npm ci and the frontend lint and tests,
+# the production build of both binaries, the licence check and the smoke test.
+# It leaves ./thorlens and ./thorlens-agents built. Not included: the browser
+# tests and the Windows, macOS, vulnerability and fuzz jobs of platforms.yml.
+# The smoke test serves on port 18080; set THORLENS_SMOKE_PORT for another.
+.PHONY: check
+check:
+	./.github/scripts/check-required-files.sh
+	@echo "🔍 Checking Go formatting..."
+	@unformatted="$$(gofmt -l cmd internal)"; \
+	if [ -n "$$unformatted" ]; then \
+		echo "These files are not gofmt-formatted (run gofmt -w):"; \
+		echo "$$unformatted"; \
+		exit 1; \
+	fi
+	go vet ./...
+	go test -race ./...
+	cd web && npm ci
+	cd web && npm run lint
+	cd web && npm test
+	@$(MAKE) build
+	@$(MAKE) build-agents
+	@$(MAKE) check-licenses
+	./.github/scripts/smoke-test.sh
+	@echo "✅ All pull-request checks passed."
+
 # Clean build artifacts
 clean:
 	@echo "🧹 Cleaning build artifacts..."
@@ -161,6 +189,7 @@ help:
 	@echo "  build-release  Build a release archive, SBOM and SHA256SUMS in dist/ (THORLENS_VERSION)"
 	@echo "  notices        Write the third-party notices to dist/THIRD_PARTY_NOTICES.txt"
 	@echo "  check-licenses Check third-party licences against the allowlist"
+	@echo "  check          Run the checks of every pull request's CI"
 	@echo "  rebuild        Quick rebuild after changes"
 	@echo "  install        Install frontend dependencies only"
 	@echo ""

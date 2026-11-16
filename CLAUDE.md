@@ -48,6 +48,12 @@ npm run lint
 npm test
 ```
 
+`make check` runs what CI runs on every pull request, with the same commands:
+the required-file and `.gitignore` check, `gofmt`, `go vet`,
+`go test -race ./...`, `npm ci`, the frontend lint and tests, `make build`,
+`make build-agents`, `make check-licenses` and the smoke test. Run it before
+handing a change in; it does not run the browser tests.
+
 Frontend tests are Vitest files next to the code (`*.test.ts(x)`). They run
 in Node; a test that needs the DOM starts with `// @vitest-environment jsdom`.
 
