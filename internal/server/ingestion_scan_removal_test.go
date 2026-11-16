@@ -429,6 +429,33 @@ func TestReceivedCompletedScanRemovalRebuildsActiveLiveCaseAndKeepsOtherScan(t *
 	}
 }
 
+// Received scans say Delete in the web UI, and so do the refusals for a scan
+// a sender is still connected to: the deletion's 409 and the preview's
+// blocking reason, which the scan dialog and the seal review show as sent.
+func TestConnectedScanRefusalsSayDelete(t *testing.T) {
+	response := httptest.NewRecorder()
+	(&caseHost{}).writeScanRemovalError(response, fmt.Errorf("remove scan: %w", ingest.ErrScanConnected))
+	var refusal struct {
+		Error string `json:"error"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&refusal); err != nil {
+		t.Fatal(err)
+	}
+	const wantRefusal = "this scan still has an active sender connection; stop or disconnect that sender before deleting it"
+	if response.Code != http.StatusConflict || refusal.Error != wantRefusal {
+		t.Errorf("deletion of a connected scan = %d %q, want 409 %q", response.Code, refusal.Error, wantRefusal)
+	}
+
+	const wantReason = "A sender connection is still associated with this scan. Stop or disconnect it before deleting the scan."
+	for _, removal := range []ingest.ScanRemoval{{Connected: true}, {ActiveConnections: 1}} {
+		reason := (&ingestionService{}).scanRemovalBlockingReason(removal, false, storage.ScanEventReferenceStats{})
+		if reason != wantReason {
+			t.Errorf("blocking reason for connected=%t active_connections=%d = %q, want %q",
+				removal.Connected, removal.ActiveConnections, reason, wantReason)
+		}
+	}
+}
+
 func sendReceivedScanTestRecords(t *testing.T, address string, records []string) {
 	t.Helper()
 	connection, err := net.DialTimeout("tcp", address, time.Second)
