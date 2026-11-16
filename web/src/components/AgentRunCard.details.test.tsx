@@ -133,3 +133,93 @@ describe('AgentRunCard times', () => {
     expect(time.getAttribute('title')).toBe('2026-08-28 01:20:00 UTC');
   });
 });
+
+// The trace panel of a card: a finished run's stored trace, loaded when the
+// panel opens, and a running run's live log.
+describe('AgentRunCard trace panel', () => {
+  const finishedRun: AgentRun = {
+    run_id: 'run-panel',
+    scenario_name: 'Triage',
+    scenario_path: 'triage.yaml',
+    status: 'completed',
+    started_at: '2026-08-05T10:00:00Z',
+    completed_at: '2026-08-05T10:30:00Z',
+    dry_run: true,
+  };
+
+  function answerTrace(answer: () => Response) {
+    const requests: string[] = [];
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      requests.push(String(input));
+      return String(input).includes('/thinking') ? Promise.resolve(answer()) : new Promise<Response>(() => {});
+    }));
+    return requests;
+  }
+
+  function traceAnswer(count: number): Response {
+    const entries = Array.from({ length: count }, (_, index) => ({
+      sequence: index + 1,
+      timestamp: '2026-08-05T10:00:00Z',
+      phase: 'analyzing',
+      summary: `Step ${index + 1}`,
+    }));
+    return new Response(JSON.stringify({ entries, count }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+
+  it('shows the latest 200 entries of a longer stored trace, newest first', async () => {
+    const requests = answerTrace(() => traceAnswer(201));
+    renderCard(finishedRun);
+    fireEvent.click(screen.getByRole('button', { name: 'Investigation Trace' }));
+
+    expect(await screen.findByRole('button', { name: 'Investigation Trace (latest 200 entries)' })).toBeTruthy();
+    expect(requests).toEqual(['/api/agents/runs/run-panel/thinking?limit=201']);
+    expect(screen.getByText('Showing the latest 200 trace entries.')).toBeTruthy();
+    const steps = texts(/^Step \d+$/);
+    expect(steps).toHaveLength(200);
+    expect([steps[0], steps[199]]).toEqual(['Step 201', 'Step 2']);
+  });
+
+  it('counts a complete stored trace and says when it is empty', async () => {
+    answerTrace(() => traceAnswer(3));
+    renderCard(finishedRun);
+    fireEvent.click(screen.getByRole('button', { name: 'Investigation Trace' }));
+    expect(await screen.findByRole('button', { name: 'Investigation Trace (3 entries)' })).toBeTruthy();
+    expect(screen.queryByText(/Showing the latest/)).toBeNull();
+    cleanup();
+
+    answerTrace(() => traceAnswer(0));
+    renderCard(finishedRun);
+    fireEvent.click(screen.getByRole('button', { name: 'Investigation Trace' }));
+    expect(await screen.findByText('No persisted trace entries.')).toBeTruthy();
+  });
+
+  it('shows why a stored trace did not load', async () => {
+    answerTrace(() => new Response(JSON.stringify({ error: 'status store closed' }), {
+      status: 500,
+      statusText: 'Internal Server Error',
+      headers: { 'Content-Type': 'application/json' },
+    }));
+    renderCard(finishedRun);
+    fireEvent.click(screen.getByRole('button', { name: 'Investigation Trace' }));
+    expect(await screen.findByText(/status store closed/)).toBeTruthy();
+  });
+
+  it('shows the live log of a running run once it has entries', async () => {
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/thinking')) return Promise.resolve(traceAnswer(2));
+      if (url.includes('/progress')) {
+        return Promise.resolve(new Response(JSON.stringify({
+          control_state: 'running', total_discovered: 0, processed: 0, pending: 0, skipped: 0, failed: 0, current_todo: '',
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      }
+      return new Promise<Response>(() => {});
+    }));
+    renderCard({ ...finishedRun, status: 'running', completed_at: undefined });
+    fireEvent.click(await screen.findByRole('button', { name: 'Thinking Log (2 entries)' }));
+    expect(texts(/^Step \d+$/)).toEqual(['Step 2', 'Step 1']);
+  });
+});
