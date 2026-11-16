@@ -107,7 +107,7 @@ func TestListRefusesAMissingScenarioDirectory(t *testing.T) {
 }
 
 // validate --scenario checks one file: success prints a confirmation, a file
-// that cannot be run ends with exit status 2 and the reason on stderr.
+// that cannot be run ends with exit status 1 and the reason on stderr.
 func TestValidateScenarioFile(t *testing.T) {
 	dir := writeScenarioTree(t, map[string]string{
 		"valid.yaml":   "id: a\nname: A\nmission: m\n",
@@ -124,15 +124,15 @@ func TestValidateScenarioFile(t *testing.T) {
 		wantStderr string
 	}{
 		{name: "valid scenario", file: "valid.yaml", wantStdout: "✅ Scenario '" + filepath.Join(dir, "valid.yaml") + "' is valid\n"},
-		{name: "invalid scenario", file: "invalid.yaml", wantExit: 2,
+		{name: "invalid scenario", file: "invalid.yaml", wantExit: 1,
 			wantStderr: "❌ Validation failed: scenario validation failed: scenario id is required\n"},
-		{name: "scenario that does not parse", file: "broken.yaml", wantExit: 2,
+		{name: "scenario that does not parse", file: "broken.yaml", wantExit: 1,
 			wantStderr: "❌ Validation failed: failed to load scenario: failed to parse scenario YAML: "},
-		{name: "step-only scenario", file: "steps.yaml", wantExit: 2,
+		{name: "step-only scenario", file: "steps.yaml", wantExit: 1,
 			wantStderr: "❌ Validation failed: scenario validation failed: step-based scenarios are not implemented; use a mission-based scenario\n"},
-		{name: "file without a YAML extension", file: "valid.txt", wantExit: 2,
+		{name: "file without a YAML extension", file: "valid.txt", wantExit: 1,
 			wantStderr: "❌ Validation failed: scenario file must have .yaml or .yml extension\n"},
-		{name: "missing file", file: "missing.yaml", wantExit: 2,
+		{name: "missing file", file: "missing.yaml", wantExit: 1,
 			wantStderr: "❌ Validation failed: failed to load scenario: failed to read scenario file: "},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -242,9 +242,11 @@ func newEvaluationCase(t *testing.T, runID string) string {
 	return caseDir
 }
 
-// Missing flags are command-line mistakes (usage follows); a ground truth that
-// cannot be loaded, a directory that is not a case and a run the case does not
-// have are runtime errors (no usage).
+// Missing flags are command-line mistakes (exit status 2, usage follows); a
+// ground truth that cannot be loaded, a directory that is not a case and a run
+// the case does not have are runtime errors (exit status 1, no usage). An
+// empty flag value is a mistake too, but the flags were valid, so cobra's
+// usage is not printed after it. thorlens exits in the same way.
 func TestEvaluateAndListErrors(t *testing.T) {
 	invalidTruth := writeTestFile(t, "invalid.yaml", "version: 1\ncase_source: c\ndescripton: typo\n")
 	truth := writeTestFile(t, "truth.yaml", minimalGroundTruth("0"))
@@ -253,27 +255,30 @@ func TestEvaluateAndListErrors(t *testing.T) {
 	for _, test := range []struct {
 		name      string
 		args      []string
+		wantExit  int
 		wantErr   string
 		wantUsage bool
 	}{
-		{name: "list without a directory", args: []string{"list"},
+		{name: "list without a directory", args: []string{"list"}, wantExit: 2,
 			wantErr: `required flag(s) "scenario-dir" not set`, wantUsage: true},
-		{name: "evaluate without flags", args: []string{"evaluate"},
+		{name: "list with an empty directory", args: []string{"list", "--scenario-dir", ""}, wantExit: 2,
+			wantErr: "Error: --scenario-dir is required"},
+		{name: "evaluate without flags", args: []string{"evaluate"}, wantExit: 2,
 			wantErr: `required flag(s) "case", "ground-truth", "run-id" not set`, wantUsage: true},
-		{name: "evaluate with a missing ground truth", args: []string{"evaluate", "--case", t.TempDir(), "--run-id", "run-1",
+		{name: "evaluate with a missing ground truth", wantExit: 1, args: []string{"evaluate", "--case", t.TempDir(), "--run-id", "run-1",
 			"--ground-truth", filepath.Join(t.TempDir(), "missing.yaml")}, wantErr: "Error: read ground truth: "},
-		{name: "evaluate with an invalid ground truth", args: []string{"evaluate", "--case", t.TempDir(), "--run-id", "run-1",
+		{name: "evaluate with an invalid ground truth", wantExit: 1, args: []string{"evaluate", "--case", t.TempDir(), "--run-id", "run-1",
 			"--ground-truth", invalidTruth}, wantErr: "Error: parse ground truth: "},
-		{name: "evaluate a directory that is not a case", args: []string{"evaluate", "--case", notACase, "--run-id", "run-1",
+		{name: "evaluate a directory that is not a case", wantExit: 1, args: []string{"evaluate", "--case", notACase, "--run-id", "run-1",
 			"--ground-truth", truth}, wantErr: "Error: " + notACase + " is not a THOR Lens case: "},
-		{name: "evaluate a run the case does not have", args: []string{"evaluate", "--case", caseDir, "--run-id", "run-2",
+		{name: "evaluate a run the case does not have", wantExit: 1, args: []string{"evaluate", "--case", caseDir, "--run-id", "run-2",
 			"--ground-truth", truth}, wantErr: "Error: agent run run-2 not found in case " + caseDir + ": it has no run record and no annotations\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			stdout, stderr, exitCode := runCLI(t, test.args...)
 
-			if exitCode != 1 {
-				t.Errorf("exit code = %d, want 1", exitCode)
+			if exitCode != test.wantExit {
+				t.Errorf("exit code = %d, want %d", exitCode, test.wantExit)
 			}
 			if !strings.Contains(stderr, test.wantErr) {
 				t.Errorf("stderr does not contain %q:\n%s", test.wantErr, stderr)
