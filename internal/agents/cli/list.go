@@ -28,7 +28,7 @@ func init() {
 
 func runList(cmd *cobra.Command, args []string) error {
 	if listScenarioDir == "" {
-		return fmt.Errorf("--scenario-dir is required")
+		return usageErrorf("--scenario-dir is required")
 	}
 	// The scenario package treats a missing directory as an empty one.
 	if _, err := os.Stat(listScenarioDir); errors.Is(err, os.ErrNotExist) {

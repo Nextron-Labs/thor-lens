@@ -69,7 +69,7 @@ func init() {
 func normalizeRunServer(cmd *cobra.Command, args []string) error {
 	server, err := mcpclient.NormalizeURL(runServer)
 	if err != nil {
-		return fmt.Errorf("invalid --server: %w", err)
+		return usageErrorf("invalid --server: %w", err)
 	}
 	runServer = server
 	return nil
