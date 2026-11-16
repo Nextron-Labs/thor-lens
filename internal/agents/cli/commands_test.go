@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/NextronSystems/thor-lens/internal/agents/status"
 )
 
 // These tests pin what list, validate --scenario and evaluate print and the
@@ -194,8 +196,8 @@ func TestEvaluatePrintsTheReportAndItsOutcome(t *testing.T) {
 			wantPassed: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			// A case directory without annotations: the run annotated nothing.
-			args := append([]string{"evaluate", "--case", t.TempDir(), "--run-id", "run-1", "--ground-truth", test.groundTruth}, test.extraArgs...)
+			// A case whose run annotated nothing.
+			args := append([]string{"evaluate", "--case", newEvaluationCase(t, "run-1"), "--run-id", "run-1", "--ground-truth", test.groundTruth}, test.extraArgs...)
 			stdout, stderr, exitCode := runCLI(t, args...)
 
 			if exitCode != test.wantExit || stderr != test.wantStderr {
@@ -221,10 +223,33 @@ func TestEvaluatePrintsTheReportAndItsOutcome(t *testing.T) {
 	}
 }
 
+// newEvaluationCase returns a case directory with a record of runID, a run
+// that annotated nothing.
+func newEvaluationCase(t *testing.T, runID string) string {
+	t.Helper()
+	caseDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(caseDir, "meta.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := status.NewStatusStore(caseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runs.Close()
+	if err := runs.CreateRunWithScenarioID(runID, "scenario-1", "Scenario", "scenario.yaml", false); err != nil {
+		t.Fatal(err)
+	}
+	return caseDir
+}
+
 // Missing flags are command-line mistakes (usage follows); a ground truth that
-// cannot be loaded is a runtime error (no usage).
+// cannot be loaded, a directory that is not a case and a run the case does not
+// have are runtime errors (no usage).
 func TestEvaluateAndListErrors(t *testing.T) {
 	invalidTruth := writeTestFile(t, "invalid.yaml", "version: 1\ncase_source: c\ndescripton: typo\n")
+	truth := writeTestFile(t, "truth.yaml", minimalGroundTruth("0"))
+	caseDir := newEvaluationCase(t, "run-1")
+	notACase := t.TempDir()
 	for _, test := range []struct {
 		name      string
 		args      []string
@@ -239,6 +264,10 @@ func TestEvaluateAndListErrors(t *testing.T) {
 			"--ground-truth", filepath.Join(t.TempDir(), "missing.yaml")}, wantErr: "Error: read ground truth: "},
 		{name: "evaluate with an invalid ground truth", args: []string{"evaluate", "--case", t.TempDir(), "--run-id", "run-1",
 			"--ground-truth", invalidTruth}, wantErr: "Error: parse ground truth: "},
+		{name: "evaluate a directory that is not a case", args: []string{"evaluate", "--case", notACase, "--run-id", "run-1",
+			"--ground-truth", truth}, wantErr: "Error: " + notACase + " is not a THOR Lens case: "},
+		{name: "evaluate a run the case does not have", args: []string{"evaluate", "--case", caseDir, "--run-id", "run-2",
+			"--ground-truth", truth}, wantErr: "Error: agent run run-2 not found in case " + caseDir + ": it has no run record and no annotations\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			stdout, stderr, exitCode := runCLI(t, test.args...)
