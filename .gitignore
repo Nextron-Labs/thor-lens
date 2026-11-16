@@ -220,6 +220,8 @@ references/default-logs/
 /testdata/audit/*.jsonl.gz
 /testdata/audit/*.jsonl.zst
 /testdata/audit/*.jsonl.zstd
+# The one approved shared audit trail (testdata/audit/README.md).
+!/testdata/audit/Win-2025-for-th_audit_2026-08-06_1558.jsonl.gz
 /testdata/standard-log/
 
 # THOR Lens Runtime

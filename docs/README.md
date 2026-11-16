@@ -18,8 +18,9 @@ and day-to-day use; the pages here cover individual subsystems in more detail.
 - [Agent scenarios](agents/scenarios.md): mission-based scenario format,
   structured assessment and deduplication behavior, editor workflow,
   execution, and run evaluation
-- [Demo and test logs](test-data.md): release-log curation, local fixtures,
-  importing, ground truth, and raw-record compatibility
+- [Demo and test logs](test-data.md): the approved shared audit trail,
+  release-log curation, local fixtures, importing, ground truth, and raw-record
+  compatibility
 
 ## Runtime components
 

@@ -42,8 +42,8 @@ work separate from the immutable evidence.
 - [`scenarios/README.md`](scenarios/README.md) is the canonical scenario-schema
   reference; [`docs/agents/scenarios.md`](docs/agents/scenarios.md) covers
   editing, execution, and evaluation.
-- [`docs/test-data.md`](docs/test-data.md) describes demo logs, fixtures, and
-  ground truth.
+- [`docs/test-data.md`](docs/test-data.md) describes the approved shared audit
+  trail, demo logs, fixtures, and ground truth.
 
 ## Screenshots
 

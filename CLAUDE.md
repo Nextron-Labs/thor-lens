@@ -79,7 +79,9 @@ Or import and open a case explicitly:
 ```
 
 Do not commit case data, raw audit logs, model credentials, or populated agent
-configuration files.
+configuration files. The one approved audit trail in `testdata/audit/` is the
+exception to the audit-log rule; committed tests do not read it (see
+[`docs/test-data.md`](docs/test-data.md)).
 
 ## MCP
 
