@@ -2652,6 +2652,59 @@ describe('App annotation writes', { timeout: 15_000 }, () => {
     await failureNotice(`Tags could not be cleared: ${REJECTION}`);
   });
 
+  // The Tags filter merges tag variants. The dialog shows each tag's events
+  // and origin, and the counts the merge changes; Undo asks the server to
+  // revert the merge it answered.
+  it('merges tags from the Tags filter, and Undo reverts the merge', async () => {
+    const variants = {
+      'cobalt-strike': { count: 140, human: 1, agent: 140 },
+      cobaltstrike: { count: 10, human: 0, agent: 10 },
+      CobaltStrike: { count: 2, human: 2, agent: 0 },
+    };
+    server.tags = variants;
+    route('POST', /^\/api\/tags\/merge$/, () => {
+      server.tags = { 'cobalt-strike': { count: 150, human: 3, agent: 150 } };
+      return json({ merge_id: 7, target: 'cobalt-strike', sources: ['cobaltstrike', 'CobaltStrike'], human: 2, agent: 10, collapsed: 1 });
+    });
+    route('POST', /^\/api\/tags\/merge\/7\/undo$/, () => {
+      server.tags = variants;
+      return json({ status: 'ok' });
+    });
+    await renderTimeline();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Merge tags…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Merge tags' });
+    await within(dialog).findByRole('checkbox', { name: 'cobaltstrike' });
+    expect(within(dialog).getAllByRole('listitem').map(readableText).sort()).toEqual([
+      'CobaltStrike 2 events · human',
+      'cobalt-strike 140 events · human 1, AI 140',
+      'cobaltstrike 10 events · AI',
+    ]);
+
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'cobaltstrike' }));
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'CobaltStrike' }));
+    const target = within(dialog).getByRole('textbox', { name: 'Merge into' }) as HTMLInputElement;
+    // The chosen tag on most events is the name until the analyst types one.
+    expect(target.value).toBe('cobaltstrike');
+    fireEvent.change(target, { target: { value: 'cobalt-strike' } });
+    expect(readableText(within(dialog).getByRole('status'))).toBe(
+      '2 human tags and 10 AI tags on 2 tag names become “cobalt-strike”. An event that already has “cobalt-strike” keeps one. Undo reverts the merge.',
+    );
+    const tagLoads = requestsTo('GET', '/api/tags').length;
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Merge 2 tags' }));
+
+    await screen.findByText('2 tags merged into “cobalt-strike”');
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Merge tags' })).toBeNull());
+    const mergeCall = vi.mocked(fetch).mock.calls.find(([input]) => String(input).endsWith('/api/tags/merge'));
+    expect(JSON.parse(String(mergeCall?.[1]?.body))).toEqual({ sources: ['cobaltstrike', 'CobaltStrike'], target: 'cobalt-strike' });
+    await waitFor(() => expect(requestsTo('GET', '/api/tags').length).toBeGreaterThan(tagLoads));
+
+    const mergedLoads = requestsTo('GET', '/api/tags').length;
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(requestsTo('POST', '/api/tags/merge/7/undo')).toHaveLength(1));
+    await waitFor(() => expect(requestsTo('GET', '/api/tags').length).toBeGreaterThan(mergedLoads));
+  });
+
   it('reports an undo the server rejected', async () => {
     await openDetails();
     await addTag('dropper');
