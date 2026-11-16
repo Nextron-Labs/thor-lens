@@ -359,6 +359,8 @@ func TestServeFlagDefaults(t *testing.T) {
 		"cases-dir":              "",
 		"scenario-dir":           "",
 		"data-dir":               "",
+		"query-memory-mib":       "0",
+		"query-temp-dir":         "",
 		"ingest-sender-address":  "",
 		"ingest-log-timezone":    "UTC",
 		"ingest-max-connections": "1024",
@@ -483,6 +485,7 @@ func captureServeFlags() func() {
 	oldMCPLegacySSE := serveMCPLegacySSE
 	oldScenarioDir := serveScenarioDir
 	oldDataDir := serveDataDir
+	oldQueryMemoryMiB, oldQueryTempDir := serveQueryMemoryMiB, serveQueryTempDir
 	oldIngestListen := serveIngestListen
 	oldIngestSenderAddress := serveIngestSenderAddress
 	oldIngestCase := serveIngestCase
@@ -500,6 +503,7 @@ func captureServeFlags() func() {
 		serveMCPLegacySSE = oldMCPLegacySSE
 		serveScenarioDir = oldScenarioDir
 		serveDataDir = oldDataDir
+		serveQueryMemoryMiB, serveQueryTempDir = oldQueryMemoryMiB, oldQueryTempDir
 		serveIngestListen = oldIngestListen
 		serveIngestSenderAddress = oldIngestSenderAddress
 		serveIngestCase = oldIngestCase

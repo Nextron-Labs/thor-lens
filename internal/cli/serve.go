@@ -45,6 +45,12 @@ var (
 	serveIngestMinFreeMiB            int64
 )
 
+// The query engine's resources, see server.Config.QueryOptions.
+var (
+	serveQueryMemoryMiB int64
+	serveQueryTempDir   string
+)
+
 var serveCmd = &cobra.Command{
 	Use:   "serve",
 	Short: "Start the web interface",
@@ -108,6 +114,8 @@ func init() {
 	serveCmd.Flags().Int64Var(&serveIngestMaxDiagnosticsMiB, "ingest-max-diagnostics-mib", ingest.DefaultMaxDiagnosticBytes>>20, "MiB of rejected frames a receive session keeps as diagnostics; later ones are only counted")
 	serveCmd.Flags().Int64Var(&serveIngestMaxSessionMiB, "ingest-max-session-mib", 0, "MiB a receive session may store before receipt pauses until scans are removed (0: no limit)")
 	serveCmd.Flags().Int64Var(&serveIngestMinFreeMiB, "ingest-min-free-mib", 1024, "Free MiB to leave on the disk of the cases directory; below it receipt pauses until there is room again (0: no check)")
+	serveCmd.Flags().Int64Var(&serveQueryMemoryMiB, "query-memory-mib", 0, "MiB of memory each query engine may hold before it spills to --query-temp-dir (0: half of the machine's memory)")
+	serveCmd.Flags().StringVar(&serveQueryTempDir, "query-temp-dir", "", "Directory for the temporary files of queries that do not fit into memory (default: the operating system's temporary directory)")
 }
 
 func runServe(cmd *cobra.Command, args []string) error {
@@ -210,6 +218,8 @@ func buildServerConfig() server.Config {
 			MaxSessionBytes:    mebibytes(serveIngestMaxSessionMiB),
 			MinFreeBytes:       mebibytes(serveIngestMinFreeMiB),
 		},
+		QueryMemoryMiB: serveQueryMemoryMiB,
+		QueryTempDir:   serveQueryTempDir,
 	}
 }
 
@@ -223,8 +233,9 @@ func mebibytes(count int64) int64 {
 }
 
 // printRuntimePaths prints where the service keeps its cases, scenarios and
-// agent configuration; runServe resolved them to absolute paths. A
-// configuration without a data directory has the cases directory only.
+// agent configuration, and what its queries may use; runServe resolved the
+// paths to absolute ones. A configuration without a data directory has the
+// cases directory only.
 func printRuntimePaths(stdout io.Writer, cfg server.Config) {
 	fmt.Fprintf(stdout, "   Cases: %s\n", cfg.CasesDir)
 	if cfg.DataDir == "" {
@@ -232,6 +243,11 @@ func printRuntimePaths(stdout io.Writer, cfg server.Config) {
 	}
 	fmt.Fprintf(stdout, "   Scenarios: %s\n", cfg.ScenarioDir)
 	fmt.Fprintf(stdout, "   Agent configuration: %s\n", cfg.AgentConfigPath())
+	if memory := cfg.QueryMemoryLimitMiB(); memory > 0 {
+		fmt.Fprintf(stdout, "   Query memory: %d MiB per engine, temporary files in %s\n", memory, cfg.QueryTempDir)
+	} else {
+		fmt.Fprintf(stdout, "   Query temporary files: %s\n", cfg.QueryTempDir)
+	}
 }
 
 // printServeBanner prints what the service serves. receiver is the state of

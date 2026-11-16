@@ -54,7 +54,7 @@ func newCaseRuntime(cfg Config, caseDir string) (*caseRuntime, error) {
 		return nil, fmt.Errorf("load case metadata: %w", err)
 	}
 
-	queryEngine, err := storage.NewDuckDBEngine(caseDir)
+	queryEngine, err := storage.NewDuckDBEngineWithOptions(caseDir, cfg.QueryOptions())
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize query engine: %w", err)
 	}

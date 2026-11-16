@@ -47,6 +47,64 @@ func TestDuckDBEngineDefaultsKeepSpillsAndMemoryInBounds(t *testing.T) {
 	}
 }
 
+// The options set the memory limit and the directory below which an engine
+// spills; two engines never share their spill directory, and the directory
+// goes away with the engine.
+func TestDuckDBEngineAppliesItsOptions(t *testing.T) {
+	caseDir := writeOneEventCase(t)
+	root := filepath.Join(t.TempDir(), "spill root")
+	options := DuckDBOptions{MemoryLimitMiB: 64, TempDir: root}
+	first, err := NewDuckDBEngineWithOptions(caseDir, options)
+	if err != nil {
+		t.Fatalf("NewDuckDBEngineWithOptions() error = %v", err)
+	}
+	defer first.Close()
+	second, err := NewDuckDBEngineWithOptions(caseDir, options)
+	if err != nil {
+		t.Fatalf("NewDuckDBEngineWithOptions() error = %v", err)
+	}
+	defer second.Close()
+
+	firstTemp, memoryLimit := duckDBSettings(t, first.db)
+	secondTemp, _ := duckDBSettings(t, second.db)
+	if memoryLimit != "64.0 MiB" {
+		t.Fatalf("memory_limit = %q, want 64.0 MiB", memoryLimit)
+	}
+	if filepath.Dir(firstTemp) != root || filepath.Dir(secondTemp) != root || firstTemp == secondTemp {
+		t.Fatalf("temp_directory = %q and %q, want two directories below %s", firstTemp, secondTemp, root)
+	}
+
+	// A sort that does not fit into the limit spills. Two threads keep it
+	// quick: every thread holds buffers of its own.
+	if _, err := first.db.Exec("SET threads = 2"); err != nil {
+		t.Fatal(err)
+	}
+	var count int64
+	if err := first.db.QueryRow("SELECT count(*) FROM (SELECT i, md5(i::VARCHAR) AS h FROM range(2000000) t(i) ORDER BY h)").Scan(&count); err != nil {
+		t.Fatalf("spilling query error = %v", err)
+	}
+	if _, err := os.Stat(firstTemp); err != nil {
+		t.Fatalf("the spilling query left no temp directory: %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(firstTemp); !os.IsNotExist(err) {
+		t.Fatalf("stat temp directory after Close error = %v, want it removed", err)
+	}
+}
+
+func TestParseDuckDBSize(t *testing.T) {
+	for text, want := range map[string]int64{
+		"19.5 GiB": 39 << 29, "512.0 MiB": 512 << 20, "1.5 TiB": 3 << 39, "0 bytes": -1, "": -1, "12 parsecs": -1,
+	} {
+		got, ok := parseDuckDBSize(text)
+		if (want < 0) == ok || (ok && got != want) {
+			t.Errorf("parseDuckDBSize(%q) = %d, %t; want %d", text, got, ok, want)
+		}
+	}
+}
+
 // writeOneEventCase writes a case with one event and returns its directory.
 func writeOneEventCase(t *testing.T) string {
 	t.Helper()

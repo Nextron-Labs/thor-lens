@@ -108,7 +108,7 @@ func (h *caseHost) handleCaseSystemInfo(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusConflict, "system details require a case with exactly one known host")
 		return
 	}
-	engine, err := storage.NewDuckDBEngine(caseDir)
+	engine, err := storage.NewDuckDBEngineWithOptions(caseDir, h.cfg.QueryOptions())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not read case evidence")
 		return

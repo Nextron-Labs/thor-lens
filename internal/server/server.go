@@ -69,6 +69,11 @@ type Config struct {
 	// (scenarios/) and the default cases directory (cases/). The default is the
 	// working directory. See ResolveRuntimePaths.
 	DataDir string
+	// QueryMemoryMiB caps the memory of each query engine; 0 is
+	// storage.DefaultQueryMemoryMiB. QueryTempDir is where the engines spill
+	// (default: the operating system's temporary directory).
+	QueryMemoryMiB int64
+	QueryTempDir   string
 }
 
 const (
@@ -144,6 +149,9 @@ func ValidateConfig(cfg Config) error {
 	}
 	if cfg.MCPLegacySSE && (cfg.MCPStdio || cfg.MCPPort == 0) {
 		return fmt.Errorf("--mcp-legacy-sse needs MCP over HTTP; it cannot be used with --mcp-stdio or --mcp-port 0")
+	}
+	if cfg.QueryMemoryMiB < 0 {
+		return fmt.Errorf("--query-memory-mib must be 0 (half of the memory) or a number of MiB")
 	}
 	if err := importer.ValidateLogTimezone(cfg.IngestLogTimezone); err != nil {
 		return fmt.Errorf("invalid --ingest-log-timezone: %w", err)
@@ -280,7 +288,7 @@ func run(ctx context.Context, cfg Config) error {
 		if strings.TrimSpace(cfg.CaseDir) == "" {
 			return fmt.Errorf("--mcp-stdio requires --case")
 		}
-		queryEngine, err := storage.NewDuckDBEngine(cfg.CaseDir)
+		queryEngine, err := storage.NewDuckDBEngineWithOptions(cfg.CaseDir, cfg.QueryOptions())
 		if err != nil {
 			return fmt.Errorf("failed to initialize query engine: %w", err)
 		}

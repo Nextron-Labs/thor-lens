@@ -119,6 +119,21 @@ func TestServiceKeepsItsFilesInTheDataDirectory(t *testing.T) {
 	}
 }
 
+// The case's query engine spills below --query-temp-dir, which it creates.
+func TestServiceGivesItsQueryEngineTheConfiguredTempDirectory(t *testing.T) {
+	casesDir := filepath.Join(t.TempDir(), "cases")
+	caseDir := importServiceCaseFixture(t, casesDir, "spill")
+	spillRoot := filepath.Join(t.TempDir(), "spill")
+
+	startRuntimePathsService(t, Config{
+		CaseDir: caseDir, CasesDir: casesDir, ScenarioDir: t.TempDir(), QueryTempDir: spillRoot, QueryMemoryMiB: 256,
+	})
+
+	if info, err := os.Stat(spillRoot); err != nil || !info.IsDir() {
+		t.Fatalf("stat --query-temp-dir error = %v, want the directory the case's engine spills below", err)
+	}
+}
+
 func getRuntimePathsJSON(t *testing.T, url string, value any) {
 	t.Helper()
 	response, err := http.Get(url)
