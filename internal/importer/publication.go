@@ -103,6 +103,10 @@ func runWithWriterFactory(cfg Config, writerFactory eventWriterFactory) (*Result
 			_ = os.RemoveAll(stageDir)
 		}
 	}()
+	// Released before the staging is removed: Windows cannot delete the open
+	// lock file.
+	stagingLock := LockStaging(stageDir)
+	defer stagingLock.Close()
 
 	stageCfg := cfg
 	stageCfg.CaseDir = stageDir
@@ -120,6 +124,7 @@ func runWithWriterFactory(cfg Config, writerFactory eventWriterFactory) (*Result
 	if err := importCancelled(cfg.Context); err != nil {
 		return nil, err
 	}
+	releaseStagingLock(stagingLock, stageDir)
 
 	progress.report(result.progress(ProgressPhasePublishing, len(cfg.LogPaths)), true)
 	if releaseCaseLocksBeforeRename {

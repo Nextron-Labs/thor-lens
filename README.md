@@ -1729,10 +1729,17 @@ is not undone: the case is complete and listed after the next start. A crash or
 
 `thorlens serve` deletes these directories when it starts, once nothing has
 written to them for 24 hours. It waits that long because another THOR Lens
-service or a `thorlens import` may be using the same cases directory. To free the
-space sooner, stop every THOR Lens process that uses the cases directory and
-delete them. Do not delete `.replaced-<name>-<UTC time>` directories this way:
-they are cases kept by `import --replace`.
+service or a `thorlens import` may be using the same cases directory. An import
+or upload that is still running holds a lock in its directory,
+`.thorlens-staging.lock`, and `thorlens serve` keeps a directory whose lock is
+held however old it is, so an import on a computer that slept for days keeps
+its directory. The kernel releases the lock when the import ends, however it
+ends, so this never keeps a leftover directory. Directories of imports by
+earlier versions, and directories on file systems that cannot lock files, have
+no held lock and are deleted by their age alone. To free the space sooner, stop
+every THOR Lens process that uses the cases directory and delete them. Do not
+delete `.replaced-<name>-<UTC time>` directories this way: they are cases kept
+by `import --replace`.
 
 ### Newly received records are not ready for analysis
 
