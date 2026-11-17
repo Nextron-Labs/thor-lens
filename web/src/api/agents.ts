@@ -4,6 +4,7 @@ import type {
   AgentConfig,
   AgentConfigResponse,
   ScenarioDocument,
+  ScenarioSaveResult,
   ScenariosResponse,
 } from './types';
 import { fetchJSON, fetchOK } from './client';
@@ -295,15 +296,17 @@ export async function getScenario(path: string): Promise<ScenarioDocument> {
   );
 }
 
-// Validate and save one scenario's YAML source.
-export async function saveScenario(path: string, content: string): Promise<void> {
+// Validate and save one scenario's YAML source. baseHash is the hash of the
+// content the editor loaded: the server answers 409 when the file changed
+// since.
+export async function saveScenario(path: string, content: string, baseHash?: string): Promise<ScenarioSaveResult> {
   const params = new URLSearchParams({ path });
-  await fetchJSON<{ status: string }>(
+  return fetchJSON<ScenarioSaveResult>(
     `${API_BASE}/agents/scenarios/content?${params}`,
     {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content }),
+      body: JSON.stringify(baseHash ? { content, base_hash: baseHash } : { content }),
     }
   );
 }

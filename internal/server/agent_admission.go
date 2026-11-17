@@ -32,6 +32,14 @@ func (s *AgentService) SetMaxActiveRuns(limit int) {
 	s.maxActiveRuns = limit
 }
 
+// MaxActiveRuns returns the cap of active runs, which is also the most
+// scenarios a batch may name.
+func (s *AgentService) MaxActiveRuns() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.activeRunLimit()
+}
+
 // activeRunLimit is the cap of active runs. The caller holds s.mu.
 func (s *AgentService) activeRunLimit() int {
 	if s.maxActiveRuns <= 0 {

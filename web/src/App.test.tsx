@@ -8,6 +8,8 @@ import App from './App';
 import RootApp from './RootApp';
 import { theme } from './theme';
 import type {
+  AgentRun,
+  AgentRunOutcome,
   CaseEvent,
   CaseIngestionMeta,
   CaseMeta,
@@ -120,6 +122,9 @@ interface FakeServer {
   references: Map<string, string>;
   // Holds an event's details back until the promise resolves, by event ID.
   detailGates: Map<string, Promise<void>>;
+  // The agent runs and what each left in the case, by run ID.
+  agentRuns: AgentRun[];
+  agentOutcomes: Map<string, AgentRunOutcome>;
   requests: Array<{ method: string; url: URL }>;
 }
 
@@ -225,7 +230,7 @@ async function respond(method: string, url: URL, body?: string): Promise<Respons
           measured_at: '2026-01-01T00:00:00Z',
         });
       case '/api/agents/runs':
-        return json([]);
+        return json(server.agentRuns);
       case '/api/reference-targets': {
         const target = url.searchParams.get('target_id');
         return json({
@@ -236,6 +241,16 @@ async function respond(method: string, url: URL, body?: string): Promise<Respons
           has_more: false,
         });
       }
+    }
+    const outcome = server.agentOutcomes.get(path.match(/^\/api\/agents\/runs\/([^/]+)\/outcome$/)?.[1] ?? '');
+    if (outcome) return json(outcome);
+    // The Agents page loads the outcomes of its runs in one request.
+    if (path === '/api/agents/run-outcomes') {
+      const runIDs = url.searchParams.getAll('run_id');
+      return json({
+        outcomes: runIDs.flatMap((runID) => server.agentOutcomes.get(runID) ?? []),
+        not_found: runIDs.filter((runID) => !server.agentOutcomes.has(runID)),
+      });
     }
     const detail = path.match(/^\/api\/event\/([0-9a-f]{16})$/);
     if (detail) {
@@ -323,6 +338,8 @@ beforeEach(() => {
     eventTags: new Map(),
     references: new Map(),
     detailGates: new Map(),
+    agentRuns: [],
+    agentOutcomes: new Map(),
     requests: [],
   };
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -932,6 +949,54 @@ describe('RootApp case switching', () => {
       'The network receiver keeps collecting into this case, but it is not reopened automatically '
         + 'until the service restarts. Switch back to it here.',
     );
+  });
+});
+
+// View in Case on an agent run opens the Case view on the run's items with the
+// lane and filters that show them, whatever the analyst left the view on.
+describe('App View in Case', () => {
+  it('opens the Case view on the run in the default lane with every annotation shown', { timeout: 15_000 }, async () => {
+    server.caseEvents = makeCaseEvents(2);
+    server.agentRuns = [{
+      run_id: 'run-1',
+      scenario_name: 'Persistence sweep',
+      scenario_path: 'built-in/persistence-sweep.yaml',
+      status: 'completed',
+      started_at: '2026-01-01T10:00:00Z',
+      completed_at: '2026-01-01T10:30:00Z',
+      dry_run: false,
+    }];
+    server.agentOutcomes.set('run-1', {
+      run_id: 'run-1',
+      verdicts: { malicious: 1, suspicious: 0, benign: 0, unknown: 0 },
+      annotated_events: 1,
+      case_events: 1,
+      decisions: { open: 1, confirmed: 0, dismissed: 0 },
+      top: [],
+    });
+    await renderTimeline();
+
+    // The analyst leaves the Case view on the Dismissed lane, AI items hidden.
+    await navigate('Case');
+    fireEvent.click(await screen.findByRole('radio', { name: /^Dismissed/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'AI' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'AI' }).getAttribute('aria-pressed')).toBe('false'));
+
+    await navigate('Agents');
+    fireEvent.click(await screen.findByRole('tab', { name: /Finished/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'View in Case' }));
+
+    await waitFor(() => expect(navButton('Case').getAttribute('aria-current')).toBe('page'));
+    expect(await screen.findByRole('status', { name: 'Agent run filter' })).toBeTruthy();
+    expect(screen.getByRole<HTMLInputElement>('radio', { name: /^Actionable/ }).checked).toBe(true);
+    expect(screen.getByRole('button', { name: 'AI' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Human' }).getAttribute('aria-pressed')).toBe('true');
+    await waitFor(() => {
+      const query = [...server.requests].reverse().find(({ url }) => url.pathname === '/api/case-events')?.url.searchParams;
+      expect(query?.get('run_id')).toBe('run-1');
+      expect(query?.get('lane')).toBe('actionable');
+      expect(query?.get('categories')?.split(',').sort()).toEqual(['agent', 'human']);
+    });
   });
 });
 

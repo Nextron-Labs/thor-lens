@@ -228,6 +228,9 @@ func (s *AgentService) startAdmittedRun(ctx context.Context, scenarioPath string
 		return "", agentErrorf(errAgentInvalidRequest, "invalid agent configuration: %w", err)
 	}
 	agentConfig = &normalizedConfig
+	if err := checkRunProvider(agentConfig); err != nil {
+		return "", err
+	}
 
 	resolvedPath, err := s.resolveScenarioPath(scenarioPath)
 	if err != nil {
@@ -675,7 +678,9 @@ func (s *AgentService) RevertRunAnnotations(runID string) (string, storage.Agent
 	if err != nil {
 		return "", storage.AgentAnnotationRevertResult{}, err
 	}
-	countLegacyRevertSkips(run, &result)
+	if err := countLegacyRevertSkips(annotations, run, &result); err != nil {
+		return "", storage.AgentAnnotationRevertResult{}, err
+	}
 	revertStatus := "completed"
 	if result.Skipped > 0 {
 		revertStatus = "partial"
@@ -699,7 +704,9 @@ func (s *AgentService) PreviewRunRevert(runID string) (storage.AgentAnnotationRe
 	if err != nil {
 		return storage.AgentAnnotationRevertResult{}, err
 	}
-	countLegacyRevertSkips(run, &result)
+	if err := countLegacyRevertSkips(annotations, run, &result); err != nil {
+		return storage.AgentAnnotationRevertResult{}, err
+	}
 	return result, nil
 }
 
@@ -752,17 +759,28 @@ func (s *AgentService) revertableRun(runID string) (*storage.AnnotationsStore, *
 }
 
 // countLegacyRevertSkips counts the annotations a run's record says it made
-// as skipped when no provenance of the run was found: an earlier version
-// wrote them without provenance, and the undo cannot find them.
-func countLegacyRevertSkips(run *status.AgentRun, result *storage.AgentAnnotationRevertResult) {
+// as skipped when the run left no provenance at all: an earlier version wrote
+// them without provenance, and the undo cannot find them. A run with
+// provenance whose undo found nothing open has nothing left in the case: the
+// analyst removed what it added.
+func countLegacyRevertSkips(annotations *storage.AnnotationsStore, run *status.AgentRun, result *storage.AgentAnnotationRevertResult) error {
 	observedAnnotations := result.TagsRemoved + result.TagsPreserved + result.CommentsRemoved +
 		result.BookmarksRemoved + result.BookmarksRestored + result.BookmarksPreserved + result.Skipped
-	if observedAnnotations == 0 && run != nil && run.Stats != nil {
-		legacyActions := run.Stats.TagsApplied + run.Stats.CommentsAdded + run.Stats.BookmarksSet
-		if legacyActions > 0 {
-			result.Skipped = legacyActions
-		}
+	if observedAnnotations != 0 || run == nil || run.Stats == nil {
+		return nil
 	}
+	legacyActions := run.Stats.TagsApplied + run.Stats.CommentsAdded + run.Stats.BookmarksSet
+	if legacyActions == 0 {
+		return nil
+	}
+	records, err := annotations.GetAnnotationProvenance(storage.AnnotationProvenanceFilter{RunID: run.RunID, Limit: 1})
+	if err != nil {
+		return err
+	}
+	if len(records) == 0 {
+		result.Skipped = legacyActions
+	}
+	return nil
 }
 
 // AnnotationOnlyRuns lists the runs that still have changes in the case but
@@ -935,10 +953,12 @@ type ScenarioListEntry struct {
 	EffectiveLimits status.AgentRunLimits `json:"effective_limits"`
 }
 
-// ScenarioDocument is the editable representation of a scenario file.
+// ScenarioDocument is the editable representation of a scenario file. Hash
+// identifies the content; a save sends it back (see SaveScenario).
 type ScenarioDocument struct {
 	Path    string `json:"path"`
 	Content string `json:"content"`
+	Hash    string `json:"hash"`
 }
 
 // ReadScenario returns the YAML source for a scenario inside the configured directory.
@@ -955,12 +975,19 @@ func (s *AgentService) ReadScenario(scenarioPath string) (*ScenarioDocument, err
 	if err != nil {
 		return nil, agentErrorf(fileErrorKind(err), "failed to read scenario: %w", err)
 	}
-	return &ScenarioDocument{Path: clientPath, Content: string(content)}, nil
+	return &ScenarioDocument{Path: clientPath, Content: string(content), Hash: scenarioContentHash(content)}, nil
 }
 
 // SaveScenario validates and atomically replaces an existing scenario file.
-func (s *AgentService) SaveScenario(scenarioPath, content string) (*scenario.Scenario, error) {
+// baseHash is the hash of the content the editor loaded (see ReadScenario): a
+// save is refused as a conflict when the file changed since, and an empty
+// baseHash saves without that check. A built-in scenario is backed up first.
+func (s *AgentService) SaveScenario(scenarioPath, content, baseHash string) (*ScenarioSaveResult, error) {
 	resolvedPath, err := s.resolveScenarioPath(scenarioPath)
+	if err != nil {
+		return nil, err
+	}
+	clientPath, err := s.scenarioClientPath(resolvedPath)
 	if err != nil {
 		return nil, err
 	}
@@ -972,15 +999,11 @@ func (s *AgentService) SaveScenario(scenarioPath, content string) (*scenario.Sce
 		return nil, agentErrorf(errAgentInvalidRequest, "scenario validation failed: %w", err)
 	}
 
-	if _, err := os.Stat(resolvedPath); err != nil {
-		return nil, agentErrorf(fileErrorKind(err), "failed to inspect scenario: %w", err)
+	hash, backup, err := s.saveScenarioFile(resolvedPath, clientPath, []byte(content), baseHash)
+	if err != nil {
+		return nil, err
 	}
-	// The file exists, so it keeps its permission bits.
-	if err := writeFileAtomic(resolvedPath, []byte(content), 0o644); err != nil {
-		return nil, fmt.Errorf("failed to save scenario: %w", err)
-	}
-
-	return parsed, nil
+	return &ScenarioSaveResult{Scenario: parsed, Hash: hash, Backup: backup}, nil
 }
 
 // ListScenarios returns available scenarios with validation errors

@@ -439,6 +439,7 @@ const goldenScenarioList = `{
 		"<dir>/escape.yaml: invalid scenario path - scenario path must be inside <dir>",
 		"<dir>/text-target.yaml: invalid scenario path - scenario file must have a .yaml or .yml extension"
 	],
+	"max_active_runs": 4,
 	"scenarios": [
 		{"id": "mission", "path": "built-in/mission.yaml", "name": "Mission \u003cone\u003e", "description": "Review \u0026 report",
 			"version": "2", "steps": 0, "goal_count": 1, "annotation_context": "human_only",
@@ -511,7 +512,7 @@ func TestScenarioListAnswerGolden(t *testing.T) {
 	if got, want := list(resolvedDir), compactGolden(t, goldenScenarioList); got != want {
 		t.Errorf("scenario list\n%s\nwant\n%s", got, want)
 	}
-	missing := `{"count":0,"directory":"<dir>","errors":["Scenario directory does not exist: <dir>"],"scenarios":[]}`
+	missing := `{"count":0,"directory":"<dir>","errors":["Scenario directory does not exist: <dir>"],"max_active_runs":4,"scenarios":[]}`
 	if got := list(filepath.Join(resolvedDir, "missing")); got != missing {
 		t.Errorf("missing directory\n%s\nwant\n%s", got, missing)
 	}

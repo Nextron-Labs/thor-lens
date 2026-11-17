@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useId } from 'react';
 import {
   Modal,
   Stack,
@@ -15,7 +15,7 @@ import {
   Badge,
   Divider,
 } from '@mantine/core';
-import { IconInfoCircle, IconShield } from '@tabler/icons-react';
+import { IconAlertCircle, IconCloud, IconInfoCircle, IconShield } from '@tabler/icons-react';
 import {
   getAgentConfig,
   listScenarios,
@@ -23,8 +23,9 @@ import {
   startMultipleAgentRuns,
   type BatchRunFailure,
 } from '../api/agents';
-import type { AgentConfig, AgentRun, ScenarioInfo } from '../api/types';
+import type { AgentConfigResponse, AgentRun, ScenarioInfo } from '../api/types';
 import { costEstimate, formatCount, formatTokenCount, limitsText } from '../utils/agentBudget';
+import { runDestination, type RunDestination } from '../utils/agentDestination';
 
 interface AgentTaskModalProps {
   opened: boolean;
@@ -75,8 +76,11 @@ function maxActionsPlaceholder(selected: ScenarioInfo[]): string {
   return `Scenario defaults: ${defaults.map(formatCount).join(' / ')}`;
 }
 
-function parallelText(selectedCount: number): string {
-  if (selectedCount === 0) return 'Up to 10 agents run in parallel, one scenario each';
+// The cap of active runs when the server does not name it (its default).
+const DEFAULT_MAX_ACTIVE_RUNS = 4;
+
+function parallelText(selectedCount: number, maxActiveRuns: number): string {
+  if (selectedCount === 0) return `Up to ${maxActiveRuns} agents run in parallel, one scenario each`;
   if (selectedCount === 1) return '1 agent runs one scenario';
   return `${selectedCount} agents run in parallel, one scenario each`;
 }
@@ -96,12 +100,51 @@ function totalEstimateText(selected: ScenarioInfo[], runs: AgentRun[]): string |
 
 type ExecutionMode = 'single' | 'multiple';
 
-const redactionOptions = [
-  { key: 'strip_hostnames', label: 'Hostnames' },
-  { key: 'strip_usernames', label: 'Usernames' },
-  { key: 'strip_paths', label: 'File paths' },
-  { key: 'strip_ips', label: 'IP addresses' },
-] as const;
+// Where the run sends the case's evidence: the provider and model, the
+// endpoint's host, whether it is local or cloud, and what is redacted.
+function EvidenceDestination({ destination }: { destination: Extract<RunDestination, { ready: true }> }) {
+  const { provider, model, host, local, redacted, sentAsIs } = destination;
+  const headingId = useId();
+  return (
+    <Box
+      role="group"
+      aria-labelledby={headingId}
+      p="sm"
+      style={{
+        background: local ? 'var(--mantine-color-forensicBlue-light)' : 'var(--mantine-color-orange-light)',
+        borderRadius: 'var(--mantine-radius-sm)',
+      }}
+    >
+      <Group gap={6} mb={6} wrap="nowrap">
+        {local ? <IconShield size={16} /> : <IconCloud size={16} />}
+        <Text id={headingId} size="sm" fw={600}>Where evidence goes</Text>
+      </Group>
+      <Stack gap={4}>
+        <Text size="sm" fw={500}>{`Provider: ${provider}${model ? ` · ${model}` : ''}`}</Text>
+        <Group gap="xs">
+          <Text size="sm">{`Endpoint: ${host}`}</Text>
+          <Badge variant="light" color={local ? 'forensicGreen' : 'orange'} tt="none">
+            {local ? 'Local endpoint' : 'Cloud endpoint'}
+          </Badge>
+        </Group>
+        <Text size="sm">
+          {local
+            ? `Evidence from this case goes to ${host}, on this machine or its private network.`
+            : `Evidence from this case leaves this machine for ${host}.`}
+        </Text>
+        <Text size="sm">
+          {`Redacted: ${redacted.length > 0 ? redacted.join(', ') : 'nothing'}.`
+            + (sentAsIs.length > 0 ? ` Sent as they are: ${sentAsIs.join(', ')}.` : '')}
+        </Text>
+        <Text size="xs" c="dimmed">
+          Local means localhost or a loopback, private or link-local address (127.0.0.0/8, ::1, 10.0.0.0/8,
+          172.16.0.0/12, 192.168.0.0/16, fc00::/7); any other host counts as cloud. Change the provider and
+          redaction in Configure LLM.
+        </Text>
+      </Stack>
+    </Box>
+  );
+}
 
 export function AgentTaskModal({ opened, onClose, onStart, runs = [] }: AgentTaskModalProps) {
   const [scenarios, setScenarios] = useState<ScenarioInfo[]>([]);
@@ -116,27 +159,34 @@ export function AgentTaskModal({ opened, onClose, onStart, runs = [] }: AgentTas
   const [selectedScenarios, setSelectedScenarios] = useState<string[]>([]);
   const [dryRun, setDryRun] = useState(false);
   const [maxActions, setMaxActions] = useState<number | string>('');
-  const [agentConfig, setAgentConfig] = useState<AgentConfig | null>(null);
+  const [agentConfig, setAgentConfig] = useState<AgentConfigResponse | null>(null);
+  // Why the agent configuration could not be loaded; a start needs it.
+  const [configFailure, setConfigFailure] = useState<string | null>(null);
+  // A batch names at most as many scenarios as may run at once.
+  const [maxActiveRuns, setMaxActiveRuns] = useState(DEFAULT_MAX_ACTIVE_RUNS);
 
   const loadScenarios = useCallback(async () => {
     setLoading(true);
     setError(null);
     setValidationErrors([]);
     setPartialStart(null);
+    setConfigFailure(null);
     try {
-      const [data, config] = await Promise.all([
+      // The configuration is kept also when the scenarios fail to load.
+      const [data] = await Promise.all([
         listScenarios(),
-        getAgentConfig().catch(() => null),
+        getAgentConfig().then(setAgentConfig, (err: unknown) => {
+          setConfigFailure(err instanceof Error ? err.message : String(err));
+        }),
       ]);
       // Defensive: ensure scenarios is always an array (backend might return null)
       const loadedScenarios = data.scenarios ?? [];
       const loadedErrors = data.errors ?? [];
       const loadedDir = data.directory ?? '';
-      
+
       setScenarios(loadedScenarios);
       setScenarioDir(loadedDir);
-      setAgentConfig(config);
-      
+      setMaxActiveRuns(data.max_active_runs ?? DEFAULT_MAX_ACTIVE_RUNS);
       // Always show validation errors if present
       if (loadedErrors.length > 0) {
         setValidationErrors(loadedErrors);
@@ -225,10 +275,10 @@ export function AgentTaskModal({ opened, onClose, onStart, runs = [] }: AgentTas
     .map((path) => scenarios.find((s) => s.path === path))
     .filter((scenario): scenario is ScenarioInfo => scenario !== undefined);
   const totalEstimate = mode === 'multiple' ? totalEstimateText(selected, runs) : null;
-  const configuredProvider = agentConfig?.default_provider || '';
-  const providerModel = configuredProvider
-    ? agentConfig?.providers[configuredProvider]?.model
-    : '';
+  // While the dialog loads, the configuration is not there yet: Start is
+  // disabled for the loading, not for a reason to show.
+  const destination = runDestination(agentConfig, configFailure);
+  const startBlocked = !loading && !destination.ready ? destination.reason : null;
 
   return (
     <Modal
@@ -320,7 +370,7 @@ export function AgentTaskModal({ opened, onClose, onStart, runs = [] }: AgentTas
               label={
                 <Box>
                   <Text size="sm" fw={500}>Multiple Agents, One Scenario Each</Text>
-                  <Text size="xs" c="dimmed">{parallelText(selectedScenarios.length)}</Text>
+                  <Text size="xs" c="dimmed">{parallelText(selectedScenarios.length, maxActiveRuns)}</Text>
                 </Box>
               }
             />
@@ -346,11 +396,11 @@ export function AgentTaskModal({ opened, onClose, onStart, runs = [] }: AgentTas
           <Stack gap="xs">
             <MultiSelect
               label="Scenarios"
-              placeholder="Select up to 10 scenarios"
+              placeholder={`Select up to ${maxActiveRuns} scenarios`}
               data={scenarioOptions}
               value={selectedScenarios}
               onChange={setSelectedScenarios}
-              maxValues={10}
+              maxValues={maxActiveRuns}
               searchable
               clearable
             />
@@ -363,37 +413,10 @@ export function AgentTaskModal({ opened, onClose, onStart, runs = [] }: AgentTas
 
         <Divider />
 
-        {agentConfig ? (
-          <Alert
-            icon={<IconShield size={16} />}
-            color="forensicBlue"
-            variant="light"
-            title="Run context"
-          >
-            <Group gap="xs" mb={6}>
-              <Badge variant="light" color="forensicBlue" tt="none">
-                {configuredProvider
-                  ? `${configuredProvider}${providerModel ? ` · ${providerModel}` : ''}`
-                  : 'No default provider'}
-              </Badge>
-            </Group>
-            <Text size="sm" fw={500} mb={6}>Data redaction</Text>
-            <Group gap="xs" mb={6}>
-              {redactionOptions.map(({ key, label }) => (
-                <Badge
-                  key={key}
-                  variant="light"
-                  color={agentConfig.safety.redaction[key] ? 'forensicGreen' : 'gray'}
-                  tt="none"
-                >
-                  {label}: {agentConfig.safety.redaction[key] ? 'On' : 'Off'}
-                </Badge>
-              ))}
-            </Group>
-            <Text size="xs" c="dimmed">
-              These settings apply to input sent to built-in agent models, including local models.
-              Adjust them in Configure LLM.
-            </Text>
+        {destination.ready ? <EvidenceDestination destination={destination} /> : null}
+        {startBlocked ? (
+          <Alert icon={<IconAlertCircle size={16} />} color="red" variant="light" title="Start is unavailable">
+            <Text size="sm">{startBlocked}</Text>
           </Alert>
         ) : null}
 
@@ -423,7 +446,7 @@ export function AgentTaskModal({ opened, onClose, onStart, runs = [] }: AgentTas
             color="forensicBlue" 
             onClick={handleStart} 
             loading={starting}
-            disabled={loading || scenarios.length === 0 || (mode === 'single' && !selectedScenario)}
+            disabled={loading || !destination.ready || scenarios.length === 0 || (mode === 'single' && !selectedScenario)}
           >
             {dryRun ? 'Start Dry Run' : mode === 'multiple' ? 'Start Agents' : 'Start Agent'}
           </Button>

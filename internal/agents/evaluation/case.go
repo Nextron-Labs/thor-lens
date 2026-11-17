@@ -1,16 +1,26 @@
 package evaluation
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 
+	"github.com/NextronSystems/thor-lens/internal/agents/status"
 	"github.com/NextronSystems/thor-lens/internal/storage"
 )
 
 // ObserveRun reads append-only annotation provenance and resolves each
-// annotated timeline event back to its stable source object ID.
+// annotated timeline event back to its stable source object ID. caseDir must
+// be a case (it has meta.json) and runID one of its runs: one with a run record
+// or with annotation provenance, current or not.
 func ObserveRun(caseDir, runID string) ([]Observation, error) {
 	if runID == "" {
 		return nil, fmt.Errorf("run ID is required")
+	}
+	if _, err := os.Stat(filepath.Join(caseDir, "meta.json")); err != nil {
+		return nil, fmt.Errorf("%s is not a THOR Lens case: %w", caseDir, err)
 	}
 	annotations, err := storage.NewAnnotationsStore(caseDir)
 	if err != nil {
@@ -37,6 +47,13 @@ func ObserveRun(caseDir, runID string) ([]Observation, error) {
 		filter.AfterID = page[len(page)-1].ID
 	}
 	if len(records) == 0 {
+		known, err := caseHasRun(caseDir, annotations, runID)
+		if err != nil {
+			return nil, err
+		}
+		if !known {
+			return nil, fmt.Errorf("agent run %s not found in case %s: it has no run record and no annotations", runID, caseDir)
+		}
 		return []Observation{}, nil
 	}
 
@@ -103,6 +120,33 @@ func ObserveRun(caseDir, runID string) ([]Observation, error) {
 		observations = append(observations, observation)
 	}
 	return observations, nil
+}
+
+// caseHasRun reports whether the case knows runID: by annotation provenance
+// of the run, also of annotations that are gone, or by a record in the case's
+// run store, which a server run has. A case without a run store has no records.
+func caseHasRun(caseDir string, annotations *storage.AnnotationsStore, runID string) (bool, error) {
+	records, err := annotations.GetAnnotationProvenance(storage.AnnotationProvenanceFilter{RunID: runID, Limit: 1})
+	if err != nil {
+		return false, fmt.Errorf("read annotation provenance: %w", err)
+	}
+	if len(records) > 0 {
+		return true, nil
+	}
+	if _, err := os.Stat(filepath.Join(caseDir, "agent_status.sqlite")); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	runs, err := status.NewStatusStore(caseDir)
+	if err != nil {
+		return false, fmt.Errorf("open agent runs: %w", err)
+	}
+	defer runs.Close()
+	if _, err := runs.GetRun(runID); errors.Is(err, status.ErrRunNotFound) {
+		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("read agent run: %w", err)
+	}
+	return true, nil
 }
 
 func EvaluateRun(caseDir, runID, groundTruthPath string) (Report, error) {

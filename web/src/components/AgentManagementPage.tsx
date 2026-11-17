@@ -19,6 +19,7 @@ import { AgentTaskModal } from './AgentTaskModal';
 import { ScenarioManager } from './ScenarioManager';
 import { AGENT_RUN_OUTCOMES_MAX, listAgentRuns, getAgentRun, getAgentRunOutcomes } from '../api/agents';
 import type { AgentRun, AgentRunOutcome } from '../api/types';
+import { useAgentsViewMemory } from '../hooks/useAgentsViewMemory';
 import { usePolling } from '../hooks/usePolling';
 
 function EmptyRuns({
@@ -264,6 +265,8 @@ export function AgentManagementPage({ onAnnotationsChanged, onViewRunInCase }: A
   const [loadError, setLoadError] = useState<string | null>(null);
   const [configModalOpen, setConfigModalOpen] = useState(false);
   const [taskModalOpen, setTaskModalOpen] = useState(false);
+  const viewMemory = useAgentsViewMemory();
+  const [tab, setTab] = useState(() => viewMemory.tab);
   const annotationSnapshotRef = useRef<string | null>(null);
 
   // How many runs the list shows: Load more adds a page.
@@ -494,9 +497,15 @@ export function AgentManagementPage({ onAnnotationsChanged, onViewRunInCase }: A
       {/* Main content */}
       <Box style={{ flex: 1, overflow: 'hidden' }}>
         {/* Only the open run list is mounted, so each run has one card and
-            one poll. The scenario editor stays mounted to keep unsaved YAML. */}
+            one poll. The scenario editor stays mounted to keep unsaved YAML.
+            The open tab is kept in the view's memory across view switches. */}
         <Tabs
-          defaultValue="active"
+          value={tab}
+          onChange={(value) => {
+            const next = value ?? 'active';
+            setTab(next);
+            viewMemory.tab = next;
+          }}
           keepMounted={false}
           styles={{
             root: { height: '100%', display: 'flex', flexDirection: 'column' },

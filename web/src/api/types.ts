@@ -964,9 +964,23 @@ export interface ScenariosResponse {
   directory: string;
   count: number;
   errors?: string[]; // Validation and loading errors
+  // The runs that may be active at once (serve --max-agent-runs), which is
+  // also the most scenarios one batch may name.
+  max_active_runs?: number;
 }
 
 export interface ScenarioDocument {
   path: string;
   content: string;
+  // Identifies the content; a save sends it back as base_hash. Absent from
+  // servers that predate the check.
+  hash?: string;
+}
+
+// PUT /api/agents/scenarios/content. backup names the copy the save kept of
+// a built-in scenario it replaced, relative to the scenario directory.
+export interface ScenarioSaveResult {
+  status: string;
+  hash?: string;
+  backup?: { path: string; kept: number };
 }

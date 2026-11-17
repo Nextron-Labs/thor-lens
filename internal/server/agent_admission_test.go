@@ -182,3 +182,24 @@ func TestAgentRunCapFollowsTheSetting(t *testing.T) {
 		t.Fatalf("batch of 2: status = %d, body = %s; want 400", code, body)
 	}
 }
+
+// The scenario list names the cap of active runs, the most scenarios Start
+// Agent lets a batch name.
+func TestScenarioListNamesTheCapOfActiveRuns(t *testing.T) {
+	service := &AgentService{scenarioDir: t.TempDir()}
+	service.SetMaxActiveRuns(2)
+	handler := &APIHandler{agentService: service}
+	response := serveAgentRequest(handler.HandleListScenarios, http.MethodGet, "/api/agents/scenarios", "", "")
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", response.Code, response.Body.String())
+	}
+	var body struct {
+		MaxActiveRuns int `json:"max_active_runs"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.MaxActiveRuns != 2 {
+		t.Errorf("max_active_runs = %d, want 2", body.MaxActiveRuns)
+	}
+}

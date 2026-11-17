@@ -283,6 +283,19 @@ func TestRunPrintsScenarioProgressSummaryAndDebugLog(t *testing.T) {
 		"planning: Starting investigation",
 		"complete: Investigation Summary",
 	)
+
+	// The log holds the case's evidence as the model saw it: only the user
+	// may read it, whatever the umask.
+	if runtime.GOOS == "windows" {
+		return
+	}
+	info, err := os.Stat(logs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Errorf("debug log mode = %v, want -rw-------", mode)
+	}
 }
 
 func TestRunReportsPartialOutcomeWithoutDebugLog(t *testing.T) {

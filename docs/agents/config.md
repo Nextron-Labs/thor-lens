@@ -101,8 +101,10 @@ another machine on the network, keeps working, and the configuration API keeps
 it when a save does not change it.
 
 Redaction is optional and all four options default to off. Save applies your
-choices to new runs; the Start Agent dialog shows the saved On/Off state of
-every option alongside the selected provider and model.
+choices to new runs; the Start Agent dialog shows what is redacted and what is
+sent as it is, with the selected provider, model and endpoint host and whether
+that endpoint is local or cloud (see
+[Run a scenario](scenarios.md#agent-management)).
 
 Implemented providers are:
 

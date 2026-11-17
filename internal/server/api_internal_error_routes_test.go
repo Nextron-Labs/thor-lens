@@ -344,6 +344,7 @@ func TestInternalErrorsOfTheAgentAPI(t *testing.T) {
 	})
 
 	t.Run("run history", func(t *testing.T) {
+		writeAgentConfigFile(t, startableAgentConfigYAML)
 		if err := service.statusStore.Close(); err != nil {
 			t.Fatal(err)
 		}

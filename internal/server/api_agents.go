@@ -660,11 +660,14 @@ func (h *APIHandler) HandleListScenarios(w http.ResponseWriter, r *http.Request)
 	}
 
 	// Include scenario directory info and validation errors in response
+	// max_active_runs is the most scenarios a batch may name: Start Agent
+	// offers no more.
 	response := map[string]interface{}{
-		"scenarios": result.Scenarios,
-		"directory": result.Directory,
-		"count":     len(result.Scenarios),
-		"errors":    result.Errors,
+		"scenarios":       result.Scenarios,
+		"directory":       result.Directory,
+		"count":           len(result.Scenarios),
+		"errors":          result.Errors,
+		"max_active_runs": h.agentService.MaxActiveRuns(),
 	}
 
 	log.Debug().
@@ -698,23 +701,32 @@ func (h *APIHandler) HandleSaveScenario(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "path is required")
 		return
 	}
+	// base_hash is the hash of the content the editor loaded; without it the
+	// save does not check whether the file changed since.
 	var request struct {
-		Content string `json:"content"`
+		Content  string `json:"content"`
+		BaseHash string `json:"base_hash,omitempty"`
 	}
 	if err := decodeJSONBody(w, r, &request); err != nil {
 		writeBodyError(w, err, fmt.Sprintf("Invalid request: %v", err))
 		return
 	}
-	parsed, err := h.agentService.SaveScenario(scenarioPath, request.Content)
+	saved, err := h.agentService.SaveScenario(scenarioPath, request.Content, request.BaseHash)
 	if err != nil {
 		writeAgentError(w, r, "Failed to save scenario", err)
 		return
 	}
-	writeJSON(w, map[string]interface{}{
+	parsed := saved.Scenario
+	response := map[string]interface{}{
 		"status":      "ok",
 		"id":          parsed.ID,
 		"name":        parsed.Name,
 		"description": parsed.Description,
 		"version":     parsed.Version,
-	})
+		"hash":        saved.Hash,
+	}
+	if saved.Backup != nil {
+		response["backup"] = saved.Backup
+	}
+	writeJSON(w, response)
 }

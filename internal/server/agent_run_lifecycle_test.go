@@ -565,7 +565,7 @@ func TestAgentRunStartWithoutConfigUsesTheStoredOne(t *testing.T) {
 // Every start the service refuses leaves no run behind.
 func TestRefusedAgentStartsCreateNoRun(t *testing.T) {
 	_, service := newAgentStartTestHandler(t, agentStartTestScenarios)
-	valid := &config.Config{}
+	valid := startableAgentConfig()
 	invalid := &config.Config{LLM: config.LLMConfig{TimeoutSeconds: 99999}}
 	for _, test := range []struct {
 		name     string
