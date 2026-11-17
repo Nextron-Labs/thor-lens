@@ -1017,7 +1017,7 @@ export function DetailPane({
                   Scan activity
                 </Badge>
               )}
-              <Text size="sm" fw={600} lineClamp={2}>
+              <Text component="h2" size="sm" fw={600} m={0} lineClamp={2}>
                 {event.title}
               </Text>
             </Group>

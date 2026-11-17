@@ -1,5 +1,5 @@
-import type { ReactNode } from 'react';
-import { Alert, Box, Button, Group, Text } from '@mantine/core';
+import { useId, useRef, type ReactNode } from 'react';
+import { Alert, Box, Button, Group, Text, VisuallyHidden } from '@mantine/core';
 import { IconAlertTriangle } from '@tabler/icons-react';
 import type { ViewMode } from '../App';
 import type { CaseMeta, ExclusionFilter, MCPInfo, UIConfig } from '../api/types';
@@ -7,6 +7,7 @@ import { Header } from './Header';
 import { LiveCaseStatus } from './LiveCaseStatus';
 import { SettingsModal } from './SettingsModal';
 import { UndoToast } from './UndoToast';
+import './PageShell.css';
 
 export type UndoNotice = {
   id: number;
@@ -39,9 +40,21 @@ interface PageShellProps {
   children: ReactNode;
 }
 
+// The name each view's heading and main region start with.
+const VIEW_NAMES: Record<ViewMode, string> = {
+  timeline: 'Timeline',
+  case: 'Case',
+  agents: 'Agents',
+  operations: 'Operations',
+};
+
 // The frame every case view shares. It stays mounted across view switches,
 // so the header, the live status, the settings and the undo toast keep their
 // state. The children decide which views stay mounted while hidden.
+//
+// A screen reader finds the header as the banner, the view buttons as the
+// navigation and the view as the one main region, named by its level-1
+// heading. The skip link, the first stop of the keyboard, leads to it.
 export function PageShell({
   currentView,
   meta,
@@ -63,43 +76,73 @@ export function PageShell({
   onDismissUndo,
   children,
 }: PageShellProps) {
+  const mainRef = useRef<HTMLElement>(null);
+  const headingId = useId();
+  const viewHeading = meta ? `${VIEW_NAMES[currentView]}: ${meta.case_name}` : VIEW_NAMES[currentView];
+
   return (
     <Box style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
-      <Header
-        meta={meta}
-        mcpInfo={mcpInfo}
-        onSettingsClick={() => onSettingsOpenChange(true)}
-        onNavigateTimeline={() => onNavigate('timeline')}
-        onNavigateCase={() => onNavigate('case')}
-        onNavigateAgents={() => onNavigate('agents')}
-        onNavigateOperations={() => onNavigate('operations')}
-        onRefreshServiceState={onRefreshServiceState}
-        onCloseCase={onCloseCase}
-        onSwitchCase={onSwitchCase}
-        currentView={currentView}
-      />
-      <LiveCaseStatus meta={meta} onReviewReceiver={() => onNavigate('operations')} />
-      {caseLoadError ? (
-        <Alert
-          variant="light"
-          color="forensicRed"
-          icon={<IconAlertTriangle size={16} />}
-          title="Case details could not be loaded"
-          m="xs"
-          py="xs"
-        >
-          <Group justify="space-between" wrap="nowrap">
-            <Text size="sm">{caseLoadError}</Text>
-            {onRetryCaseLoad ? (
-              <Button size="xs" variant="light" color="forensicRed" onClick={onRetryCaseLoad}>
-                Retry
-              </Button>
-            ) : null}
-          </Group>
-        </Alert>
-      ) : null}
+      {/* The link moves the focus itself: following the fragment would add
+          it to the address. */}
+      <a
+        className="page-shell-skip-link"
+        href="#case-view-main"
+        onClick={(event) => {
+          event.preventDefault();
+          mainRef.current?.focus();
+        }}
+      >
+        Skip to main content
+      </a>
+      <Box component="header" style={{ flexShrink: 0 }}>
+        <Header
+          meta={meta}
+          mcpInfo={mcpInfo}
+          onSettingsClick={() => onSettingsOpenChange(true)}
+          onNavigateTimeline={() => onNavigate('timeline')}
+          onNavigateCase={() => onNavigate('case')}
+          onNavigateAgents={() => onNavigate('agents')}
+          onNavigateOperations={() => onNavigate('operations')}
+          onRefreshServiceState={onRefreshServiceState}
+          onCloseCase={onCloseCase}
+          onSwitchCase={onSwitchCase}
+          currentView={currentView}
+        />
+        <LiveCaseStatus meta={meta} onReviewReceiver={() => onNavigate('operations')} />
+      </Box>
 
-      {children}
+      <Box
+        component="main"
+        ref={mainRef}
+        id="case-view-main"
+        tabIndex={-1}
+        aria-labelledby={headingId}
+        className="page-shell-main"
+        style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}
+      >
+        <VisuallyHidden component="h1" id={headingId}>{viewHeading}</VisuallyHidden>
+        {caseLoadError ? (
+          <Alert
+            variant="light"
+            color="forensicRed"
+            icon={<IconAlertTriangle size={16} />}
+            title="Case details could not be loaded"
+            m="xs"
+            py="xs"
+          >
+            <Group justify="space-between" wrap="nowrap">
+              <Text size="sm">{caseLoadError}</Text>
+              {onRetryCaseLoad ? (
+                <Button size="xs" variant="light" color="forensicRed" onClick={onRetryCaseLoad}>
+                  Retry
+                </Button>
+              ) : null}
+            </Group>
+          </Alert>
+        ) : null}
+
+        {children}
+      </Box>
 
       <SettingsModal
         opened={settingsOpen}

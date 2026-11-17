@@ -361,11 +361,7 @@ export function ServiceOperationsView({
       : undefined;
 
   return (
-    <Box
-      component="main"
-      style={{ flex: 1, minHeight: 0, overflow: 'auto' }}
-      aria-labelledby="service-operations-title"
-    >
+    <Box style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
       <Stack gap="md" p={{ base: 'sm', md: 'md' }} maw={1480} mx="auto">
         <Group justify="space-between" align="flex-start" gap="md" wrap="wrap">
           <Group align="flex-start" gap="sm" wrap="nowrap">

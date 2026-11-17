@@ -476,7 +476,7 @@ export function SetupPage({
         </Container>
       </Box>
 
-      <Container size="xl" py={{ base: 'xl', sm: 48 }}>
+      <Container component="main" size="xl" py={{ base: 'xl', sm: 48 }}>
         <Stack gap="xl">
           <Box maw={720}>
             <Text tt="uppercase" size="xs" fw={700} c="forensicBlue.3" lts="0.08em">

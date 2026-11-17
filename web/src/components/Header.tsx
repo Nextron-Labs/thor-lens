@@ -204,7 +204,7 @@ export function Header({
             </Menu>
           </Group>
 
-          <Group gap={2} wrap="nowrap">
+          <Group component="nav" aria-label="Case views" gap={2} wrap="nowrap">
             <Button
               variant={currentView === 'timeline' ? 'filled' : 'subtle'}
               color={currentView === 'timeline' ? 'forensicBlue' : 'gray'}

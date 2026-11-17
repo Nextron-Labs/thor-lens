@@ -1492,6 +1492,7 @@ function App({
   // Only the shown view holds the details.
   const timelineDetails = {
     rightPanel: timelineShown ? rightPanel : undefined,
+    rightPanelLabel: 'Evidence details',
     defaultRightWidth: 390,
     minRightWidth: 320,
     maxRightWidth: 720,
@@ -1499,6 +1500,7 @@ function App({
   const timelineFiltersAndEvents = {
     leftPanel: <WhileShown shown={timelineShown}>{leftPanel}</WhileShown>,
     centerPanel: <WhileShown shown={timelineShown}>{centerPanel}</WhileShown>,
+    leftPanelLabel: 'Filters',
     defaultLeftWidth: 240,
     minLeftWidth: 190,
     maxLeftWidth: 420,
@@ -1547,6 +1549,7 @@ function App({
     <ResizableLayout
       centerPanel={<WhileShown shown={caseShown}>{casePanel}</WhileShown>}
       rightPanel={caseShown ? rightPanel : undefined}
+      rightPanelLabel="Evidence details"
       defaultRightWidth={430}
       minRightWidth={340}
       maxRightWidth={720}
