@@ -56,6 +56,31 @@ func Acquire(path string) (*Lock, error) {
 	return &Lock{file: file}, nil
 }
 
+// AcquireShared takes a shared lock on the file at path without waiting. It
+// creates the file if needed, leaves its content alone, and returns a
+// *LockedError, which matches ErrLocked, if an owner holds the lock through
+// Acquire.
+func AcquireShared(path string) (*Lock, error) {
+	file, err := openLockNoFollow(path, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := file.Chmod(0o600); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	if err := unix.Flock(int(file.Fd()), unix.LOCK_SH|unix.LOCK_NB); err != nil {
+		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
+			owner := readOwner(file, 0)
+			_ = file.Close()
+			return nil, &LockedError{Owner: owner}
+		}
+		_ = file.Close()
+		return nil, err
+	}
+	return &Lock{file: file}, nil
+}
+
 // Held reports whether another owner holds the lock on the file at path. See
 // the package documentation of Held.
 func Held(path string) (bool, error) {

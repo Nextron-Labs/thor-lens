@@ -1,0 +1,4 @@
+# Output of the browser test (make e2e): its HTML report, and the traces and
+# screenshots of failed tests.
+/playwright-report/
+/test-results/

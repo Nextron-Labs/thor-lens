@@ -11,7 +11,11 @@ application workflow, execution behavior, and run evaluation.
 ## Discovery and file safety
 
 By default, `thorlens serve` recursively discovers `.yaml` and `.yml` files
-under `./scenarios`. Use `--scenario-dir <path>` to select another root.
+under `scenarios/` in its data directory (`--data-dir`, by default the working
+directory). Use `--scenario-dir <path>` to select another root. The built-in
+scenarios are part of the binary: every start writes the ones missing from
+`built-in/` below that root and never replaces a file that is there (see
+[Operations](../operations.md#where-the-files-are)).
 
 - Hidden sub-directories and sub-directories whose names begin with `test-`
   are skipped; the root itself is always scanned.
@@ -93,6 +97,18 @@ evidence:
 | `all` | Analyst annotations and attributable annotations from other runs. This is the default. |
 | `human_only` | Analyst tags and comments only. |
 | `none` | No free-form annotations; intended for controlled tests and benchmarks. |
+
+With `annotation_context: all`, the default, a run also reads the case's 50
+most used tags once when it starts (`list_tags`) and shows them with their
+counts to the model with every event, so that it reuses an existing tag for
+the same finding instead of writing a new spelling, such as `cobaltstrike`
+beside `cobalt-strike`. The prompt asks for new tags in the
+[canonical form](../MCP.md#canonical-tags) that the MCP tools store. The list
+travels with the evidence rather than as an instruction, is redacted like the
+evidence, and counts against `max_context_tokens`; tags added during the run
+are not added to it. With `human_only` or `none`, the run does not read the
+case's tags, because the list does not say who wrote a tag. Earlier versions
+showed the model only the tags of the analyzed event.
 
 Human case dispositions are a separate enforcement boundary. A dismissed event
 is not analyzed or annotated by a worker, regardless of
@@ -176,10 +192,27 @@ operational abuse.
 
 ## Limits and outcomes
 
-The scenario controls maximum wall time, task attempts, queued tasks, model
-calls, annotation actions, relationship depth, and repeated-pattern handling.
-Missing, zero, or negative numeric limits use runtime defaults; `max_runtime`
-uses Go duration syntax such as `30s`, `10m`, or `1h30m`.
+The scenario controls maximum active time, task attempts, queued tasks, model
+calls, model tokens, annotation actions, relationship depth, and
+repeated-pattern handling. Missing or zero limits use runtime defaults;
+`max_runtime` uses Go duration syntax such as `30s`, `10m`, or `1h30m`. A run
+whose limits are negative, above their maximum, or (for `max_runtime`) not a
+whole number of seconds does not start.
+
+Model retries count against `max_llm_calls`, and every request, a retry
+included, must fit `max_llm_tokens` with its estimate before it is sent; time
+a run spends paused does not count against `max_runtime`. A run fails at once,
+naming the HTTP status and the provider's message, when the provider refuses
+the API key (401), its access (403), or the model or endpoint (404, or a 400
+that names an unknown model), and after five model calls in a row that the
+provider failed (no answer after the transport retries, or another status
+such as 402 for missing credit, 429 or 5xx). In the built-in scenarios' runs
+that ended on their own the provider never failed more than two calls in a
+row. When another run or an analyst changes an event's tags, comments, or
+disposition while the model analyzes it, the event is analyzed again with the
+change, up to three times, without using one of the event's two attempts. The
+assessment is recorded before the follow-up call that decides the annotations,
+so a failure of that call keeps it.
 
 The effective defaults and validated `score_shadow` ranges are listed in
 [`../../scenarios/README.md`](../../scenarios/README.md#limits).
@@ -327,6 +360,12 @@ Both exit unsuccessfully for a `--scenario-dir` that does not exist.
 4. Start a single run or a parallel batch.
 5. Monitor effective limits, status, progress, investigation trace, steps,
    provider/model, token and request counts, and annotations.
+
+At most four runs may be active at once (`thorlens serve --max-agent-runs`):
+pending, running, paused, or stopping, until the run's worker has returned. A
+start beyond that is refused with a message that says so; a batch starts each
+scenario file once, all of its runs or none, and cannot name more scenarios
+than may be active at once.
 
 Active runs can be paused, resumed, or stopped. A completed non-dry run can
 undo its attributable annotation changes while retaining the run and trace for

@@ -126,6 +126,7 @@ type ScenarioLimits struct {
 	MaxSteps             int    `yaml:"max_steps,omitempty" json:"max_steps,omitempty"`
 	MaxTodos             int    `yaml:"max_todos,omitempty" json:"max_todos,omitempty"` // discovery cap: todos a run may queue
 	MaxLLMCalls          int    `yaml:"max_llm_calls,omitempty" json:"max_llm_calls,omitempty"`
+	MaxLLMTokens         int64  `yaml:"max_llm_tokens,omitempty" json:"max_llm_tokens,omitempty"`                 // input plus output tokens of all model requests
 	MaxDepth             int    `yaml:"max_depth,omitempty" json:"max_depth,omitempty"`                           // how deep to follow links/references/entities
 	SkipPatternThreshold int    `yaml:"skip_pattern_threshold,omitempty" json:"skip_pattern_threshold,omitempty"` // Skip after N similar findings
 }

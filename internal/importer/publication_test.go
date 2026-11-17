@@ -399,8 +399,11 @@ func TestRunDoesNotPublishCaseWhenDiagnosticLedgerCannotBeWritten(t *testing.T) 
 func TestRunRejectsExistingCaseUnlessReplaceIsExplicit(t *testing.T) {
 	dir := t.TempDir()
 	caseDir := filepath.Join(dir, "case")
-	if err := os.MkdirAll(caseDir, 0755); err != nil {
+	if err := os.MkdirAll(filepath.Join(caseDir, "events"), 0755); err != nil {
 		t.Fatalf("create existing case: %v", err)
+	}
+	if err := (&timeline.CaseMeta{CaseName: "existing"}).Save(caseDir); err != nil {
+		t.Fatalf("write existing case metadata: %v", err)
 	}
 	sentinelPath := filepath.Join(caseDir, "sentinel")
 	if err := os.WriteFile(sentinelPath, []byte("old case"), 0644); err != nil {
@@ -632,8 +635,9 @@ func TestDuplicateLogicalBasenamesUseReversibleSourcePaths(t *testing.T) {
 		}
 		gotSources[event.SourceFile] = true
 	}
-	for _, path := range paths {
-		want := filepath.ToSlash(filepath.Clean(path))
+	// The shortest path suffix that tells the inputs apart, never the
+	// absolute path.
+	for _, want := range []string{"host-a/input.jsonl", "host-b/input.jsonl"} {
 		if !gotSources[want] {
 			t.Fatalf("source provenance = %#v, missing reversible path %q", gotSources, want)
 		}

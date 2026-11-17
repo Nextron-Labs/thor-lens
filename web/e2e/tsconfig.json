@@ -1,0 +1,24 @@
+{
+  // The browser test, type-checked by `tsc -b` through the reference in
+  // ../tsconfig.json. A referenced project must be composite and emit, so its
+  // declarations go to node_modules/.tmp, where nothing reads them.
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "types": [],
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "moduleDetection": "force",
+    "composite": true,
+    "emitDeclarationOnly": true,
+    "outDir": "../node_modules/.tmp/e2e",
+    "tsBuildInfoFile": "../node_modules/.tmp/tsconfig.e2e.tsbuildinfo",
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true
+  },
+  "include": ["."]
+}

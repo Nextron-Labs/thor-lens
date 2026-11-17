@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/NextronSystems/thor-lens/internal/filelock"
 	"github.com/NextronSystems/thor-lens/internal/importer"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 	"github.com/rs/zerolog/log"
@@ -113,8 +114,11 @@ func progressSourceCounts(progress importer.Progress) sourceCounts {
 type importJobState struct {
 	mu sync.RWMutex
 
-	job         importJobDTO
-	uploadDir   string
+	job       importJobDTO
+	uploadDir string
+	// uploadLock is the staging lock of uploadDir (importer.LockStaging),
+	// which the job holds until it removes the upload.
+	uploadLock  *filelock.Lock
 	sourcePaths []string
 	sourceNames []string
 	caseDir     string
@@ -253,8 +257,10 @@ type uploadedImport struct {
 	caseName    string
 	caseDir     string
 	logTimezone string
-	// uploadDir is created when the first source file arrives.
+	// uploadDir is created when the first source file arrives, and
+	// uploadLock, its staging lock, taken then.
 	uploadDir   string
+	uploadLock  *filelock.Lock
 	sourcePaths []string
 	sourceNames []string
 	totalBytes  int64
@@ -380,6 +386,7 @@ func (u *uploadedImport) stageFile(part *multipart.Part) *apiError {
 			return u.host.uploadStorageError(err, "could not create upload staging directory")
 		}
 		u.uploadDir = uploadDir
+		u.uploadLock = importer.LockStaging(uploadDir)
 	}
 
 	sourcePath := filepath.Join(u.uploadDir, sourceName)
@@ -412,6 +419,7 @@ func (u *uploadedImport) stageFile(part *multipart.Part) *apiError {
 // unless an import job took them over.
 func (u *uploadedImport) cleanup() {
 	if !u.registered && u.uploadDir != "" {
+		_ = u.uploadLock.Close()
 		_ = os.RemoveAll(u.uploadDir)
 	}
 	if u.reserved {
@@ -432,11 +440,13 @@ func (h *caseHost) registerImportJob(upload *uploadedImport) (*importJobState, *
 	if _, err := os.Lstat(upload.caseDir); err == nil {
 		return nil, &apiError{status: http.StatusConflict, msg: "a case with this name already exists"}
 	} else if !os.IsNotExist(err) {
+		log.Error().Err(err).Msg("Could not inspect the destination case of a browser import")
 		return nil, internalError("could not inspect destination case")
 	}
 
 	jobID, err := newImportJobID()
 	if err != nil {
+		log.Error().Err(err).Msg("Could not create a browser import job")
 		return nil, internalError("could not create import job")
 	}
 	ctx, cancel := context.WithCancel(h.shutdownContext())
@@ -452,6 +462,7 @@ func (h *caseHost) registerImportJob(upload *uploadedImport) (*importJobState, *
 			TotalBytes: upload.totalBytes,
 		},
 		uploadDir:   upload.uploadDir,
+		uploadLock:  upload.uploadLock,
 		sourcePaths: append([]string(nil), upload.sourcePaths...),
 		sourceNames: append([]string(nil), upload.sourceNames...),
 		caseDir:     upload.caseDir,
@@ -517,6 +528,7 @@ func (h *caseHost) reserveUploadCase(caseName string) (int, string) {
 	if _, err := os.Lstat(caseDir); err == nil {
 		return http.StatusConflict, "a case with this name already exists"
 	} else if !os.IsNotExist(err) {
+		log.Error().Err(err).Msg("Could not inspect the destination case of a browser upload")
 		return http.StatusInternalServerError, "could not inspect destination case"
 	}
 	h.jobsMu.Lock()
@@ -678,6 +690,7 @@ func (h *caseHost) runningImports() []*importJobState {
 func (h *caseHost) runImport(job *importJobState) {
 	defer job.cancel()
 	defer func() {
+		_ = job.uploadLock.Close()
 		if err := os.RemoveAll(job.uploadDir); err != nil {
 			log.Warn().Err(err).Str("upload_dir", job.uploadDir).Msg("Could not remove completed upload staging directory")
 		}
@@ -934,7 +947,7 @@ func (h *caseHost) handleImportDiagnostics(w http.ResponseWriter, r *http.Reques
 			writeJSON(w, response)
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "could not read import diagnostics")
+		writeInternalError(w, r, "could not read import diagnostics", err)
 		return
 	}
 	defer file.Close()
@@ -946,7 +959,7 @@ func (h *caseHost) handleImportDiagnostics(w http.ResponseWriter, r *http.Reques
 			if errors.Is(err, io.EOF) {
 				break
 			}
-			writeError(w, http.StatusInternalServerError, "could not parse import diagnostics")
+			writeInternalError(w, r, "could not parse import diagnostics", err)
 			return
 		}
 		rawLine := record.RawLine

@@ -2,13 +2,22 @@ package timeline
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
 )
 
+// CaseMetaFormatVersion is the format_version of the meta.json this build
+// writes. A meta.json without one was written before the version was recorded
+// and has the format of version 1. A change that an older build would misread
+// raises it, and LoadCaseMeta refuses a version above this build's.
+const CaseMetaFormatVersion = 1
+
 // CaseMeta contains metadata about an imported case
 type CaseMeta struct {
+	// FormatVersion is the format of meta.json; Save writes this build's.
+	FormatVersion                 int              `json:"format_version,omitempty"`
 	CaseName                      string           `json:"case_name"`
 	SourceFile                    string           `json:"source_file"`
 	ImportTime                    time.Time        `json:"import_time"`
@@ -288,10 +297,13 @@ func cloneInt64Map(value map[string]int64) map[string]int64 {
 	return clone
 }
 
-// Save writes the metadata to meta.json in the case directory
+// Save writes the metadata to meta.json in the case directory, in the format
+// of this build.
 func (m *CaseMeta) Save(caseDir string) error {
 	path := filepath.Join(caseDir, "meta.json")
-	data, err := json.MarshalIndent(m, "", "  ")
+	stamped := *m
+	stamped.FormatVersion = CaseMetaFormatVersion
+	data, err := json.MarshalIndent(&stamped, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -308,6 +320,13 @@ func LoadCaseMeta(caseDir string) (*CaseMeta, error) {
 	var meta CaseMeta
 	if err := json.Unmarshal(data, &meta); err != nil {
 		return nil, err
+	}
+	if meta.FormatVersion < 0 || meta.FormatVersion > CaseMetaFormatVersion {
+		// A newer build may have changed what a field means.
+		return nil, fmt.Errorf(
+			"meta.json has format version %d, but this THOR Lens build reads versions up to %d: open the case with the newer THOR Lens build that wrote it",
+			meta.FormatVersion, CaseMetaFormatVersion,
+		)
 	}
 	return &meta, nil
 }

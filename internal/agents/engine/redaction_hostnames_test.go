@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"regexp"
-	"sort"
 	"strings"
 	"testing"
 
@@ -14,155 +13,11 @@ import (
 	"github.com/NextronSystems/thor-lens/internal/agents/mcpclient"
 )
 
-// The legacy* functions are a frozen copy of the original hostname redaction:
-// one full redactString pass per observed hostname, longest first, each pass
-// followed by the user, path and IP replacements, and a final pass without a
-// hostname. The parity tests require the production redaction to return
-// exactly the same bytes, so any change in what reaches the model shows up
-// here, including placeholders that a short hostname rewrites and IP-shaped
-// hostnames that an earlier pass already replaced.
-
-func legacyRedactionHostnames(hostnames []string, cfg agentconfig.RedactionConfig) []string {
-	if !cfg.StripHostnames {
-		return []string{""}
-	}
-	seen := make(map[string]struct{})
-	for _, hostname := range hostnames {
-		if hostname := strings.ToLower(strings.TrimSpace(hostname)); hostname != "" {
-			seen[hostname] = struct{}{}
-		}
-	}
-	result := make([]string, 0, len(seen)+1)
-	for hostname := range seen {
-		result = append(result, hostname)
-	}
-	sort.Slice(result, func(i, j int) bool {
-		if len(result[i]) != len(result[j]) {
-			return len(result[i]) > len(result[j])
-		}
-		return result[i] < result[j]
-	})
-	return append(result, "")
-}
-
-func legacyRedactLLMRequest(hostnames []string, cfg agentconfig.RedactionConfig, primary *llm.EventData, context []llm.EventData) {
-	if cfg == (agentconfig.RedactionConfig{}) {
-		return
-	}
-	for _, hostname := range legacyRedactionHostnames(hostnames, cfg) {
-		legacyRedactEventDataForHost(primary, hostname, cfg)
-		for index := range context {
-			legacyRedactEventDataForHost(&context[index], hostname, cfg)
-		}
-	}
-}
-
-func legacyRedactLLMText(hostnames []string, cfg agentconfig.RedactionConfig, value string) string {
-	if cfg == (agentconfig.RedactionConfig{}) {
-		return value
-	}
-	for _, hostname := range legacyRedactionHostnames(hostnames, cfg) {
-		value = legacyRedactString(value, hostname, cfg)
-	}
-	return value
-}
-
-func legacyRedactEventDataForHost(data *llm.EventData, hostname string, cfg agentconfig.RedactionConfig) {
-	if cfg.StripHostnames {
-		data.Hostname = "[REDACTED_HOSTNAME]"
-	}
-	data.Title = legacyRedactString(data.Title, hostname, cfg)
-	data.Entity = legacyRedactString(data.Entity, hostname, cfg)
-	if cfg.StripPaths && looksLikePath(data.Entity) {
-		data.Entity = "[REDACTED_PATH]"
-	}
-	data.Details, _ = legacyRedactEvidenceValue(data.Details, "", hostname, cfg).(map[string]interface{})
-	data.Reasons = legacyRedactEvidenceValue(data.Reasons, "", hostname, cfg)
-	data.References = legacyRedactEvidenceValue(data.References, "", hostname, cfg)
-	if data.Investigation != nil {
-		data.Investigation.Mission = legacyRedactString(data.Investigation.Mission, hostname, cfg)
-		data.Investigation.Relationship = legacyRedactString(data.Investigation.Relationship, hostname, cfg)
-		for index := range data.Investigation.Goals {
-			goal := &data.Investigation.Goals[index]
-			goal.Description = legacyRedactString(goal.Description, hostname, cfg)
-			goal.SuccessCriteria = legacyRedactString(goal.SuccessCriteria, hostname, cfg)
-		}
-		for index, gap := range data.Investigation.EvidenceGaps {
-			data.Investigation.EvidenceGaps[index] = legacyRedactString(gap, hostname, cfg)
-		}
-	}
-	if data.Annotations != nil {
-		for index := range data.Annotations.Tags {
-			data.Annotations.Tags[index].Name = legacyRedactString(data.Annotations.Tags[index].Name, hostname, cfg)
-			legacyRedactExistingProvenance(data.Annotations.Tags[index].Provenance, hostname, cfg)
-		}
-		for index := range data.Annotations.Comments {
-			data.Annotations.Comments[index].Text = legacyRedactString(data.Annotations.Comments[index].Text, hostname, cfg)
-			legacyRedactExistingProvenance(data.Annotations.Comments[index].Provenance, hostname, cfg)
-		}
-		if data.Annotations.CaseDisposition != nil {
-			data.Annotations.CaseDisposition.Note = legacyRedactString(data.Annotations.CaseDisposition.Note, hostname, cfg)
-		}
-	}
-}
-
-func legacyRedactExistingProvenance(provenance *llm.ExistingAnnotationProvenance, hostname string, cfg agentconfig.RedactionConfig) {
-	if provenance == nil {
-		return
-	}
-	provenance.Relationship = legacyRedactString(provenance.Relationship, hostname, cfg)
-	provenance.Reason = legacyRedactString(provenance.Reason, hostname, cfg)
-}
-
-func legacyRedactEvidenceValue(value interface{}, key, hostname string, cfg agentconfig.RedactionConfig) interface{} {
-	normalizedKey := strings.ToLower(key)
-	if cfg.StripHostnames && (strings.Contains(normalizedKey, "hostname") || normalizedKey == "host" || normalizedKey == "computername") {
-		return "[REDACTED_HOSTNAME]"
-	}
-	if cfg.StripUsernames && (strings.Contains(normalizedKey, "username") || normalizedKey == "user") {
-		return "[REDACTED_USER]"
-	}
-	if cfg.StripPaths && (strings.Contains(normalizedKey, "path") || strings.Contains(normalizedKey, "directory")) {
-		return "[REDACTED_PATH]"
-	}
-	switch typed := value.(type) {
-	case string:
-		return legacyRedactString(typed, hostname, cfg)
-	case []interface{}:
-		result := make([]interface{}, len(typed))
-		for i := range typed {
-			result[i] = legacyRedactEvidenceValue(typed[i], key, hostname, cfg)
-		}
-		return result
-	case map[string]interface{}:
-		result := make(map[string]interface{}, len(typed))
-		for nestedKey, nestedValue := range typed {
-			result[nestedKey] = legacyRedactEvidenceValue(nestedValue, nestedKey, hostname, cfg)
-		}
-		return result
-	default:
-		return value
-	}
-}
-
-func legacyRedactString(value, hostname string, cfg agentconfig.RedactionConfig) string {
-	if cfg.StripHostnames && hostname != "" {
-		pattern := regexp.MustCompile(`(?i)` + regexp.QuoteMeta(hostname))
-		value = pattern.ReplaceAllString(value, "[REDACTED_HOSTNAME]")
-	}
-	if cfg.StripUsernames {
-		value = windowsUserPattern.ReplaceAllString(value, `${1}[REDACTED_USER]`)
-		value = unixUserPattern.ReplaceAllString(value, `${1}[REDACTED_USER]`)
-	}
-	if cfg.StripPaths {
-		value = windowsPathPattern.ReplaceAllString(value, "[REDACTED_PATH]")
-		value = unixPathPattern.ReplaceAllString(value, `${1}[REDACTED_PATH]`)
-	}
-	if cfg.StripIPs {
-		value = ipv4Pattern.ReplaceAllString(value, "[REDACTED_IP]")
-	}
-	return value
-}
+// The redaction replaces spans of the original text with pseudonyms, so its
+// tests check properties rather than exact bytes: rehydrating the redacted
+// text gives the original back (up to the case of an identity, whose first
+// spelling stands for all of them), redacting twice changes nothing, and no
+// observed hostname is left as a word.
 
 // redactionConfigs returns all sixteen combinations of the redaction switches.
 func redactionConfigs() []agentconfig.RedactionConfig {
@@ -266,23 +121,57 @@ var hostnameRedactionCases = []struct {
 	},
 }
 
-func TestRedactLLMTextMatchesPerHostnameReplacement(t *testing.T) {
+// checkRedactedText checks the properties of one redacted text. On arbitrary
+// input, such as a@b@c, a second pass can find more to mask in what the first
+// left, which is safe; realistic texts must not change on a second pass,
+// because the engine redacts a request twice.
+func checkRedactedText(t *testing.T, engine *Engine, hostnames []string, text, got string, idempotent bool) {
+	t.Helper()
+	cfg := engine.config.Safety.Redaction
+	if back := engine.rehydrate(got); foldCase(back) != foldCase(text) {
+		t.Fatalf("config %+v, text %q: redacted %q rehydrates to %q", cfg, text, got, back)
+	}
+	if again := engine.redactLLMText(got); idempotent && again != got {
+		t.Fatalf("config %+v, text %q: redacting %q again gives %q", cfg, text, got, again)
+	}
+	if !cfg.StripHostnames {
+		return
+	}
+	blanked := []byte(got)
+	for _, loc := range engine.pseudonyms.placeholders(got) {
+		for index := loc[0]; index < loc[1]; index++ {
+			blanked[index] = ' '
+		}
+	}
+	outside := string(blanked)
+	for _, hostname := range hostnames {
+		hostname = strings.TrimSpace(hostname)
+		if !searchableName(hostname) || wellKnownAccounts[strings.ToLower(strings.TrimSpace(hostname))] {
+			continue
+		}
+		pattern := regexp.MustCompile(`(?i)` + regexp.QuoteMeta(string([]rune(hostname))))
+		for _, loc := range pattern.FindAllStringIndex(outside, -1) {
+			if nameBounded(outside, loc[0], loc[1]) {
+				t.Fatalf("config %+v, text %q: hostname %q is left in %q", cfg, text, hostname, got)
+			}
+		}
+	}
+}
+
+func TestRedactLLMTextRehydratesAndMasksObservedHostnames(t *testing.T) {
 	for _, tc := range hostnameRedactionCases {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, cfg := range redactionConfigs() {
 				engine := redactionTestEngine(cfg, tc.hostnames)
 				for _, text := range tc.texts {
-					want := legacyRedactLLMText(tc.hostnames, cfg, text)
-					if got := engine.redactLLMText(text); got != want {
-						t.Fatalf("config %+v, text %q:\n got  %q\n want %q", cfg, text, got, want)
-					}
+					checkRedactedText(t, engine, tc.hostnames, text, engine.redactLLMText(text), true)
 				}
 			}
 		})
 	}
 }
 
-func TestRedactLLMTextMatchesPerHostnameReplacementWithManyHostnames(t *testing.T) {
+func TestRedactLLMTextWithManyHostnames(t *testing.T) {
 	hostnames := make([]string, 0, 600)
 	for index := 0; index < 600; index++ {
 		hostnames = append(hostnames, fmt.Sprintf("WORKSTATION-%04d", index))
@@ -299,25 +188,27 @@ func TestRedactLLMTextMatchesPerHostnameReplacementWithManyHostnames(t *testing.
 	} {
 		engine := redactionTestEngine(cfg, hostnames)
 		for _, text := range texts {
-			want := legacyRedactLLMText(hostnames, cfg, text)
-			if got := engine.redactLLMText(text); got != want {
-				t.Fatalf("config %+v, text %q:\n got  %q\n want %q", cfg, text, got, want)
-			}
+			checkRedactedText(t, engine, hostnames, text, engine.redactLLMText(text), true)
+		}
+		// workstation is observed too, so it is masked as a word of the
+		// unobserved WORKSTATION-05999; the longer observed FQDN wins over dc01.
+		got := engine.redactLLMText(texts[1])
+		if !regexp.MustCompile(`^HOST_\d+ -> (HOST_\d+)-05999 -> (HOST_\d+)-0600 -> HOST_\d+:445$`).MatchString(got) {
+			t.Fatalf("config %+v: %q, want every observed name masked as a word", cfg, got)
 		}
 	}
 }
 
-// TestRedactLLMTextMatchesPerHostnameReplacementOnGeneratedInput builds texts
-// from hostname fragments, placeholders, path, user and IP pieces so that
-// overlaps between hostnames and the other redactions are frequent.
-func TestRedactLLMTextMatchesPerHostnameReplacementOnGeneratedInput(t *testing.T) {
+// TestRedactLLMTextOnGeneratedInput builds texts from hostname fragments,
+// placeholders, path, user and IP pieces so that overlaps between hostnames
+// and the other redactions are frequent.
+func TestRedactLLMTextOnGeneratedInput(t *testing.T) {
 	random := rand.New(rand.NewPCG(11, 2026))
 	pieces := []string{
 		"a", "b", "c", "d", "e", "h", "o", "s", "t", "x", "A", "B", "D", "H", "S", "0", "1", "5", "9",
-		".", "-", "_", " ", "\t", "\n", "\"", "'", "=", "(", ")", "<", "[", "]", ":", "\\", "/",
-		"host", "HOST-A", "srv", "dc01", "corp", "example.com", "10.0.0.", "192.0.2.8", "1.2.3",
-		`C:\`, "c:/users/", `C:\Users\`, "/home/", "/Users/", "/tmp/", "alice",
-		"[REDACTED_HOSTNAME]", "[REDACTED_USER]", "[REDACTED_PATH]", "[REDACTED_IP]", "REDACTED", "_IP]",
+		".", "-", "_", " ", "\t", "\n", "\"", "'", "=", "(", ")", "<", "[", "]", ":", "\\", "/", "@", "$",
+		"host", "HOST-A", "srv", "dc01", "corp", "CORP", "example.com", "10.0.0.", "192.0.2.8", "1.2.3",
+		`C:\`, "c:/users/", `C:\Users\`, `\\`, "/home/", "/Users/", "/tmp/", "alice", "Program Files",
 		"\u212a", "\u017f", "\u00df", "\xff",
 	}
 	text := func(maxPieces int) string {
@@ -342,12 +233,82 @@ func TestRedactLLMTextMatchesPerHostnameReplacementOnGeneratedInput(t *testing.T
 				hostnames = append(hostnames, text(3))
 			}
 		}
-		cfg := configs[random.IntN(len(configs))]
-		want := legacyRedactLLMText(hostnames, cfg, value)
-		if got := redactionTestEngine(cfg, hostnames).redactLLMText(value); got != want {
-			t.Fatalf("iteration %d, config %+v, hostnames %q, text %q:\n got  %q\n want %q", iteration, cfg, hostnames, value, got, want)
+		engine := redactionTestEngine(configs[random.IntN(len(configs))], hostnames)
+		checkRedactedText(t, engine, hostnames, value, engine.redactLLMText(value), false)
+	}
+}
+
+// rehydratedJSON decodes a request and rehydrates and case-folds its strings.
+func rehydratedJSON(t *testing.T, engine *Engine, request interface{}) interface{} {
+	t.Helper()
+	payload, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded interface{}
+	if err := json.Unmarshal(payload, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	var walk func(interface{}) interface{}
+	walk = func(value interface{}) interface{} {
+		switch typed := value.(type) {
+		case string:
+			return foldCase(engine.rehydrate(typed))
+		case []interface{}:
+			for index := range typed {
+				typed[index] = walk(typed[index])
+			}
+		case map[string]interface{}:
+			for key := range typed {
+				typed[key] = walk(typed[key])
+			}
+		}
+		return value
+	}
+	return walk(decoded)
+}
+
+func TestRedactLLMRequestRehydratesToTheOriginal(t *testing.T) {
+	hostnameSets := [][]string{
+		{"HOST-A", "host-a.corp.example.com", "corp", "10.0.0.5"},
+		{"srv-01", "host", "user", "path", "ip", "alice"},
+		{"bcd", "ab", "dc01", "\u212a-host"},
+	}
+	for _, hostnames := range hostnameSets {
+		for _, cfg := range redactionConfigs() {
+			engine := redactionTestEngine(cfg, hostnames)
+			primary, context := redactionTestRequest(hostnames)
+			engine.redactLLMRequest(&primary, context)
+			redacted, _ := json.Marshal([]interface{}{primary, context})
+			wantPrimary, wantContext := redactionTestRequest(hostnames)
+			got := rehydratedJSON(t, engine, []interface{}{primary, context})
+			want := rehydratedJSON(t, &Engine{}, []interface{}{wantPrimary, wantContext})
+			gotJSON, _ := json.Marshal(got)
+			wantJSON, _ := json.Marshal(want)
+			if string(gotJSON) != string(wantJSON) {
+				t.Fatalf("hostnames %q, config %+v: redacted\n %s\nrehydrates to\n %s\nwant\n %s", hostnames, cfg, redacted, gotJSON, wantJSON)
+			}
+			again, _ := json.Marshal([]interface{}{primary, context})
+			engine.redactLLMRequest(&primary, context)
+			if twice, _ := json.Marshal([]interface{}{primary, context}); string(twice) != string(again) {
+				t.Fatalf("hostnames %q, config %+v: a second redaction changed\n %s\nto\n %s", hostnames, cfg, again, twice)
+			}
 		}
 	}
+}
+
+func FuzzRedactLLMTextRehydrates(f *testing.F) {
+	f.Add("seen on abcd at 10.0.0.5", "bcd", "ab", "10.0.0", uint8(15))
+	f.Add(`C:\Users\alice\host\x.exe \\srv\share\y CORP\bob bob@corp.example.com`, "host", "alice", "path", uint8(15))
+	f.Add("K-HOST \u212a-host", "\u212a-host", "k", "[r", uint8(1))
+	f.Fuzz(func(t *testing.T, text, first, second, third string, flags uint8) {
+		if len(text) > 4096 || len(first)+len(second)+len(third) > 256 || placeholderPattern.MatchString(text) {
+			t.Skip()
+		}
+		hostnames := []string{first, second, third}
+		engine := redactionTestEngine(redactionConfigs()[flags%16], hostnames)
+		checkRedactedText(t, engine, hostnames, text, engine.redactLLMText(text), false)
+	})
 }
 
 func redactionTestEventData(id, hostname string) llm.EventData {
@@ -401,66 +362,6 @@ func redactionTestRequest(hostnames []string) (llm.EventData, []llm.EventData) {
 	share.Entity = `\\fileserver\share\` + hostnames[0] + `\tool.exe`
 	context = append(context, share, llm.EventData{EventID: "empty"})
 	return primary, context
-}
-
-func TestRedactLLMRequestMatchesPerHostnameReplacement(t *testing.T) {
-	hostnameSets := [][]string{
-		{"HOST-A", "host-a.corp.example.com", "corp", "10.0.0.5"},
-		{"srv-01", "host", "user", "path", "ip", "alice"},
-		{"bcd", "ab", "dc01", "\u212a-host"},
-	}
-	for _, hostnames := range hostnameSets {
-		for _, cfg := range redactionConfigs() {
-			primary, context := redactionTestRequest(hostnames)
-			redactionTestEngine(cfg, hostnames).redactLLMRequest(&primary, context)
-			got, err := json.Marshal([]interface{}{primary, context})
-			if err != nil {
-				t.Fatal(err)
-			}
-			wantPrimary, wantContext := redactionTestRequest(hostnames)
-			legacyRedactLLMRequest(hostnames, cfg, &wantPrimary, wantContext)
-			want, err := json.Marshal([]interface{}{wantPrimary, wantContext})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(got) != string(want) {
-				t.Fatalf("hostnames %q, config %+v:\n got  %s\n want %s", hostnames, cfg, got, want)
-			}
-		}
-	}
-}
-
-func TestRedactEventDataMatchesSingleHostnameReplacement(t *testing.T) {
-	for _, hostname := range []string{"HOST-A", "Host-A.Corp", "host", "10.0.0.5", "a.b", ""} {
-		for _, cfg := range redactionConfigs() {
-			got := redactionTestEventData("event", hostname)
-			redactEventData(&got, cfg)
-			want := redactionTestEventData("event", hostname)
-			legacyRedactEventDataForHost(&want, want.Hostname, cfg)
-			gotJSON, _ := json.Marshal(got)
-			wantJSON, _ := json.Marshal(want)
-			if string(gotJSON) != string(wantJSON) {
-				t.Fatalf("hostname %q, config %+v:\n got  %s\n want %s", hostname, cfg, gotJSON, wantJSON)
-			}
-		}
-	}
-}
-
-func FuzzRedactLLMTextMatchesPerHostnameReplacement(f *testing.F) {
-	f.Add("seen on abcd at 10.0.0.5", "bcd", "ab", "10.0.0", uint8(15))
-	f.Add(`C:\Users\alice\host\x.exe [REDACTED_PATH]`, "host", "alice", "path", uint8(7))
-	f.Add("K-HOST \u212a-host", "\u212a-host", "k", "[r", uint8(1))
-	f.Fuzz(func(t *testing.T, text, first, second, third string, flags uint8) {
-		if len(text) > 4096 || len(first)+len(second)+len(third) > 256 {
-			t.Skip()
-		}
-		cfg := redactionConfigs()[flags%16]
-		hostnames := []string{first, second, third}
-		want := legacyRedactLLMText(hostnames, cfg, text)
-		if got := redactionTestEngine(cfg, hostnames).redactLLMText(text); got != want {
-			t.Fatalf("config %+v, hostnames %q, text %q:\n got  %q\n want %q", cfg, hostnames, text, got, want)
-		}
-	})
 }
 
 // BenchmarkRedactLLMRequest redacts one model request (a primary event and ten

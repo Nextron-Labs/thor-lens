@@ -320,6 +320,9 @@ func loadRunScenario() (*scenario.Scenario, error) {
 	if !hasMission && hasSteps {
 		return nil, fmt.Errorf("step-based scenarios are not implemented; use a mission-based scenario")
 	}
+	if err := agentruntime.ValidateLimits(sc, runMaxActions, "--max-actions"); err != nil {
+		return nil, err
+	}
 	return sc, nil
 }
 
@@ -344,11 +347,22 @@ func printMission(sc *scenario.Scenario) {
 	}
 	if sc.Limits != nil {
 		fmt.Printf("   ├─ Limits:\n")
+		var limits []string
 		if sc.Limits.MaxRuntime != "" {
-			fmt.Printf("   │   ├─ Max runtime: %s\n", sc.Limits.MaxRuntime)
+			limits = append(limits, "Max runtime: "+sc.Limits.MaxRuntime)
 		}
 		if sc.Limits.MaxLLMCalls > 0 {
-			fmt.Printf("   │   └─ Max LLM calls: %d\n", sc.Limits.MaxLLMCalls)
+			limits = append(limits, fmt.Sprintf("Max LLM calls: %d", sc.Limits.MaxLLMCalls))
+		}
+		if sc.Limits.MaxLLMTokens > 0 {
+			limits = append(limits, fmt.Sprintf("Max LLM tokens: %d", sc.Limits.MaxLLMTokens))
+		}
+		for i, limit := range limits {
+			branch := "├─"
+			if i == len(limits)-1 {
+				branch = "└─"
+			}
+			fmt.Printf("   │   %s %s\n", branch, limit)
 		}
 	}
 	fmt.Println("   │")
@@ -392,8 +406,8 @@ func newRunEngine(ctx context.Context, cfg *agentconfig.Config, sc *scenario.Sce
 	debug("Using %s provider, model: %s", provider.Name(), provider.Config.Model)
 
 	limits := agentruntime.ResolveLimits(sc, runMaxActions)
-	debug("Engine limits: maxRuntime=%v, maxLLMCalls=%d, maxActions=%d, maxTodos=%d, maxSteps=%d, maxDepth=%d, patternThreshold=%d",
-		limits.MaxRuntime, limits.MaxLLMCalls, limits.MaxActions, limits.MaxTodos, limits.MaxSteps, limits.MaxDepth, limits.PatternThreshold)
+	debug("Engine limits: maxRuntime=%v, maxLLMCalls=%d, maxLLMTokens=%d, maxActions=%d, maxTodos=%d, maxSteps=%d, maxDepth=%d, patternThreshold=%d",
+		limits.MaxRuntime, limits.MaxLLMCalls, limits.MaxLLMTokens, limits.MaxActions, limits.MaxTodos, limits.MaxSteps, limits.MaxDepth, limits.PatternThreshold)
 
 	run, err := registerRun(ctx, sc.ID)
 	if err != nil {

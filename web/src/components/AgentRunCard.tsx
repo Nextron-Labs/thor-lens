@@ -725,7 +725,10 @@ export const AgentRunCard = memo(function AgentRunCard({
             >
               <Box>
                 <Text size="sm" c="dimmed">Tokens</Text>
-                <Text size="sm" fw={600}>{formatTokenCount(run.stats?.total_tokens || 0)}</Text>
+                <Text size="sm" fw={600} c={getBudgetColor(run.stats?.total_tokens || 0, run.limits?.max_llm_tokens || 0)}>
+                  {formatTokenCount(run.stats?.total_tokens || 0)}
+                  {run.limits?.max_llm_tokens ? ` / ${formatTokenCount(run.limits.max_llm_tokens)}` : ''}
+                </Text>
               </Box>
             </Tooltip>
             <BudgetCounter

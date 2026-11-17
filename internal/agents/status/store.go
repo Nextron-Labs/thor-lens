@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	_ "github.com/mattn/go-sqlite3"
+	"github.com/mattn/go-sqlite3"
 )
 
 // parseTimeString parses a stored timestamp. The writers store RFC 3339 in UTC
@@ -83,8 +83,27 @@ func NewStatusStore(caseDir string) (*StatusStore, error) {
 	return store, nil
 }
 
-// migrate creates the database schema
+// statusSchemaVersion is the PRAGMA user_version of a status database that
+// migrate has brought to this build's schema. A database written before the
+// version was recorded has 0 and the schema of version 1 or less. Every
+// schema change raises it, so that an older build refuses the database
+// instead of writing to a schema it does not know.
+const statusSchemaVersion = 1
+
+// migrate creates the database schema and records its version. It refuses a
+// database of a newer build without changing it.
 func (s *StatusStore) migrate() error {
+	var version int
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return fmt.Errorf("read status schema version: %w", err)
+	}
+	if version < 0 || version > statusSchemaVersion {
+		return fmt.Errorf(
+			"agent_status.sqlite has schema version %d, but this THOR Lens build supports versions 0 to %d: open the case with the newer THOR Lens build that wrote it",
+			version, statusSchemaVersion,
+		)
+	}
+
 	schema := `
 		CREATE TABLE IF NOT EXISTS agent_runs (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -204,6 +223,7 @@ func (s *StatusStore) migrate() error {
 		"ALTER TABLE agent_runs ADD COLUMN max_actions INTEGER NOT NULL DEFAULT 0",
 		"ALTER TABLE agent_runs ADD COLUMN max_steps INTEGER NOT NULL DEFAULT 0",
 		"ALTER TABLE agent_runs ADD COLUMN max_depth INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE agent_runs ADD COLUMN max_llm_tokens INTEGER NOT NULL DEFAULT 0",
 		"ALTER TABLE agent_runs ADD COLUMN trace_entries_trimmed INTEGER NOT NULL DEFAULT 0",
 		"ALTER TABLE agent_stats ADD COLUMN mcp_calls INTEGER DEFAULT 0",
 		"ALTER TABLE agent_stats ADD COLUMN http_requests INTEGER DEFAULT 0",
@@ -223,6 +243,15 @@ func (s *StatusStore) migrate() error {
 		}
 	}
 
+	if version < statusSchemaVersion {
+		_, err := s.db.Exec(fmt.Sprintf("PRAGMA user_version = %d", statusSchemaVersion))
+		var sqliteErr sqlite3.Error
+		if err != nil && !(errors.As(err, &sqliteErr) && sqliteErr.Code == sqlite3.ErrReadonly) {
+			return fmt.Errorf("record status schema version %d: %w", statusSchemaVersion, err)
+		}
+		// A database on read-only storage keeps its version until the case
+		// is opened from writable storage.
+	}
 	return nil
 }
 
@@ -289,10 +318,10 @@ func (s *StatusStore) CreateRunWithLimits(runID, scenarioID, scenarioName, scena
 	_, err = tx.Exec(
 		`INSERT INTO agent_runs (
 			run_id, scenario_id, scenario_name, scenario_path, status, dry_run,
-			max_runtime_seconds, max_llm_calls, max_actions, max_steps, max_depth
-		) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)`,
+			max_runtime_seconds, max_llm_calls, max_actions, max_steps, max_depth, max_llm_tokens
+		) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`,
 		runID, scenarioID, scenarioName, scenarioPath, dryRun,
-		limits.MaxRuntimeSeconds, limits.MaxLLMCalls, limits.MaxActions, limits.MaxSteps, limits.MaxDepth,
+		limits.MaxRuntimeSeconds, limits.MaxLLMCalls, limits.MaxActions, limits.MaxSteps, limits.MaxDepth, limits.MaxLLMTokens,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to create run: %w", err)
@@ -581,7 +610,7 @@ const runSelect = `SELECT r.id, r.run_id, r.scenario_id, r.scenario_name, r.scen
 		r.llm_provider, r.llm_model, r.status,
 		r.started_at, r.completed_at, r.error_message, r.dry_run,
 		r.annotations_reverted_at, r.annotation_revert_status,
-		r.max_runtime_seconds, r.max_llm_calls, r.max_actions, r.max_steps, r.max_depth,
+		r.max_runtime_seconds, r.max_llm_calls, r.max_actions, r.max_steps, r.max_depth, r.max_llm_tokens,
 		r.trace_entries_trimmed,
 		COALESCE(s.events_analyzed, 0), COALESCE(s.tags_applied, 0),
 		COALESCE(s.comments_added, 0), COALESCE(s.bookmarks_set, 0),
@@ -611,7 +640,7 @@ func scanRun(row rowScanner) (AgentRun, error) {
 		&run.LLMProvider, &run.LLMModel, &run.Status,
 		&startedAt, &completedAt, &errorMsg, &run.DryRun,
 		&annotationsRevertedAt, &run.AnnotationRevertStatus,
-		&limits.MaxRuntimeSeconds, &limits.MaxLLMCalls, &limits.MaxActions, &limits.MaxSteps, &limits.MaxDepth,
+		&limits.MaxRuntimeSeconds, &limits.MaxLLMCalls, &limits.MaxActions, &limits.MaxSteps, &limits.MaxDepth, &limits.MaxLLMTokens,
 		&run.TraceEntriesTrimmed,
 		&stats.EventsAnalyzed, &stats.TagsApplied, &stats.CommentsAdded, &stats.BookmarksSet,
 		&stats.LLMCalls, &stats.HTTPRequests, &stats.InputTokens, &stats.OutputTokens, &stats.TotalTokens,
@@ -809,7 +838,7 @@ func hasStats(stats AgentStats) bool {
 }
 
 func hasLimits(limits AgentRunLimits) bool {
-	return limits.MaxRuntimeSeconds > 0 || limits.MaxLLMCalls > 0 ||
+	return limits.MaxRuntimeSeconds > 0 || limits.MaxLLMCalls > 0 || limits.MaxLLMTokens > 0 ||
 		limits.MaxActions > 0 || limits.MaxSteps > 0 || limits.MaxDepth > 0
 }
 

@@ -276,7 +276,7 @@ deterministic_discovery:
 // effectiveRunLimits is both the budget recorded with the run and the budget
 // the engine runs with.
 func TestEffectiveRunLimitsMatrix(t *testing.T) {
-	defaults := status.AgentRunLimits{MaxRuntimeSeconds: 1800, MaxLLMCalls: 100, MaxActions: 500, MaxSteps: 1000, MaxDepth: 4}
+	defaults := status.AgentRunLimits{MaxRuntimeSeconds: 1800, MaxLLMCalls: 100, MaxLLMTokens: 750000, MaxActions: 500, MaxSteps: 1000, MaxDepth: 4}
 
 	tests := []struct {
 		name      string
@@ -290,20 +290,20 @@ func TestEffectiveRunLimitsMatrix(t *testing.T) {
 		{
 			name: "scenario limits",
 			scenario: &scenario.Scenario{Limits: &scenario.ScenarioLimits{
-				MaxRuntime: "7m", MaxLLMCalls: 7, MaxTotalActions: 77, MaxSteps: 70, MaxDepth: 3, SkipPatternThreshold: 6,
+				MaxRuntime: "7m", MaxLLMCalls: 7, MaxLLMTokens: 7000, MaxTotalActions: 77, MaxSteps: 70, MaxDepth: 3, SkipPatternThreshold: 6,
 			}},
-			want: status.AgentRunLimits{MaxRuntimeSeconds: 420, MaxLLMCalls: 7, MaxActions: 77, MaxSteps: 70, MaxDepth: 3},
+			want: status.AgentRunLimits{MaxRuntimeSeconds: 420, MaxLLMCalls: 7, MaxLLMTokens: 7000, MaxActions: 77, MaxSteps: 70, MaxDepth: 3},
 		},
 		{
 			name:     "steps follow the discovery cap",
 			scenario: &scenario.Scenario{Limits: &scenario.ScenarioLimits{MaxTodos: 2500}},
-			want:     status.AgentRunLimits{MaxRuntimeSeconds: 1800, MaxLLMCalls: 100, MaxActions: 500, MaxSteps: 2500, MaxDepth: 4},
+			want:     status.AgentRunLimits{MaxRuntimeSeconds: 1800, MaxLLMCalls: 100, MaxLLMTokens: 750000, MaxActions: 500, MaxSteps: 2500, MaxDepth: 4},
 		},
 		{
 			name:      "requested actions win over the scenario",
 			scenario:  &scenario.Scenario{Limits: &scenario.ScenarioLimits{MaxTotalActions: 77}},
 			requested: 3,
-			want:      status.AgentRunLimits{MaxRuntimeSeconds: 1800, MaxLLMCalls: 100, MaxActions: 3, MaxSteps: 1000, MaxDepth: 4},
+			want:      status.AgentRunLimits{MaxRuntimeSeconds: 1800, MaxLLMCalls: 100, MaxLLMTokens: 750000, MaxActions: 3, MaxSteps: 1000, MaxDepth: 4},
 		},
 		{
 			name: "unusable values fall back to the defaults",
@@ -321,14 +321,14 @@ func TestEffectiveRunLimitsMatrix(t *testing.T) {
 		{
 			name:     "fractional runtime is recorded in whole seconds",
 			scenario: &scenario.Scenario{Limits: &scenario.ScenarioLimits{MaxRuntime: "1500ms"}},
-			want:     status.AgentRunLimits{MaxRuntimeSeconds: 1, MaxLLMCalls: 100, MaxActions: 500, MaxSteps: 1000, MaxDepth: 4},
+			want:     status.AgentRunLimits{MaxRuntimeSeconds: 1, MaxLLMCalls: 100, MaxLLMTokens: 750000, MaxActions: 500, MaxSteps: 1000, MaxDepth: 4},
 		},
 		{
 			// The run record shows 0 and the engine then applies its own
 			// 30-minute default.
 			name:     "sub-second runtime is recorded as zero",
 			scenario: &scenario.Scenario{Limits: &scenario.ScenarioLimits{MaxRuntime: "500ms"}},
-			want:     status.AgentRunLimits{MaxRuntimeSeconds: 0, MaxLLMCalls: 100, MaxActions: 500, MaxSteps: 1000, MaxDepth: 4},
+			want:     status.AgentRunLimits{MaxRuntimeSeconds: 0, MaxLLMCalls: 100, MaxLLMTokens: 750000, MaxActions: 500, MaxSteps: 1000, MaxDepth: 4},
 		},
 	}
 	for _, tt := range tests {

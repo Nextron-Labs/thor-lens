@@ -91,6 +91,7 @@ func ResolveProvider(cfg *config.Config) (Provider, error) {
 type Limits struct {
 	MaxRuntime       time.Duration
 	MaxLLMCalls      int
+	MaxLLMTokens     int64
 	MaxActions       int
 	MaxTodos         int
 	MaxSteps         int
@@ -108,6 +109,7 @@ func ResolveLimits(sc *scenario.Scenario, requestedMaxActions int) Limits {
 	limits := Limits{
 		MaxRuntime:       engine.DefaultMaxRuntime,
 		MaxLLMCalls:      engine.DefaultMaxLLMCalls,
+		MaxLLMTokens:     engine.DefaultMaxLLMTokens,
 		MaxActions:       engine.DefaultMaxActions,
 		MaxTodos:         engine.DefaultMaxTodos,
 		MaxDepth:         engine.DefaultMaxDepth,
@@ -119,6 +121,9 @@ func ResolveLimits(sc *scenario.Scenario, requestedMaxActions int) Limits {
 		}
 		if sc.Limits.MaxLLMCalls > 0 {
 			limits.MaxLLMCalls = sc.Limits.MaxLLMCalls
+		}
+		if sc.Limits.MaxLLMTokens > 0 {
+			limits.MaxLLMTokens = sc.Limits.MaxLLMTokens
 		}
 		if sc.Limits.MaxTotalActions > 0 {
 			limits.MaxActions = sc.Limits.MaxTotalActions
@@ -174,6 +179,7 @@ func BuildEngineConfig(cfg *config.Config, provider Provider, limits Limits, opt
 		DebugMode:          opts.Debug,
 		MaxRuntime:         limits.MaxRuntime,
 		MaxLLMCalls:        limits.MaxLLMCalls,
+		MaxLLMTokens:       limits.MaxLLMTokens,
 		MaxActions:         limits.MaxActions,
 		MaxTodos:           limits.MaxTodos,
 		MaxSteps:           limits.MaxSteps,

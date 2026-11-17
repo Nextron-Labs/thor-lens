@@ -819,7 +819,9 @@ func TestInvestigationSkipsAuthoritativelyDismissedEvent(t *testing.T) {
 	}
 }
 
-func TestInvestigationRetriesWhenVisibleAnnotationsChangeBeforeMutation(t *testing.T) {
+// An analyst comment that arrives during the analysis is seen by a second
+// analysis before anything is written.
+func TestInvestigationAnalyzesAgainWhenVisibleAnnotationsChangeBeforeMutation(t *testing.T) {
 	before := mcpclient.Event{EventID: "event", TimeKind: "UNTIMED", TsPrecision: "none"}
 	after := before
 	after.Comments = []mcpclient.Comment{{ID: 1, Comment: "Analyst says false positive", Category: "human"}}
@@ -835,11 +837,16 @@ func TestInvestigationRetriesWhenVisibleAnnotationsChangeBeforeMutation(t *testi
 		ID: "todo", Type: "investigate", EventID: "event",
 		Lineage: Lineage{SeedEventID: "event"},
 	})
-	if err == nil || !strings.Contains(err.Error(), "annotations changed during analysis") {
-		t.Fatalf("investigateEvent() error = %v, want fresh-context retry", err)
+	if err != nil {
+		t.Fatalf("investigateEvent() error = %v, want the event analyzed again", err)
 	}
-	if len(client.tagsAdded) != 0 || len(client.commentsAdded) != 0 {
-		t.Fatalf("stale mutation was applied: tags=%#v comments=%#v", client.tagsAdded, client.commentsAdded)
+	// Read, re-read after the first analysis, re-read after the second.
+	if calls := client.getEventCalls["event"]; calls != 3 {
+		t.Fatalf("get_event calls = %d, want 3", calls)
+	}
+	if annotations := model.event.Annotations; annotations == nil || len(annotations.Comments) != 1 ||
+		annotations.Comments[0].Text != "Analyst says false positive" {
+		t.Fatalf("last analysis saw annotations %+v, want the analyst's comment", annotations)
 	}
 }
 

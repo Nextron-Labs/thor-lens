@@ -29,6 +29,9 @@ func agentErrorStatus(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, errAgentConflict):
 		return http.StatusConflict
+	case errors.Is(err, errAgentTooManyRuns):
+		// The request is valid and succeeds unchanged once a run has ended.
+		return http.StatusTooManyRequests
 	case errors.Is(err, errAgentUnavailable):
 		return http.StatusServiceUnavailable
 	default:
@@ -570,8 +573,9 @@ func (h *APIHandler) HandleGetAgentConfig(w http.ResponseWriter, r *http.Request
 		provider.Settings.HasKey = &hasKey
 		provider.Settings.APIKey = ""
 	}
-	if loadErr := storedConfigLoadError(getConfigPath()); loadErr != nil {
-		redacted.LoadError = fmt.Sprintf("%s: %v", getConfigPath(), loadErr)
+	configPath := h.agentService.ConfigPath()
+	if loadErr := storedConfigLoadError(configPath); loadErr != nil {
+		redacted.LoadError = fmt.Sprintf("%s: %v", configPath, loadErr)
 	}
 	writeJSON(w, &redacted)
 }

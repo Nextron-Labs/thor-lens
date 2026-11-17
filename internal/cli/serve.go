@@ -23,6 +23,8 @@ var (
 	serveMCPPort              int
 	serveMCPLegacySSE         bool
 	serveScenarioDir          string
+	serveDataDir              string
+	serveMaxAgentRuns         int
 	serveIngestListen         string
 	serveIngestSenderAddress  string
 	serveIngestCase           string
@@ -42,6 +44,12 @@ var (
 	serveIngestMaxDiagnosticsMiB     int64
 	serveIngestMaxSessionMiB         int64
 	serveIngestMinFreeMiB            int64
+)
+
+// The query engine's resources, see server.Config.QueryOptions.
+var (
+	serveQueryMemoryMiB int64
+	serveQueryTempDir   string
 )
 
 var serveCmd = &cobra.Command{
@@ -86,12 +94,14 @@ MCP:
 
 func init() {
 	serveCmd.Flags().StringVarP(&serveCase, "case", "c", "", "Path to a case directory to open immediately")
-	serveCmd.Flags().StringVar(&serveCasesDir, "cases-dir", defaultCasesDir, "Directory containing cases and receiving browser imports")
+	serveCmd.Flags().StringVar(&serveCasesDir, "cases-dir", "", "Directory containing cases and receiving browser imports (default: <data-dir>/cases)")
 	serveCmd.Flags().IntVarP(&servePort, "port", "p", 8080, "HTTP server port")
 	serveCmd.Flags().BoolVar(&serveMCPStdio, "mcp-stdio", false, "Enable MCP server over stdio for compatible MCP clients. When enabled, only MCP is available, no HTTP server.")
 	serveCmd.Flags().IntVar(&serveMCPPort, "mcp-port", -1, "MCP HTTP port (default=same as the web UI, 0=disabled, N=separate loopback-only port). Preferred endpoint: http://127.0.0.1:<port>/mcp")
 	serveCmd.Flags().BoolVar(&serveMCPLegacySSE, "mcp-legacy-sse", false, "Also serve the legacy MCP SSE transport at /mcp/sse and /mcp/message for older clients (off by default; prefer /mcp)")
-	serveCmd.Flags().StringVar(&serveScenarioDir, "scenario-dir", "", "Path to scenarios directory (default: ./scenarios)")
+	serveCmd.Flags().StringVar(&serveScenarioDir, "scenario-dir", "", "Path to scenarios directory (default: <data-dir>/scenarios)")
+	serveCmd.Flags().StringVar(&serveDataDir, "data-dir", "", "Directory for the agent configuration (config/), the scenarios (scenarios/) and the cases (cases/) (default: the working directory)")
+	serveCmd.Flags().IntVar(&serveMaxAgentRuns, "max-agent-runs", server.DefaultMaxAgentRuns, fmt.Sprintf("Agent runs that may be active at once (1-%d); a start over it is refused with 429", server.MaxAgentRunsLimit))
 	serveCmd.Flags().StringVar(&serveIngestListen, "ingest-listen", "", "Listen address for receiving THOR Syslog JSON/SYSLOGJSON (accepts every reachable source over TCP without TLS encryption by default)")
 	serveCmd.Flags().StringVar(&serveIngestSenderAddress, "ingest-sender-address", "", "Address THOR senders should connect to when it differs from the listen address, for example with Docker, NAT, or port forwarding")
 	serveCmd.Flags().StringVar(&serveIngestCase, "ingest-case", "", "Case name for received logs (default: resume one unfinished automatic session or create live-thor-network-YYYY-MM-DD[-N])")
@@ -106,11 +116,20 @@ func init() {
 	serveCmd.Flags().Int64Var(&serveIngestMaxDiagnosticsMiB, "ingest-max-diagnostics-mib", ingest.DefaultMaxDiagnosticBytes>>20, "MiB of rejected frames a receive session keeps as diagnostics; later ones are only counted")
 	serveCmd.Flags().Int64Var(&serveIngestMaxSessionMiB, "ingest-max-session-mib", 0, "MiB a receive session may store before receipt pauses until scans are removed (0: no limit)")
 	serveCmd.Flags().Int64Var(&serveIngestMinFreeMiB, "ingest-min-free-mib", 1024, "Free MiB to leave on the disk of the cases directory; below it receipt pauses until there is room again (0: no check)")
+	serveCmd.Flags().Int64Var(&serveQueryMemoryMiB, "query-memory-mib", 0, "MiB of memory each query engine may hold before it spills to --query-temp-dir (0: half of the machine's memory)")
+	serveCmd.Flags().StringVar(&serveQueryTempDir, "query-temp-dir", "", "Directory for the temporary files of queries that do not fit into memory (default: the operating system's temporary directory)")
 }
 
 func runServe(cmd *cobra.Command, args []string) error {
-	cfg := buildServerConfig()
-	var err error
+	// A server.Config without the setting gets the default; the flag must
+	// name a cap.
+	if serveMaxAgentRuns < 1 {
+		return usageErrorf("--max-agent-runs must be between 1 and %d", server.MaxAgentRunsLimit)
+	}
+	cfg, err := server.ResolveRuntimePaths(buildServerConfig())
+	if err != nil {
+		return err
+	}
 	cfg, err = server.ApplyReceiverDefaults(cfg)
 	if err != nil {
 		return err
@@ -120,7 +139,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 
 	logEvent := log.Info().
-		Str("cases_dir", serveCasesDir).
+		Str("cases_dir", cfg.CasesDir).
 		Int("port", servePort).
 		Bool("mcp_stdio", serveMCPStdio)
 	if serveCase != "" {
@@ -189,6 +208,8 @@ func buildServerConfig() server.Config {
 		MCPPort:              serveMCPPort,
 		MCPLegacySSE:         serveMCPLegacySSE,
 		ScenarioDir:          serveScenarioDir,
+		DataDir:              serveDataDir,
+		MaxAgentRuns:         serveMaxAgentRuns,
 		IngestListen:         serveIngestListen,
 		IngestSenderAddress:  serveIngestSenderAddress,
 		IngestCase:           serveIngestCase,
@@ -205,6 +226,8 @@ func buildServerConfig() server.Config {
 			MaxSessionBytes:    mebibytes(serveIngestMaxSessionMiB),
 			MinFreeBytes:       mebibytes(serveIngestMinFreeMiB),
 		},
+		QueryMemoryMiB: serveQueryMemoryMiB,
+		QueryTempDir:   serveQueryTempDir,
 	}
 }
 
@@ -215,6 +238,24 @@ func mebibytes(count int64) int64 {
 		return -1
 	}
 	return count << 20
+}
+
+// printRuntimePaths prints where the service keeps its cases, scenarios and
+// agent configuration, and what its queries may use; runServe resolved the
+// paths to absolute ones. A configuration without a data directory has the
+// cases directory only.
+func printRuntimePaths(stdout io.Writer, cfg server.Config) {
+	fmt.Fprintf(stdout, "   Cases: %s\n", cfg.CasesDir)
+	if cfg.DataDir == "" {
+		return
+	}
+	fmt.Fprintf(stdout, "   Scenarios: %s\n", cfg.ScenarioDir)
+	fmt.Fprintf(stdout, "   Agent configuration: %s\n", cfg.AgentConfigPath())
+	if memory := cfg.QueryMemoryLimitMiB(); memory > 0 {
+		fmt.Fprintf(stdout, "   Query memory: %d MiB per engine, temporary files in %s\n", memory, cfg.QueryTempDir)
+	} else {
+		fmt.Fprintf(stdout, "   Query temporary files: %s\n", cfg.QueryTempDir)
+	}
 }
 
 // printServeBanner prints what the service serves. receiver is the state of
@@ -228,10 +269,13 @@ func printServeBanner(stdout, stderr io.Writer, cfg server.Config, receiver *ser
 
 	fmt.Fprintln(stdout, "\n🔍 THOR Lens Server")
 	if cfg.CaseDir != "" {
-		fmt.Fprintf(stdout, "   Case: %s\n", cfg.CaseDir)
-	} else {
-		fmt.Fprintf(stdout, "   Cases: %s\n", cfg.CasesDir)
+		caseDir := cfg.CaseDir
+		if absolute, err := filepath.Abs(caseDir); err == nil {
+			caseDir = absolute
+		}
+		fmt.Fprintf(stdout, "   Case: %s\n", caseDir)
 	}
+	printRuntimePaths(stdout, cfg)
 	fmt.Fprintf(stdout, "   URL:  http://127.0.0.1:%d\n", cfg.Port)
 	if cfg.IngestListen != "" {
 		scheme := "tcp"

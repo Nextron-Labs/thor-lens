@@ -52,7 +52,7 @@ type operationsResponse struct {
 func (h *APIHandler) HandleOperations(w http.ResponseWriter, r *http.Request) {
 	meta, err := h.operationsMeta(r.Context())
 	if err != nil || meta == nil {
-		writeError(w, http.StatusInternalServerError, "case metadata is unavailable")
+		writeInternalError(w, r, "case metadata is unavailable", err)
 		return
 	}
 
@@ -61,7 +61,7 @@ func (h *APIHandler) HandleOperations(w http.ResponseWriter, r *http.Request) {
 		if requestCancelled(w, r) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "case storage is unavailable")
+		writeInternalError(w, r, "case storage is unavailable", err)
 		return
 	}
 

@@ -11,12 +11,13 @@ import (
 
 // engineLimits has the shape of Engine.limits.
 type engineLimits = struct {
-	maxRuntime  time.Duration
-	maxLLMCalls int
-	maxActions  int
-	maxTodos    int
-	maxSteps    int
-	maxDepth    int
+	maxRuntime   time.Duration
+	maxLLMCalls  int
+	maxActions   int
+	maxTodos     int
+	maxSteps     int
+	maxDepth     int
+	maxLLMTokens int64
 }
 
 func TestNewEngineAppliesDefaultLimits(t *testing.T) {
@@ -27,22 +28,22 @@ func TestNewEngineAppliesDefaultLimits(t *testing.T) {
 	}{
 		{
 			name: "unset",
-			want: engineLimits{maxRuntime: 30 * time.Minute, maxLLMCalls: 100, maxActions: 500, maxTodos: 1000, maxSteps: 1000, maxDepth: 4},
+			want: engineLimits{maxRuntime: 30 * time.Minute, maxLLMCalls: 100, maxActions: 500, maxTodos: 1000, maxSteps: 1000, maxDepth: 4, maxLLMTokens: 750000},
 		},
 		{
 			name: "negative",
-			cfg:  EngineConfig{MaxRuntime: -time.Second, MaxLLMCalls: -1, MaxActions: -1, MaxTodos: -1, MaxSteps: -1, MaxDepth: -1, PatternThreshold: -1},
-			want: engineLimits{maxRuntime: 30 * time.Minute, maxLLMCalls: 100, maxActions: 500, maxTodos: 1000, maxSteps: 1000, maxDepth: 4},
+			cfg:  EngineConfig{MaxRuntime: -time.Second, MaxLLMCalls: -1, MaxLLMTokens: -1, MaxActions: -1, MaxTodos: -1, MaxSteps: -1, MaxDepth: -1, PatternThreshold: -1},
+			want: engineLimits{maxRuntime: 30 * time.Minute, maxLLMCalls: 100, maxActions: 500, maxTodos: 1000, maxSteps: 1000, maxDepth: 4, maxLLMTokens: 750000},
 		},
 		{
 			name: "steps follow the todo budget",
 			cfg:  EngineConfig{MaxTodos: 20},
-			want: engineLimits{maxRuntime: 30 * time.Minute, maxLLMCalls: 100, maxActions: 500, maxTodos: 20, maxSteps: 20, maxDepth: 4},
+			want: engineLimits{maxRuntime: 30 * time.Minute, maxLLMCalls: 100, maxActions: 500, maxTodos: 20, maxSteps: 20, maxDepth: 4, maxLLMTokens: 750000},
 		},
 		{
 			name: "set",
-			cfg:  EngineConfig{MaxRuntime: time.Minute, MaxLLMCalls: 7, MaxActions: 77, MaxTodos: 50, MaxSteps: 70, MaxDepth: 3, PatternThreshold: 6},
-			want: engineLimits{maxRuntime: time.Minute, maxLLMCalls: 7, maxActions: 77, maxTodos: 50, maxSteps: 70, maxDepth: 3},
+			cfg:  EngineConfig{MaxRuntime: time.Minute, MaxLLMCalls: 7, MaxLLMTokens: 7000, MaxActions: 77, MaxTodos: 50, MaxSteps: 70, MaxDepth: 3, PatternThreshold: 6},
+			want: engineLimits{maxRuntime: time.Minute, maxLLMCalls: 7, maxActions: 77, maxTodos: 50, maxSteps: 70, maxDepth: 3, maxLLMTokens: 7000},
 		},
 	}
 	for _, tt := range tests {
