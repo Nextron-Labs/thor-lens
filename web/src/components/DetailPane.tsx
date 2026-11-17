@@ -59,8 +59,8 @@ import {
 } from './StructuredEventData';
 import { CLOSE_DETAIL_KEYS } from '../hooks/shortcuts';
 import {
-  createAnnotationDrafts,
   useAnnotationDraft,
+  useDetailsMemory,
   type AnnotationDraft,
   type AnnotationDrafts,
 } from '../hooks/useAnnotationDrafts';
@@ -793,8 +793,13 @@ export function DetailPane({
   onSelectRelatedEvent,
   onOpenContextMenu,
 }: DetailPaneProps) {
-  const [activeTabsByEvent, setActiveTabsByEvent] = useState<Record<string, string | null>>({});
-  const [drafts] = useState(createAnnotationDrafts);
+  // Drafts and tabs outlive the pane: a view switch or another row unmounts it.
+  const memory = useDetailsMemory();
+  const { drafts } = memory;
+  const [activeTabsByEvent, setActiveTabsByEvent] = useState<Record<string, string | null>>(() => memory.tabs);
+  useEffect(() => {
+    memory.tabs = activeTabsByEvent;
+  }, [memory, activeTabsByEvent]);
   const [savesByEvent, setSavesByEvent] = useState<SavesByEvent>({});
   const [copyStatus, setCopyStatus] = useState<'copied' | 'failed' | null>(null);
   const copyStatusTimerRef = useRef<number | null>(null);

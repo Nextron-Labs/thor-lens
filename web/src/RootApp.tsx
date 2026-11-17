@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Alert, Box, Button, Center, Loader, Stack, Text } from '@mantine/core';
 import { IconAlertCircle, IconRefresh } from '@tabler/icons-react';
 import App, { type ViewMode } from './App';
@@ -6,6 +6,8 @@ import { SetupPage, type SetupTab } from './components/SetupPage';
 import type { CaseRemovalNotice } from './components/CaseList';
 import { activateCase, bindCaseAPIToAppState, closeCase, getAppState } from './api/client';
 import type { ServerAppState } from './api/types';
+import { createDetailsMemories, DetailsMemoryContext } from './hooks/useAnnotationDrafts';
+import { useUnloadGuard } from './hooks/useUnloadGuard';
 import { readableError } from './utils/setupImport';
 import { parseUrlState, type UrlState } from './utils/urlState';
 
@@ -47,6 +49,10 @@ export default function RootApp() {
   const [reloadVersion, setReloadVersion] = useState(0);
   const [setupInitialTab, setSetupInitialTab] = useState<SetupTab>('import');
   const [setupCaseNotice, setSetupCaseNotice] = useState<CaseRemovalNotice | undefined>();
+  // Unsent comment and tag text, and the details' tabs, of each case this tab
+  // opened (useAnnotationDrafts.ts). A reload with unsent text asks first.
+  const [detailsMemories] = useState(createDetailsMemories);
+  useUnloadGuard(useSyncExternalStore(detailsMemories.subscribe, detailsMemories.pending));
 
   // A link to a case that was not open when the page loaded: it opens when
   // its case is opened in this tab. A link never opens a case by itself,
@@ -105,20 +111,23 @@ export default function RootApp() {
     setBootstrap({ status: 'setup', appState });
   }, []);
 
+  // The close dialog said that unsent text is discarded.
   const handleCloseCase = useCallback(async (
     caseActivationID: string,
+    closingCaseName: string,
     targetTab: SetupTab = 'cases',
   ) => {
     const appState = await closeCase(caseActivationID);
     if (appState.mode !== 'setup') {
       throw new Error('THOR Lens did not return to the start page.');
     }
+    detailsMemories.discard(closingCaseName);
     // A reload of the start page does not offer the closed case's link.
     window.history.replaceState(null, '', window.location.pathname);
     setSetupCaseNotice(undefined);
     setSetupInitialTab(targetTab);
     setBootstrap({ status: 'setup', appState });
-  }, []);
+  }, [detailsMemories]);
 
   // Switch case: close the current case with its activation ID, then open the
   // other one through the setup page's route. A close that fails leaves the
@@ -134,6 +143,8 @@ export default function RootApp() {
     if (closedState.mode !== 'setup') {
       throw new Error('THOR Lens did not close the case.');
     }
+    // The switch dialog said that unsent text is discarded.
+    detailsMemories.discard(closingCaseName);
     setBootstrap({ status: 'loading', message: `Opening case “${targetCaseName}”…` });
     try {
       const openedState = await activateCase(targetCaseName);
@@ -161,7 +172,7 @@ export default function RootApp() {
       setSetupInitialTab('cases');
       setBootstrap({ status: 'setup', appState });
     }
-  }, [showAppState]);
+  }, [detailsMemories, showAppState]);
 
   const handleServiceCaseChanged = useCallback((appState: ServerAppState) => {
     showAppState(appState, 'timeline', 'cases');
@@ -205,22 +216,25 @@ export default function RootApp() {
   }, [reloadVersion, showAppState]);
 
   if (bootstrap.status === 'ready') {
+    const caseName = bootstrap.appState.active_case?.name || bootstrap.caseKey;
     return (
-      <App
-        key={`${bootstrap.caseKey}:${bootstrap.appState.mcp?.case_activation_id || 'unbound'}`}
-        activeCaseName={bootstrap.appState.active_case?.name || bootstrap.caseKey}
-        caseActivationID={bootstrap.appState.mcp?.case_activation_id || ''}
-        initialView={bootstrap.initialView}
-        initialUrlState={bootstrap.initialUrlState}
-        notice={bootstrap.notice}
-        onCloseCase={(caseActivationID) => handleCloseCase(caseActivationID, 'cases')}
-        onSwitchCase={(caseActivationID, targetCaseName) => handleSwitchCase(
-          caseActivationID,
-          bootstrap.appState.active_case?.name || bootstrap.caseKey,
-          targetCaseName,
-        )}
-        onServiceCaseChanged={handleServiceCaseChanged}
-      />
+      <DetailsMemoryContext.Provider value={detailsMemories.of(caseName)}>
+        <App
+          key={`${bootstrap.caseKey}:${bootstrap.appState.mcp?.case_activation_id || 'unbound'}`}
+          activeCaseName={caseName}
+          caseActivationID={bootstrap.appState.mcp?.case_activation_id || ''}
+          initialView={bootstrap.initialView}
+          initialUrlState={bootstrap.initialUrlState}
+          notice={bootstrap.notice}
+          onCloseCase={(caseActivationID) => handleCloseCase(caseActivationID, caseName, 'cases')}
+          onSwitchCase={(caseActivationID, targetCaseName) => handleSwitchCase(
+            caseActivationID,
+            caseName,
+            targetCaseName,
+          )}
+          onServiceCaseChanged={handleServiceCaseChanged}
+        />
+      </DetailsMemoryContext.Provider>
     );
   }
 

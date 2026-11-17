@@ -127,8 +127,14 @@ keyboard-shortcut hints, and they give the histogram's controls at least 24 px
 each way.
 
 Switching to another view and back keeps the Timeline as it was left: the
-loaded rows and their scroll position, the expanded filter sections, and the
-histogram. It queries again only when its filters changed meanwhile (a pivot
+loaded rows and their scroll position, the expanded filter sections, the
+histogram, and the selected event (opening the Case view closes its details).
+Unsent comment and tag text stays with the event it was typed for, together
+with the tab its details were on, across view switches, other rows and closed
+details, until it is sent; leaving or reloading the page with unsent text, or
+while files upload, asks first, and **Close case…** and **Switch case…** say
+how many events' text they discard. The Timeline queries again only when its
+filters changed meanwhile (a pivot
 from the Case view, for example) or new data arrived in a live case; the tag
 counts and the open details refresh. Annotations changed meanwhile (Case view
 decisions, the details, agent runs reported in Agents, clearing tags, and any
