@@ -524,6 +524,14 @@ function App({
     noteExclusionFiltersVersion(appState.exclusion_filters_version);
   }, [activeCaseName, caseActivationID, onServiceCaseChanged, noteExclusionFiltersVersion]);
 
+  // A request refused because the case changed reads the service state at
+  // once, so that the page says where the case went without waiting.
+  useEffect(() => api.onCaseAPIConflict(() => {
+    void refreshMCPInfo().catch((error: unknown) => {
+      console.warn('Could not load the service state after a refused request:', error);
+    });
+  }), [refreshMCPInfo]);
+
   useEffect(() => {
     const controller = new AbortController();
     const refresh = () => {

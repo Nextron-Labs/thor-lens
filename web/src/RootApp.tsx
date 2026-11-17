@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { Alert, Box, Button, Center, Loader, Stack, Text } from '@mantine/core';
 import { IconAlertCircle, IconRefresh } from '@tabler/icons-react';
 import App, { type ViewMode } from './App';
@@ -23,6 +23,15 @@ type BootstrapState =
       initialUrlState?: UrlState;
       notice?: string;
     };
+
+// How RootApp shows a service state: the view a case opens on, the start
+// page's tab, whether the page just loaded, and a notice that says why.
+interface ShowOptions {
+  view?: Extract<ViewMode, 'timeline' | 'operations'>;
+  setupTab?: SetupTab;
+  pageLoad?: boolean;
+  notice?: string;
+}
 
 interface BootstrapError {
   title: string;
@@ -54,29 +63,26 @@ export default function RootApp() {
   const [detailsMemories] = useState(createDetailsMemories);
   useUnloadGuard(useSyncExternalStore(detailsMemories.subscribe, detailsMemories.pending));
 
-  // A link to a case that was not open when the page loaded: it opens when
+  // The addresses of cases that are not open, by case name: a link the page
+  // loaded with, or the address of a case another tab closed. Each opens when
   // its case is opened in this tab. A link never opens a case by itself,
   // since that closes the open case for every tab, MCP and the AI workers.
-  const pendingLinkRef = useRef<UrlState | null>(null);
+  const [pendingAddresses] = useState(() => new Map<string, UrlState>());
 
   // The address's view, shown event, lane and filters open with the case it
   // names, or with any case when it names none.
   const showAppState = useCallback((
     appState: ServerAppState,
-    requestedView: Extract<ViewMode, 'timeline' | 'operations'> = 'timeline',
-    requestedSetupTab?: SetupTab,
-    pageLoad = false,
+    { view: requestedView = 'timeline', setupTab: requestedSetupTab, pageLoad = false, notice }: ShowOptions = {},
   ) => {
     bindCaseAPIToAppState(appState);
     setSetupCaseNotice(undefined);
     const activeCaseName = appState.active_case?.name;
-    const pendingLink = pendingLinkRef.current;
-    const address = pendingLink && pendingLink.caseName === activeCaseName
-      ? pendingLink
-      : parseUrlState(window.location.search);
-    if (address === pendingLink) pendingLinkRef.current = null;
+    const address = (activeCaseName && pendingAddresses.get(activeCaseName))
+      || parseUrlState(window.location.search);
+    if (activeCaseName) pendingAddresses.delete(activeCaseName);
     if (pageLoad && address.caseName && address.caseName !== activeCaseName) {
-      pendingLinkRef.current = address;
+      pendingAddresses.set(address.caseName, address);
     }
     if (appState.mode === 'ready' && activeCaseName) {
       const addressFits = !address.caseName || address.caseName === activeCaseName;
@@ -86,20 +92,21 @@ export default function RootApp() {
         appState,
         initialView: appState.mcp?.binding_mode === 'receiver' ? 'operations' : requestedView,
         initialUrlState: addressFits ? address : undefined,
-        notice: pageLoad && !addressFits
+        notice: notice ?? (pageLoad && !addressFits
           ? `This link is for case “${address.caseName}”, but case “${activeCaseName}” is open. The link's `
             + `view, filters and event are shown once case “${address.caseName}” is opened in this tab: `
             + `Switch case… in the case menu, which closes case “${activeCaseName}” for every tab.`
-          : undefined,
+          : undefined),
       });
       return;
     }
 
-    if (pageLoad && address.caseName) {
+    if (notice || (pageLoad && address.caseName)) {
       setSetupInitialTab('cases');
       setSetupCaseNotice({
         kind: 'warning',
-        message: `This link is for case “${address.caseName}”, which is not open. Open it here to see the linked view.`,
+        message: notice
+          ?? `This link is for case “${address.caseName}”, which is not open. Open it here to see the linked view.`,
       });
       setBootstrap({ status: 'setup', appState });
       return;
@@ -109,7 +116,7 @@ export default function RootApp() {
       ?? (appState.mcp?.binding_mode === 'receiver' ? 'receiver' : 'cases'),
     );
     setBootstrap({ status: 'setup', appState });
-  }, []);
+  }, [pendingAddresses]);
 
   // The close dialog said that unsent text is discarded.
   const handleCloseCase = useCallback(async (
@@ -174,9 +181,27 @@ export default function RootApp() {
     }
   }, [detailsMemories, showAppState]);
 
-  const handleServiceCaseChanged = useCallback((appState: ServerAppState) => {
-    showAppState(appState, 'timeline', 'cases');
-  }, [showAppState]);
+  // Another tab or client closed this tab's case, or opened another one. The
+  // tab says so where it lands. The closed case's unsent text stays in this
+  // tab, since nothing asked before it went, and so does its address: opening
+  // the case here again shows what the tab showed.
+  const handleServiceCaseChanged = useCallback((appState: ServerAppState, closedCaseName: string) => {
+    const openCaseName = appState.mode === 'ready' ? appState.active_case?.name : undefined;
+    const address = parseUrlState(window.location.search);
+    if (address.caseName === closedCaseName) pendingAddresses.set(closedCaseName, address);
+    const unsentEvents = detailsMemories.of(closedCaseName).drafts.count();
+    const kept = unsentEvents > 0
+      ? ` Unsent comment or tag text on ${unsentEvents.toLocaleString()} ${unsentEvents === 1 ? 'event' : 'events'} `
+        + `of case “${closedCaseName}” is kept in this tab until that case is opened here again.`
+      : '';
+    let notice = `Case “${closedCaseName}” was closed in another tab or window.${kept}`;
+    if (openCaseName === closedCaseName) {
+      notice = `Case “${closedCaseName}” was closed and opened again in another tab or window, so this tab loaded it again.`;
+    } else if (openCaseName) {
+      notice = `Case “${closedCaseName}” was closed in another tab or window, and case “${openCaseName}” is open now.${kept}`;
+    }
+    showAppState(appState, { notice });
+  }, [detailsMemories, pendingAddresses, showAppState]);
 
   const handleOpenAnalysis = useCallback(async (
     caseName: string,
@@ -185,10 +210,10 @@ export default function RootApp() {
     try {
       const appState = await getAppState();
       if (appState.mode !== 'ready' || appState.active_case?.name !== caseName) {
-        showAppState(appState, initialView, 'cases');
+        showAppState(appState, { view: initialView, setupTab: 'cases' });
         return;
       }
-      showAppState(appState, initialView);
+      showAppState(appState, { view: initialView });
     } catch (error: unknown) {
       setBootstrap({ status: 'error', ...bootstrapError(error) });
     }
@@ -200,12 +225,10 @@ export default function RootApp() {
 
     void getAppState(controller.signal)
       .then((appState) => {
-        showAppState(
-          appState,
-          'timeline',
-          appState.mcp?.binding_mode === 'receiver' ? 'receiver' : 'import',
-          true,
-        );
+        showAppState(appState, {
+          setupTab: appState.mcp?.binding_mode === 'receiver' ? 'receiver' : 'import',
+          pageLoad: true,
+        });
       })
       .catch((error: unknown) => {
         if (error instanceof DOMException && error.name === 'AbortError') return;
@@ -232,7 +255,7 @@ export default function RootApp() {
             caseName,
             targetCaseName,
           )}
-          onServiceCaseChanged={handleServiceCaseChanged}
+          onServiceCaseChanged={(appState) => handleServiceCaseChanged(appState, caseName)}
         />
       </DetailsMemoryContext.Provider>
     );

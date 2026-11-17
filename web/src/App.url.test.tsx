@@ -491,9 +491,12 @@ describe('App when another tab moves the case', () => {
     )).toBeTruthy();
     expect(unloadAsks()).toBe(true);
 
+    // Case 1 opened again: its address and its unsent text come back.
     await anotherTabMovesTheCase(readyState(CASE_NAME));
     await screen.findByRole('button', { name: `Current case ${CASE_NAME}. Show case actions` });
-    await screen.findByText('Event 0 title');
+    await screen.findAllByText('Event 0 title');
+    expect(address().get('event')).toBe(EVENTS[0].event_id);
+    await screen.findByRole('button', { name: 'Close evidence details' });
     await selectRow('Event 0 title');
     expect(openCommentBox().value).toBe('Seen on host1 before.');
   });

@@ -163,6 +163,14 @@ is open, says which case the link is for, and the link's view appears once
 that case is opened in the same tab. The browser tab's title names the shown
 event, the view and the case.
 
+The service has one open case for all tabs. When another tab or window closes
+it or opens another case, this tab says so where it lands, in the case that is
+open now or on the start page: which case was closed and which one is open.
+The closed case's unsent comment and tag text, and its address, stay in this
+tab and return when that case is opened here again. The tab notices within 5
+seconds, when it gets focus, or at once when the service refuses one of its
+requests because the case changed.
+
 ### Filters
 
 The evidence table supports:
