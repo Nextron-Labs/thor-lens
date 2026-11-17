@@ -174,6 +174,19 @@ lint:
 	@echo "🔍 Linting frontend..."
 	cd web && npm run lint
 
+# Run the browser test (web/e2e/) against a fresh build: the web UI, and a
+# binary in a temporary directory that serves an empty cases directory there
+# on port THORLENS_E2E_PORT (default 18090). It needs `npm ci` in web/ and,
+# outside CI, Google Chrome; CI installs Playwright's Chromium instead.
+.PHONY: e2e
+e2e:
+	@echo "🧪 Running the browser test..."
+	@e2e_dir="$$(mktemp -d "$${TMPDIR:-/tmp}/thorlens-e2e.XXXXXX")" && trap 'rm -rf "$$e2e_dir"' EXIT && \
+	(cd web && npx vite build) && \
+	go build -o "$$e2e_dir/thorlens" ./cmd/thorlens && \
+	cp -R scenarios "$$e2e_dir/scenarios" && \
+	cd web && THORLENS_E2E_DIR="$$e2e_dir" npx playwright test --config e2e/playwright.config.ts
+
 # Help
 help:
 	@echo "THOR Lens - Build Automation"
@@ -198,6 +211,7 @@ help:
 	@echo "  dev-frontend   Start Vite dev server with hot reload (port 5173)"
 	@echo "  test           Run Go tests"
 	@echo "  lint           Lint frontend code"
+	@echo "  e2e            Run the browser test against a fresh build"
 	@echo ""
 	@echo "Utilities:"
 	@echo "  clean          Remove build artifacts"

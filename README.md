@@ -741,6 +741,7 @@ instructions for an AI client running on another system.
 | `make import LOG_FILE=./audit.json CASE_NAME=demo` | Import a single log file. |
 | `make test` | Run Go tests under `./internal/...`. |
 | `make lint` | Run frontend ESLint. |
+| `make e2e` | Run the browser test against a fresh build of the web UI and a binary, in a temporary directory (see [Development](#development)). Needs `npm ci` in `web/` and Google Chrome. |
 | `make clean` | Remove build artifacts, including the web UI build. |
 | `make clean-all` | Remove build artifacts and `web/node_modules`. |
 
@@ -778,6 +779,22 @@ npm test
 `npm run test:watch` reruns them on every change. The tests need Node.js
 `^22.13.0`, `^24.0.0` or `>=26.0.0`.
 
+`make e2e` runs the browser test in `web/e2e/` with Playwright. It builds the
+web UI (`npx vite build`) and a binary into a temporary directory, serves an
+empty cases directory there on port `18090` (`THORLENS_E2E_PORT=...` to
+change it), and drives the installed Google Chrome: it imports
+`testdata/standard-log-seeds.jsonl` through the browser importer, filters the
+Timeline, opens the inspector on a row and bookmarks it, and checks the Case
+view, the four built-in scenarios on the Agents page, and the case in
+Operations. With Go's build cache warm, it takes about 10 seconds. A failure
+prints the step and what it waited for, and keeps a screenshot and a trace in
+`web/test-results/` and the HTML report in `web/playwright-report/`; open them
+with `npx playwright show-report playwright-report` in `web/`. The test needs
+`npm ci` in `web/` and downloads no browser: without Google Chrome it fails
+with `Chromium distribution 'chrome' is not found`. CI uses Playwright's own
+Chromium instead (`npx playwright install chromium` in `web/`, then
+`CI=1 make e2e`).
+
 ## Releases
 
 The **Release** workflow (`.github/workflows/release.yml`) builds the release
@@ -810,7 +827,7 @@ test, and access to the Go module proxy and the npm registry.
 
 | Platform | Release archive | Built and tested in CI |
 |----------|-----------------|------------------------|
-| Linux amd64 | Yes, built on Ubuntu 22.04 | Every pull request: `go test -race ./...`, the production build and smoke test, frontend lint and tests |
+| Linux amd64 | Yes, built on Ubuntu 22.04 | Every pull request: `go test -race ./...`, the production build and smoke test, frontend lint and tests. Master and nightly: the browser test (`make e2e`) in headless Chromium |
 | Windows amd64 | Yes, built on Windows Server 2022 with MinGW-w64 gcc | Master, tags and nightly: `go vet ./...`, the cgo build and `go test ./...` |
 | macOS arm64 (Apple silicon) | Yes, built on macOS 15 for macOS 12 or later | Master, tags and nightly: `go vet ./...`, the cgo build and `go test ./...` |
 | Linux arm64, macOS amd64 (Intel) | No | No; go-duckdb has libraries for both, so `make build` works there |
@@ -821,6 +838,14 @@ private repository a Windows minute costs two and a macOS minute ten Linux
 minutes. A pull request that changes `platforms.yml`, `go.mod` or `go.sum` runs
 them too. The nightly run skips them when a successful run has already tested
 the commit that master is at.
+
+For the same reason, the browser test (`.github/workflows/e2e.yml`) runs on
+pushes to master, every night and on request (**Actions → Browser test → Run
+workflow**), not on every pull request; a pull request that changes
+`web/e2e/`, `e2e.yml` or `web/package-lock.json` runs it too. The nightly run
+skips it when a successful run has already tested master's commit. When it
+fails, the run keeps the Playwright report, with the trace of the failed test,
+as the `playwright-report` artifact for 14 days.
 
 ### Supply-chain checks
 

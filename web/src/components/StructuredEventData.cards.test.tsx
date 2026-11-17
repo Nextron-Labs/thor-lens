@@ -1154,8 +1154,9 @@ describe('ReferenceCard lookup', () => {
 });
 
 // Random records built from the keys the cards read, with values of every
-// JSON type: no shape may break a view.
-describe('structured views with random records', () => {
+// JSON type: no shape may break a view. Each test renders 200 views, which
+// takes over a second alone and up to 16 s on a busy machine.
+describe('structured views with random records', { timeout: 30_000 }, () => {
   const KEYS = [
     'summary', 'name', 'message', 'type', 'score', 'sigtype', 'sigclass', 'signature', 'matched',
     'rule_name', 'rulename', 'description', 'kind', 'origin', 'tags', 'reference', 'ref',
