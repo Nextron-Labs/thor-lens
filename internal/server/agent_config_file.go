@@ -56,6 +56,18 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
+// restrictExistingFile sets the permission bits of the file at path, or of the
+// file a symbolic link at path names, to perm. A missing file is left missing.
+// On Windows only the owner's write bit counts: it clears the read-only
+// attribute, and who may read the file is up to its folder's access list.
+func restrictExistingFile(path string, perm os.FileMode) error {
+	err := os.Chmod(path, perm)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 // storedConfigLoadError reports why the configuration file at path, which
 // exists, cannot be loaded. It is nil for a file that loads and for a missing
 // file. The settings API shows the fallback for such a file, and saving

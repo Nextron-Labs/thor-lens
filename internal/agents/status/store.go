@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	_ "github.com/mattn/go-sqlite3"
+	"github.com/mattn/go-sqlite3"
 )
 
 // parseTimeString parses a stored timestamp. The writers store RFC 3339 in UTC
@@ -80,8 +80,27 @@ func NewStatusStore(caseDir string) (*StatusStore, error) {
 	return store, nil
 }
 
-// migrate creates the database schema
+// statusSchemaVersion is the PRAGMA user_version of a status database that
+// migrate has brought to this build's schema. A database written before the
+// version was recorded has 0 and the schema of version 1 or less. Every
+// schema change raises it, so that an older build refuses the database
+// instead of writing to a schema it does not know.
+const statusSchemaVersion = 1
+
+// migrate creates the database schema and records its version. It refuses a
+// database of a newer build without changing it.
 func (s *StatusStore) migrate() error {
+	var version int
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return fmt.Errorf("read status schema version: %w", err)
+	}
+	if version < 0 || version > statusSchemaVersion {
+		return fmt.Errorf(
+			"agent_status.sqlite has schema version %d, but this THOR Lens build supports versions 0 to %d: open the case with the newer THOR Lens build that wrote it",
+			version, statusSchemaVersion,
+		)
+	}
+
 	schema := `
 		CREATE TABLE IF NOT EXISTS agent_runs (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -219,6 +238,15 @@ func (s *StatusStore) migrate() error {
 		}
 	}
 
+	if version < statusSchemaVersion {
+		_, err := s.db.Exec(fmt.Sprintf("PRAGMA user_version = %d", statusSchemaVersion))
+		var sqliteErr sqlite3.Error
+		if err != nil && !(errors.As(err, &sqliteErr) && sqliteErr.Code == sqlite3.ErrReadonly) {
+			return fmt.Errorf("record status schema version %d: %w", statusSchemaVersion, err)
+		}
+		// A database on read-only storage keeps its version until the case
+		// is opened from writable storage.
+	}
 	return nil
 }
 

@@ -314,7 +314,7 @@ func (s *ingestionService) scanRemovalReferenceStatsWithLease(
 	// management. Open short-lived read helpers only when the materialized case
 	// and annotation sidecar already exist; a preview must not create analyst
 	// state as a side effect.
-	query, err := storage.NewDuckDBEngine(s.caseDir)
+	query, err := storage.NewDuckDBEngineWithOptions(s.caseDir, s.queryOptions())
 	if err != nil {
 		return storage.ScanEventReferenceStats{}, false, err
 	}

@@ -39,12 +39,12 @@ const (
 // Config holds server configuration
 type Config struct {
 	CaseDir             string
-	CasesDir            string // Root used by the no-case launcher for imports and saved cases (default: ./cases)
+	CasesDir            string // Root used by the no-case launcher for imports and saved cases (default: <DataDir>/cases)
 	Port                int
 	MCPStdio            bool   // Enable MCP over stdio
 	MCPPort             int    // MCP HTTP port (-1=default same as web UI, 0=disabled, N=separate loopback port)
 	MCPLegacySSE        bool   // Also serve the legacy SSE transport at /mcp/sse and /mcp/message
-	ScenarioDir         string // Optional: path to scenarios directory (default: ./scenarios in current working directory)
+	ScenarioDir         string // Optional: path to scenarios directory (default: <DataDir>/scenarios)
 	IngestListen        string
 	IngestSenderAddress string
 	IngestCase          string
@@ -64,6 +64,16 @@ type Config struct {
 	// address; zero means half of IngestMaxConnections.
 	IngestMaxConnectionsPerSource int
 	IngestLimits                  IngestLimits
+
+	// DataDir holds the agent configuration (config/), the scenarios
+	// (scenarios/) and the default cases directory (cases/). The default is the
+	// working directory. See ResolveRuntimePaths.
+	DataDir string
+	// QueryMemoryMiB caps the memory of each query engine; 0 is
+	// storage.DefaultQueryMemoryMiB. QueryTempDir is where the engines spill
+	// (default: the operating system's temporary directory).
+	QueryMemoryMiB int64
+	QueryTempDir   string
 }
 
 const (
@@ -139,6 +149,9 @@ func ValidateConfig(cfg Config) error {
 	}
 	if cfg.MCPLegacySSE && (cfg.MCPStdio || cfg.MCPPort == 0) {
 		return fmt.Errorf("--mcp-legacy-sse needs MCP over HTTP; it cannot be used with --mcp-stdio or --mcp-port 0")
+	}
+	if cfg.QueryMemoryMiB < 0 {
+		return fmt.Errorf("--query-memory-mib must be 0 (half of the memory) or a number of MiB")
 	}
 	if err := importer.ValidateLogTimezone(cfg.IngestLogTimezone); err != nil {
 		return fmt.Errorf("invalid --ingest-log-timezone: %w", err)
@@ -258,6 +271,10 @@ func Run(cfg Config) error {
 
 func run(ctx context.Context, cfg Config) error {
 	var err error
+	cfg, err = ResolveRuntimePaths(cfg)
+	if err != nil {
+		return err
+	}
 	cfg, err = ApplyReceiverDefaults(cfg)
 	if err != nil {
 		return err
@@ -279,7 +296,7 @@ func run(ctx context.Context, cfg Config) error {
 			return err
 		}
 		defer sharedLock.Close()
-		queryEngine, err := storage.NewDuckDBEngine(cfg.CaseDir)
+		queryEngine, err := storage.NewDuckDBEngineWithOptions(cfg.CaseDir, cfg.QueryOptions())
 		if err != nil {
 			return fmt.Errorf("failed to initialize query engine: %w", err)
 		}
@@ -303,8 +320,11 @@ func run(ctx context.Context, cfg Config) error {
 	}
 	defer listeners.close()
 
-	if strings.TrimSpace(cfg.CasesDir) == "" {
-		cfg.CasesDir = "cases"
+	if written, err := seedBuiltInScenarios(cfg.ScenarioDir); err != nil {
+		log.Warn().Err(err).Str("directory", cfg.ScenarioDir).
+			Msg("Could not write the missing built-in scenarios; Agent Management lists the scenarios that are there")
+	} else if written > 0 {
+		log.Info().Int("written", written).Str("directory", cfg.ScenarioDir).Msg("Wrote the missing built-in scenarios")
 	}
 	host, err := newCaseHost(cfg)
 	if err != nil {

@@ -54,7 +54,7 @@ func newCaseRuntime(cfg Config, caseDir string) (*caseRuntime, error) {
 		return nil, fmt.Errorf("load case metadata: %w", err)
 	}
 
-	queryEngine, err := storage.NewDuckDBEngine(caseDir)
+	queryEngine, err := storage.NewDuckDBEngineWithOptions(caseDir, cfg.QueryOptions())
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize query engine: %w", err)
 	}
@@ -91,6 +91,7 @@ func newCaseRuntime(cfg Config, caseDir string) (*caseRuntime, error) {
 		log.Warn().Err(agentErr).Msg("Failed to initialize agent service (agents will not be available)")
 	} else {
 		agentService.SetAssessmentStore(annotations)
+		agentService.SetConfigPath(cfg.AgentConfigPath())
 		// Built-in runs register where MCP checks run provenance.
 		runtime.agentRuns = agentService.runs
 		// With MCP disabled the service gets no URL and refuses to start runs.

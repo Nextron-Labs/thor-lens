@@ -12,7 +12,10 @@ are described in
 
 ## Configuration files
 
-When the application runs from the repository root:
+The server keeps its configuration in `config/agent_config.yaml` below its data
+directory: `thorlens serve --data-dir <dir>`, or the working directory without
+it. The banner of `thorlens serve` prints the absolute path. Below,
+`./config/agent_config.yaml` stands for that file.
 
 - The server first reads `./config/agent_config.yaml`.
 - If that file cannot be loaded, it falls back to
@@ -28,7 +31,10 @@ When the application runs from the repository root:
   `config` is refused (HTTP `400`).
 - Saving from Agent Management writes `./config/agent_config.yaml` atomically
   (a temporary file in the same directory is flushed and renamed over it), with
-  mode `0600` when the file is created. An existing file keeps its permissions.
+  mode `0600`: an existing file that others could read is made private before
+  it is replaced. On Windows the mode only clears the read-only attribute; who
+  may read the file is set by the access list of its folder, which a folder in
+  the user's profile restricts to that user.
 - Agent Management shows the fallback settings for a file it cannot load, so
   saving from there would replace that file. Before it does, the unreadable
   file is copied to `./config/agent_config.yaml.bak`. The copy is made once: an
