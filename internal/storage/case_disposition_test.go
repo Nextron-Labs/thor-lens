@@ -446,3 +446,57 @@ func TestDismissCaseEventNoteLimitCountsCharacters(t *testing.T) {
 		}
 	}
 }
+
+// Restoring an event without a current decision writes nothing: no history
+// row, no comment. An event that never had one answers as active, and one
+// whose decision was withdrawn answers its withdrawn row unchanged.
+func TestRestoreCaseEventWithoutADecisionChangesNothing(t *testing.T) {
+	store := openAnnotationsStore(t)
+	for _, eventID := range []string{"", "  "} {
+		if _, err := store.RestoreCaseEvent(eventID); err == nil {
+			t.Fatalf("RestoreCaseEvent(%q) error = nil, want the missing event ID", eventID)
+		}
+		if _, err := store.DismissCaseEvent(eventID, CaseDispositionReasonDuplicate, ""); err == nil {
+			t.Fatalf("DismissCaseEvent(%q) error = nil, want the missing event ID", eventID)
+		}
+		if _, err := store.ConfirmCaseEvent(eventID, CaseConfirmationMalicious, ""); err == nil {
+			t.Fatalf("ConfirmCaseEvent(%q) error = nil, want the missing event ID", eventID)
+		}
+	}
+
+	never, err := store.RestoreCaseEvent("never-decided")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if never.EventID != "never-decided" || never.Status != CaseDispositionActive || never.Category != AnnotationCategoryHuman {
+		t.Fatalf("RestoreCaseEvent(never decided) = %+v, want an active human disposition", never)
+	}
+	if stored, err := store.GetCaseDisposition("never-decided"); err != nil || stored != nil {
+		t.Fatalf("GetCaseDisposition(never decided) = %+v, %v; want nothing stored", stored, err)
+	}
+
+	if _, err := store.ConfirmCaseEvent("withdrawn", CaseConfirmationSuspicious, ""); err != nil {
+		t.Fatal(err)
+	}
+	withdrawn, err := store.RestoreCaseEvent("withdrawn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := store.RestoreCaseEvent("withdrawn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Status != CaseDispositionActive || !again.UpdatedAt.Equal(withdrawn.UpdatedAt) {
+		t.Fatalf("second restore = %+v, want the withdrawn row %+v unchanged", again, withdrawn)
+	}
+	for eventID, want := range map[string]int{"never-decided": 0, "withdrawn": 2} {
+		history, err := store.GetCaseDispositionHistory(eventID)
+		if err != nil || len(history) != want {
+			t.Fatalf("history of %s = %+v, %v; want %d rows", eventID, history, err, want)
+		}
+		comments, err := store.GetComments(eventID)
+		if err != nil || len(comments) != want {
+			t.Fatalf("comments of %s = %+v, %v; want %d", eventID, comments, err, want)
+		}
+	}
+}
