@@ -1,0 +1,25 @@
+/* A column's resize handle is a 24 px target centred on the column's edge.
+   It shows the edge as a line on hover, on keyboard focus and while the
+   column is resized. */
+.event-table-resize-handle::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 11px;
+  width: 2px;
+}
+
+.event-table-resize-handle[data-last]::after {
+  left: auto;
+  right: 0;
+}
+
+.event-table-resize-handle:hover::after,
+.event-table-resize-handle:focus-visible::after {
+  background: var(--mantine-color-dark-4);
+}
+
+.event-table-resize-handle[data-resizing]::after {
+  background: var(--mantine-color-forensicBlue-5);
+}

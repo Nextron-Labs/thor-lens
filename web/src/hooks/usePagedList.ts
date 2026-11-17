@@ -25,6 +25,9 @@ interface PagedListOptions<TQuery, TPage> {
   pageSize: number;
   // The most rows the server returns for one request.
   maxLimit: number;
+  // The most rows the list keeps. A further page drops as many rows at the
+  // other end, which load again on the way back. Unset keeps every row.
+  maxRows?: number;
 }
 
 // Appends the rows of page that rows does not show yet.
@@ -49,6 +52,7 @@ export function usePagedList<TQuery, TItem extends { event_id: string }, TPage e
   fetchPage,
   pageSize,
   maxLimit,
+  maxRows = Number.POSITIVE_INFINITY,
 }: PagedListOptions<TQuery, TPage>) {
   const [items, setItems] = useState<TItem[]>([]);
   const [hasMore, setHasMore] = useState(false);
@@ -200,8 +204,11 @@ export function usePagedList<TQuery, TItem extends { event_id: string }, TPage e
       // caller that drops rows cancels the page.
       const shown = itemsRef.current;
       const rows = appendNewRows(shown, page);
-      show(rows, start, repeated + page.length - (rows.length - shown.length), answer.has_more);
-      request.onAnswer?.(answer, rows);
+      // Over the cap, the first rows go, and the list starts as much later.
+      const dropped = Math.max(0, rows.length - maxRows);
+      const kept = dropped > 0 ? rows.slice(dropped) : rows;
+      show(kept, start + dropped, repeated + page.length - (rows.length - shown.length), answer.has_more);
+      request.onAnswer?.(answer, kept);
     } catch (err) {
       if (generation !== generationRef.current) return;
       setError(errorText(err, request.fallbackError));
@@ -212,7 +219,7 @@ export function usePagedList<TQuery, TItem extends { event_id: string }, TPage e
         setLoadingMore(false);
       }
     }
-  }, [fetchPage, pageSize, show]);
+  }, [fetchPage, maxRows, pageSize, show]);
 
   // Puts the page before the first loaded row in front of the rows. A page
   // waits as in loadMore, and the two exclude each other.
@@ -232,8 +239,17 @@ export function usePagedList<TQuery, TItem extends { event_id: string }, TPage e
       const shown = itemsRef.current;
       const rows = appendNewRows(appendNewRows([], page), shown);
       const { repeated, hasMore: more } = rangeRef.current;
-      show(rows, offset, repeated + page.length + shown.length - rows.length, more);
-      request.onAnswer?.(answer, rows);
+      const joined = page.length + shown.length - rows.length;
+      if (rows.length > maxRows) {
+        // Over the cap, the last rows go. The rows the server repeated
+        // between them are not known: the next page may read some again.
+        const kept = rows.slice(0, maxRows);
+        show(kept, offset, joined, true);
+        request.onAnswer?.(answer, kept);
+      } else {
+        show(rows, offset, repeated + joined, more);
+        request.onAnswer?.(answer, rows);
+      }
     } catch (err) {
       if (generation !== generationRef.current) return;
       setError(errorText(err, request.fallbackError));
@@ -244,7 +260,7 @@ export function usePagedList<TQuery, TItem extends { event_id: string }, TPage e
         setLoadingEarlier(false);
       }
     }
-  }, [fetchPage, pageSize, show]);
+  }, [fetchPage, maxRows, pageSize, show]);
 
   return {
     items,
