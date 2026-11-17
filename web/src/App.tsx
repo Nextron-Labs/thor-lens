@@ -424,6 +424,14 @@ function App({
     selectTimelineEvent(event);
   }, [cancelAddressedEvent, invalidateInspection, requestHistoryEntry, selectTimelineEvent]);
 
+  // The Case view's j and k move the selection as the Timeline's do: the
+  // address replaces its entry instead of adding one for each key.
+  const moveToEvent = useCallback((event: EventSummary) => {
+    invalidateInspection();
+    cancelAddressedEvent();
+    selectTimelineEvent(event);
+  }, [cancelAddressedEvent, invalidateInspection, selectTimelineEvent]);
+
   const selectNext = useCallback(() => {
     invalidateInspection();
     selectNextTimelineEvent();
@@ -1657,6 +1665,7 @@ function App({
       onLaneChange={setCaseLane}
       refreshVersion={caseRefreshVersion}
       onSelectEvent={selectEvent}
+      onMoveToEvent={moveToEvent}
       onAnnotationsChanged={handleCaseAnnotationsChanged}
       onOpenContextMenu={(event, position) => openContextMenu(event, position.x, position.y)}
       runFilter={caseRunFilter}

@@ -120,6 +120,9 @@ interface CaseViewProps {
   onLaneChange?: (lane: CaseLane) => void;
   refreshVersion: number;
   onSelectEvent: (event: EventSummary) => void;
+  // j and k move the selection through the items; without it they select as
+  // a click does. App passes one that adds no history entry for each key.
+  onMoveToEvent?: (event: EventSummary) => void;
   onAnnotationsChanged?: () => void | Promise<void>;
   onOpenContextMenu?: (event: CaseEvent, position: { x: number; y: number }) => void;
   runFilter?: CaseRunFilter | null;
@@ -1276,6 +1279,7 @@ export function CaseView({
   onLaneChange,
   refreshVersion,
   onSelectEvent,
+  onMoveToEvent,
   onAnnotationsChanged,
   onOpenContextMenu,
   runFilter = null,
@@ -1669,7 +1673,7 @@ export function CaseView({
       const next = index < 0
         ? shownItems[step > 0 ? 0 : shownItems.length - 1]
         : shownItems[Math.min(shownItems.length - 1, Math.max(0, index + step))];
-      onSelectEvent(next.points[0]);
+      (onMoveToEvent ?? onSelectEvent)(next.points[0]);
       focusItem(next);
       if (next === shownItems[shownItems.length - 1] && hasMore) void loadMore();
     },
