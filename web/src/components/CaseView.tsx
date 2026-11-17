@@ -1658,7 +1658,8 @@ export function CaseView({
             color="gray"
             leftSection={<IconX size={12} />}
             onClick={onClearRunFilter}
-            style={{ flexShrink: 0 }}
+            // A 24 px target (WCAG 2.5.8); compact-xs is 22.
+            style={{ flexShrink: 0, '--button-height': '24px' }}
           >
             Show all items
           </Button>
