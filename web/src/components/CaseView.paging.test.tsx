@@ -39,6 +39,8 @@ interface SentRequest {
   method: string;
   path: string;
   params: Params;
+  // The JSON body; take() leaves it out.
+  body?: unknown;
 }
 
 interface PendingRequest extends SentRequest {
@@ -105,6 +107,7 @@ function createServer() {
         method: (init.method ?? 'GET').toUpperCase(),
         path: url.pathname,
         params: Object.fromEntries(url.searchParams),
+        body: init.body ? JSON.parse(String(init.body)) : undefined,
         signal: init.signal ?? null,
         answered: false,
         respond(body, status = 200) {
@@ -171,6 +174,21 @@ function caseEventsRoute(request: SentRequest) {
       ai_cleared: lanes.ai_cleared?.length ?? 0,
       dismissed: lanes.dismissed?.length ?? 0,
     },
+  };
+}
+
+// Answers POST /api/case-dispositions by taking the named points out of
+// Actionable.
+function dismissNamedPoints(request: SentRequest) {
+  const { decisions } = request.body as { decisions: Array<{ event_ids: string[] }> };
+  const eventIds = decisions.flatMap((decision) => decision.event_ids);
+  lanes.actionable = lanes.actionable!.filter((event) => !eventIds.includes(event.event_id));
+  return {
+    results: eventIds.map((eventId) => ({
+      event_id: eventId,
+      points: [{ event_id: eventId, previous: null, changed: true }],
+    })),
+    changed: eventIds.length,
   };
 }
 
@@ -578,10 +596,7 @@ describe('CaseView paging', { timeout: 30_000 }, () => {
     await scrollToEnd();
     await expectCards(cards(1, 100));
     server.take();
-    server.route('PUT /api/event/*', (request) => {
-      lanes.actionable = lanes.actionable!.filter((event) => !request.path.includes(event.event_id));
-      return {};
-    });
+    server.route('POST /api/case-dispositions', dismissNamedPoints);
     server.hold('GET /api/case-events');
 
     fireEvent.click(button('Verdict on Card 3'));
@@ -591,7 +606,7 @@ describe('CaseView paging', { timeout: 30_000 }, () => {
     expect(shownCards()).toEqual(titles(remaining));
     expect(itemCount()).toBe('119 timeline points');
     expect(server.take()).toEqual([
-      { method: 'PUT', path: `/api/event/${card(3).event_id}/case-disposition`, params: {} },
+      { method: 'POST', path: '/api/case-dispositions', params: {} },
       caseEvents({ limit: '99' }),
     ]);
   });
@@ -607,10 +622,7 @@ describe('CaseView paging', { timeout: 30_000 }, () => {
     await expectCards(items);
     expect(itemCount()).toBe('60 timeline points');
     server.take();
-    server.route('PUT /api/event/*', (request) => {
-      lanes.actionable = lanes.actionable!.filter((event) => !request.path.includes(event.event_id));
-      return {};
-    });
+    server.route('POST /api/case-dispositions', dismissNamedPoints);
 
     // One decision removes both points; the reload asks for the points left.
     fireEvent.click(button('Verdict on Card 2'));
@@ -618,8 +630,7 @@ describe('CaseView paging', { timeout: 30_000 }, () => {
     await settle();
     expect(shownCards()).toEqual(titles(items.filter((event) => event.title !== 'Card 2')));
     expect(server.take()).toEqual([
-      { method: 'PUT', path: `/api/event/${card(2).event_id}/case-disposition`, params: {} },
-      { method: 'PUT', path: `/api/event/${twin.event_id}/case-disposition`, params: {} },
+      { method: 'POST', path: '/api/case-dispositions', params: {} },
       caseEvents({ limit: '58' }),
     ]);
     expect(itemCount()).toBe('58 timeline points');

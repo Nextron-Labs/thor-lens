@@ -30,13 +30,27 @@ beforeAll(() => {
 
 // The tests drive the real API client against a fake server that keeps the
 // lane of every case event, so they pin the decisions the controls send and
-// what the view shows for them.
+// what the view shows for them. Like THOR Lens, it decides every point of the
+// source record of an event that POST /api/case-dispositions names, and all
+// of a request or none of it.
 
-interface Decision {
-  method: string;
-  eventId: string;
-  body?: unknown;
+interface Verdict {
+  disposition: string;
+  reason?: string;
+  note?: string;
 }
+
+// A request of POST /api/case-dispositions.
+interface Batch {
+  scope?: string;
+  decisions: Array<Verdict & { event_ids: string[] }>;
+}
+
+// The body of a request that decides eventIds.
+const batch = (verdict: Verdict, eventIds: string[], scope?: 'event'): Batch => ({
+  ...(scope ? { scope } : {}),
+  decisions: [{ ...verdict, event_ids: eventIds }],
+});
 
 function caseEvent(index: number, overrides: Partial<CaseEvent> = {}): CaseEvent {
   const eventId = index.toString(16).padStart(16, '0');
@@ -60,10 +74,17 @@ let events: CaseEvent[];
 let lanes: Map<string, CaseLane>;
 let home: Map<string, CaseLane>;
 // The analyst's current decision of each event.
-let verdicts: Map<string, { disposition: string; reason?: string; note?: string }>;
-let decisions: Decision[];
+let verdicts: Map<string, Verdict>;
+let decisions: Batch[];
 // Event IDs whose decision the server refuses.
 let refused: Set<string>;
+
+const recordKey = (event: CaseEvent) => [
+  event.hostname ?? '',
+  event.source_file ?? '',
+  event.source_line ?? '',
+  event.object_id,
+].join('\u0000');
 
 function serve(input: RequestInfo | URL, init: RequestInit = {}) {
   const url = new URL(String(input), window.location.origin);
@@ -73,25 +94,38 @@ function serve(input: RequestInfo | URL, init: RequestInit = {}) {
     statusText: status === 200 ? 'OK' : 'Internal Server Error',
     headers: { 'Content-Type': 'application/json' },
   }));
-  const decision = url.pathname.match(/^\/api\/event\/([^/]+)\/case-disposition$/);
-  if (decision) {
-    const eventId = decodeURIComponent(decision[1]);
-    decisions.push({
-      method,
-      eventId,
-      ...(init.body ? { body: JSON.parse(String(init.body)) } : {}),
-    });
-    if (refused.has(eventId)) return json({ error: 'database is locked' }, 500);
-    if (method === 'PUT') {
-      const verdict = JSON.parse(String(init.body));
-      verdicts.set(eventId, verdict);
-      lanes.set(eventId, verdict.disposition === 'confirmed' ? 'actionable' : 'dismissed');
-    } else {
-      // The server then answers the withdrawn decision as active.
-      verdicts.set(eventId, { disposition: 'active' });
-      lanes.set(eventId, home.get(eventId) ?? 'actionable');
-    }
-    return json({});
+  if (method === 'POST' && url.pathname === '/api/case-dispositions') {
+    const request = JSON.parse(String(init.body)) as Batch;
+    decisions.push(request);
+    const covered = request.decisions.map(({ event_ids: eventIds, ...verdict }) => ({
+      verdict,
+      named: eventIds.map((eventId) => {
+        const event = events.find((candidate) => candidate.event_id === eventId)!;
+        const points = request.scope === 'event'
+          ? [event]
+          : events.filter((candidate) => recordKey(candidate) === recordKey(event));
+        return { eventId, points };
+      }),
+    }));
+    const refusedPoint = covered.some(({ named }) => named.some(({ points }) => (
+      points.some((point) => refused.has(point.event_id)))));
+    if (refusedPoint) return json({ error: 'database is locked' }, 500);
+    const results = covered.flatMap(({ verdict, named }) => named.map(({ eventId, points }) => ({
+      event_id: eventId,
+      points: points.map(({ event_id: pointId }) => {
+        const previous = verdicts.get(pointId);
+        if (verdict.disposition === 'active') {
+          // The server then answers the withdrawn decision as active.
+          verdicts.set(pointId, { disposition: 'active' });
+          lanes.set(pointId, home.get(pointId) ?? 'actionable');
+        } else {
+          verdicts.set(pointId, verdict);
+          lanes.set(pointId, verdict.disposition === 'confirmed' ? 'actionable' : 'dismissed');
+        }
+        return { event_id: pointId, previous: previous ? { event_id: pointId, ...previous } : null, changed: true };
+      }),
+    })));
+    return json({ results, changed: results.reduce((sum, result) => sum + result.points.length, 0) });
   }
   if (url.pathname !== '/api/case-events') return json({ error: 'not found' }, 404);
   const lane = url.searchParams.get('lane') as CaseLane;
@@ -188,19 +222,19 @@ describe.each(LAYOUTS)('CaseView decisions in the %s layout', { timeout: 15_000 
     const menu = await openVerdictMenu('Item 2');
     expect(within(menu).getByText('Confirm as…')).toBeTruthy();
     expect(within(menu).getByText('Dismiss as…')).toBeTruthy();
-    expect(within(menu).getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
+    const items = within(menu).getAllByRole('menuitem');
+    expect(items.map((item) => item.querySelector('.mantine-Menu-itemLabel')!.textContent)).toEqual([
       'Malicious',
       'Suspicious',
       ...DISMISSAL_REASONS,
     ]);
+    // Each choice shows the number key that makes it.
+    expect(items.map((item) => item.querySelector('kbd')!.textContent))
+      .toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9']);
 
     fireEvent.click(within(menu).getByRole('menuitem', { name: 'Dismiss as False positive' }));
     await waitFor(() => expect(shownItems()).toEqual(['Item 1', 'Item 3']));
-    expect(decisions).toEqual([{
-      method: 'PUT',
-      eventId: events[1].event_id,
-      body: { disposition: 'dismissed', reason: 'false_positive' },
-    }]);
+    expect(decisions).toEqual([batch({ disposition: 'dismissed', reason: 'false_positive' }, [events[1].event_id])]);
     await expectLane('Dismissed (1)');
     await expectLane('Actionable (2)');
 
@@ -208,7 +242,7 @@ describe.each(LAYOUTS)('CaseView decisions in the %s layout', { timeout: 15_000 
     expect(within(removed).getByText('Item 2')).toBeTruthy();
     fireEvent.click(within(removed).getByRole('button', { name: 'Undo' }));
     await waitFor(() => expect(shownItems()).toEqual(['Item 1', 'Item 2', 'Item 3']));
-    expect(decisions.slice(1)).toEqual([{ method: 'DELETE', eventId: events[1].event_id }]);
+    expect(decisions.slice(1)).toEqual([batch({ disposition: 'active' }, [events[1].event_id], 'event')]);
     expect(screen.queryByRole('alert', { name: 'Dismissed' })).toBeNull();
     await expectLane('Dismissed (0)');
   });
@@ -227,11 +261,9 @@ describe.each(LAYOUTS)('CaseView decisions in the %s layout', { timeout: 15_000 
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Dismiss as Other' }))
       .getByRole('button', { name: 'Dismiss' }));
     await waitFor(() => expect(shownItems()).toEqual(['Item 2', 'Item 3']));
-    expect(decisions).toEqual([{
-      method: 'PUT',
-      eventId: events[0].event_id,
-      body: { disposition: 'dismissed', reason: 'other', note: 'Seen on every host' },
-    }]);
+    expect(decisions).toEqual([
+      batch({ disposition: 'dismissed', reason: 'other', note: 'Seen on every host' }, [events[0].event_id]),
+    ]);
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Dismiss as Other' })).toBeNull());
   });
 
@@ -256,7 +288,7 @@ describe.each(LAYOUTS)('CaseView decisions in the %s layout', { timeout: 15_000 
 
     fireEvent.click(screen.getByRole('button', { name: 'Restore Item 3 to case' }));
     await waitFor(() => expect(shownItems()).toEqual(['Item 1']));
-    expect(decisions).toEqual([{ method: 'DELETE', eventId: events[2].event_id }]);
+    expect(decisions).toEqual([batch({ disposition: 'active' }, [events[2].event_id])]);
     await expectLane('Actionable (2)');
   });
 });
@@ -274,18 +306,14 @@ describe.each(LAYOUTS)('CaseView verdicts in the %s layout', { timeout: 15_000 }
 
     fireEvent.click(within(await openVerdictMenu('Item 2')).getByRole('menuitem', { name: 'Confirm as malicious' }));
     await screen.findByText('Nothing needs review');
-    expect(decisions).toEqual([{
-      method: 'PUT',
-      eventId: events[1].event_id,
-      body: { disposition: 'confirmed', reason: 'malicious' },
-    }]);
+    expect(decisions).toEqual([batch({ disposition: 'confirmed', reason: 'malicious' }, [events[1].event_id])]);
     await expectLane('Actionable (3)');
 
     const confirmed = screen.getByRole('alert', { name: 'Confirmed malicious' });
     expect(within(confirmed).getByText('Item 2')).toBeTruthy();
     fireEvent.click(within(confirmed).getByRole('button', { name: 'Undo' }));
     await waitFor(() => expect(shownItems()).toEqual(['Item 2']));
-    expect(decisions.slice(1)).toEqual([{ method: 'DELETE', eventId: events[1].event_id }]);
+    expect(decisions.slice(1)).toEqual([batch({ disposition: 'active' }, [events[1].event_id], 'event')]);
     await expectLane('Actionable (2)');
   });
 
@@ -299,7 +327,7 @@ describe.each(LAYOUTS)('CaseView verdicts in the %s layout', { timeout: 15_000 }
     const menu = await openVerdictMenu('Item 1');
     expect(within(menu).getByRole('menuitem', { name: 'Confirm as suspicious' }).getAttribute('aria-current')).toBe('true');
     fireEvent.click(within(menu).getByRole('menuitem', { name: 'Withdraw confirmation' }));
-    await waitFor(() => expect(decisions).toEqual([{ method: 'DELETE', eventId: events[0].event_id }]));
+    await waitFor(() => expect(decisions).toEqual([batch({ disposition: 'active' }, [events[0].event_id])]));
     await waitFor(() => expect(within(itemOf('Item 1')).queryByText('Confirmed suspicious')).toBeNull());
   });
 
@@ -311,11 +339,9 @@ describe.each(LAYOUTS)('CaseView verdicts in the %s layout', { timeout: 15_000 }
 
     fireEvent.click(within(screen.getByRole('alert', { name: 'Dismissed' })).getByRole('button', { name: 'Undo' }));
     await waitFor(() => expect(shownItems()).toEqual(['Item 1', 'Item 2', 'Item 3']));
-    expect(decisions.slice(1)).toEqual([{
-      method: 'PUT',
-      eventId: events[0].event_id,
-      body: { disposition: 'confirmed', reason: 'malicious' },
-    }]);
+    expect(decisions.slice(1)).toEqual([
+      batch({ disposition: 'confirmed', reason: 'malicious' }, [events[0].event_id], 'event'),
+    ]);
   });
 });
 
@@ -421,11 +447,7 @@ describe.each(LAYOUTS)('CaseView source records in the %s layout', { timeout: 15
     await renderCaseView('System.evtx');
     fireEvent.click(within(await openVerdictMenu('System.evtx')).getByRole('menuitem', { name: 'Dismiss as Duplicate' }));
     await waitFor(() => expect(shownItems()).toEqual(['Item 2']));
-    expect(decisions).toEqual(points.map((eventId) => ({
-      method: 'PUT',
-      eventId,
-      body: { disposition: 'dismissed', reason: 'duplicate' },
-    })));
+    expect(decisions).toEqual([batch({ disposition: 'dismissed', reason: 'duplicate' }, points)]);
     await expectLane('Dismissed (3)');
     expect(screen.getByText('1 timeline point')).toBeTruthy();
 
@@ -433,33 +455,24 @@ describe.each(LAYOUTS)('CaseView source records in the %s layout', { timeout: 15
     expect(within(removed).getByText('System.evtx · 3 points')).toBeTruthy();
     fireEvent.click(within(removed).getByRole('button', { name: 'Undo' }));
     await waitFor(() => expect(shownItems()).toEqual(['System.evtx', 'Item 2']));
-    expect(decisions.slice(3)).toEqual(points.map((eventId) => ({ method: 'DELETE', eventId })));
+    expect(decisions.slice(1)).toEqual([batch({ disposition: 'active' }, points, 'event')]);
     await expectLane('Dismissed (0)');
     expect(screen.queryByRole('alert', { name: 'Dismissed' })).toBeNull();
   });
 
-  it('keeps the points the server refuses and undoes the others', async () => {
-    const [accessed, modified, created] = seedOneRecord();
+  // The server decides all of a request or none of it.
+  it('keeps every point when the server refuses the decision', async () => {
+    const [, modified] = seedOneRecord();
     refused.add(modified);
     await renderCaseView('System.evtx');
     fireEvent.click(within(await openVerdictMenu('System.evtx')).getByRole('menuitem', { name: 'Dismiss as Duplicate' }));
     await screen.findByText('Case decision could not be saved');
-    expect(screen.getByText(
-      '1 of 3 timeline points could not be dismissed: API error: 500 Internal Server Error: database is locked',
-    )).toBeTruthy();
-    expect(decisions.map((decision) => decision.eventId)).toEqual([accessed, modified, created]);
-    // The refused point stays, as an item of its own at its own time.
-    await waitFor(() => expect(shownItems()).toEqual(['Item 2', 'System.evtx']));
-    expect(within(itemOf('System.evtx')).queryByText(/points$/)).toBeNull();
-
-    const removed = screen.getByRole('alert', { name: 'Dismissed' });
-    expect(within(removed).getByText('System.evtx · 2 points')).toBeTruthy();
-    fireEvent.click(within(removed).getByRole('button', { name: 'Undo' }));
-    await waitFor(() => expect(decisions.slice(3)).toEqual([
-      { method: 'DELETE', eventId: accessed },
-      { method: 'DELETE', eventId: created },
-    ]));
-    await waitFor(() => expect(within(itemOf('System.evtx')).getByText('3 points')).toBeTruthy());
+    expect(screen.getByText('API error: 500 Internal Server Error: database is locked')).toBeTruthy();
+    expect(shownItems()).toEqual(['System.evtx', 'Item 2']);
+    expect(within(itemOf('System.evtx')).getByText('3 points')).toBeTruthy();
+    expect(screen.queryByRole('alert', { name: 'Dismissed' })).toBeNull();
+    // The controls of the item work again.
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: /^Verdict on System.evtx/ }).disabled).toBe(false);
   });
 
   it('confirms every point with one decision and returns them with one Undo', async () => {
@@ -471,18 +484,14 @@ describe.each(LAYOUTS)('CaseView source records in the %s layout', { timeout: 15
 
     fireEvent.click(within(await openVerdictMenu('System.evtx')).getByRole('menuitem', { name: 'Confirm as suspicious' }));
     await screen.findByText('Nothing needs review');
-    expect(decisions).toEqual(points.map((eventId) => ({
-      method: 'PUT',
-      eventId,
-      body: { disposition: 'confirmed', reason: 'suspicious' },
-    })));
+    expect(decisions).toEqual([batch({ disposition: 'confirmed', reason: 'suspicious' }, points)]);
     await expectLane('Actionable (4)');
 
     const confirmed = screen.getByRole('alert', { name: 'Confirmed suspicious' });
     expect(within(confirmed).getByText('System.evtx · 3 points')).toBeTruthy();
     fireEvent.click(within(confirmed).getByRole('button', { name: 'Undo' }));
     await waitFor(() => expect(shownItems()).toEqual(['System.evtx']));
-    expect(decisions.slice(3)).toEqual(points.map((eventId) => ({ method: 'DELETE', eventId })));
+    expect(decisions.slice(1)).toEqual([batch({ disposition: 'active' }, points, 'event')]);
     await expectLane('Needs review (3)');
   });
 
@@ -494,7 +503,7 @@ describe.each(LAYOUTS)('CaseView source records in the %s layout', { timeout: 15
     await waitFor(() => expect(shownItems()).toEqual(['System.evtx']));
     fireEvent.click(screen.getByRole('button', { name: 'Restore System.evtx to case' }));
     await screen.findByText('No dismissed findings');
-    expect(decisions).toEqual(points.map((eventId) => ({ method: 'DELETE', eventId })));
+    expect(decisions).toEqual([batch({ disposition: 'active' }, points)]);
     await expectLane('Actionable (4)');
   });
 });

@@ -1,7 +1,8 @@
 import { useRef, useState, type ReactElement, type RefObject } from 'react';
-import { Menu, type FloatingPosition } from '@mantine/core';
+import { Kbd, Menu, type FloatingPosition } from '@mantine/core';
 import { IconAlertTriangle, IconCheck, IconEyeOff, IconRestore } from '@tabler/icons-react';
 import type { CaseDecision } from '../api/types';
+import { CASE_RESTORE_KEY, CASE_VERDICT_KEYS } from '../hooks/useCaseKeyboard';
 import { CASE_CONFIRMATIONS, CASE_DISMISSAL_REASONS, sameCaseDecision } from '../utils/caseDecision';
 
 interface CaseVerdictMenuProps {
@@ -15,6 +16,8 @@ interface CaseVerdictMenuProps {
   position?: FloatingPosition;
   // A Case item clips its content, so its menu sits in a portal.
   withinPortal?: boolean;
+  // Show the Case view's key for each choice.
+  shortcuts?: boolean;
 }
 
 const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
@@ -29,6 +32,7 @@ export function CaseVerdictMenu({
   children,
   position = 'top-end',
   withinPortal = false,
+  shortcuts = false,
 }: CaseVerdictMenuProps) {
   const [opened, setOpened] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null!);
@@ -36,7 +40,11 @@ export function CaseVerdictMenu({
     if (next && sameCaseDecision(next, decision)) return;
     onChange(next);
   };
-  const item = (option: CaseDecision, label: string, text: string) => {
+  // The key of a choice, shown and named to assistive technology.
+  const shortcut = (key: string) => (shortcuts
+    ? { rightSection: <Kbd size="xs" aria-hidden="true">{key}</Kbd>, 'aria-keyshortcuts': key }
+    : {});
+  const item = (option: CaseDecision, label: string, text: string, index: number) => {
     const current = sameCaseDecision(option, decision);
     return (
       <Menu.Item
@@ -46,6 +54,7 @@ export function CaseVerdictMenu({
         leftSection={current
           ? <IconCheck size={14} />
           : option.disposition === 'confirmed' ? <IconAlertTriangle size={14} /> : <IconEyeOff size={14} />}
+        {...shortcut(CASE_VERDICT_KEYS[index])}
         onClick={() => choose(option)}
       >
         {text}
@@ -77,22 +86,29 @@ export function CaseVerdictMenu({
         }}
       >
         <Menu.Label>Confirm as…</Menu.Label>
-        {CASE_CONFIRMATIONS.map(({ value, label }) => item(
+        {CASE_CONFIRMATIONS.map(({ value, label }, index) => item(
           { disposition: 'confirmed', reason: value },
           `Confirm as ${label}`,
           capitalize(label),
+          index,
         ))}
         <Menu.Divider />
         <Menu.Label>Dismiss as…</Menu.Label>
-        {CASE_DISMISSAL_REASONS.map(({ value, label }) => item(
+        {CASE_DISMISSAL_REASONS.map(({ value, label }, index) => item(
           { disposition: 'dismissed', reason: value },
           `Dismiss as ${label}`,
           label,
+          CASE_CONFIRMATIONS.length + index,
         ))}
         {decision && (
           <>
             <Menu.Divider />
-            <Menu.Item leftSection={<IconRestore size={14} />} onClick={() => choose(null)}>
+            <Menu.Item
+              leftSection={<IconRestore size={14} />}
+              aria-label={decision.disposition === 'dismissed' ? 'Restore to case' : 'Withdraw confirmation'}
+              {...shortcut(CASE_RESTORE_KEY)}
+              onClick={() => choose(null)}
+            >
               {decision.disposition === 'dismissed' ? 'Restore to case' : 'Withdraw confirmation'}
             </Menu.Item>
           </>

@@ -284,6 +284,21 @@ async function respond(method: string, url: URL, body?: string): Promise<Respons
     else server.dismissedCaseEvents.delete(disposition[1]);
     return json({ status: 'ok' });
   }
+  // The Case view decides its items with POST /api/case-dispositions.
+  if (method === 'POST' && path === '/api/case-dispositions') {
+    const { decisions } = JSON.parse(body || '{}') as {
+      decisions: Array<{ disposition: string; event_ids: string[] }>;
+    };
+    const results = decisions.flatMap(({ disposition: decided, event_ids: eventIds }) => eventIds.map((eventId) => {
+      const previous = server.dismissedCaseEvents.has(eventId)
+        ? { event_id: eventId, disposition: 'dismissed', reason: 'false_positive' }
+        : null;
+      if (decided === 'dismissed') server.dismissedCaseEvents.add(eventId);
+      else server.dismissedCaseEvents.delete(eventId);
+      return { event_id: eventId, points: [{ event_id: eventId, previous, changed: true }] };
+    }));
+    return json({ results, changed: results.length });
+  }
   if (method === 'POST' && path === '/api/config') return json({ status: 'ok' });
   if (method === 'POST' && path === '/api/exclusion-filters') return json({ id: 1, created: false });
   if (method === 'DELETE' && path === '/api/tags') return json({ status: 'ok' });

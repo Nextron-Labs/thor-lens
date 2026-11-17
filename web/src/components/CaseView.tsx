@@ -6,15 +6,18 @@ import {
   Box,
   Button,
   Center,
+  Checkbox,
   Group,
   Loader,
   Menu,
   Modal,
+  NativeSelect,
   ScrollArea,
   SegmentedControl,
   Stack,
   Text,
   Textarea,
+  TextInput,
   Tooltip,
   UnstyledButton,
 } from '@mantine/core';
@@ -42,6 +45,7 @@ import {
   IconRefresh,
   IconRestore,
   IconRobot,
+  IconSearch,
   IconServer,
   IconSettingsAutomation,
   IconStarFilled,
@@ -60,6 +64,7 @@ import type {
   BookmarkAnnotation,
   CaseAnnotationType,
   CaseDecision,
+  CaseDispositionDecision,
   CaseEvent,
   CaseEventsFilter,
   CaseEventsResponse,
@@ -70,19 +75,34 @@ import type {
   EventSummary,
   TagAnnotation,
 } from '../api/types';
+import { useCaseKeyboard } from '../hooks/useCaseKeyboard';
 import { usePagedList } from '../hooks/usePagedList';
 import { getObjectTypeColor } from '../theme';
 import { getCommentDisplayText } from '../utils/annotationPresentation';
 import { partitionCaseComments, type CaseTypeFilter } from '../utils/caseComments';
-import { caseDecisionLabel, currentCaseDecision, isCaseDecisionComment } from '../utils/caseDecision';
+import {
+  CASE_CONFIRMATIONS,
+  CASE_DISMISSAL_REASONS,
+  caseDecisionLabel,
+  currentCaseDecision,
+  isCaseDecisionComment,
+  sameCaseDecision,
+} from '../utils/caseDecision';
 import { formatEventTime, getEventTimeState } from '../utils/eventTime';
-import { getThorScoreColor, THOR_SCORE_BANDS } from '../utils/thorScore';
+import {
+  getThorScoreBand,
+  getThorScoreColor,
+  THOR_SCORE_BAND_LABELS,
+  THOR_SCORE_BANDS,
+  THOR_SCORE_LEGEND,
+} from '../utils/thorScore';
 import { AIAssessmentCards, AIVerdictBadge } from './AIAssessmentCards';
 import { CaseVerdictMenu } from './CaseVerdictMenu';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
 import './CaseView.css';
 
 type CaseSortDirection = 'asc' | 'desc';
+type CaseSortBy = 'time' | 'score';
 // A compact row per item, or a card with its narrative.
 type CaseLayout = 'list' | 'cards';
 
@@ -107,11 +127,27 @@ const PAGE_SIZE = 50;
 // The most case events the server returns for one request.
 const MAX_CASE_EVENTS_LIMIT = 200;
 const UNDO_DECISION_DURATION_MS = 3000;
+// The most items one decision covers: as many events as the server decides
+// in one request (maxCaseDispositionEvents).
+const MAX_DECISION_ITEMS = 500;
+const SEARCH_DEBOUNCE_MS = 300;
 const ALL_ANNOTATION_TYPES: CaseAnnotationType[] = ['assessment', 'comment', 'tag', 'bookmark'];
 const ALL_CATEGORIES: AnnotationCategory[] = ['human', 'agent'];
 // From THOR's Warning band up, a benign AI verdict waits for the analyst.
 const WARNING_SCORE = THOR_SCORE_BANDS.find(({ band }) => band === 'warning')?.min;
 const BENIGN_HIGH_SCORE_HINT = `AI says benign; score ${WARNING_SCORE}+ needs your confirmation`;
+// The score filter: any score, or THOR's Notice, Warning or Alert band and up.
+const MIN_SCORE_OPTIONS = [
+  { value: '0', label: 'Any score' },
+  ...THOR_SCORE_BANDS
+    .filter(({ band }) => band === 'notice' || band === 'warning' || band === 'alert')
+    .map(({ label, min }) => ({ value: String(min), label: `${label} ${min}+` })),
+];
+// The verdicts in the order of the Verdict menu, which the number keys follow.
+const CASE_VERDICTS: CaseDecision[] = [
+  ...CASE_CONFIRMATIONS.map(({ value }) => ({ disposition: 'confirmed' as const, reason: value })),
+  ...CASE_DISMISSAL_REASONS.map(({ value }) => ({ disposition: 'dismissed' as const, reason: value })),
+];
 const EMPTY_LANE_TOTALS: CaseLaneTotals = {
   actionable: 0,
   needs_review: 0,
@@ -572,9 +608,9 @@ function CaseEventActions({
   decision,
   dismissed,
   busy,
-  disabled,
   onDecide,
   onRestore,
+  onAskNote,
 }: {
   // The item's title, in the controls' labels.
   title: string;
@@ -583,122 +619,128 @@ function CaseEventActions({
   dismissed: boolean;
   // A decision on this item is being saved.
   busy: boolean;
-  // A decision on this or another item is being saved.
-  disabled: boolean;
-  // Resolves to whether the decision was saved.
-  onDecide: (decision: CaseDecision) => Promise<boolean>;
+  onDecide: (decision: CaseDecision) => void;
   // Ends the current decision.
   onRestore: () => void;
+  // Dismiss as Other, which asks for a note first.
+  onAskNote: () => void;
 }) {
-  const [otherReasonOpen, setOtherReasonOpen] = useState(false);
-  const [otherReasonNote, setOtherReasonNote] = useState('');
-
-  return (
-    <>
-      {dismissed ? (
-        <Tooltip label="Restore to case">
+  return dismissed ? (
+    <Tooltip label="Restore to case">
+      <Button
+        size="compact-xs"
+        variant="subtle"
+        color="gray"
+        leftSection={busy ? <Loader size={12} /> : <IconRestore size={14} />}
+        aria-label={`Restore ${title} to case`}
+        disabled={busy}
+        onClick={onRestore}
+      >
+        Restore
+      </Button>
+    </Tooltip>
+  ) : (
+    <CaseVerdictMenu
+      decision={decision}
+      position="bottom-end"
+      withinPortal
+      shortcuts
+      onChange={(next) => {
+        if (!next) onRestore();
+        else if (next.disposition === 'dismissed' && next.reason === 'other') onAskNote();
+        else onDecide(next);
+      }}
+    >
+      {(buttonRef) => (
+        <Tooltip label={decision ? caseDecisionLabel(decision) : 'Confirm or dismiss'}>
           <Button
+            ref={buttonRef}
             size="compact-xs"
-            variant="subtle"
-            color="gray"
-            leftSection={busy ? <Loader size={12} /> : <IconRestore size={14} />}
-            aria-label={`Restore ${title} to case`}
-            disabled={disabled}
-            onClick={onRestore}
+            variant={decision ? 'light' : 'subtle'}
+            color={decision ? CONFIRMATION_COLORS[decision.reason] || 'gray' : 'gray'}
+            px={7}
+            aria-label={decision ? `Verdict on ${title}: ${caseDecisionLabel(decision)}` : `Verdict on ${title}`}
+            disabled={busy}
           >
-            Restore
+            {busy ? <Loader size={13} /> : <IconGavel size={16} />}
           </Button>
         </Tooltip>
-      ) : (
-        <CaseVerdictMenu
-          decision={decision}
-          position="bottom-end"
-          withinPortal
-          onChange={(next) => {
-            if (!next) onRestore();
-            else if (next.disposition === 'dismissed' && next.reason === 'other') setOtherReasonOpen(true);
-            else void onDecide(next);
-          }}
-        >
-          {(buttonRef) => (
-            <Tooltip label={decision ? caseDecisionLabel(decision) : 'Confirm or dismiss'}>
-              <Button
-                ref={buttonRef}
-                size="compact-xs"
-                variant={decision ? 'light' : 'subtle'}
-                color={decision ? CONFIRMATION_COLORS[decision.reason] || 'gray' : 'gray'}
-                px={7}
-                aria-label={decision ? `Verdict on ${title}: ${caseDecisionLabel(decision)}` : `Verdict on ${title}`}
-                disabled={disabled}
-              >
-                {busy ? <Loader size={13} /> : <IconGavel size={16} />}
-              </Button>
-            </Tooltip>
-          )}
-        </CaseVerdictMenu>
       )}
+    </CaseVerdictMenu>
+  );
+}
 
-      <Modal
-        opened={otherReasonOpen}
-        onClose={() => {
-          if (disabled) return;
-          setOtherReasonOpen(false);
-          setOtherReasonNote('');
-        }}
-        closeOnClickOutside={!disabled}
-        closeOnEscape={!disabled}
-        title="Dismiss as Other"
-        centered
-        size="sm"
-      >
-        <Stack gap="sm">
-          <Text size="sm" c="dimmed">
-            Add an optional note explaining why this event is not part of the case.
-          </Text>
-          <Textarea
-            label="Analyst note"
-            placeholder="Reason for dismissing this event…"
-            description={`${otherReasonNote.length.toLocaleString()} / 2,000 characters`}
-            minRows={3}
-            maxRows={7}
-            maxLength={2000}
-            autosize
-            value={otherReasonNote}
-            onChange={(changeEvent) => setOtherReasonNote(changeEvent.currentTarget.value)}
-            autoFocus
-          />
-          <Group justify="flex-end">
-            <Button
-              variant="subtle"
-              color="gray"
-              disabled={disabled}
-              onClick={() => {
-                setOtherReasonOpen(false);
-                setOtherReasonNote('');
-              }}
-            >
-              Cancel
-            </Button>
-            <Button
-              color="forensicBlue"
-              leftSection={<IconEyeOff size={14} />}
-              loading={otherReasonOpen && busy}
-              disabled={disabled}
-              onClick={() => {
-                const note = otherReasonNote;
-                void onDecide({ disposition: 'dismissed', reason: 'other', note }).then((saved) => {
-                  if (!saved) return;
-                  setOtherReasonOpen(false);
-                  setOtherReasonNote('');
-                });
-              }}
-            >
-              Dismiss
-            </Button>
-          </Group>
-        </Stack>
-      </Modal>
-    </>
+// The note an analyst can give when dismissing items as Other.
+function OtherReasonDialog({
+  opened,
+  itemCount,
+  busy,
+  onCancel,
+  onDismiss,
+}: {
+  opened: boolean;
+  itemCount: number;
+  // The dismissal is being saved.
+  busy: boolean;
+  onCancel: () => void;
+  // Resolves to whether the dismissal was saved.
+  onDismiss: (note: string) => Promise<boolean>;
+}) {
+  const [note, setNote] = useState('');
+  const close = () => {
+    setNote('');
+    onCancel();
+  };
+  return (
+    <Modal
+      opened={opened}
+      onClose={() => {
+        if (!busy) close();
+      }}
+      closeOnClickOutside={!busy}
+      closeOnEscape={!busy}
+      title="Dismiss as Other"
+      centered
+      size="sm"
+    >
+      <Stack gap="sm">
+        <Text size="sm" c="dimmed">
+          {itemCount === 1
+            ? 'Add an optional note explaining why this event is not part of the case.'
+            : `Add an optional note explaining why these ${itemCount} items are not part of the case.`}
+        </Text>
+        <Textarea
+          label="Analyst note"
+          placeholder="Reason for dismissing this event…"
+          description={`${note.length.toLocaleString()} / 2,000 characters`}
+          minRows={3}
+          maxRows={7}
+          maxLength={2000}
+          autosize
+          value={note}
+          onChange={(changeEvent) => setNote(changeEvent.currentTarget.value)}
+          autoFocus
+        />
+        <Group justify="flex-end">
+          <Button variant="subtle" color="gray" disabled={busy} onClick={close}>
+            Cancel
+          </Button>
+          <Button
+            color="forensicBlue"
+            leftSection={<IconEyeOff size={14} />}
+            loading={busy}
+            disabled={busy}
+            onClick={() => {
+              void onDismiss(note).then((saved) => {
+                if (saved) setNote('');
+              });
+            }}
+          >
+            Dismiss
+          </Button>
+        </Group>
+      </Stack>
+    </Modal>
   );
 }
 
@@ -736,31 +778,63 @@ function CasePointsMenu({
   );
 }
 
+// What a row and a card share: the item, the analyst's selection of it and
+// the controls that act on it.
+interface CaseItemProps {
+  item: CaseItem;
+  selectedEventId: string | null;
+  // The item is in the analyst's selection of items to decide together.
+  checked: boolean;
+  // A decision on this item is being saved.
+  busy: boolean;
+  typeFilter: CaseTypeFilter;
+  categories: AnnotationCategory[];
+  onSelect: (point: CaseEvent) => void;
+  // range: Shift was held, which selects the items from the last one chosen.
+  onToggleChecked: (range: boolean) => void;
+  onDecide: (decision: CaseDecision) => void;
+  onRestore: () => void;
+  onAskNote: () => void;
+  onOpenContextMenu?: (position: { x: number; y: number }) => void;
+  // The button that opens the item, which the keyboard focuses.
+  openRef: (element: HTMLButtonElement | null) => void;
+}
+
+function CaseItemCheckbox({ title, checked, onToggle }: {
+  title: string;
+  checked: boolean;
+  onToggle: (range: boolean) => void;
+}) {
+  return (
+    <Checkbox
+      size="xs"
+      aria-label={`Select ${title}`}
+      checked={checked}
+      // The click carries Shift; the change event does not.
+      onChange={() => {}}
+      onClick={(clickEvent) => onToggle(clickEvent.shiftKey)}
+      styles={{ input: { cursor: 'pointer' } }}
+    />
+  );
+}
+
 // One dense row per case item: time, score, object type, title, verdicts
 // and the decisions.
 function CaseEventRow({
   item,
   selectedEventId,
-  actionBusy,
-  actionDisabled,
+  checked,
+  busy,
   typeFilter,
   categories,
   onSelect,
+  onToggleChecked,
   onDecide,
   onRestore,
+  onAskNote,
   onOpenContextMenu,
-}: {
-  item: CaseItem;
-  selectedEventId: string | null;
-  actionBusy: boolean;
-  actionDisabled: boolean;
-  typeFilter: CaseTypeFilter;
-  categories: AnnotationCategory[];
-  onSelect: (point: CaseEvent) => void;
-  onDecide: (decision: CaseDecision) => Promise<boolean>;
-  onRestore: () => void;
-  onOpenContextMenu?: (position: { x: number; y: number }) => void;
-}) {
+  openRef,
+}: CaseItemProps) {
   const event = item.points[0];
   const { comments, assessments, tags, bookmarks } = itemAnnotations(item, typeFilter, categories);
   const selected = item.points.some((point) => point.event_id === selectedEventId);
@@ -776,7 +850,7 @@ function CaseEventRow({
 
   return (
     <Box
-      className={`case-item case-event-row${selected ? ' case-event-row--selected' : ''}${isDismissed ? ' case-event-row--dismissed' : ''}`}
+      className={`case-item case-event-row${selected ? ' case-event-row--selected' : ''}${checked ? ' case-event-row--checked' : ''}${isDismissed ? ' case-event-row--dismissed' : ''}`}
       style={{ '--case-type-color': objectTypeColor } as React.CSSProperties}
       onContextMenu={(contextMenuEvent) => {
         if (!onOpenContextMenu) return;
@@ -784,6 +858,9 @@ function CaseEventRow({
         onOpenContextMenu({ x: contextMenuEvent.clientX, y: contextMenuEvent.clientY });
       }}
     >
+      <Box className="case-event-row-check">
+        <CaseItemCheckbox title={eventTitle} checked={checked} onToggle={onToggleChecked} />
+      </Box>
       <Text className="case-event-row-time" size="xs" ff="monospace" c="dimmed">
         {formatEventClock(event)}
       </Text>
@@ -795,6 +872,7 @@ function CaseEventRow({
         ) : null}
       </Box>
       <UnstyledButton
+        ref={openRef}
         className="case-event-row-main"
         onClick={() => onSelect(event)}
         aria-label={`Open case event ${eventTitle}`}
@@ -888,10 +966,10 @@ function CaseEventRow({
           title={eventTitle}
           decision={decision}
           dismissed={isDismissed}
-          busy={actionBusy}
-          disabled={actionDisabled}
+          busy={busy}
           onDecide={onDecide}
           onRestore={onRestore}
+          onAskNote={onAskNote}
         />
       </Box>
     </Box>
@@ -901,28 +979,19 @@ function CaseEventRow({
 function CaseEventCard({
   item,
   selectedEventId,
-  actionBusy,
-  actionDisabled,
+  checked,
+  busy,
   typeFilter,
   categories,
   onSelect,
+  onToggleChecked,
   onSelectRelatedEvent,
   onDecide,
   onRestore,
+  onAskNote,
   onOpenContextMenu,
-}: {
-  item: CaseItem;
-  selectedEventId: string | null;
-  actionBusy: boolean;
-  actionDisabled: boolean;
-  typeFilter: CaseTypeFilter;
-  categories: AnnotationCategory[];
-  onSelect: (point: CaseEvent) => void;
-  onSelectRelatedEvent: (event: EventDetail) => void;
-  onDecide: (decision: CaseDecision) => Promise<boolean>;
-  onRestore: () => void;
-  onOpenContextMenu?: (position: { x: number; y: number }) => void;
-}) {
+  openRef,
+}: CaseItemProps & { onSelectRelatedEvent: (event: EventDetail) => void }) {
   const event = item.points[0];
   const {
     comments,
@@ -962,7 +1031,7 @@ function CaseEventCard({
         borderBottom: frameBorder,
         borderLeft: `4px solid ${objectTypeColor}`,
         borderRadius: 'var(--mantine-radius-sm)',
-        background: selected
+        background: selected || checked
           ? `color-mix(in srgb, ${objectTypeColor} 9%, var(--mantine-color-dark-7))`
           : 'var(--mantine-color-dark-7)',
         boxShadow: selected ? `0 0 20px color-mix(in srgb, ${objectTypeColor} 16%, transparent)` : undefined,
@@ -980,7 +1049,11 @@ function CaseEventCard({
           background: `color-mix(in srgb, ${objectTypeColor} 5%, transparent)`,
         }}
       >
+        <Box style={{ flexShrink: 0 }}>
+          <CaseItemCheckbox title={eventTitle} checked={checked} onToggle={onToggleChecked} />
+        </Box>
         <UnstyledButton
+          ref={openRef}
           onClick={() => onSelect(event)}
           aria-label={`Open case event ${eventTitle}`}
           aria-pressed={selected}
@@ -1029,10 +1102,10 @@ function CaseEventCard({
             title={eventTitle}
             decision={decision}
             dismissed={isDismissed}
-            busy={actionBusy}
-            disabled={actionDisabled}
+            busy={busy}
             onDecide={onDecide}
             onRestore={onRestore}
+            onAskNote={onAskNote}
           />
         </Group>
       </Group>
@@ -1144,32 +1217,6 @@ function CaseEventCard({
   );
 }
 
-// Makes one decision on each point with its own request, in order, and
-// keeps going past a refusal: the points are independent.
-async function decideEach(eventIds: string[], decide: (eventId: string) => Promise<void>) {
-  const saved: string[] = [];
-  let failure: unknown = null;
-  for (const eventId of eventIds) {
-    try {
-      await decide(eventId);
-      saved.push(eventId);
-    } catch (decisionFailure) {
-      failure ??= decisionFailure;
-    }
-  }
-  return { saved, failure };
-}
-
-function decisionError(
-  failure: unknown,
-  failed: number,
-  total: number,
-  verb: 'dismissed' | 'confirmed' | 'restored',
-): string {
-  const message = failure instanceof Error ? failure.message : `Failed to save the case decision`;
-  return total === 1 ? message : `${failed} of ${total} timeline points could not be ${verb}: ${message}`;
-}
-
 // The lane a decision puts an event in.
 const decidedLane = (decision: CaseDecision): CaseLane => (
   decision.disposition === 'dismissed' ? 'dismissed' : 'actionable'
@@ -1180,6 +1227,44 @@ const decidedLane = (decision: CaseDecision): CaseLane => (
 interface DecidedPoint {
   eventId: string;
   previous?: CaseDecision;
+}
+
+// The last decision, which Undo returns to the decisions its points had.
+interface UndoState {
+  // Locks the Undo while it is being saved.
+  key: string;
+  points: DecidedPoint[];
+  // The first item's title and how many items the decision covered.
+  title: string;
+  itemCount: number;
+  label: string;
+}
+
+// One request of POST /api/case-dispositions that returns each point to the
+// decision it had before: one decision per earlier decision.
+function undoDecisions(points: DecidedPoint[]): CaseDispositionDecision[] {
+  const decisions = new Map<string, CaseDispositionDecision>();
+  for (const { eventId, previous } of points) {
+    const key = previous ? `${previous.disposition}\u0000${previous.reason}\u0000${previous.note ?? ''}` : 'active';
+    const decision = decisions.get(key)
+      ?? (previous ? { ...previous, event_ids: [] } : { disposition: 'active' as const, event_ids: [] });
+    decision.event_ids.push(eventId);
+    decisions.set(key, decision);
+  }
+  return [...decisions.values()];
+}
+
+// The day of an item's first point, or its score band when the lane is
+// ordered by score: the items' headings.
+function groupKeyOf(item: CaseItem, sortBy: CaseSortBy): string {
+  return sortBy === 'score' ? `score:${getThorScoreBand(item.points[0].score)}` : formatDayKey(item.points[0]);
+}
+
+function groupLabel(groupKey: string): string {
+  if (!groupKey.startsWith('score:')) return formatDayLabel(groupKey);
+  const band = groupKey.slice('score:'.length);
+  const legend = THOR_SCORE_LEGEND.find((entry) => entry.band === band);
+  return `${THOR_SCORE_BAND_LABELS[band as keyof typeof THOR_SCORE_BAND_LABELS].toUpperCase()} · ${legend?.label ?? ''}`;
 }
 
 export function CaseView({
@@ -1194,7 +1279,12 @@ export function CaseView({
   const [typeFilter, setTypeFilter] = useState<CaseTypeFilter>('all');
   const [lane, setLane] = useState<CaseLane>('actionable');
   const [sortDirection, setSortDirection] = useState<CaseSortDirection>('desc');
+  const [sortBy, setSortBy] = useState<CaseSortBy>('time');
   const [categories, setCategories] = useState<AnnotationCategory[]>(ALL_CATEGORIES);
+  // The search box, and the search the lane shows once typing pauses.
+  const [searchText, setSearchText] = useState('');
+  const [search, setSearch] = useState('');
+  const [minScore, setMinScore] = useState(0);
   // Each viewer's choice, for every case.
   const [storedLayout, setLayout] = useLocalStorage<CaseLayout>({
     key: 'thor-lens:case-view-layout:v1',
@@ -1224,29 +1314,47 @@ export function CaseView({
   const [actionError, setActionError] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportingFormat, setExportingFormat] = useState<'csv' | 'html' | null>(null);
-  // The item a decision is being saved for.
-  const [actionKey, setActionKey] = useState<string | null>(null);
-  // The points of the last decision, which Undo returns to their earlier ones.
-  const [undoDecision, setUndoDecision] = useState<{
-    key: string;
-    points: DecidedPoint[];
-    title: string;
-    label: string;
-  } | null>(null);
+  // The items whose decision is being saved: only their controls wait.
+  const [pendingKeys, setPendingKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const pendingKeysRef = useRef(new Set<string>());
+  // The items the analyst selected to decide together, and the item a
+  // Shift-click selects from.
+  const [checkedKeys, setCheckedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const checkAnchorRef = useRef<string | null>(null);
+  const [selectingAll, setSelectingAll] = useState(false);
+  // The items Dismiss as Other asks a note for.
+  const [noteItems, setNoteItems] = useState<CaseItem[] | null>(null);
+  const [undoDecision, setUndoDecision] = useState<UndoState | null>(null);
+  const undoCountRef = useRef(0);
   const [retryVersion, setRetryVersion] = useState(0);
+
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const openButtonsRef = useRef(new Map<string, HTMLButtonElement>());
+  const displayedDatasetKeyRef = useRef<string | null>(null);
+
+  const queryTypes = useMemo(
+    () => typeFilter === 'all' ? ALL_ANNOTATION_TYPES : [typeFilter],
+    [typeFilter],
+  );
+  const runId = runFilter?.runId;
+  const datasetKey = JSON.stringify([queryTypes, categories, lane, sortBy, sortDirection, runId ?? '', search, minScore]);
+  const datasetKeyRef = useRef(datasetKey);
+  datasetKeyRef.current = datasetKey;
+  const filterKey = `${datasetKey}|${refreshVersion}|${retryVersion}`;
+  const caseQuery = useMemo<CaseEventsQuery>(
+    () => ({ types: queryTypes, categories, lane, runId, search, minScore, sortBy, sortDirection }),
+    [categories, lane, minScore, queryTypes, runId, search, sortBy, sortDirection],
+  );
+  const laneFiltered = search !== '' || minScore > 0;
 
   const exportCurrentView = async (format: 'csv' | 'html') => {
     if (exportingFormat) return;
     setExportingFormat(format);
     setExportError(null);
     try {
-      await api.downloadCaseExport(format, {
-        types: queryTypes,
-        categories,
-        lane,
-        runId,
-        sortDirection,
-      });
+      await api.downloadCaseExport(format, caseQuery);
     } catch (exportFailure: unknown) {
       setExportError(exportFailure instanceof Error
         ? exportFailure.message
@@ -1255,23 +1363,17 @@ export function CaseView({
       setExportingFormat(null);
     }
   };
-  const viewportRef = useRef<HTMLDivElement>(null);
-  const actionKeyRef = useRef<string | null>(null);
-  const displayedDatasetKeyRef = useRef<string | null>(null);
 
-  const queryTypes = useMemo(
-    () => typeFilter === 'all' ? ALL_ANNOTATION_TYPES : [typeFilter],
-    [typeFilter],
-  );
-  const runId = runFilter?.runId;
-  const datasetKey = `${queryTypes.join(',')}|${categories.join(',')}|${lane}|${sortDirection}|${runId ?? ''}`;
-  const datasetKeyRef = useRef(datasetKey);
-  datasetKeyRef.current = datasetKey;
-  const filterKey = `${datasetKey}|${refreshVersion}|${retryVersion}`;
-  const caseQuery = useMemo<CaseEventsQuery>(
-    () => ({ types: queryTypes, categories, lane, runId, sortDirection }),
-    [categories, lane, queryTypes, runId, sortDirection],
-  );
+  // The lane shows a search once typing pauses; an emptied box at once.
+  useEffect(() => {
+    const text = searchText.trim();
+    if (!text) {
+      setSearch('');
+      return;
+    }
+    const timeout = window.setTimeout(() => setSearch(text), SEARCH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timeout);
+  }, [searchText]);
 
   // Shows the totals of a case events answer.
   const showTotals = useCallback((data: CaseEventsResponse) => {
@@ -1289,6 +1391,7 @@ export function CaseView({
       displayedDatasetKeyRef.current = null;
       clearCards(true);
       setTotal(0);
+      setCheckedKeys(new Set());
     }
 
     if (categories.length === 0) {
@@ -1323,18 +1426,17 @@ export function CaseView({
     onAnswer: showTotals,
   }), [caseQuery, loadMoreCards, showTotals]);
 
-  const beginAction = useCallback((key: string) => {
-    if (actionKeyRef.current !== null) return false;
-    actionKeyRef.current = key;
-    setActionKey(key);
-    setActionError(null);
+  // Marks the items as being decided; false when one of them already is.
+  const lockItems = useCallback((keys: string[]) => {
+    if (keys.some((key) => pendingKeysRef.current.has(key))) return false;
+    for (const key of keys) pendingKeysRef.current.add(key);
+    setPendingKeys(new Set(pendingKeysRef.current));
     return true;
   }, []);
 
-  const finishAction = useCallback((key: string) => {
-    if (actionKeyRef.current !== key) return;
-    actionKeyRef.current = null;
-    setActionKey(null);
+  const unlockItems = useCallback((keys: string[]) => {
+    for (const key of keys) pendingKeysRef.current.delete(key);
+    setPendingKeys(new Set(pendingKeysRef.current));
   }, []);
 
   const refreshAfterAction = useCallback(() => {
@@ -1348,80 +1450,92 @@ export function CaseView({
     });
   }, [onAnnotationsChanged]);
 
-  // Confirms or dismisses every point of an item, each with its own request.
-  // The points the server refuses stay as they were and are reported; Undo
-  // returns the others to the decision each had before.
-  const decideItem = useCallback(async (item: CaseItem, decision: CaseDecision) => {
-    if (!beginAction(item.key)) return false;
+  // Takes the points that left the lane out of the shown items; the reload
+  // after the decision corrects the totals.
+  const removeShownPoints = useCallback((eventIds: Set<string>) => {
+    let removed = 0;
+    updateCards((current) => {
+      const left = current.filter((event) => !eventIds.has(event.event_id));
+      removed = current.length - left.length;
+      return left;
+    });
+    setTotal((current) => Math.max(0, current - removed));
+  }, [updateCards]);
+
+  // Confirms or dismisses items (decision), or restores them (null), in one
+  // request. The server decides every point of each item's source record,
+  // loaded or not, and all of them or none; Undo returns the points of a
+  // verdict to the decisions they had before.
+  const decideItems = useCallback(async (items: CaseItem[], decision: CaseDecision | null) => {
+    const keys = items.map((item) => item.key);
+    if (items.length === 0 || !lockItems(keys)) return false;
+    setActionError(null);
     const actionDatasetKey = datasetKeyRef.current;
-    const previous = new Map(item.points.map((point) => [
-      point.event_id,
-      currentCaseDecision(point.case_disposition),
-    ]));
-    const eventIds = item.points.map((point) => point.event_id);
+    const eventIds = items.flatMap((item) => item.points.map((point) => point.event_id));
     try {
-      const { saved, failure } = await decideEach(
-        eventIds,
-        (eventId) => api.setCaseDisposition(eventId, decision),
-      );
-      if (saved.length > 0) {
-        const decided = new Set(saved);
-        if (datasetKeyRef.current === actionDatasetKey && decidedLane(decision) !== lane) {
-          updateCards((current) => current.filter((event) => !decided.has(event.event_id)));
-          setTotal((current) => Math.max(0, current - saved.length));
-        }
+      const answer = await api.setCaseDispositions([decision
+        ? { ...decision, event_ids: eventIds }
+        : { disposition: 'active', event_ids: eventIds }]);
+      const points = uniqueBy(answer.results.flatMap((result) => result.points), (point) => point.event_id);
+      const decided = new Set(points.map((point) => point.event_id));
+      const leavesLane = decision ? decidedLane(decision) !== lane : lane === 'dismissed';
+      if (datasetKeyRef.current === actionDatasetKey && leavesLane) removeShownPoints(decided);
+      setCheckedKeys((current) => {
+        if (!keys.some((key) => current.has(key))) return current;
+        const next = new Set(current);
+        for (const key of keys) next.delete(key);
+        return next;
+      });
+      if (decision) {
+        undoCountRef.current += 1;
         setUndoDecision({
-          key: item.key,
-          points: saved.map((eventId) => ({ eventId, previous: previous.get(eventId) })),
-          title: eventTitleOf(item.points[0]),
+          key: `undo:${undoCountRef.current}`,
+          points: points.map((point) => ({
+            eventId: point.event_id,
+            previous: currentCaseDecision(point.previous ?? undefined),
+          })),
+          title: eventTitleOf(items[0].points[0]),
+          itemCount: items.length,
           label: decision.disposition === 'dismissed' ? 'Dismissed' : caseDecisionLabel(decision),
         });
-        notifyAnnotationsChanged();
-        refreshAfterAction();
-      }
-      if (failure) {
-        setActionError(decisionError(failure, eventIds.length - saved.length, eventIds.length, decision.disposition));
-      }
-      return !failure;
-    } finally {
-      finishAction(item.key);
-    }
-  }, [beginAction, finishAction, lane, notifyAnnotationsChanged, refreshAfterAction, updateCards]);
-
-  // Restores the points of an item (Restore, Withdraw confirmation) or
-  // returns those of the last decision to their earlier decisions (Undo).
-  const revertPoints = useCallback(async (key: string, points: DecidedPoint[]) => {
-    if (!beginAction(key)) return false;
-    const actionDatasetKey = datasetKeyRef.current;
-    const removeFromCurrentView = lane === 'dismissed';
-    const previous = new Map(points.map((point) => [point.eventId, point.previous]));
-    try {
-      const { saved, failure } = await decideEach(points.map((point) => point.eventId), (eventId) => {
-        const earlier = previous.get(eventId);
-        return earlier ? api.setCaseDisposition(eventId, earlier) : api.restoreCaseEvent(eventId);
-      });
-      if (saved.length > 0) {
-        const restored = new Set(saved);
+      } else {
+        // A restored point has nothing left to undo.
         setUndoDecision((current) => {
-          const left = current?.points.filter((point) => !restored.has(point.eventId));
+          const left = current?.points.filter((point) => !decided.has(point.eventId));
           if (!current || !left || left.length === current.points.length) return current;
           return left.length > 0 ? { ...current, points: left } : null;
         });
-        if (datasetKeyRef.current === actionDatasetKey && removeFromCurrentView) {
-          updateCards((current) => current.filter((event) => !restored.has(event.event_id)));
-          setTotal((current) => Math.max(0, current - saved.length));
-        }
-        notifyAnnotationsChanged();
-        refreshAfterAction();
       }
-      if (failure) {
-        setActionError(decisionError(failure, points.length - saved.length, points.length, 'restored'));
-      }
-      return !failure;
+      notifyAnnotationsChanged();
+      refreshAfterAction();
+      return true;
+    } catch (failure) {
+      setActionError(failure instanceof Error ? failure.message : 'Failed to save the case decision');
+      return false;
     } finally {
-      finishAction(key);
+      unlockItems(keys);
     }
-  }, [beginAction, finishAction, lane, notifyAnnotationsChanged, refreshAfterAction, updateCards]);
+  }, [lane, lockItems, notifyAnnotationsChanged, refreshAfterAction, removeShownPoints, unlockItems]);
+
+  // Returns the points of the last verdict to the decisions they had.
+  const undo = useCallback(async (state: UndoState) => {
+    if (!lockItems([state.key])) return;
+    setActionError(null);
+    const actionDatasetKey = datasetKeyRef.current;
+    try {
+      await api.setCaseDispositions(undoDecisions(state.points), 'event');
+      setUndoDecision((current) => current?.key === state.key ? null : current);
+      if (datasetKeyRef.current === actionDatasetKey && lane === 'dismissed') {
+        removeShownPoints(new Set(state.points.map((point) => point.eventId)));
+      }
+      notifyAnnotationsChanged();
+      refreshAfterAction();
+    } catch (failure) {
+      setActionError(failure instanceof Error ? failure.message : 'Failed to undo the case decision');
+    } finally {
+      unlockItems([state.key]);
+    }
+  }, [lane, lockItems, notifyAnnotationsChanged, refreshAfterAction, removeShownPoints, unlockItems]);
 
   const handleScroll = useCallback(() => {
     const viewport = viewportRef.current;
@@ -1446,20 +1560,139 @@ export function CaseView({
     return () => window.clearTimeout(timeout);
   }, [undoDecision]);
 
-  // The items by the day of their first point.
+  // The items under their headings: the day of their first point, or their
+  // score band when the lane is ordered by score.
   const groupedItems = useMemo(() => {
-    const groups: Array<{ dayKey: string; items: CaseItem[] }> = [];
+    const groups: Array<{ groupKey: string; items: CaseItem[] }> = [];
     for (const item of groupSourceRecords(events)) {
-      const dayKey = formatDayKey(item.points[0]);
+      const groupKey = groupKeyOf(item, sortBy);
       const lastGroup = groups[groups.length - 1];
-      if (!lastGroup || lastGroup.dayKey !== dayKey) {
-        groups.push({ dayKey, items: [item] });
+      if (!lastGroup || lastGroup.groupKey !== groupKey) {
+        groups.push({ groupKey, items: [item] });
       } else {
         lastGroup.items.push(item);
       }
     }
     return groups;
-  }, [events]);
+  }, [events, sortBy]);
+  // The items in the order the view shows them.
+  const shownItems = useMemo(() => groupedItems.flatMap((group) => group.items), [groupedItems]);
+  const checkedItems = useMemo(
+    () => shownItems.filter((item) => checkedKeys.has(item.key)),
+    [checkedKeys, shownItems],
+  );
+  const currentItem = shownItems.find((item) => item.points.some((point) => point.event_id === selectedEventId));
+
+  // Adds the item to the selection or takes it out; with Shift, every item
+  // from the one chosen last up to it.
+  const toggleChecked = (item: CaseItem, range: boolean) => {
+    const order = shownItems.map((shown) => shown.key);
+    const anchor = checkAnchorRef.current;
+    setCheckedKeys((current) => {
+      const next = new Set(current);
+      const check = !current.has(item.key);
+      const to = order.indexOf(item.key);
+      const from = range && anchor !== null ? order.indexOf(anchor) : -1;
+      const keys = from < 0 ? [item.key] : order.slice(Math.min(from, to), Math.max(from, to) + 1);
+      for (const key of keys) {
+        if (!check) next.delete(key);
+        else if (next.size < MAX_DECISION_ITEMS) next.add(key);
+      }
+      return next;
+    });
+    checkAnchorRef.current = item.key;
+  };
+
+  // Selects every item of the lane: the loaded ones, then those of the pages
+  // still to load, up to the most one decision covers.
+  const checkAll = async () => {
+    const datasetAtStart = datasetKeyRef.current;
+    let rows = events;
+    let more = hasMore;
+    setCheckedKeys(new Set(groupSourceRecords(rows).slice(0, MAX_DECISION_ITEMS).map((item) => item.key)));
+    if (!more) return;
+    setSelectingAll(true);
+    try {
+      while (more && groupSourceRecords(rows).length < MAX_DECISION_ITEMS && datasetKeyRef.current === datasetAtStart) {
+        let answered = false;
+        await loadMoreCards(caseQuery, {
+          fallbackError: 'Failed to load more case events',
+          onAnswer: (data, shown) => {
+            showTotals(data);
+            answered = true;
+            more = data.has_more;
+            rows = shown;
+          },
+        });
+        if (!answered) break;
+      }
+      if (datasetKeyRef.current === datasetAtStart) {
+        setCheckedKeys(new Set(groupSourceRecords(rows).slice(0, MAX_DECISION_ITEMS).map((item) => item.key)));
+      }
+    } finally {
+      setSelectingAll(false);
+    }
+  };
+
+  // The items a key or the selection's controls act on: the selection, or
+  // else the current item.
+  const keyTargets = () => (checkedItems.length > 0 ? checkedItems : currentItem ? [currentItem] : []);
+
+  const askNote = (items: CaseItem[]) => {
+    if (items.length > 0 && !items.some((item) => pendingKeys.has(item.key))) setNoteItems(items);
+  };
+
+  const chooseVerdict = (items: CaseItem[], decision: CaseDecision | null) => {
+    if (decision?.disposition === 'dismissed' && decision.reason === 'other') askNote(items);
+    else void decideItems(items, decision);
+  };
+
+  const focusItem = (item: CaseItem) => {
+    openButtonsRef.current.get(item.key)?.focus();
+  };
+
+  useCaseKeyboard(rootRef, {
+    onMove: (step) => {
+      if (shownItems.length === 0) return;
+      let index = currentItem ? shownItems.indexOf(currentItem) : -1;
+      if (index < 0) {
+        index = shownItems.findIndex((item) => openButtonsRef.current.get(item.key)
+          ?.closest('.case-item')?.contains(document.activeElement));
+      }
+      const next = index < 0
+        ? shownItems[step > 0 ? 0 : shownItems.length - 1]
+        : shownItems[Math.min(shownItems.length - 1, Math.max(0, index + step))];
+      onSelectEvent(next.points[0]);
+      focusItem(next);
+      if (next === shownItems[shownItems.length - 1] && hasMore) void loadMore();
+    },
+    onToggleChecked: () => {
+      if (currentItem) toggleChecked(currentItem, false);
+    },
+    onVerdict: (index) => {
+      // A dismissed item offers Restore only, as its row does.
+      if (lane === 'dismissed') return;
+      chooseVerdict(keyTargets(), CASE_VERDICTS[index]);
+    },
+    onRestore: () => {
+      const items = keyTargets().filter((item) => lane === 'dismissed' || itemDecision(item.points[0]).decision);
+      void decideItems(items, null);
+    },
+    onOpenMenu: () => {
+      if (!currentItem || !onOpenContextMenu) return;
+      const button = openButtonsRef.current.get(currentItem.key);
+      // The menu gives the focus back to the item when it closes.
+      button?.focus();
+      const rect = button?.getBoundingClientRect();
+      onOpenContextMenu(currentItem.points[0], { x: (rect?.left ?? 0) + 16, y: rect?.bottom ?? 0 });
+    },
+    onFocusSearch: () => searchRef.current?.focus(),
+    onClearChecked: () => {
+      if (checkedKeys.size === 0) return false;
+      setCheckedKeys(new Set());
+      return true;
+    },
+  });
 
   const toggleCategory = (category: AnnotationCategory) => {
     setCategories((current) => current.includes(category)
@@ -1467,15 +1700,62 @@ export function CaseView({
       : ALL_CATEGORIES.filter((value) => value === category || current.includes(value)));
   };
 
-  const toggleSortDirection = () => {
+  // A new order starts the lane at its first page and at the top.
+  const restartLane = () => {
     clearCards(true);
     viewportRef.current?.scrollTo({ top: 0 });
     setTotal(0);
+  };
+
+  const toggleSortDirection = () => {
+    restartLane();
     setSortDirection((current) => current === 'desc' ? 'asc' : 'desc');
   };
 
+  const changeSortBy = (value: CaseSortBy) => {
+    if (value === sortBy) return;
+    restartLane();
+    setSortBy(value);
+    // Highest scores and newest times first.
+    setSortDirection('desc');
+  };
+
+  const allChecked = shownItems.length > 0 && checkedItems.length === shownItems.length && !hasMore;
+  // The decision every selected item has, which the selection's menu marks
+  // and can withdraw.
+  const checkedDecisions = checkedItems.map((item) => itemDecision(item.points[0]).decision);
+  const sharedDecision = checkedDecisions.every((decision) => sameCaseDecision(decision, checkedDecisions[0]))
+    ? checkedDecisions[0]
+    : undefined;
+  const noteBusy = noteItems?.some((item) => pendingKeys.has(item.key)) ?? false;
+  const sortLabels = sortBy === 'score'
+    ? { desc: 'Highest first', asc: 'Lowest first', show: { desc: 'Show lowest scores first', asc: 'Show highest scores first' }, aria: 'Sort case events lowest score first' }
+    : { desc: 'Newest first', asc: 'Oldest first', show: { desc: 'Show oldest first', asc: 'Show newest first' }, aria: 'Sort case events oldest first' };
+  const itemProps = (item: CaseItem) => ({
+    item,
+    selectedEventId,
+    checked: checkedKeys.has(item.key),
+    busy: pendingKeys.has(item.key),
+    typeFilter,
+    categories,
+    onSelect: onSelectEvent,
+    onToggleChecked: (range: boolean) => toggleChecked(item, range),
+    onDecide: (decision: CaseDecision) => void decideItems([item], decision),
+    onRestore: () => void decideItems([item], null),
+    onAskNote: () => askNote([item]),
+    onOpenContextMenu: onOpenContextMenu
+      ? (position: { x: number; y: number }) => onOpenContextMenu(item.points[0], position)
+      : undefined,
+    openRef: (element: HTMLButtonElement | null) => {
+      if (element) openButtonsRef.current.set(item.key, element);
+      else openButtonsRef.current.delete(item.key);
+    },
+  });
+
   return (
     <Box
+      ref={rootRef}
+      className="case-view"
       style={{
         display: 'flex',
         flex: 1,
@@ -1486,50 +1766,8 @@ export function CaseView({
         background: 'var(--mantine-color-dark-8)',
       }}
     >
-      <Group
-        justify="space-between"
-        gap="sm"
-        px="md"
-        py="sm"
-        style={{
-          flexShrink: 0,
-          borderBottom: '1px solid var(--mantine-color-dark-5)',
-          background: 'var(--mantine-color-dark-7)',
-        }}
-      >
-        <Group gap="sm" maw="100%" miw={0}>
-          <SegmentedControl
-            size="xs"
-            value={typeFilter}
-            onChange={(value) => setTypeFilter(value as CaseTypeFilter)}
-            data={[
-              { value: 'all', label: 'All' },
-              { value: 'assessment', label: 'Assessments' },
-              { value: 'comment', label: 'Comments' },
-              { value: 'tag', label: 'Tags' },
-              { value: 'bookmark', label: 'Bookmarks' },
-            ]}
-          />
-          <Group gap={6}>
-            <Button
-              variant={categories.includes('human') ? 'light' : 'subtle'}
-              color="forensicGreen"
-              leftSection={<IconUser size={14} />}
-              onClick={() => toggleCategory('human')}
-              aria-pressed={categories.includes('human')}
-            >
-              Human
-            </Button>
-            <Button
-              variant={categories.includes('agent') ? 'light' : 'subtle'}
-              color="forensicBlue"
-              leftSection={<IconRobot size={14} />}
-              onClick={() => toggleCategory('agent')}
-              aria-pressed={categories.includes('agent')}
-            >
-              AI
-            </Button>
-          </Group>
+      <Box className="case-view-toolbar">
+        <Group className="case-view-toolbar-row" justify="space-between" gap="sm">
           <Box className="case-view-lanes">
             <SegmentedControl
               size="xs"
@@ -1548,84 +1786,187 @@ export function CaseView({
               aria-label="Case assessment lane"
             />
           </Box>
+          <Group className="case-view-toolbar-actions" gap="sm">
+            {/* A phone reads the lane's count on its control, unless a search narrows it. */}
+            <Text
+              size="xs"
+              c="dimmed"
+              ff="monospace"
+              visibleFrom={laneFiltered ? undefined : 'sm'}
+              style={{ whiteSpace: 'nowrap' }}
+            >
+              {loading && events.length === 0
+                ? 'Loading…'
+                : laneFiltered
+                  ? `${total.toLocaleString()} of ${laneTotals[lane].toLocaleString()} timeline point${laneTotals[lane] === 1 ? '' : 's'}`
+                  : `${total.toLocaleString()} timeline point${total === 1 ? '' : 's'}`}
+            </Text>
+            <SegmentedControl
+              size="xs"
+              value={layout}
+              onChange={(value) => setLayout(value as CaseLayout)}
+              data={[
+                { value: 'list', label: 'List' },
+                { value: 'cards', label: 'Cards' },
+              ]}
+              aria-label="Case item layout"
+            />
+            <Menu shadow="md" width={220} position="bottom-end">
+              <Menu.Target>
+                <Button
+                  variant="light"
+                  color="forensicBlue"
+                  size="xs"
+                  leftSection={<IconDownload size={14} />}
+                  rightSection={<IconChevronDown size={12} />}
+                  loading={exportingFormat !== null}
+                  disabled={categories.length === 0 || exportingFormat !== null}
+                  aria-busy={exportingFormat !== null}
+                >
+                  {exportingFormat ? 'Exporting…' : 'Export'}
+                </Button>
+              </Menu.Target>
+              <Menu.Dropdown>
+                <Menu.Label>Current case view</Menu.Label>
+                <Menu.Item
+                  leftSection={<IconFileTypeCsv size={16} />}
+                  disabled={exportingFormat !== null}
+                  onClick={() => void exportCurrentView('csv')}
+                >
+                  {exportingFormat === 'csv' ? 'Exporting CSV…' : 'Export CSV'}
+                </Menu.Item>
+                <Menu.Item
+                  leftSection={<IconFileTypeHtml size={16} />}
+                  disabled={exportingFormat !== null}
+                  onClick={() => void exportCurrentView('html')}
+                >
+                  {exportingFormat === 'html' ? 'Exporting HTML report…' : 'Export HTML Report'}
+                </Menu.Item>
+              </Menu.Dropdown>
+            </Menu>
+            <Tooltip label="Refresh case view">
+              <Button
+                variant="subtle"
+                color="gray"
+                px={7}
+                aria-label="Refresh case view"
+                onClick={() => setRetryVersion((value) => value + 1)}
+              >
+                <IconRefresh size={14} />
+              </Button>
+            </Tooltip>
+          </Group>
         </Group>
 
-        <Group gap="sm">
+        <Group className="case-view-toolbar-row" gap="xs">
+          <Group className="case-view-search-group" gap="xs" wrap="nowrap">
+            <Tooltip label={allChecked ? 'Clear the selection' : 'Select every item in the lane'}>
+              <Checkbox
+                size="xs"
+                aria-label="Select all items in the lane"
+                checked={allChecked}
+                indeterminate={!allChecked && checkedItems.length > 0}
+                disabled={shownItems.length === 0 || selectingAll}
+                onChange={() => {
+                  if (checkedItems.length > 0) setCheckedKeys(new Set());
+                  else void checkAll();
+                }}
+              />
+            </Tooltip>
+            <TextInput
+              ref={searchRef}
+              className="case-view-search"
+              size="xs"
+              value={searchText}
+              onChange={(changeEvent) => setSearchText(changeEvent.currentTarget.value)}
+              onKeyDown={(keyEvent) => {
+                if (keyEvent.key === 'Escape' && searchText) {
+                  keyEvent.stopPropagation();
+                  setSearchText('');
+                }
+              }}
+              placeholder="Search this lane"
+              aria-label="Search the lane"
+              leftSection={<IconSearch size={14} />}
+              rightSection={searchText ? (
+                <UnstyledButton aria-label="Clear the lane search" onClick={() => setSearchText('')}>
+                  <IconX size={12} />
+                </UnstyledButton>
+              ) : null}
+            />
+            <NativeSelect
+              size="xs"
+              aria-label="Minimum score"
+              value={String(minScore)}
+              onChange={(changeEvent) => setMinScore(Number(changeEvent.currentTarget.value))}
+              data={MIN_SCORE_OPTIONS}
+            />
+          </Group>
           <SegmentedControl
             size="xs"
-            value={layout}
-            onChange={(value) => setLayout(value as CaseLayout)}
+            value={typeFilter}
+            onChange={(value) => setTypeFilter(value as CaseTypeFilter)}
             data={[
-              { value: 'list', label: 'List' },
-              { value: 'cards', label: 'Cards' },
+              { value: 'all', label: 'All' },
+              { value: 'assessment', label: 'Assessments' },
+              { value: 'comment', label: 'Comments' },
+              { value: 'tag', label: 'Tags' },
+              { value: 'bookmark', label: 'Bookmarks' },
             ]}
-            aria-label="Case item layout"
           />
-          <Text size="xs" c="dimmed" ff="monospace">
-            {loading && events.length === 0 ? 'Loading…' : `${total.toLocaleString()} timeline point${total === 1 ? '' : 's'}`}
-          </Text>
-          <Tooltip label={sortDirection === 'desc' ? 'Show oldest first' : 'Show newest first'}>
-            <Button
-              variant="subtle"
-              color="gray"
-              size="xs"
-              px="xs"
-              rightSection={sortDirection === 'desc'
-                ? <IconArrowDown size={14} />
-                : <IconArrowUp size={14} />}
-              aria-label="Sort case events oldest first"
-              aria-pressed={sortDirection === 'asc'}
-              onClick={toggleSortDirection}
-            >
-              {sortDirection === 'desc' ? 'Newest first' : 'Oldest first'}
-            </Button>
-          </Tooltip>
-          <Menu shadow="md" width={220} position="bottom-end">
-            <Menu.Target>
+          <Group gap="xs" wrap="nowrap">
+            <Group gap={6} wrap="nowrap">
               <Button
-                variant="light"
-                color="forensicBlue"
                 size="xs"
-                leftSection={<IconDownload size={14} />}
-                rightSection={<IconChevronDown size={12} />}
-                loading={exportingFormat !== null}
-                disabled={categories.length === 0 || exportingFormat !== null}
-                aria-busy={exportingFormat !== null}
+                variant={categories.includes('human') ? 'light' : 'subtle'}
+                color="forensicGreen"
+                leftSection={<IconUser size={14} />}
+                onClick={() => toggleCategory('human')}
+                aria-pressed={categories.includes('human')}
               >
-                {exportingFormat ? 'Exporting…' : 'Export'}
+                Human
               </Button>
-            </Menu.Target>
-            <Menu.Dropdown>
-              <Menu.Label>Current case view</Menu.Label>
-              <Menu.Item
-                leftSection={<IconFileTypeCsv size={16} />}
-                disabled={exportingFormat !== null}
-                onClick={() => void exportCurrentView('csv')}
+              <Button
+                size="xs"
+                variant={categories.includes('agent') ? 'light' : 'subtle'}
+                color="forensicBlue"
+                leftSection={<IconRobot size={14} />}
+                onClick={() => toggleCategory('agent')}
+                aria-pressed={categories.includes('agent')}
               >
-                {exportingFormat === 'csv' ? 'Exporting CSV…' : 'Export CSV'}
-              </Menu.Item>
-              <Menu.Item
-                leftSection={<IconFileTypeHtml size={16} />}
-                disabled={exportingFormat !== null}
-                onClick={() => void exportCurrentView('html')}
+                AI
+              </Button>
+            </Group>
+            <SegmentedControl
+              size="xs"
+              value={sortBy}
+              onChange={(value) => changeSortBy(value as CaseSortBy)}
+              data={[
+                { value: 'time', label: 'Time' },
+                { value: 'score', label: 'Score' },
+              ]}
+              aria-label="Sort case items by"
+            />
+            <Tooltip label={sortLabels.show[sortDirection]}>
+              <Button
+                variant="subtle"
+                color="gray"
+                size="xs"
+                px="xs"
+                rightSection={sortDirection === 'desc'
+                  ? <IconArrowDown size={14} />
+                  : <IconArrowUp size={14} />}
+                aria-label={sortLabels.aria}
+                aria-pressed={sortDirection === 'asc'}
+                onClick={toggleSortDirection}
               >
-                {exportingFormat === 'html' ? 'Exporting HTML report…' : 'Export HTML Report'}
-              </Menu.Item>
-            </Menu.Dropdown>
-          </Menu>
-          <Tooltip label="Refresh case view">
-            <Button
-              variant="subtle"
-              color="gray"
-              px={7}
-              aria-label="Refresh case view"
-              onClick={() => setRetryVersion((value) => value + 1)}
-            >
-              <IconRefresh size={14} />
-            </Button>
-          </Tooltip>
+                {/* A phone shows the arrow only; the tooltip and the name say it. */}
+                <Box component="span" visibleFrom="xs">{sortLabels[sortDirection]}</Box>
+              </Button>
+            </Tooltip>
+          </Group>
         </Group>
-      </Group>
+      </Box>
 
       {runFilter ? (
         <Group
@@ -1661,6 +2002,73 @@ export function CaseView({
             style={{ flexShrink: 0 }}
           >
             Show all items
+          </Button>
+        </Group>
+      ) : null}
+
+      {checkedItems.length > 0 ? (
+        <Group
+          role="toolbar"
+          aria-label="Selected items"
+          className="case-view-selection"
+          gap="sm"
+          px="md"
+          py={6}
+        >
+          <Text size="xs" fw={700}>
+            {`${checkedItems.length.toLocaleString()} selected`}
+          </Text>
+          {checkedItems.length >= MAX_DECISION_ITEMS ? (
+            <Text size="xs" c="dimmed">
+              {`(the most one decision covers)`}
+            </Text>
+          ) : null}
+          {selectingAll ? <Loader size={12} /> : null}
+          {lane === 'dismissed' ? (
+            <Button
+              size="compact-xs"
+              variant="light"
+              color="gray"
+              leftSection={<IconRestore size={13} />}
+              disabled={checkedItems.some((item) => pendingKeys.has(item.key))}
+              onClick={() => void decideItems(checkedItems, null)}
+            >
+              {`Restore ${checkedItems.length.toLocaleString()} selected item${checkedItems.length === 1 ? '' : 's'}`}
+            </Button>
+          ) : (
+            <CaseVerdictMenu
+              decision={sharedDecision}
+              position="bottom-start"
+              withinPortal
+              shortcuts
+              onChange={(next) => chooseVerdict(checkedItems, next)}
+            >
+              {(buttonRef) => (
+                <Button
+                  ref={buttonRef}
+                  size="compact-xs"
+                  variant="light"
+                  color="forensicBlue"
+                  leftSection={checkedItems.some((item) => pendingKeys.has(item.key))
+                    ? <Loader size={12} />
+                    : <IconGavel size={14} />}
+                  rightSection={<IconChevronDown size={12} />}
+                  disabled={checkedItems.some((item) => pendingKeys.has(item.key))}
+                  aria-label={`Verdict on ${checkedItems.length} selected item${checkedItems.length === 1 ? '' : 's'}`}
+                >
+                  Verdict
+                </Button>
+              )}
+            </CaseVerdictMenu>
+          )}
+          <Button
+            size="compact-xs"
+            variant="subtle"
+            color="gray"
+            leftSection={<IconX size={12} />}
+            onClick={() => setCheckedKeys(new Set())}
+          >
+            Clear selection
           </Button>
         </Group>
       ) : null}
@@ -1716,25 +2124,40 @@ export function CaseView({
         >
           <Group justify="space-between" gap="sm">
             <Text size="xs" truncate>
-              {undoDecision.points.length === 1
-                ? undoDecision.title
-                : `${undoDecision.title} · ${undoDecision.points.length} points`}
+              {undoDecision.itemCount > 1
+                ? `${undoDecision.itemCount.toLocaleString()} items`
+                : undoDecision.points.length === 1
+                  ? undoDecision.title
+                  : `${undoDecision.title} · ${undoDecision.points.length} points`}
             </Text>
             <Button
               size="compact-xs"
               variant="light"
               color="forensicBlue"
-              leftSection={actionKey === undoDecision.key
+              leftSection={pendingKeys.has(undoDecision.key)
                 ? <Loader size={12} />
                 : <IconRestore size={13} />}
-              disabled={actionKey !== null}
-              onClick={() => void revertPoints(undoDecision.key, undoDecision.points)}
+              disabled={pendingKeys.has(undoDecision.key)}
+              onClick={() => void undo(undoDecision)}
             >
               Undo
             </Button>
           </Group>
         </Alert>
       )}
+
+      <OtherReasonDialog
+        opened={noteItems !== null}
+        itemCount={noteItems?.length ?? 1}
+        busy={noteBusy}
+        onCancel={() => setNoteItems(null)}
+        onDismiss={async (note) => {
+          if (!noteItems) return false;
+          const saved = await decideItems(noteItems, { disposition: 'dismissed', reason: 'other', note });
+          if (saved) setNoteItems(null);
+          return saved;
+        }}
+      />
 
       <ScrollArea viewportRef={viewportRef} style={{ flex: 1 }} scrollbarSize={8}>
         {loading && events.length === 0 ? (
@@ -1746,12 +2169,16 @@ export function CaseView({
               <Text size="sm" fw={650}>
                 {categories.length === 0
                   ? 'No author selected'
-                  : CASE_LANE_DETAILS[lane].emptyTitle}
+                  : laneFiltered
+                    ? 'Nothing in this lane matches'
+                    : CASE_LANE_DETAILS[lane].emptyTitle}
               </Text>
               <Text size="xs" c="dimmed" maw={420}>
                 {categories.length === 0
                   ? 'Select Human, AI, or both to show their annotations.'
-                  : CASE_LANE_DETAILS[lane].emptyDescription}
+                  : laneFiltered
+                    ? 'Clear the search or the score filter to see the whole lane.'
+                    : CASE_LANE_DETAILS[lane].emptyDescription}
               </Text>
             </Stack>
           </Center>
@@ -1764,33 +2191,16 @@ export function CaseView({
             mx="auto"
           >
             {layout === 'list' ? groupedItems.map((group) => (
-              <Box component="section" key={group.dayKey} mb="sm">
+              <Box component="section" key={group.groupKey} mb="sm">
                 <Text className="case-event-list-day" size="xs" fw={700} ff="monospace" c="gray.1">
-                  {formatDayLabel(group.dayKey)}
+                  {groupLabel(group.groupKey)}
                 </Text>
                 {group.items.map((item) => (
-                  <CaseEventRow
-                    key={item.key}
-                    item={item}
-                    selectedEventId={selectedEventId}
-                    actionBusy={actionKey === item.key}
-                    actionDisabled={actionKey !== null}
-                    typeFilter={typeFilter}
-                    categories={categories}
-                    onSelect={onSelectEvent}
-                    onDecide={(decision) => decideItem(item, decision)}
-                    onRestore={() => void revertPoints(
-                      item.key,
-                      item.points.map((point) => ({ eventId: point.event_id })),
-                    )}
-                    onOpenContextMenu={onOpenContextMenu
-                      ? (position) => onOpenContextMenu(item.points[0], position)
-                      : undefined}
-                  />
+                  <CaseEventRow key={item.key} {...itemProps(item)} />
                 ))}
               </Box>
             )) : groupedItems.map((group) => (
-              <Box component="section" key={group.dayKey} mb="lg">
+              <Box component="section" key={group.groupKey} mb="lg">
                 <Box
                   style={{
                     display: 'grid',
@@ -1813,7 +2223,7 @@ export function CaseView({
                   />
                   <Group gap="sm" wrap="nowrap">
                     <Text size="xs" fw={700} ff="monospace" c="gray.1" style={{ whiteSpace: 'nowrap' }}>
-                      {formatDayLabel(group.dayKey)}
+                      {groupLabel(group.groupKey)}
                     </Text>
                     <Box style={{ height: 1, flex: 1, background: 'var(--mantine-color-dark-5)' }} />
                   </Group>
@@ -1882,24 +2292,7 @@ export function CaseView({
                       />
                     </Box>
                     <Box pb="sm" pl="xs">
-                      <CaseEventCard
-                        item={item}
-                        selectedEventId={selectedEventId}
-                        actionBusy={actionKey === item.key}
-                        actionDisabled={actionKey !== null}
-                        typeFilter={typeFilter}
-                        categories={categories}
-                        onSelect={onSelectEvent}
-                        onSelectRelatedEvent={onSelectEvent}
-                        onDecide={(decision) => decideItem(item, decision)}
-                        onRestore={() => void revertPoints(
-                          item.key,
-                          item.points.map((point) => ({ eventId: point.event_id })),
-                        )}
-                        onOpenContextMenu={onOpenContextMenu
-                          ? (position) => onOpenContextMenu(event, position)
-                          : undefined}
-                      />
+                      <CaseEventCard {...itemProps(item)} onSelectRelatedEvent={onSelectEvent} />
                     </Box>
                     </Box>
                   );
@@ -1911,7 +2304,7 @@ export function CaseView({
             {!hasMore && events.length > 0 && (
               <Center py="lg">
                 <Text size="xs" c="dimmed" ff="monospace">
-                  {sortDirection === 'desc'
+                  {sortBy === 'time' && sortDirection === 'desc'
                     ? `Beginning of ${CASE_LANE_DETAILS[lane].label.toLowerCase()} case evidence`
                     : `End of ${CASE_LANE_DETAILS[lane].label.toLowerCase()} case evidence`}
                 </Text>
