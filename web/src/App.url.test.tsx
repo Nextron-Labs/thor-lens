@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MantineProvider } from '@mantine/core';
 import { DatesProvider } from '@mantine/dates';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -144,6 +144,11 @@ function respond(method: string, url: URL): Response {
   }
   if (method === 'POST' && /^\/api\/event\/[0-9a-f]{16}\/comments$/.test(path)) return commentReply();
   if (method === 'POST' && /^\/api\/event\/[0-9a-f]{16}\/tags$/.test(path)) return json({ status: 'ok', created: true });
+  const activation = path.match(/^\/api\/cases\/([^/]+)\/activate$/);
+  if (method === 'POST' && activation) {
+    appState = readyState(decodeURIComponent(activation[1]));
+    return json(appState);
+  }
   if (method === 'POST' && path === '/api/case/close') {
     appState = { mode: 'setup', mcp: { ...mcpInfo(''), available: false, case_activation_id: undefined } };
     return json(appState);
@@ -401,6 +406,21 @@ describe('App address', () => {
     const notice = screen.getByText(new RegExp(`This link is for case “${OTHER_CASE}”, but case “${CASE_NAME}” is open`));
     expect(notice.closest('[role="status"]')).toBeTruthy();
     expect(address().get('case')).toBe(CASE_NAME);
+  });
+
+  it('shows the view of a link to another case once that case is opened in the tab', async () => {
+    openPage(`/?case=${OTHER_CASE}&view=operations`);
+    await screen.findByText('Event 0 title');
+    expect(currentView()).toBe('Timeline');
+
+    fireEvent.click(await screen.findByRole('button', { name: `Current case ${CASE_NAME}. Show case actions` }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Switch case…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Switch case' });
+    fireEvent.click(await within(dialog).findByRole('button', { name: `Switch to case ${OTHER_CASE}` }));
+
+    await screen.findByRole('button', { name: `Current case ${OTHER_CASE}. Show case actions` });
+    expect(await screen.findByRole('heading', { name: 'Operations' })).toBeTruthy();
+    await waitFor(() => expect(window.location.search).toBe(`?case=${OTHER_CASE}&view=operations`));
   });
 });
 
