@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 
+	"github.com/NextronSystems/thor-lens/internal/logging"
 	"github.com/NextronSystems/thor-lens/internal/version"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
@@ -91,7 +92,7 @@ func configureLogging(out io.Writer, debug bool) {
 		level = zerolog.DebugLevel
 	}
 	zerolog.SetGlobalLevel(level)
-	log.Logger = log.Output(zerolog.ConsoleWriter{Out: out})
+	log.Logger = logging.New(out, false)
 	log.Debug().Msg("Debug logging enabled")
 }
 

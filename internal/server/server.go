@@ -39,12 +39,12 @@ const (
 // Config holds server configuration
 type Config struct {
 	CaseDir             string
-	CasesDir            string // Root used by the no-case launcher for imports and saved cases (default: ./cases)
+	CasesDir            string // Root used by the no-case launcher for imports and saved cases (default: <DataDir>/cases)
 	Port                int
 	MCPStdio            bool   // Enable MCP over stdio
 	MCPPort             int    // MCP HTTP port (-1=default same as web UI, 0=disabled, N=separate loopback port)
 	MCPLegacySSE        bool   // Also serve the legacy SSE transport at /mcp/sse and /mcp/message
-	ScenarioDir         string // Optional: path to scenarios directory (default: ./scenarios in current working directory)
+	ScenarioDir         string // Optional: path to scenarios directory (default: <DataDir>/scenarios)
 	MaxAgentRuns        int    // Agent runs that may be active at once (0: DefaultMaxAgentRuns)
 	IngestListen        string
 	IngestSenderAddress string
@@ -65,6 +65,16 @@ type Config struct {
 	// address; zero means half of IngestMaxConnections.
 	IngestMaxConnectionsPerSource int
 	IngestLimits                  IngestLimits
+
+	// DataDir holds the agent configuration (config/), the scenarios
+	// (scenarios/) and the default cases directory (cases/). The default is the
+	// working directory. See ResolveRuntimePaths.
+	DataDir string
+	// QueryMemoryMiB caps the memory of each query engine; 0 is
+	// storage.DefaultQueryMemoryMiB. QueryTempDir is where the engines spill
+	// (default: the operating system's temporary directory).
+	QueryMemoryMiB int64
+	QueryTempDir   string
 }
 
 const (
@@ -140,6 +150,9 @@ func ValidateConfig(cfg Config) error {
 	}
 	if cfg.MCPLegacySSE && (cfg.MCPStdio || cfg.MCPPort == 0) {
 		return fmt.Errorf("--mcp-legacy-sse needs MCP over HTTP; it cannot be used with --mcp-stdio or --mcp-port 0")
+	}
+	if cfg.QueryMemoryMiB < 0 {
+		return fmt.Errorf("--query-memory-mib must be 0 (half of the memory) or a number of MiB")
 	}
 	if cfg.MaxAgentRuns < 0 || cfg.MaxAgentRuns > MaxAgentRunsLimit {
 		return fmt.Errorf("--max-agent-runs must be between 1 and %d", MaxAgentRunsLimit)
@@ -262,6 +275,10 @@ func Run(cfg Config) error {
 
 func run(ctx context.Context, cfg Config) error {
 	var err error
+	cfg, err = ResolveRuntimePaths(cfg)
+	if err != nil {
+		return err
+	}
 	cfg, err = ApplyReceiverDefaults(cfg)
 	if err != nil {
 		return err
@@ -275,7 +292,15 @@ func run(ctx context.Context, cfg Config) error {
 		if strings.TrimSpace(cfg.CaseDir) == "" {
 			return fmt.Errorf("--mcp-stdio requires --case")
 		}
-		queryEngine, err := storage.NewDuckDBEngine(cfg.CaseDir)
+		// The shared case lock, held until the session ends, lets a web
+		// service and other sessions open the case but makes import
+		// --replace refuse it.
+		sharedLock, err := lockCaseShared(cfg.CaseDir)
+		if err != nil {
+			return err
+		}
+		defer sharedLock.Close()
+		queryEngine, err := storage.NewDuckDBEngineWithOptions(cfg.CaseDir, cfg.QueryOptions())
 		if err != nil {
 			return fmt.Errorf("failed to initialize query engine: %w", err)
 		}
@@ -299,8 +324,11 @@ func run(ctx context.Context, cfg Config) error {
 	}
 	defer listeners.close()
 
-	if strings.TrimSpace(cfg.CasesDir) == "" {
-		cfg.CasesDir = "cases"
+	if written, err := seedBuiltInScenarios(cfg.ScenarioDir); err != nil {
+		log.Warn().Err(err).Str("directory", cfg.ScenarioDir).
+			Msg("Could not write the missing built-in scenarios; Agent Management lists the scenarios that are there")
+	} else if written > 0 {
+		log.Info().Int("written", written).Str("directory", cfg.ScenarioDir).Msg("Wrote the missing built-in scenarios")
 	}
 	host, err := newCaseHost(cfg)
 	if err != nil {
@@ -358,7 +386,7 @@ func run(ctx context.Context, cfg Config) error {
 
 	httpServer := &http.Server{
 		Addr:              addr,
-		Handler:           guardRequests(mux),
+		Handler:           logRequests(guardRequests(mux)),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    1 << 20,
@@ -435,7 +463,7 @@ func newSeparateMCPHTTPServer(cfg Config, host *caseHost) *http.Server {
 	host.registerMCPRoutes(mux)
 	return &http.Server{
 		Addr:              fmt.Sprintf("127.0.0.1:%d", mcpPort),
-		Handler:           guardRequests(mux),
+		Handler:           logRequests(guardRequests(mux)),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    1 << 20,

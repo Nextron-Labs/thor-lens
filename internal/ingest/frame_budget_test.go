@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -30,33 +31,57 @@ func TestStalledPartialFramesDoNotDelayOtherSenders(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			receiver, cancel, serveDone := startTestReceiver(t, Config{
-				CasesDir: t.TempDir(), CaseName: "stalled-senders", ListenAddress: "127.0.0.1:0",
-			})
-			defer func() { cancel(); receiver.Close(); <-serveDone }()
-			stalledSenders := receiver.cfg.MaxInFlightFrames
-			for range stalledSenders {
-				stalled := dialReceiver(t, receiver)
-				defer stalled.Close()
-				// Part of a frame, then silence: a suspended laptop or a stalled WAN link.
-				fmt.Fprint(stalled, test.partial(receiver.cfg.MaxRecordBytes))
-			}
-			waitSnapshot(t, receiver, func(snapshot Snapshot) bool { return snapshot.ActiveConnections == stalledSenders })
-			time.Sleep(200 * time.Millisecond) // let every handler start reading its partial frame
-
-			healthy := dialReceiver(t, receiver)
-			defer healthy.Close()
-			started := time.Now()
-			fmt.Fprintf(healthy, "%s\n", record)
-			for receiver.Snapshot().Records == 0 {
-				if waited := time.Since(started); waited > time.Second {
-					t.Fatalf("a complete record waited %v behind %d stalled partial frames (frame timeout %v)",
-						waited.Round(time.Millisecond), stalledSenders, receiver.cfg.FrameTimeout)
+			synctest.Test(t, func(t *testing.T) {
+				receiver := openPipeReceiver(t, Config{
+					CasesDir: t.TempDir(), CaseName: "stalled-senders", ListenAddress: "127.0.0.1:0",
+				})
+				defer receiver.Close()
+				stalledSenders := receiver.cfg.MaxInFlightFrames
+				for range stalledSenders {
+					stalled := connectPipe(t, receiver)
+					defer stalled.Close()
+					// Part of a frame, then silence: a suspended laptop or a stalled WAN link.
+					fmt.Fprint(stalled, test.partial(receiver.cfg.MaxRecordBytes))
 				}
-				time.Sleep(5 * time.Millisecond)
-			}
+				// Every handler is inside its partial frame.
+				synctest.Wait()
+
+				healthy := connectPipe(t, receiver)
+				defer healthy.Close()
+				started := time.Now()
+				fmt.Fprintf(healthy, "%s\n", record)
+				// The handler has received the record, or it waits for something.
+				synctest.Wait()
+				if records, waited := receiver.Snapshot().Records, time.Since(started); records != 1 || waited != 0 {
+					t.Fatalf("%d records after %v behind %d stalled partial frames (frame timeout %v), want the record at once",
+						records, waited, stalledSenders, receiver.cfg.FrameTimeout)
+				}
+			})
 		})
 	}
+}
+
+// openPipeReceiver opens a receiver without its listener. Its senders connect
+// with connectPipe, over in-memory pipes whose read deadlines, and so the
+// receiver's frame timeouts, run on the clock of the synctest bubble.
+func openPipeReceiver(t *testing.T, cfg Config) *Receiver {
+	t.Helper()
+	receiver, err := Open(cfg)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	return receiver
+}
+
+// connectPipe connects a sender to the receiver and returns the sender's end.
+func connectPipe(t *testing.T, receiver *Receiver) net.Conn {
+	t.Helper()
+	connection, peer := net.Pipe()
+	if added, _ := receiver.addConnection(connection); !added {
+		t.Fatal("the receiver refused the connection")
+	}
+	go receiver.handleConnection(connection)
+	return peer
 }
 
 func TestOversizedFrameIsSkippedAndTheConnectionStaysOpen(t *testing.T) {
@@ -247,29 +272,50 @@ func requireConcurrentLargeRecordsReceived(t *testing.T, frame func(string) stri
 }
 
 // Time a frame spends waiting for the receiver to admit it does not count
-// against its sender's frame timeout.
+// against its sender's frame timeout. The timeouts run on the clock of the
+// synctest bubble, so the waiting frame's deadline is pinned to the millisecond.
 func TestWaitingForFrameAdmissionDoesNotCountAgainstTheSender(t *testing.T) {
-	receiver, cancel, serveDone := startTestReceiver(t, Config{
-		CasesDir: t.TempDir(), CaseName: "admission-wait", ListenAddress: "127.0.0.1:0",
-		MaxInFlightFrames: 1, FrameTimeout: time.Second,
-	})
-	defer func() { cancel(); receiver.Close(); <-serveDone }()
 	record := v3Record("THOR assessment", "Info", "Files", "HOST", "scan", "one", `{}`)
 	half := len(record) / 2
-	started := time.Now()
-	// The only in-flight frame stalls until its frame timeout ends it at 1 s.
-	stalled := dialReceiver(t, receiver)
-	defer stalled.Close()
-	fmt.Fprint(stalled, record[:half])
-	time.Sleep(300 * time.Millisecond)
-	// This frame starts at 0.3 s and waits 0.7 s to be admitted, so its own
-	// timeout ends at 2 s, not at 1.3 s.
-	waiting := dialReceiver(t, receiver)
-	defer waiting.Close()
-	fmt.Fprint(waiting, record[:half])
-	time.Sleep(time.Until(started.Add(1650 * time.Millisecond)))
-	fmt.Fprintf(waiting, "%s\n", record[half:])
-	waitSnapshot(t, receiver, func(snapshot Snapshot) bool { return snapshot.Records == 1 && snapshot.Rejected == 1 })
+	for _, test := range []struct {
+		name string
+		// completed is when the sender of the waiting frame sends its rest.
+		completed         time.Duration
+		records, rejected int64
+	}{
+		{name: "completed before its timeout", completed: 2*time.Second - time.Millisecond, records: 1, rejected: 1},
+		{name: "completed after its timeout", completed: 2*time.Second + time.Millisecond, records: 0, rejected: 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				receiver := openPipeReceiver(t, Config{
+					CasesDir: t.TempDir(), CaseName: "admission-wait", ListenAddress: "127.0.0.1:0",
+					MaxInFlightFrames: 1, FrameTimeout: time.Second,
+				})
+				defer receiver.Close()
+				started := time.Now()
+				// The only in-flight frame stalls until its frame timeout ends it at 1 s.
+				stalled := connectPipe(t, receiver)
+				defer stalled.Close()
+				fmt.Fprint(stalled, record[:half])
+				time.Sleep(300 * time.Millisecond)
+				// This frame starts at 0.3 s and waits 0.7 s to be admitted, so its own
+				// timeout ends at 2 s, not at 1.3 s.
+				waiting := connectPipe(t, receiver)
+				defer waiting.Close()
+				fmt.Fprint(waiting, record[:half])
+				time.Sleep(time.Until(started.Add(test.completed)))
+				// After the frame's timeout, the receiver has closed the connection
+				// and the write fails.
+				_, _ = fmt.Fprintf(waiting, "%s\n", record[half:])
+				synctest.Wait()
+				if snapshot := receiver.Snapshot(); snapshot.Records != test.records || snapshot.Rejected != test.rejected {
+					t.Errorf("rest sent at %v: records=%d rejected=%d, want records=%d rejected=%d",
+						test.completed, snapshot.Records, snapshot.Rejected, test.records, test.rejected)
+				}
+			})
+		})
+	}
 }
 
 func TestFrameChargeWaitsForReleasedBudgetAndStopsAtShutdown(t *testing.T) {

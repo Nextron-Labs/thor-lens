@@ -359,7 +359,11 @@ func TestPrintServeBannerExplainsReceiverCaseActivation(t *testing.T) {
 func TestServeFlagDefaults(t *testing.T) {
 	for name, want := range map[string]string{
 		"port":                   "8080",
-		"cases-dir":              defaultCasesDir,
+		"cases-dir":              "",
+		"scenario-dir":           "",
+		"data-dir":               "",
+		"query-memory-mib":       "0",
+		"query-temp-dir":         "",
 		"ingest-sender-address":  "",
 		"ingest-log-timezone":    "UTC",
 		"ingest-max-connections": "1024",
@@ -484,6 +488,8 @@ func captureServeFlags() func() {
 	oldMCPPort := serveMCPPort
 	oldMCPLegacySSE := serveMCPLegacySSE
 	oldScenarioDir := serveScenarioDir
+	oldDataDir := serveDataDir
+	oldQueryMemoryMiB, oldQueryTempDir := serveQueryMemoryMiB, serveQueryTempDir
 	oldIngestListen := serveIngestListen
 	oldIngestSenderAddress := serveIngestSenderAddress
 	oldIngestCase := serveIngestCase
@@ -500,6 +506,8 @@ func captureServeFlags() func() {
 		serveMCPPort = oldMCPPort
 		serveMCPLegacySSE = oldMCPLegacySSE
 		serveScenarioDir = oldScenarioDir
+		serveDataDir = oldDataDir
+		serveQueryMemoryMiB, serveQueryTempDir = oldQueryMemoryMiB, oldQueryTempDir
 		serveIngestListen = oldIngestListen
 		serveIngestSenderAddress = oldIngestSenderAddress
 		serveIngestCase = oldIngestCase

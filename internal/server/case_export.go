@@ -616,10 +616,10 @@ func (h *APIHandler) HandleCaseEventsExport(w http.ResponseWriter, r *http.Reque
 	}
 	membership, err := h.selectCaseEvents(selection)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Failed to load case events")
+		writeInternalError(w, r, "Failed to load case events", err)
 		return
 	}
-	snapshot, lease, ok := h.acquireQuerySnapshot(w, expected)
+	snapshot, lease, ok := h.acquireQuerySnapshot(w, r, expected)
 	if !ok {
 		return
 	}
@@ -635,7 +635,7 @@ func (h *APIHandler) HandleCaseEventsExport(w http.ResponseWriter, r *http.Reque
 		if requestCancelled(w, r) {
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "Failed to create case export")
+		writeInternalError(w, r, "Failed to create case export", err)
 		return
 	}
 	events := result.Events

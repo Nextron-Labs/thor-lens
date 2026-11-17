@@ -547,8 +547,9 @@ func (h *APIHandler) HandleGetAgentConfig(w http.ResponseWriter, r *http.Request
 		provider.Settings.HasKey = &hasKey
 		provider.Settings.APIKey = ""
 	}
-	if loadErr := storedConfigLoadError(getConfigPath()); loadErr != nil {
-		redacted.LoadError = fmt.Sprintf("%s: %v", getConfigPath(), loadErr)
+	configPath := h.agentService.ConfigPath()
+	if loadErr := storedConfigLoadError(configPath); loadErr != nil {
+		redacted.LoadError = fmt.Sprintf("%s: %v", configPath, loadErr)
 	}
 	writeJSON(w, &redacted)
 }

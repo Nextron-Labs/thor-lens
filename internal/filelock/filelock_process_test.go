@@ -16,7 +16,11 @@ import (
 	"time"
 )
 
-const holdLockEnv = "FILELOCK_TEST_HOLD"
+const (
+	holdLockEnv = "FILELOCK_TEST_HOLD"
+	// holdSharedEnv makes the child take the lock with AcquireShared.
+	holdSharedEnv = "FILELOCK_TEST_HOLD_SHARED"
+)
 
 // TestHoldLockHelperProcess is the child process of the cross-process tests,
 // not a test of its own. It takes the lock named by holdLockEnv, reports that on
@@ -26,7 +30,11 @@ func TestHoldLockHelperProcess(t *testing.T) {
 	if !ok {
 		t.Skip("child process of the cross-process lock tests")
 	}
-	lock, err := Acquire(path)
+	acquire := Acquire
+	if os.Getenv(holdSharedEnv) != "" {
+		acquire = AcquireShared
+	}
+	lock, err := acquire(path)
 	if err != nil {
 		fmt.Printf("error: %v\n", err)
 		os.Exit(2)
@@ -39,10 +47,10 @@ func TestHoldLockHelperProcess(t *testing.T) {
 
 // startLockHolder starts a child process that holds the lock on path. Closing
 // the returned writer makes the child release the lock and exit.
-func startLockHolder(t *testing.T, path string) (*exec.Cmd, io.WriteCloser) {
+func startLockHolder(t *testing.T, path string, env ...string) (*exec.Cmd, io.WriteCloser) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestHoldLockHelperProcess$")
-	cmd.Env = append(os.Environ(), holdLockEnv+"="+path)
+	cmd.Env = append(append(os.Environ(), holdLockEnv+"="+path), env...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -208,5 +216,58 @@ func TestAcquireRefusesASymlinkedLockFile(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o644 {
 		t.Fatalf("symlink target mode = %v, want 0644", info.Mode().Perm())
+	}
+}
+
+// A shared lock that another process holds lets this one share it, and keeps
+// the exclusive lock from it, until that process lets go.
+func TestSharedLockIsSharedAcrossProcesses(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.lock")
+	holder, release := startLockHolder(t, path, holdSharedEnv+"=1")
+
+	shared, err := AcquireShared(path)
+	if err != nil {
+		t.Fatalf("AcquireShared() while another process holds it shared: %v", err)
+	}
+	_ = shared.Close()
+	if lock, err := Acquire(path); !errors.Is(err, ErrLocked) {
+		if lock != nil {
+			_ = lock.Close()
+		}
+		t.Fatalf("Acquire() while another process holds the lock shared: error = %v, want ErrLocked", err)
+	}
+	if held, err := Held(path); !held || err != nil {
+		t.Fatalf("Held() while another process holds the lock shared = %v, %v; want true, nil", held, err)
+	}
+
+	if err := release.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Wait(); err != nil {
+		t.Fatalf("lock holder exit: %v", err)
+	}
+	lock, err := Acquire(path)
+	if err != nil {
+		t.Fatalf("Acquire() after the shared holder released the lock: %v", err)
+	}
+	_ = lock.Close()
+}
+
+// An exclusive lock that another process holds keeps the shared lock from
+// this one, which learns the holder.
+func TestSharedLockWaitsForNoExclusiveHolder(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.lock")
+	holder, _ := startLockHolder(t, path)
+
+	shared, err := AcquireShared(path)
+	if shared != nil {
+		_ = shared.Close()
+	}
+	var locked *LockedError
+	if !errors.As(err, &locked) {
+		t.Fatalf("AcquireShared() while another process holds the lock: error = %v, want a *LockedError", err)
+	}
+	if want := fmt.Sprintf("pid=%d started=", holder.Process.Pid); !strings.HasPrefix(locked.Owner, want) {
+		t.Fatalf("owner = %q, want the holding process (%q...)", locked.Owner, want)
 	}
 }

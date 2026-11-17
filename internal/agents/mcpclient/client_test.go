@@ -202,6 +202,29 @@ func TestGetCaseInfoPreservesIngestionAndPopulationContext(t *testing.T) {
 	}
 }
 
+func TestListTagsSendsTheLimitAndReadsTheMostUsedTags(t *testing.T) {
+	var arguments map[string]interface{}
+	server := newMCPTestServer(t, func(req toolCallRequest) string {
+		if req.Params.Name != "list_tags" {
+			t.Fatalf("tool name = %q, want list_tags", req.Params.Name)
+		}
+		arguments = req.Params.Arguments
+		return `{"tags":[{"tag":"cobalt-strike","count":140},{"tag":"compromised-host","count":9}],"total_tags":61,"count":2,"total":61,"has_more":true,"next_offset":2}`
+	})
+	defer server.Close()
+
+	list, err := NewClient(server.URL).ListTags(context.Background(), 2)
+	if err != nil {
+		t.Fatalf("ListTags() error = %v", err)
+	}
+	if fmt.Sprint(arguments) != "map[limit:2]" {
+		t.Fatalf("arguments = %v, want the limit only", arguments)
+	}
+	if list.Total != 61 || len(list.Tags) != 2 || list.Tags[0] != (TagCount{Tag: "cobalt-strike", Count: 140}) {
+		t.Fatalf("ListTags() = %+v, want the two most used of 61 tags", list)
+	}
+}
+
 func TestFindRelatedEventsParsesNestedMatches(t *testing.T) {
 	var receivedArgs map[string]interface{}
 

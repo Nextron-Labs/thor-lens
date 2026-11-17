@@ -4,16 +4,13 @@ import (
 	"os"
 
 	"github.com/NextronSystems/thor-lens/internal/cli"
-	"github.com/rs/zerolog"
+	"github.com/NextronSystems/thor-lens/internal/logging"
 	"github.com/rs/zerolog/log"
 )
 
 func main() {
-	// Configure zerolog for console output
-	log.Logger = zerolog.New(zerolog.ConsoleWriter{Out: os.Stderr}).
-		With().
-		Timestamp().
-		Logger()
+	// The log until the command line has been read; see --log-format.
+	log.Logger = logging.New(os.Stderr, false)
 
 	os.Exit(cli.Execute())
 }

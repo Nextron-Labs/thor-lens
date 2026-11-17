@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NextronSystems/thor-lens/internal/importer"
 	"github.com/rs/zerolog/log"
 )
 
@@ -21,27 +22,38 @@ const (
 	removalTombstonePrefix = ".thorlens-removing-"
 )
 
-// staleStagingAge is how long staging must have gone unwritten before a
-// starting service removes it.
+// staleStagingAge is how long staging whose staging lock is free must have
+// gone unwritten before a starting service removes it.
 //
 // Staging is what a browser upload (.uploads/upload-*), a case import
 // (.<case>.import-*, see importer.Run) or a case removal
 // (.thorlens-removing-*) writes before it is done. The process that writes it
 // removes it when it finishes or fails, but not when it is stopped or dies.
 //
-// Nothing shows whether staging is still in use. The case lock is taken per
-// case and only while the case is open. A second service on another port can
-// share the cases directory, and `thorlens import` writes .<case>.import-*
-// there without a lock. Removing the staging of an import that is still
-// running could publish a case with missing events, because the Parquet writer
-// recreates the directories it writes to. A running upload or import writes to
-// its staging far more often than once a day.
+// A second service on another port, or `thorlens import`, can share the cases
+// directory. Removing the staging of an import that is still running could
+// publish a case with missing events, because the Parquet writer recreates the
+// directories it writes to. An import and an upload therefore hold the
+// staging lock in their staging while they run (importer.StagingLockFileName),
+// and staging whose lock is held is kept however old it is: an import that was
+// suspended for days keeps its staging. The age is still required of staging
+// whose lock is free. That covers staging of versions without the lock, file
+// systems without locks, a case removal, which takes no staging lock and ends
+// within its request, and the moments between creating staging and locking it
+// and between releasing it and publishing it. A running upload or import
+// writes to its staging far more often than once a day.
 const staleStagingAge = 24 * time.Hour
 
-// sweepStaleStaging removes the staging in casesDir that nothing has written to
-// for staleStagingAge. Problems are logged and never stop the service.
+// sweepStaleStaging removes the staging in casesDir whose staging lock is free
+// and that nothing has written to for staleStagingAge. Problems are logged and
+// never stop the service.
 func sweepStaleStaging(casesDir string, now time.Time) {
 	for _, path := range stagingDirectories(casesDir) {
+		if stagingInUse(path) {
+			log.Info().Str("path", path).
+				Msg("Keeping leftover staging: the import or upload that writes it is still running")
+			continue
+		}
 		lastWrite, size, err := stagingActivity(path)
 		if err != nil {
 			log.Warn().Err(err).Str("path", path).Msg("Could not inspect leftover staging")
@@ -59,6 +71,19 @@ func sweepStaleStaging(casesDir string, now time.Time) {
 		log.Info().Str("path", path).Int64("bytes", size).Time("last_write", lastWrite).
 			Msg("Removed staging left by an interrupted upload, import or case removal")
 	}
+}
+
+// stagingInUse reports whether the import or upload that writes the staging in
+// path holds its staging lock. A lock that cannot be read is logged, and the
+// age decides.
+func stagingInUse(path string) bool {
+	held, err := importer.StagingInUse(path)
+	if err != nil {
+		log.Warn().Err(err).Str("path", path).
+			Msg("Could not read the staging lock; the staging is kept only while it has been written to in the last day")
+		return false
+	}
+	return held
 }
 
 // stagingDirectories lists the staging directories in casesDir. Links are not
