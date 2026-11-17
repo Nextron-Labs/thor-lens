@@ -98,6 +98,18 @@ evidence:
 | `human_only` | Analyst tags and comments only. |
 | `none` | No free-form annotations; intended for controlled tests and benchmarks. |
 
+With `annotation_context: all`, the default, a run also reads the case's 50
+most used tags once when it starts (`list_tags`) and shows them with their
+counts to the model with every event, so that it reuses an existing tag for
+the same finding instead of writing a new spelling, such as `cobaltstrike`
+beside `cobalt-strike`. The prompt asks for new tags in the
+[canonical form](../MCP.md#canonical-tags) that the MCP tools store. The list
+travels with the evidence rather than as an instruction, is redacted like the
+evidence, and counts against `max_context_tokens`; tags added during the run
+are not added to it. With `human_only` or `none`, the run does not read the
+case's tags, because the list does not say who wrote a tag. Earlier versions
+showed the model only the tags of the analyzed event.
+
 Human case dispositions are a separate enforcement boundary. A dismissed event
 is not analyzed or annotated by a worker, regardless of
 `annotation_context`. Storage also rejects an agent mutation if an analyst

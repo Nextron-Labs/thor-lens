@@ -158,6 +158,8 @@ type runState struct {
 	shadowFollowUps     map[string]int
 	discoveryAdmissions map[string]discoveryAdmission
 	discoveryReads      discoveryReads
+	pseudonyms          *pseudonyms // created by the first redaction
+	caseTags            caseTagVocabulary
 
 	completionReason string
 	limitReached     bool
@@ -279,6 +281,7 @@ func (e *Engine) Run(ctx context.Context, sc *scenario.Scenario, runID string) e
 	// Create deadline context
 	ctx, cancel := context.WithTimeout(ctx, e.limits.maxRuntime)
 	defer cancel()
+	e.loadCaseTags(ctx)
 
 	// Phase 1: Parse mission into goals and initial todos
 	e.debugLog("--- PHASE 1: PARSE MISSION ---")
@@ -1529,14 +1532,14 @@ func (e *Engine) applyMutations(ctx context.Context, todo *TodoItem, event *mcpc
 				provenance.Severity = strings.ToLower(strings.TrimSpace(analysis.Severity))
 				provenance.Disposition = strings.ToLower(strings.TrimSpace(analysis.Disposition))
 			} else {
-				relationship := strings.TrimSpace(todo.Relationship)
+				relationship := e.rehydrate(strings.TrimSpace(todo.Relationship))
 				modelWritten := todo.ModelWritten
 				if relationship == "" {
 					relationship, modelWritten = "seed event selected by scenario policy", false
 				}
 				provenance = Lineage{SeedEventID: seedEventID, Relationship: relationship, ModelWritten: modelWritten}.provenance(e.state.RunID, e.state.ScenarioID)
 			}
-			provenance.Reason = strings.TrimSpace(analysis.Summary)
+			provenance.Reason = e.rehydrate(strings.TrimSpace(analysis.Summary))
 			e.mcpClient.SetAnnotationProvenance(provenance)
 		}
 	}
@@ -1658,7 +1661,7 @@ func (e *Engine) recordEventAssessment(
 		ScenarioVersion:  e.scenario.Version,
 		Verdict:          analysis.Disposition,
 		Confidence:       analysis.Confidence,
-		Summary:          strings.TrimSpace(analysis.Summary),
+		Summary:          e.rehydrate(strings.TrimSpace(analysis.Summary)),
 		EvidenceEventIDs: evidenceEventIDs,
 		Provider:         string(telemetry.Provider),
 		Model:            telemetry.Model,
@@ -2573,7 +2576,7 @@ func (e *Engine) expandContext(ctx context.Context, todo *TodoItem) error {
 
 // executeAction executes a single action
 func (e *Engine) executeAction(ctx context.Context, action llm.Action, defaultEventID string) error {
-	normalized, err := normalizeAction(action, defaultEventID)
+	normalized, err := normalizeAction(e.rehydrateAction(action, defaultEventID), defaultEventID)
 	if err != nil {
 		return err
 	}
