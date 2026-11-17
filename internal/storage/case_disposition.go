@@ -239,67 +239,7 @@ func scanCaseDisposition(scanner interface{ Scan(...any) error }) (*CaseDisposit
 // tag, and appends a human-readable audit comment. It replaces a confirmation.
 // Repeating an identical decision is idempotent.
 func (s *AnnotationsStore) DismissCaseEvent(eventID, reason, note string) (*CaseDisposition, error) {
-	eventID = strings.TrimSpace(eventID)
-	if eventID == "" {
-		return nil, fmt.Errorf("event ID is required")
-	}
-	normalizedReason, reasonLabel, err := normalizeCaseDispositionReason(reason)
-	if err != nil {
-		return nil, err
-	}
-	note = strings.TrimSpace(note)
-	if utf8.RuneCountInString(note) > maxCaseDispositionNoteCharacters {
-		return nil, ErrInvalidCaseDispositionNote
-	}
-
-	tx, err := s.db.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-
-	current, err := getCaseDispositionTx(tx, eventID)
-	if err != nil {
-		return nil, err
-	}
-	if current != nil && current.Status == CaseDispositionDismissed && current.Reason == normalizedReason && current.Note == note {
-		return current, nil
-	}
-	preserveTagOnRestore := current != nil && current.PreserveTagOnRestore
-	if current == nil || current.Status != CaseDispositionDismissed {
-		if err := tx.QueryRow(`
-			SELECT EXISTS(
-				SELECT 1 FROM tags
-				WHERE event_id = ? AND tag = ? COLLATE NOCASE AND category = ?
-			)`, eventID, ReservedCaseDispositionTag, AnnotationCategoryHuman,
-		).Scan(&preserveTagOnRestore); err != nil {
-			return nil, err
-		}
-	}
-
-	if _, err := tx.Exec(`
-		INSERT INTO tags (event_id, tag, category)
-		SELECT ?, ?, ?
-		WHERE NOT EXISTS (
-			SELECT 1 FROM tags
-			WHERE event_id = ? AND tag = ? COLLATE NOCASE AND category = ?
-		)
-		ON CONFLICT(event_id, tag, category) DO NOTHING`,
-		eventID, ReservedCaseDispositionTag, AnnotationCategoryHuman,
-		eventID, ReservedCaseDispositionTag, AnnotationCategoryHuman,
-	); err != nil {
-		return nil, err
-	}
-	comment := fmt.Sprintf("Marked as %q for this case.", reasonLabel)
-	if err := recordCaseDecisionTx(
-		tx, eventID, CaseDispositionDismissed, normalizedReason, note, preserveTagOnRestore, comment,
-	); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return s.GetCaseDisposition(eventID)
+	return s.decideCaseEvent(eventID, CaseDispositionDismissed, reason, note)
 }
 
 // ConfirmCaseEvent atomically records an analyst's verdict that the event is
@@ -307,44 +247,7 @@ func (s *AnnotationsStore) DismissCaseEvent(eventID, reason, note string) (*Case
 // replaces a dismissal and removes its mirror tag as RestoreCaseEvent does.
 // Repeating an identical decision is idempotent.
 func (s *AnnotationsStore) ConfirmCaseEvent(eventID, verdict, note string) (*CaseDisposition, error) {
-	eventID = strings.TrimSpace(eventID)
-	if eventID == "" {
-		return nil, fmt.Errorf("event ID is required")
-	}
-	verdict = strings.ToLower(strings.TrimSpace(verdict))
-	verdictLabel, ok := caseConfirmationLabels[verdict]
-	if !ok {
-		return nil, fmt.Errorf("%w: a confirmation must be malicious or suspicious", ErrInvalidCaseDispositionReason)
-	}
-	note = strings.TrimSpace(note)
-	if utf8.RuneCountInString(note) > maxCaseDispositionNoteCharacters {
-		return nil, ErrInvalidCaseDispositionNote
-	}
-
-	tx, err := s.db.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-
-	current, err := getCaseDispositionTx(tx, eventID)
-	if err != nil {
-		return nil, err
-	}
-	if current != nil && current.Status == CaseDispositionConfirmed && current.Reason == verdict && current.Note == note {
-		return current, nil
-	}
-	if err := removeDismissalTagTx(tx, current); err != nil {
-		return nil, err
-	}
-	comment := "Confirmed as " + verdictLabel + " for this case."
-	if err := recordCaseDecisionTx(tx, eventID, CaseDispositionConfirmed, verdict, note, false, comment); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return s.GetCaseDisposition(eventID)
+	return s.decideCaseEvent(eventID, CaseDispositionConfirmed, verdict, note)
 }
 
 // RestoreCaseEvent atomically ends a dismissal or a confirmation, removes the
@@ -352,9 +255,58 @@ func (s *AnnotationsStore) ConfirmCaseEvent(eventID, verdict, note string) (*Cas
 // removes the prior AI or human annotations that explain why the event entered
 // the case.
 func (s *AnnotationsStore) RestoreCaseEvent(eventID string) (*CaseDisposition, error) {
+	return s.decideCaseEvent(eventID, CaseDispositionActive, "", "")
+}
+
+// caseDecision is a decision that normalizeCaseDecision accepted: its status,
+// its reason (a dismissal reason or the confirmed verdict; none for a
+// restore), the label its audit comment names, and its trimmed note.
+type caseDecision struct {
+	status string
+	reason string
+	label  string
+	note   string
+}
+
+// normalizeCaseDecision validates a dismissal or a confirmation, or a restore
+// (CaseDispositionActive), which ends the current decision.
+func normalizeCaseDecision(status, reason, note string) (caseDecision, error) {
+	decision := caseDecision{status: status}
+	switch status {
+	case CaseDispositionDismissed:
+		normalized, label, err := normalizeCaseDispositionReason(reason)
+		if err != nil {
+			return caseDecision{}, err
+		}
+		decision.reason, decision.label = normalized, label
+	case CaseDispositionConfirmed:
+		verdict := strings.ToLower(strings.TrimSpace(reason))
+		label, ok := caseConfirmationLabels[verdict]
+		if !ok {
+			return caseDecision{}, fmt.Errorf("%w: a confirmation must be malicious or suspicious", ErrInvalidCaseDispositionReason)
+		}
+		decision.reason, decision.label = verdict, label
+	default:
+		return decision, nil
+	}
+	decision.note = strings.TrimSpace(note)
+	if utf8.RuneCountInString(decision.note) > maxCaseDispositionNoteCharacters {
+		return caseDecision{}, ErrInvalidCaseDispositionNote
+	}
+	return decision, nil
+}
+
+// decideCaseEvent records one decision in its own transaction and returns the
+// event's decision afterwards: for a restore of an event that never had one,
+// an active disposition that is not stored.
+func (s *AnnotationsStore) decideCaseEvent(eventID, status, reason, note string) (*CaseDisposition, error) {
 	eventID = strings.TrimSpace(eventID)
 	if eventID == "" {
 		return nil, fmt.Errorf("event ID is required")
+	}
+	decision, err := normalizeCaseDecision(status, reason, note)
+	if err != nil {
+		return nil, err
 	}
 
 	tx, err := s.db.Begin()
@@ -362,35 +314,97 @@ func (s *AnnotationsStore) RestoreCaseEvent(eventID string) (*CaseDisposition, e
 		return nil, err
 	}
 	defer tx.Rollback()
-	current, err := getCaseDispositionTx(tx, eventID)
+	current, changed, err := decideCaseEventTx(tx, eventID, decision)
 	if err != nil {
 		return nil, err
 	}
-	if current == nil || current.Status == CaseDispositionActive {
-		if current != nil {
-			return current, nil
+	if !changed {
+		if current == nil {
+			return &CaseDisposition{
+				EventID:  eventID,
+				Status:   CaseDispositionActive,
+				Category: AnnotationCategoryHuman,
+			}, nil
 		}
-		return &CaseDisposition{
-			EventID:  eventID,
-			Status:   CaseDispositionActive,
-			Category: AnnotationCategoryHuman,
-		}, nil
-	}
-
-	if err := removeDismissalTagTx(tx, current); err != nil {
-		return nil, err
-	}
-	comment := "Restored to this case."
-	if current.Status == CaseDispositionConfirmed {
-		comment = "Withdrew the confirmation for this case."
-	}
-	if err := recordCaseDecisionTx(tx, eventID, CaseDispositionActive, "", "", false, comment); err != nil {
-		return nil, err
+		return current, nil
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return s.GetCaseDisposition(eventID)
+}
+
+// decideCaseEventTx records decision for eventID in tx and returns the
+// event's decision before it, nil when it never had one. A dismissal mirrors
+// its reserved tag; a confirmation or a restore removes the tag of the
+// dismissal it ends. Each change adds a history row and the audit comment.
+// It writes nothing, and changed is false, when the event already has the
+// decision: the same dismissal or confirmation with the same note, or no
+// decision to restore.
+func decideCaseEventTx(tx *sql.Tx, eventID string, decision caseDecision) (previous *CaseDisposition, changed bool, err error) {
+	current, err := getCaseDispositionTx(tx, eventID)
+	if err != nil {
+		return nil, false, err
+	}
+	switch decision.status {
+	case CaseDispositionDismissed:
+		if current != nil && current.Status == CaseDispositionDismissed && current.Reason == decision.reason && current.Note == decision.note {
+			return current, false, nil
+		}
+		preserveTagOnRestore := current != nil && current.PreserveTagOnRestore
+		if current == nil || current.Status != CaseDispositionDismissed {
+			if err := tx.QueryRow(`
+				SELECT EXISTS(
+					SELECT 1 FROM tags
+					WHERE event_id = ? AND tag = ? COLLATE NOCASE AND category = ?
+				)`, eventID, ReservedCaseDispositionTag, AnnotationCategoryHuman,
+			).Scan(&preserveTagOnRestore); err != nil {
+				return nil, false, err
+			}
+		}
+		if _, err := tx.Exec(`
+			INSERT INTO tags (event_id, tag, category)
+			SELECT ?, ?, ?
+			WHERE NOT EXISTS (
+				SELECT 1 FROM tags
+				WHERE event_id = ? AND tag = ? COLLATE NOCASE AND category = ?
+			)
+			ON CONFLICT(event_id, tag, category) DO NOTHING`,
+			eventID, ReservedCaseDispositionTag, AnnotationCategoryHuman,
+			eventID, ReservedCaseDispositionTag, AnnotationCategoryHuman,
+		); err != nil {
+			return nil, false, err
+		}
+		comment := fmt.Sprintf("Marked as %q for this case.", decision.label)
+		err = recordCaseDecisionTx(
+			tx, eventID, CaseDispositionDismissed, decision.reason, decision.note, preserveTagOnRestore, comment,
+		)
+	case CaseDispositionConfirmed:
+		if current != nil && current.Status == CaseDispositionConfirmed && current.Reason == decision.reason && current.Note == decision.note {
+			return current, false, nil
+		}
+		if err := removeDismissalTagTx(tx, current); err != nil {
+			return nil, false, err
+		}
+		comment := "Confirmed as " + decision.label + " for this case."
+		err = recordCaseDecisionTx(tx, eventID, CaseDispositionConfirmed, decision.reason, decision.note, false, comment)
+	default:
+		if current == nil || current.Status == CaseDispositionActive {
+			return current, false, nil
+		}
+		if err := removeDismissalTagTx(tx, current); err != nil {
+			return nil, false, err
+		}
+		comment := "Restored to this case."
+		if current.Status == CaseDispositionConfirmed {
+			comment = "Withdrew the confirmation for this case."
+		}
+		err = recordCaseDecisionTx(tx, eventID, CaseDispositionActive, "", "", false, comment)
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return current, true, nil
 }
 
 // recordCaseDecisionTx writes the current decision, its history row and the
