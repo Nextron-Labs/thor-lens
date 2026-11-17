@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	_ "github.com/mattn/go-sqlite3"
+	"github.com/mattn/go-sqlite3"
 )
 
 // parseTimeString parses a stored timestamp. The writers store RFC 3339 in UTC
@@ -34,6 +34,9 @@ func parseTimeString(s string) time.Time {
 // StatusStore manages agent execution status in SQLite
 type StatusStore struct {
 	db *sql.DB
+	// traceRetention bounds each run's stored trace. Tests of this package
+	// lower it before they use the store.
+	traceRetention TraceRetention
 }
 
 // ErrRunNotFound is wrapped by the error of GetRun and DeleteRun when no run
@@ -71,7 +74,7 @@ func NewStatusStore(caseDir string) (*StatusStore, error) {
 		return nil, fmt.Errorf("failed to open status database: %w", err)
 	}
 
-	store := &StatusStore{db: db}
+	store := &StatusStore{db: db, traceRetention: DefaultTraceRetention}
 	if err := store.migrate(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("failed to migrate status database: %w", err)
@@ -80,8 +83,27 @@ func NewStatusStore(caseDir string) (*StatusStore, error) {
 	return store, nil
 }
 
-// migrate creates the database schema
+// statusSchemaVersion is the PRAGMA user_version of a status database that
+// migrate has brought to this build's schema. A database written before the
+// version was recorded has 0 and the schema of version 1 or less. Every
+// schema change raises it, so that an older build refuses the database
+// instead of writing to a schema it does not know.
+const statusSchemaVersion = 1
+
+// migrate creates the database schema and records its version. It refuses a
+// database of a newer build without changing it.
 func (s *StatusStore) migrate() error {
+	var version int
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return fmt.Errorf("read status schema version: %w", err)
+	}
+	if version < 0 || version > statusSchemaVersion {
+		return fmt.Errorf(
+			"agent_status.sqlite has schema version %d, but this THOR Lens build supports versions 0 to %d: open the case with the newer THOR Lens build that wrote it",
+			version, statusSchemaVersion,
+		)
+	}
+
 	schema := `
 		CREATE TABLE IF NOT EXISTS agent_runs (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -201,6 +223,8 @@ func (s *StatusStore) migrate() error {
 		"ALTER TABLE agent_runs ADD COLUMN max_actions INTEGER NOT NULL DEFAULT 0",
 		"ALTER TABLE agent_runs ADD COLUMN max_steps INTEGER NOT NULL DEFAULT 0",
 		"ALTER TABLE agent_runs ADD COLUMN max_depth INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE agent_runs ADD COLUMN max_llm_tokens INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE agent_runs ADD COLUMN trace_entries_trimmed INTEGER NOT NULL DEFAULT 0",
 		"ALTER TABLE agent_stats ADD COLUMN mcp_calls INTEGER DEFAULT 0",
 		"ALTER TABLE agent_stats ADD COLUMN http_requests INTEGER DEFAULT 0",
 		"ALTER TABLE agent_stats ADD COLUMN input_tokens INTEGER DEFAULT 0",
@@ -219,6 +243,15 @@ func (s *StatusStore) migrate() error {
 		}
 	}
 
+	if version < statusSchemaVersion {
+		_, err := s.db.Exec(fmt.Sprintf("PRAGMA user_version = %d", statusSchemaVersion))
+		var sqliteErr sqlite3.Error
+		if err != nil && !(errors.As(err, &sqliteErr) && sqliteErr.Code == sqlite3.ErrReadonly) {
+			return fmt.Errorf("record status schema version %d: %w", statusSchemaVersion, err)
+		}
+		// A database on read-only storage keeps its version until the case
+		// is opened from writable storage.
+	}
 	return nil
 }
 
@@ -285,10 +318,10 @@ func (s *StatusStore) CreateRunWithLimits(runID, scenarioID, scenarioName, scena
 	_, err = tx.Exec(
 		`INSERT INTO agent_runs (
 			run_id, scenario_id, scenario_name, scenario_path, status, dry_run,
-			max_runtime_seconds, max_llm_calls, max_actions, max_steps, max_depth
-		) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)`,
+			max_runtime_seconds, max_llm_calls, max_actions, max_steps, max_depth, max_llm_tokens
+		) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`,
 		runID, scenarioID, scenarioName, scenarioPath, dryRun,
-		limits.MaxRuntimeSeconds, limits.MaxLLMCalls, limits.MaxActions, limits.MaxSteps, limits.MaxDepth,
+		limits.MaxRuntimeSeconds, limits.MaxLLMCalls, limits.MaxActions, limits.MaxSteps, limits.MaxDepth, limits.MaxLLMTokens,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to create run: %w", err)
@@ -577,7 +610,8 @@ const runSelect = `SELECT r.id, r.run_id, r.scenario_id, r.scenario_name, r.scen
 		r.llm_provider, r.llm_model, r.status,
 		r.started_at, r.completed_at, r.error_message, r.dry_run,
 		r.annotations_reverted_at, r.annotation_revert_status,
-		r.max_runtime_seconds, r.max_llm_calls, r.max_actions, r.max_steps, r.max_depth,
+		r.max_runtime_seconds, r.max_llm_calls, r.max_actions, r.max_steps, r.max_depth, r.max_llm_tokens,
+		r.trace_entries_trimmed,
 		COALESCE(s.events_analyzed, 0), COALESCE(s.tags_applied, 0),
 		COALESCE(s.comments_added, 0), COALESCE(s.bookmarks_set, 0),
 		COALESCE(s.llm_calls, 0), COALESCE(s.http_requests, 0),
@@ -606,7 +640,8 @@ func scanRun(row rowScanner) (AgentRun, error) {
 		&run.LLMProvider, &run.LLMModel, &run.Status,
 		&startedAt, &completedAt, &errorMsg, &run.DryRun,
 		&annotationsRevertedAt, &run.AnnotationRevertStatus,
-		&limits.MaxRuntimeSeconds, &limits.MaxLLMCalls, &limits.MaxActions, &limits.MaxSteps, &limits.MaxDepth,
+		&limits.MaxRuntimeSeconds, &limits.MaxLLMCalls, &limits.MaxActions, &limits.MaxSteps, &limits.MaxDepth, &limits.MaxLLMTokens,
+		&run.TraceEntriesTrimmed,
 		&stats.EventsAnalyzed, &stats.TagsApplied, &stats.CommentsAdded, &stats.BookmarksSet,
 		&stats.LLMCalls, &stats.HTTPRequests, &stats.InputTokens, &stats.OutputTokens, &stats.TotalTokens,
 		&stats.MCPCalls, &stats.TodosProcessed, &stats.TodosSkipped, &stats.TodosFailed,
@@ -657,16 +692,45 @@ func (s *StatusStore) GetRun(runID string) (*AgentRun, error) {
 
 // ListRuns lists runs with optional status filter
 func (s *StatusStore) ListRuns(statusFilter string, limit int) ([]AgentRun, error) {
-	var query string
-	var args []interface{}
+	return s.ListRunsAfter(statusFilter, limit, "")
+}
 
+// ListRunsAfter lists at most limit runs, newest first (runs that started in
+// the same second by creation, newest first), with an optional status
+// filter. A non-empty afterRunID starts the list after that run, so the last
+// run of one page reads the next; its error wraps ErrRunNotFound when no run
+// has that ID.
+func (s *StatusStore) ListRunsAfter(statusFilter string, limit int, afterRunID string) ([]AgentRun, error) {
+	var conditions []string
+	var args []interface{}
 	if statusFilter != "" {
-		query = runSelect + " WHERE r.status = ? ORDER BY r.started_at DESC LIMIT ?"
-		args = []interface{}{statusFilter, limit}
-	} else {
-		query = runSelect + " ORDER BY r.started_at DESC LIMIT ?"
-		args = []interface{}{limit}
+		conditions = append(conditions, "r.status = ?")
+		args = append(args, statusFilter)
 	}
+	if afterRunID != "" {
+		var startedAt sql.NullString
+		var id int64
+		err := s.db.QueryRow("SELECT started_at, id FROM agent_runs WHERE run_id = ?", afterRunID).Scan(&startedAt, &id)
+		if err == sql.ErrNoRows {
+			return nil, fmt.Errorf("%w: %s", ErrRunNotFound, afterRunID)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("failed to list runs: %w", err)
+		}
+		if startedAt.Valid {
+			conditions = append(conditions, "(r.started_at < ? OR (r.started_at = ? AND r.id < ?) OR r.started_at IS NULL)")
+			args = append(args, startedAt.String, startedAt.String, id)
+		} else {
+			conditions = append(conditions, "r.started_at IS NULL AND r.id < ?")
+			args = append(args, id)
+		}
+	}
+	query := runSelect
+	if len(conditions) > 0 {
+		query += " WHERE " + strings.Join(conditions, " AND ")
+	}
+	query += " ORDER BY r.started_at DESC, r.id DESC LIMIT ?"
+	args = append(args, limit)
 
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
@@ -774,7 +838,7 @@ func hasStats(stats AgentStats) bool {
 }
 
 func hasLimits(limits AgentRunLimits) bool {
-	return limits.MaxRuntimeSeconds > 0 || limits.MaxLLMCalls > 0 ||
+	return limits.MaxRuntimeSeconds > 0 || limits.MaxLLMCalls > 0 || limits.MaxLLMTokens > 0 ||
 		limits.MaxActions > 0 || limits.MaxSteps > 0 || limits.MaxDepth > 0
 }
 
@@ -851,6 +915,9 @@ func (s *StatusStore) SaveInvestigationTrace(runID string, entries []Investigati
 			return err
 		}
 	}
+	if err := trimInvestigationTrace(tx, runID, s.traceRetention); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -876,6 +943,13 @@ func (s *StatusStore) AppendInvestigationTrace(runID string, entry Investigation
 	if err := insertInvestigationTrace(tx, runID, entry); err != nil {
 		return 0, err
 	}
+	// A run's sequences are unique and positive: while they stay at or below
+	// the bound, so does the number of entries.
+	if entry.Sequence > int64(s.traceRetention.MaxEntries) {
+		if err := trimInvestigationTrace(tx, runID, s.traceRetention); err != nil {
+			return 0, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
@@ -885,61 +959,11 @@ func (s *StatusStore) AppendInvestigationTrace(runID string, entry Investigation
 // GetInvestigationTrace returns the most recent entries in chronological
 // order. It remains available after the worker has left memory.
 func (s *StatusStore) GetInvestigationTrace(runID string, limit int) ([]InvestigationTraceEntry, error) {
-	if limit <= 0 {
-		limit = 50
-	}
-	if limit > 5000 {
-		limit = 5000
-	}
-	rows, err := s.db.Query(`
-		SELECT id, run_id, sequence, timestamp, phase, kind, summary, details,
-		       event_id, todo_id, tool_name, query, result_count, decision, metadata_json
-		FROM (
-			SELECT id, run_id, sequence, timestamp, phase, kind, summary, details,
-			       event_id, todo_id, tool_name, query, result_count, decision, metadata_json
-			FROM agent_investigation_trace
-			WHERE run_id = ?
-			ORDER BY sequence DESC
-			LIMIT ?
-		)
-		ORDER BY sequence ASC`, runID, limit)
+	page, err := s.QueryInvestigationTrace(runID, InvestigationTraceQuery{Limit: limit})
 	if err != nil {
-		return nil, fmt.Errorf("get investigation trace: %w", err)
+		return nil, err
 	}
-	defer rows.Close()
-
-	entries := make([]InvestigationTraceEntry, 0)
-	for rows.Next() {
-		var entry InvestigationTraceEntry
-		var timestamp string
-		var details, eventID, todoID, toolName, query, decision, metadataJSON sql.NullString
-		var resultCount sql.NullInt64
-		if err := rows.Scan(
-			&entry.ID, &entry.RunID, &entry.Sequence, &timestamp, &entry.Phase,
-			&entry.Kind, &entry.Summary, &details, &eventID, &todoID, &toolName,
-			&query, &resultCount, &decision, &metadataJSON,
-		); err != nil {
-			return nil, fmt.Errorf("scan investigation trace: %w", err)
-		}
-		entry.Timestamp = parseTimeString(timestamp)
-		entry.Details = details.String
-		entry.EventID = eventID.String
-		entry.TodoID = todoID.String
-		entry.ToolName = toolName.String
-		entry.Query = query.String
-		entry.Decision = decision.String
-		if resultCount.Valid {
-			value := int(resultCount.Int64)
-			entry.ResultCount = &value
-		}
-		if metadataJSON.Valid && metadataJSON.String != "" {
-			if err := json.Unmarshal([]byte(metadataJSON.String), &entry.Metadata); err != nil {
-				return nil, fmt.Errorf("parse investigation trace metadata: %w", err)
-			}
-		}
-		entries = append(entries, entry)
-	}
-	return entries, rows.Err()
+	return page.Entries, nil
 }
 
 // AddLog adds a log entry

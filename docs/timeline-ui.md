@@ -627,6 +627,16 @@ run works, **incomplete** for a partial run, and **before the stop** for a
 cancelled or failed one. Runtime, LLM calls, tokens, and actions follow; the
 other counters, and the start and end times in UTC, are under **Run details**.
 
+The page shows the 50 newest runs; **Load more runs** adds the next 50. The
+counts in its header and the cost guide of **Start Agent** read the runs it
+shows. The page loads the outcomes of its runs in one request; a card says
+**Loading the outcome…** until its outcome arrives, and says why when it
+cannot be loaded, with **Retry**. **Refresh** stays busy until the runs and
+all their outcomes are loaded again: an analyst's decisions on a run's items
+change its outcome without changing the run. A card's trace panel shows the
+newest entries; **Open full trace** reads, filters, and exports the whole
+trace (see [Investigation trace](agents/trace.md)).
+
 See [agent configuration](agents/config.md) and
 [agent scenarios](agents/scenarios.md) for setup and safety details.
 

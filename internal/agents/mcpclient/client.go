@@ -879,6 +879,20 @@ func (c *Client) ApplyAgentAnnotationBundle(
 	return annotationReplyError(c.CallTool(ctx, "apply_agent_annotation_bundle", args))
 }
 
+// ListTags returns the case's limit most used tags, the most used first, and
+// the number of distinct tags.
+func (c *Client) ListTags(ctx context.Context, limit int) (*TagList, error) {
+	result, err := c.CallTool(ctx, "list_tags", map[string]interface{}{"limit": limit})
+	if err != nil {
+		return nil, err
+	}
+	var list TagList
+	if err := json.Unmarshal(result, &list); err != nil {
+		return nil, fmt.Errorf("failed to parse tag list: %w", err)
+	}
+	return &list, nil
+}
+
 // GetCaseInfo gets information about the current case
 func (c *Client) GetCaseInfo(ctx context.Context) (*CaseInfo, error) {
 	result, err := c.CallTool(ctx, "get_case_info", nil)

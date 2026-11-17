@@ -183,6 +183,9 @@ func TestUndoingAStoppedRunWaitsForItsWorker(t *testing.T) {
 // their setters take. The race detector reports a read without it.
 func TestAgentRunStartReadsTheServiceSettingsUnderItsLock(t *testing.T) {
 	_, service := newAgentStartTestHandler(t, agentStartTestScenarios)
+	// The 20 starts below test the settings' lock, not the cap of active
+	// runs: on a slow machine a run can still be active at the next start.
+	service.SetMaxActiveRuns(MaxAgentRunsLimit)
 	annotations, err := storage.NewAnnotationsStore(service.caseDir)
 	if err != nil {
 		t.Fatal(err)

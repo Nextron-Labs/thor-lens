@@ -96,6 +96,11 @@ func TestInvestigateEventStopsAtEachPhase(t *testing.T) {
 	// An analyst's confirmation is context for the worker, not a stop.
 	confirmed := phaseEvent()
 	confirmed.CaseDisposition = &mcpclient.CaseDisposition{Disposition: "confirmed", Reason: "malicious"}
+	commented := func(comment string) *mcpclient.Event {
+		event := phaseEvent()
+		event.Comments = []mcpclient.Comment{{Comment: comment, Category: "human"}}
+		return event
+	}
 	tests := []struct {
 		name      string
 		noEventID bool
@@ -132,20 +137,25 @@ func TestInvestigateEventStopsAtEachPhase(t *testing.T) {
 			setup:   func(e *Engine) { e.llmClient.(*phaseModel).analysis.Summary = " " },
 			wantErr: "LLM returned an invalid analysis: summary is required",
 		},
+		// The assessment is recorded before the decision, so the steps of the
+		// decision keep it.
 		{
 			name:    "no model call left for the decision",
 			setup:   func(e *Engine) { e.limits.maxLLMCalls = 1 },
 			wantErr: "limit reached: max LLM calls (1)", wantIs: ErrLimitReached,
+			wantAssessments: 1,
 		},
 		{
-			name:    "decision fails",
-			model:   phaseModel{decideErr: errors.New("model unavailable")},
-			wantErr: "LLM action decision failed: model unavailable",
+			name:            "decision fails",
+			model:           phaseModel{decideErr: errors.New("model unavailable")},
+			wantErr:         "LLM action decision failed: model unavailable",
+			wantAssessments: 1,
 		},
 		{
-			name:    "no action plan",
-			model:   phaseModel{noPlan: true},
-			wantErr: "LLM returned an empty action plan",
+			name:            "no action plan",
+			model:           phaseModel{noPlan: true},
+			wantErr:         "LLM returned an empty action plan",
+			wantAssessments: 1,
 		},
 		{
 			name:    "refresh fails",
@@ -171,8 +181,21 @@ func TestInvestigateEventStopsAtEachPhase(t *testing.T) {
 			wantTags:        1,
 		},
 		{
-			name:    "confirmed during analysis",
-			details: []eventDetail{{event: phaseEvent()}, {event: confirmed}},
+			// The event is analyzed again with the confirmation, which does
+			// not use one of the todo's attempts.
+			name:            "confirmed during analysis",
+			details:         []eventDetail{{event: phaseEvent()}, {event: confirmed}},
+			wantProcessed:   true,
+			wantAssessments: 1,
+			wantTags:        1,
+			wantTrace:       "Analyzing the event again with its current annotations (1 of at most 3); this does not use one of the todo's attempts.",
+		},
+		{
+			name: "annotations change during every analysis",
+			details: []eventDetail{
+				{event: phaseEvent()}, {event: commented("first")}, {event: commented("second")},
+				{event: commented("third")}, {event: commented("fourth")},
+			},
 			wantErr: "event annotations changed during analysis; retrying with fresh analyst context",
 		},
 		{

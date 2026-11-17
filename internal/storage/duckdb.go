@@ -194,10 +194,19 @@ func (lease *QueryGenerationLease) Release() {
 	lease.once.Do(lease.release)
 }
 
-// NewDuckDBEngine creates a new DuckDB query engine
+// NewDuckDBEngine creates a new DuckDB query engine with the default options.
 func NewDuckDBEngine(caseDir string) (*DuckDBEngine, error) {
+	return NewDuckDBEngineWithOptions(caseDir, DuckDBOptions{})
+}
+
+// NewDuckDBEngineWithOptions creates a DuckDB query engine with options.
+func NewDuckDBEngineWithOptions(caseDir string, options DuckDBOptions) (*DuckDBEngine, error) {
+	dsn, err := duckDBDSN(options)
+	if err != nil {
+		return nil, err
+	}
 	// Open in-memory DuckDB
-	db, err := sql.Open("duckdb", "")
+	db, err := sql.Open("duckdb", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open DuckDB: %w", err)
 	}

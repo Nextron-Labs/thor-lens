@@ -197,6 +197,7 @@ func (h *caseHost) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/ingest/scans/{scanRef}", h.handleRemoveIngestionScan)
 	mux.HandleFunc("POST /api/ingest/stop", h.handleStopIngestion)
 	mux.HandleFunc("POST /api/ingest/health/acknowledge", h.handleAcknowledgeIngestionHealth)
+	mux.HandleFunc("/healthz", h.handleHealth)
 
 	// Everything else is delegated to the active case. Returning a structured
 	// conflict keeps clients from mistaking the SPA document for API data.
@@ -213,8 +214,8 @@ func (h *caseHost) registerRoutes(mux *http.ServeMux) {
 	if err != nil {
 		// getStaticHandler only fails for an invalid embedded filesystem, which is
 		// a build error. Preserve Run's error-returning API through this handler.
-		mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
-			writeError(w, http.StatusInternalServerError, "web interface is not available")
+		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			writeInternalError(w, r, "web interface is not available", err)
 		})
 		log.Error().Err(err).Msg("Failed to setup static file handler")
 		return

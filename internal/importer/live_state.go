@@ -588,6 +588,8 @@ func liveMetaFromState(state liveProjectionState) *timeline.CaseMeta {
 		SourceFiles:            sources, SourceFormat: sourceFormat, Hostnames: hostnames,
 		Ingestion: ingestion,
 	}
+	// meta.json is written from here, not with CaseMeta.Save.
+	meta.FormatVersion = timeline.CaseMetaFormatVersion
 	state.Result.fillMeta(meta)
 	if state.MinTs != nil {
 		value := state.MinTs.UTC()

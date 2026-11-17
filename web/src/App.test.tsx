@@ -26,6 +26,10 @@ import type {
 // page structure, the case warnings and the filter presets. They query by
 // role and text so that moving markup between components keeps them green.
 
+// A whole-App test takes up to 2 s alone and over 12 s on a busy machine,
+// such as one that runs the Go suite at the same time, so each may take 30 s.
+vi.setConfig({ testTimeout: 30_000 });
+
 const CASE_NAME = 'case1';
 const SORT_STORAGE_KEY = `thor-lens:event-sort:v3:${CASE_NAME}`;
 
@@ -568,7 +572,7 @@ describe('App page shell', () => {
 
   // The Timeline and the Case view mount when first shown and then stay
   // mounted, hidden; Agents and Operations mount only while shown.
-  it('mounts each view when first shown and keeps only the Timeline and the Case view', { timeout: 15_000 }, async () => {
+  it('mounts each view when first shown and keeps only the Timeline and the Case view', async () => {
     const mounted = () => ({
       timeline: screen.queryAllByLabelText('Search evidence').length,
       case: screen.queryAllByLabelText('Case assessment lane').length,
@@ -596,7 +600,7 @@ describe('App page shell', () => {
     expect(mounted()).toEqual({ timeline: 1, case: 1, agents: 0, operations: 1 });
   });
 
-  it('returns to the Timeline from every view', { timeout: 15_000 }, async () => {
+  it('returns to the Timeline from every view', async () => {
     await renderTimeline();
     for (const view of ['Case', 'Agents', 'Operations'] as const) {
       await navigate(view);
@@ -656,7 +660,7 @@ describe('App page shell', () => {
     }
   });
 
-  it('opens the settings from the header in every view', { timeout: 15_000 }, async () => {
+  it('opens the settings from the header in every view', async () => {
     await renderTimeline();
 
     for (const view of ['Timeline', 'Case', 'Agents', 'Operations'] as const) {
@@ -667,7 +671,7 @@ describe('App page shell', () => {
     }
   });
 
-  it('saves the settings from every view', { timeout: 15_000 }, async () => {
+  it('saves the settings from every view', async () => {
     await renderTimeline();
 
     for (const [index, view] of (['Timeline', 'Case', 'Agents', 'Operations'] as const).entries()) {
@@ -699,7 +703,7 @@ describe('App page shell', () => {
     expect(await screen.findByText('Exclusion removed')).toBeTruthy();
   });
 
-  it('keeps the live case status in every view and opens Operations from it', { timeout: 15_000 }, async () => {
+  it('keeps the live case status in every view and opens Operations from it', async () => {
     const ingestion: CaseIngestionMeta = { network_received: true, lifecycle: 'open' };
     server.meta = caseMeta({ ingestion });
     await renderTimeline();
@@ -777,7 +781,7 @@ describe('RootApp', () => {
 // Switch case… in the header's case menu closes the current case with its
 // activation ID and then opens the other one, through the routes the close
 // dialog and the setup page use.
-describe('RootApp case switching', { timeout: 15_000 }, () => {
+describe('RootApp case switching', () => {
   const OTHER = 'case2';
   let storedCases: CaseSummary[];
   let switchRequests: Array<{ method: string; path: string; ifMatch: string | null }>;
@@ -1445,7 +1449,7 @@ describe('App filter presets', () => {
 
 // The active-filter chips above the table each remove their own filter, in
 // the state the filters panel shows.
-describe('App filter chips', { timeout: 15_000 }, () => {
+describe('App filter chips', () => {
   // The newest event list query, without the page and the end of the date
   // window, which follows the clock.
   function shownQuery(): Record<string, string> {
@@ -1552,7 +1556,7 @@ describe('App filter chips', { timeout: 15_000 }, () => {
 
 // Another tab or an MCP client can save or remove an exclusion while this
 // tab is open. The tab must show it, or rows vanish without a visible cause.
-describe('App exclusions saved elsewhere', { timeout: 15_000 }, () => {
+describe('App exclusions saved elsewhere', () => {
   const agentFilter = {
     id: 3, pattern: 'C:\\Temp', filter_type: 'path', created_at: '2026-01-01T00:00:00Z', origin: 'agent', client: 'claude-code',
   } as ExclusionFilter;
@@ -1732,7 +1736,7 @@ describe('App untimed evidence shortcut', () => {
   });
 });
 
-describe('App details column', { timeout: 15_000 }, () => {
+describe('App details column', () => {
   let matchMedia: typeof window.matchMedia;
   beforeEach(() => {
     matchMedia = window.matchMedia;
@@ -1824,7 +1828,7 @@ describe('App right-click menus', () => {
 // The event menu acts on the row it opened on, which need not be the
 // selected one, and does there what that row's shortcut does: the same
 // writes, the same notice, the same Undo.
-describe('App event menu actions', { timeout: 15_000 }, () => {
+describe('App event menu actions', () => {
   const id = (index: number) => server.events[index].event_id;
   const row = (index: number) => screen.getAllByRole('row')
     .find((candidate) => within(candidate).queryByText(`Event ${index} title`))!;
@@ -2174,7 +2178,7 @@ describe('App keyboard shortcuts', () => {
   // The compact layout shows the details in a dialog over the timeline.
   // These mount the whole App and walk through its dialogs; under load one
   // took longer than Vitest's 5 s default.
-  describe('with the compact details open', { timeout: 15_000 }, () => {
+  describe('with the compact details open', () => {
     let matchMedia: typeof window.matchMedia;
     beforeEach(() => {
       matchMedia = window.matchMedia;
@@ -2386,7 +2390,7 @@ describe('App keyboard shortcuts', () => {
 
 // An annotation write reloads the event's details once, and a write the
 // server rejects says so instead of failing silently.
-describe('App annotation writes', { timeout: 15_000 }, () => {
+describe('App annotation writes', () => {
   const settle = () => act(() => new Promise<void>((resolve) => { window.setTimeout(resolve, 50); }));
   const eventId = () => server.events[0].event_id;
   const detailRequests = () => requestsTo('GET', `/api/event/${eventId()}`).length;
@@ -2786,7 +2790,7 @@ describe('App annotation writes', { timeout: 15_000 }, () => {
   });
 });
 
-describe('App search box', { timeout: 15_000 }, () => {
+describe('App search box', () => {
   const settle = () => act(() => new Promise<void>((resolve) => { window.setTimeout(resolve, 50); }));
   const searchedTexts = (path: string) => requestsTo('GET', path)
     .map(({ url }) => url.searchParams.get('q'))
@@ -2812,7 +2816,7 @@ describe('App search box', { timeout: 15_000 }, () => {
 
 // These tests mount every view and walk between them; on a CI runner one took
 // 5.3 s, past Vitest's 5 s default.
-describe('App view switches', { timeout: 15_000 }, () => {
+describe('App view switches', () => {
   // The Timeline's full-table queries: the event list, the facet counts and
   // the histogram.
   const TIMELINE_QUERIES = ['/api/events', '/api/filtered-counts', '/api/buckets-by-type'];
@@ -3064,7 +3068,7 @@ describe('App shortcuts for closed panels', () => {
   });
 });
 
-describe('App host comparison', { timeout: 15_000 }, () => {
+describe('App host comparison', () => {
   const STORAGE_KEY = `thor-lens:timeline-host-comparison:v1:${CASE_NAME}:${encodeURIComponent('2026-01-01T00:00:00Z')}`;
   const hosts = (count: number) => Array.from({ length: count }, (_, index) => `host${index + 1}`);
   const liveMeta = (dataRevision: number, hostnames: string[]) => caseMeta({
@@ -3192,7 +3196,7 @@ describe('App host comparison', { timeout: 15_000 }, () => {
   });
 });
 
-describe('App reference inspection', { timeout: 15_000 }, () => {
+describe('App reference inspection', () => {
   const eventId = (index: number) => server.events[index].event_id;
   // The titles the evidence details show; the table rows show the others.
   const shownInDetails = () => screen.queryAllByText(/^Event \d+ title$/)
@@ -3356,7 +3360,7 @@ describe('App reference inspection', { timeout: 15_000 }, () => {
   });
 });
 
-describe('App pivots', { timeout: 15_000 }, () => {
+describe('App pivots', () => {
   // Event 200 is at 15:20. On the newest-first first page, which ends at Event
   // 150, it is row 50.
   const SEED = 200;
@@ -3702,7 +3706,7 @@ describe('App pivots', { timeout: 15_000 }, () => {
 // the AI runs. Each way of saving one from the Timeline asks first, with the
 // rows the pattern hides; while exclusions are saved, the scope bar counts
 // the rows they hide.
-describe('App exclusion confirmation', { timeout: 15_000 }, () => {
+describe('App exclusion confirmation', () => {
   const DIALOG = 'Save exclusion filter?';
   const confirmation = () => screen.queryByRole('dialog', { name: DIALOG });
   const savedExclusions = () => vi.mocked(fetch).mock.calls

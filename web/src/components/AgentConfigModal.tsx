@@ -69,26 +69,26 @@ const redactionOptions: {
   {
     key: 'strip_hostnames',
     label: 'Hostnames',
-    description: 'Mask host and computer names in event evidence.',
-    example: 'workstation-01 → [REDACTED_HOSTNAME]',
+    description: 'Mask host and computer names, also in UNC paths, with one stable name per host.',
+    example: 'workstation-01 → HOST_1',
   },
   {
     key: 'strip_usernames',
     label: 'Usernames',
-    description: 'Mask user fields and recognized usernames in home-folder paths.',
-    example: 'alice → [REDACTED_USER]',
+    description: 'Mask user, owner and account fields, DOMAIN\\user, user@domain, and the user folder of a path.',
+    example: 'CORP\\alice → HOST_2\\USER_1',
   },
   {
     key: 'strip_paths',
     label: 'File paths',
-    description: 'Mask path fields and recognized Windows or Unix paths in text.',
-    example: 'C:\\Temp\\report.txt → [REDACTED_PATH]',
+    description: 'Mask the directory names of paths; standard system folders and file names stay.',
+    example: 'D:\\Clients\\Acme\\report.txt → D:\\DIR_1\\DIR_2\\report.txt',
   },
   {
     key: 'strip_ips',
     label: 'IP addresses',
-    description: 'Mask IPv4 addresses found in evidence text.',
-    example: '192.0.2.10 → [REDACTED_IP]',
+    description: 'Mask IPv4 addresses found in evidence text; loopback and 0.0.0.0 stay.',
+    example: '192.0.2.10 → IP_1',
   },
 ];
 

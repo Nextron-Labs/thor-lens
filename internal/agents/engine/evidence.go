@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -32,23 +31,21 @@ const (
 	maxAnnotationText     = 2000
 )
 
-var (
-	ipv4Pattern        = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
-	windowsUserPattern = regexp.MustCompile(`(?i)([A-Z]:[\\/]Users[\\/])[^\\/\s]+`)
-	unixUserPattern    = regexp.MustCompile(`(?i)(/(?:home|Users)/)[^/\s]+`)
-	windowsPathPattern = regexp.MustCompile(`(?i)[A-Z]:[\\/][^\r\n\t"']+`)
-	unixPathPattern    = regexp.MustCompile(`(^|[\s("'=])(/[^\s"'<>]+)`)
-)
-
 // buildLLMEvidence bounds the model input to the evidence limits. Sizes are the
 // compact JSON encodings the model clients send; the investigation context is
 // attached first because it travels with the primary event.
 func (e *Engine) buildLLMEvidence(event *mcpclient.Event, contextEvents []mcpclient.Event, investigation *llm.InvestigationContext) (llm.EventData, []llm.EventData) {
 	primary := e.prepareEventData(event)
 	primary.Investigation = investigation
+	e.attachCaseTags(investigation)
 	maxEvents, maxBytes := e.evidenceLimits()
-	if encodedSize(primary) > maxBytes {
-		omitEventDetails(&primary)
+	before := encodedSize(primary)
+	if notes := fitEventData(&primary, maxBytes); len(notes) > 0 {
+		details := fmt.Sprintf("%d bytes fitted to the %d-byte evidence budget: %s", before, maxBytes, strings.Join(notes, "; "))
+		if primary.Reasons != nil && !strings.HasPrefix(notes[len(notes)-1], "reasons:") {
+			details += "; reasons kept in full"
+		}
+		e.thinkingLog.AddWithContext(PhaseAnalyzing, "Evidence trimmed to fit the budget", details, event.EventID, "")
 	}
 
 	prioritized := prioritizeContextEvents(event, contextEvents)
@@ -65,8 +62,10 @@ func (e *Engine) buildLLMEvidence(event *mcpclient.Event, contextEvents []mcpcli
 // order, while primary and the admitted events together stay within maxBytes.
 // A candidate that does not fit is skipped, so one unusually large event cannot
 // hide all later evidence. candidate returns the evidence at index and whether
-// it is required; a required one that does not fit gets its details omitted
-// first. Once maxEvents are admitted, no further candidate is prepared.
+// it is required; a required one that does not fit is first cut step by step
+// (fitEventData) into half the room that is left, so the other context keeps
+// the other half. Once maxEvents are admitted, no further candidate is
+// prepared.
 func admitWithinBudget(
 	primary llm.EventData,
 	count, maxEvents, maxBytes int,
@@ -80,7 +79,7 @@ func admitWithinBudget(
 		if used+size > maxBytes && required {
 			// Preserve the identifying lineage fields when one unusually rich
 			// event would otherwise displace the lineage entirely.
-			omitEventDetails(&data)
+			fitEventData(&data, (maxBytes-used)/2)
 			size = encodedSize(data)
 		}
 		if used+size > maxBytes {
@@ -155,26 +154,6 @@ func (e *Engine) ensureLineageEvidence(primary llm.EventData, context []llm.Even
 	return admitWithinBudget(primary, len(candidates), maxEvents, maxBytes, func(index int) (llm.EventData, bool) {
 		return candidates[index].data, candidates[index].required
 	})
-}
-
-// omitEventDetails drops the raw fields of an event that does not fit the
-// evidence budget on its own, and tells the model so.
-func omitEventDetails(data *llm.EventData) {
-	var omitted []string
-	if data.Details != nil {
-		omitted = append(omitted, "details")
-	}
-	if data.Reasons != nil {
-		omitted = append(omitted, "reasons")
-	}
-	if data.References != nil {
-		omitted = append(omitted, "references")
-	}
-	data.Details, data.Reasons, data.References = nil, nil, nil
-	if len(omitted) > 0 {
-		note := strings.Join(omitted, ", ") + " omitted: this event alone exceeds the evidence budget"
-		data.EvidenceNotes = append(data.EvidenceNotes[:len(data.EvidenceNotes):len(data.EvidenceNotes)], note)
-	}
 }
 
 // noteOmittedContext tells the model how many collected context events the
@@ -665,8 +644,8 @@ func (e *Engine) prepareEventData(event *mcpclient.Event) llm.EventData {
 	data.Details, _ = limitEvidenceValue(data.Details, 0).(map[string]interface{})
 	data.Reasons = limitEvidenceValue(data.Reasons, 0)
 	data.References = limitEvidenceValue(data.References, 0)
-	if e.config != nil {
-		redactEventData(&data, e.config.Safety.Redaction)
+	if r := e.redaction(); r != nil {
+		r.eventData(&data)
 	}
 	return data
 }
@@ -926,249 +905,139 @@ func limitEvidenceValue(value interface{}, depth int) interface{} {
 	}
 }
 
-func redactEventData(data *llm.EventData, cfg agentconfig.RedactionConfig) {
-	redactEventDataWith(data, newHostnameRedactor(cfg, data.Hostname))
+// redaction returns the run's redactor, or nil when redaction is off.
+func (e *Engine) redaction() *redactor {
+	if e.config == nil || e.config.Safety.Redaction == (agentconfig.RedactionConfig{}) {
+		return nil
+	}
+	if e.pseudonyms == nil {
+		e.pseudonyms = newPseudonyms()
+	}
+	return &redactor{cfg: e.config.Safety.Redaction, names: e.pseudonyms}
 }
 
-func redactEventDataWith(data *llm.EventData, redactor *hostnameRedactor) {
-	if redactor.cfg.StripHostnames {
-		data.Hostname = "[REDACTED_HOSTNAME]"
+// rehydrate replaces the placeholders this run issued in text, which the
+// model wrote, with the identities they stand for, so that what is stored
+// names the real users, hosts and directories.
+func (e *Engine) rehydrate(text string) string {
+	return e.pseudonyms.rehydrate(text)
+}
+
+// rehydrateAction rehydrates the value of a tag or comment action. A value
+// that the real names would make invalid, such as a tag with a blank, stays
+// as the model wrote it.
+func (e *Engine) rehydrateAction(action llm.Action, eventID string) llm.Action {
+	value, ok := action.Value.(string)
+	if !ok {
+		return action
 	}
-	data.Title = redactor.redactString(data.Title)
-	data.Entity = redactor.redactEntity(data.Entity)
-	data.Details, _ = redactEvidenceValue(data.Details, "", redactor).(map[string]interface{})
-	data.Reasons = redactEvidenceValue(data.Reasons, "", redactor)
-	data.References = redactEvidenceValue(data.References, "", redactor)
-	if data.Investigation != nil {
-		data.Investigation.Mission = redactor.redactString(data.Investigation.Mission)
-		data.Investigation.Relationship = redactor.redactString(data.Investigation.Relationship)
-		data.Investigation.ModelHypothesis = redactor.redactString(data.Investigation.ModelHypothesis)
-		for index := range data.Investigation.Goals {
-			goal := &data.Investigation.Goals[index]
-			goal.Description = redactor.redactString(goal.Description)
-			goal.SuccessCriteria = redactor.redactString(goal.SuccessCriteria)
+	rehydrated := action
+	rehydrated.Value = e.rehydrate(value)
+	if _, err := normalizeAction(rehydrated, eventID); err != nil {
+		return action
+	}
+	return rehydrated
+}
+
+func (e *Engine) rehydrateActions(actions []llm.Action, eventID string) []llm.Action {
+	rehydrated := make([]llm.Action, len(actions))
+	for index, action := range actions {
+		rehydrated[index] = e.rehydrateAction(action, eventID)
+	}
+	return rehydrated
+}
+
+func (r *redactor) eventData(data *llm.EventData) {
+	if r.cfg.StripHostnames {
+		data.Hostname = r.host(data.Hostname, true)
+	}
+	data.Title = r.text(data.Title, false)
+	data.Entity = r.text(data.Entity, false)
+	if data.Details != nil {
+		data.Details, _ = r.value(data.Details, fieldText).(map[string]interface{})
+	}
+	data.Reasons = r.value(data.Reasons, fieldText)
+	data.References = r.value(data.References, fieldText)
+	if investigation := data.Investigation; investigation != nil {
+		investigation.Mission = r.text(investigation.Mission, false)
+		investigation.Relationship = r.text(investigation.Relationship, false)
+		investigation.ModelHypothesis = r.text(investigation.ModelHypothesis, false)
+		for index := range investigation.Goals {
+			goal := &investigation.Goals[index]
+			goal.Description = r.text(goal.Description, false)
+			goal.SuccessCriteria = r.text(goal.SuccessCriteria, false)
 		}
-		for index, gap := range data.Investigation.EvidenceGaps {
-			data.Investigation.EvidenceGaps[index] = redactor.redactString(gap)
+		for index, gap := range investigation.EvidenceGaps {
+			investigation.EvidenceGaps[index] = r.text(gap, false)
+		}
+		for index := range investigation.CaseTags {
+			investigation.CaseTags[index].Tag = r.text(investigation.CaseTags[index].Tag, false)
 		}
 	}
-	if data.Annotations != nil {
-		for index := range data.Annotations.Tags {
-			data.Annotations.Tags[index].Name = redactor.redactString(data.Annotations.Tags[index].Name)
-			redactExistingProvenance(data.Annotations.Tags[index].Provenance, redactor)
+	if annotations := data.Annotations; annotations != nil {
+		for index := range annotations.Tags {
+			annotations.Tags[index].Name = r.text(annotations.Tags[index].Name, false)
+			r.provenance(annotations.Tags[index].Provenance)
 		}
-		for index := range data.Annotations.Comments {
-			data.Annotations.Comments[index].Text = redactor.redactString(data.Annotations.Comments[index].Text)
-			redactExistingProvenance(data.Annotations.Comments[index].Provenance, redactor)
+		for index := range annotations.Comments {
+			annotations.Comments[index].Text = r.text(annotations.Comments[index].Text, false)
+			r.provenance(annotations.Comments[index].Provenance)
 		}
-		if data.Annotations.CaseDisposition != nil {
-			data.Annotations.CaseDisposition.Note = redactor.redactString(data.Annotations.CaseDisposition.Note)
+		if annotations.CaseDisposition != nil {
+			annotations.CaseDisposition.Note = r.text(annotations.CaseDisposition.Note, false)
 		}
+	}
+}
+
+func (r *redactor) provenance(provenance *llm.ExistingAnnotationProvenance) {
+	if provenance != nil {
+		provenance.Relationship = r.text(provenance.Relationship, false)
+		provenance.Reason = r.text(provenance.Reason, false)
 	}
 }
 
 // redactLLMRequest is the final boundary after lineage and discovery admission
 // have been attached. Raw events, todos, and admission proofs stay local and
 // unchanged. IDs remain intact so model claims can still be checked against
-// the exact engine-owned evidence set.
+// the exact engine-owned evidence set. A host or user that one event's field
+// names is masked in the text of every event, so a second pass runs when the
+// first learned a name.
 func (e *Engine) redactLLMRequest(primary *llm.EventData, context []llm.EventData) {
-	if e.config == nil || e.config.Safety.Redaction == (agentconfig.RedactionConfig{}) {
+	r := e.redaction()
+	if r == nil {
 		return
 	}
-	redactor := newHostnameRedactor(e.config.Safety.Redaction, e.redactionHostnames()...)
-	redactEventDataWith(primary, redactor)
-	for index := range context {
-		redactEventDataWith(&context[index], redactor)
+	e.learnObservedHostnames(r)
+	for pass := 0; pass < 2; pass++ {
+		known := len(r.names.known)
+		r.eventData(primary)
+		for index := range context {
+			r.eventData(&context[index])
+		}
+		if len(r.names.known) == known {
+			return
+		}
 	}
 }
 
 func (e *Engine) redactLLMText(value string) string {
-	if e.config == nil || e.config.Safety.Redaction == (agentconfig.RedactionConfig{}) {
+	r := e.redaction()
+	if r == nil {
 		return value
 	}
-	return newHostnameRedactor(e.config.Safety.Redaction, e.redactionHostnames()...).redactString(value)
+	e.learnObservedHostnames(r)
+	return r.text(value, false)
 }
 
-func (e *Engine) redactionHostnames() []string {
-	if e.config == nil || !e.config.Safety.Redaction.StripHostnames {
-		return nil
-	}
-	seen := make(map[string]struct{})
-	for _, event := range e.eventCache {
-		if hostname := strings.ToLower(strings.TrimSpace(event.Hostname)); hostname != "" {
-			seen[hostname] = struct{}{}
-		}
-	}
-	hostnames := make([]string, 0, len(seen))
-	for hostname := range seen {
-		hostnames = append(hostnames, hostname)
-	}
-	// Replace longer names first so a short hostname cannot leave a suffix of
-	// an observed FQDN behind.
-	sort.Slice(hostnames, func(i, j int) bool {
-		if len(hostnames[i]) != len(hostnames[j]) {
-			return len(hostnames[i]) > len(hostnames[j])
-		}
-		return hostnames[i] < hostnames[j]
-	})
-	return hostnames
-}
-
-func redactExistingProvenance(provenance *llm.ExistingAnnotationProvenance, redactor *hostnameRedactor) {
-	if provenance == nil {
+// learnObservedHostnames adds the hostnames of the events the run has seen to
+// those masked in text.
+func (e *Engine) learnObservedHostnames(r *redactor) {
+	if !r.cfg.StripHostnames {
 		return
 	}
-	provenance.Relationship = redactor.redactString(provenance.Relationship)
-	provenance.Reason = redactor.redactString(provenance.Reason)
-}
-
-func redactEvidenceValue(value interface{}, key string, redactor *hostnameRedactor) interface{} {
-	cfg := redactor.cfg
-	normalizedKey := strings.ToLower(key)
-	if cfg.StripHostnames && (strings.Contains(normalizedKey, "hostname") || normalizedKey == "host" || normalizedKey == "computername") {
-		return "[REDACTED_HOSTNAME]"
+	for _, event := range e.eventCache {
+		r.names.learn(pseudonymHost, event.Hostname)
 	}
-	if cfg.StripUsernames && (strings.Contains(normalizedKey, "username") || normalizedKey == "user") {
-		return "[REDACTED_USER]"
-	}
-	if cfg.StripPaths && (strings.Contains(normalizedKey, "path") || strings.Contains(normalizedKey, "directory")) {
-		return "[REDACTED_PATH]"
-	}
-	switch typed := value.(type) {
-	case string:
-		return redactor.redactString(typed)
-	case []interface{}:
-		result := make([]interface{}, len(typed))
-		for i := range typed {
-			result[i] = redactEvidenceValue(typed[i], key, redactor)
-		}
-		return result
-	case map[string]interface{}:
-		result := make(map[string]interface{}, len(typed))
-		for nestedKey, nestedValue := range typed {
-			result[nestedKey] = redactEvidenceValue(nestedValue, nestedKey, redactor)
-		}
-		return result
-	default:
-		return value
-	}
-}
-
-// redactionPass replaces the hostname pattern, if any, and then applies the
-// configured user, path and IP replacements.
-func redactionPass(value string, hostname *regexp.Regexp, cfg agentconfig.RedactionConfig) string {
-	if hostname != nil {
-		value = hostname.ReplaceAllString(value, "[REDACTED_HOSTNAME]")
-	}
-	if cfg.StripUsernames {
-		value = windowsUserPattern.ReplaceAllString(value, `${1}[REDACTED_USER]`)
-		value = unixUserPattern.ReplaceAllString(value, `${1}[REDACTED_USER]`)
-	}
-	if cfg.StripPaths {
-		value = windowsPathPattern.ReplaceAllString(value, "[REDACTED_PATH]")
-		value = unixPathPattern.ReplaceAllString(value, `${1}[REDACTED_PATH]`)
-	}
-	if cfg.StripIPs {
-		value = ipv4Pattern.ReplaceAllString(value, "[REDACTED_IP]")
-	}
-	return value
-}
-
-// foldedRedactionPlaceholders lists all text a redaction pass inserts.
-var foldedRedactionPlaceholders = []string{
-	foldCase("[REDACTED_HOSTNAME]"), foldCase("[REDACTED_USER]"), foldCase("[REDACTED_PATH]"), foldCase("[REDACTED_IP]"),
-}
-
-// hostnameRedactor redacts strings for an ordered list of hostnames. Its
-// result is that of one redactionPass per hostname, in order (one pass
-// without a hostname when the list is empty). Each pass replaces its hostname
-// case-insensitively before the user, path and IP replacements, so a later,
-// shorter hostname also sees the placeholders that earlier passes inserted.
-//
-// Running every pass on every string costs one regexp pass per hostname and
-// string, about 170,000 per model request at 500 observed hostnames. The
-// redactor compiles a hostname pattern at most once and runs, after the first
-// pass, only the passes whose hostname can occur in the string. The result is
-// the same:
-//   - the user, path and IP replacements are idempotent, so once a pass has
-//     run, a pass whose hostname does not occur changes nothing;
-//   - a pass keeps the text it does not replace and inserts only the fixed
-//     placeholders, so a hostname can occur in a later string only if it
-//     occurs in the original string, inside a placeholder, or across a
-//     placeholder boundary, which needs a bracket in the hostname.
-//
-// One combined pattern for all hostnames would not be equivalent: it replaces
-// the leftmost of two overlapping hostnames rather than the longer one, and it
-// replaces an IP-shaped hostname that an earlier pass redacts as an IP. With
-// many distinct hostnames it is also slower to match than the substring checks.
-type hostnameRedactor struct {
-	cfg       agentconfig.RedactionConfig
-	hostnames []string
-	folded    []string
-	// inserted marks hostnames that can match text a pass inserted.
-	inserted []bool
-	patterns []*regexp.Regexp
-}
-
-func newHostnameRedactor(cfg agentconfig.RedactionConfig, hostnames ...string) *hostnameRedactor {
-	redactor := &hostnameRedactor{cfg: cfg}
-	if !cfg.StripHostnames {
-		return redactor
-	}
-	for _, hostname := range hostnames {
-		if hostname == "" {
-			continue
-		}
-		folded := foldCase(hostname)
-		inserted := strings.ContainsAny(hostname, "[]")
-		for _, placeholder := range foldedRedactionPlaceholders {
-			inserted = inserted || strings.Contains(placeholder, folded)
-		}
-		redactor.hostnames = append(redactor.hostnames, hostname)
-		redactor.folded = append(redactor.folded, folded)
-		redactor.inserted = append(redactor.inserted, inserted)
-	}
-	redactor.patterns = make([]*regexp.Regexp, len(redactor.hostnames))
-	return redactor
-}
-
-func (r *hostnameRedactor) redactString(value string) string {
-	return r.redact(value, false)
-}
-
-// redactEntity also replaces a value that looks like a path after a pass.
-func (r *hostnameRedactor) redactEntity(value string) string {
-	return r.redact(value, true)
-}
-
-func (r *hostnameRedactor) redact(value string, entity bool) string {
-	pass := func(value string, hostname *regexp.Regexp) string {
-		value = redactionPass(value, hostname, r.cfg)
-		if entity && r.cfg.StripPaths && looksLikePath(value) {
-			return "[REDACTED_PATH]"
-		}
-		return value
-	}
-	if len(r.hostnames) == 0 {
-		return pass(value, nil)
-	}
-	folded := foldCase(value)
-	for index := range r.hostnames {
-		switch {
-		case r.inserted[index] || strings.Contains(folded, r.folded[index]):
-			value = pass(value, r.pattern(index))
-		case index == 0:
-			value = pass(value, nil)
-		}
-	}
-	return value
-}
-
-func (r *hostnameRedactor) pattern(index int) *regexp.Regexp {
-	if r.patterns[index] == nil {
-		r.patterns[index] = regexp.MustCompile(`(?i)` + regexp.QuoteMeta(r.hostnames[index]))
-	}
-	return r.patterns[index]
 }
 
 // foldCase maps every rune to the smallest rune it matches under Unicode
@@ -1194,10 +1063,6 @@ func foldCase(value string) string {
 		builder.WriteRune(least)
 	}
 	return builder.String()
-}
-
-func looksLikePath(value string) bool {
-	return strings.Contains(value, "\\") || strings.HasPrefix(value, "/")
 }
 
 func encodedSize(value interface{}) int {

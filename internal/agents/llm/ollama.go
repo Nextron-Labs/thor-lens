@@ -137,10 +137,10 @@ func (c *OllamaClient) complete(ctx context.Context, systemPrompt, userMessage s
 	}
 
 	var chatResp ollamaChatResponse
-	if err := c.postJSON(ctx, "/chat", req, &chatResp, c.setBearerToken); err != nil {
+	if err := c.postJSON(ctx, "/chat", req, &chatResp, maxTokens, c.setBearerToken); err != nil {
 		return chatCompletion{}, err
 	}
-	c.telemetry.recordUsage(chatResp.Model, chatResp.PromptEvalCount, chatResp.EvalCount, 0)
+	c.recordUsage(chatResp.Model, chatResp.PromptEvalCount, chatResp.EvalCount, 0, len(systemPrompt)+len(userMessage), len(chatResp.Message.Content))
 	if chatResp.Error != "" {
 		return chatCompletion{}, fmt.Errorf("API error: %s", chatResp.Error)
 	}

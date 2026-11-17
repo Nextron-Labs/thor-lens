@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/agents/config"
+	agentruntime "github.com/NextronSystems/thor-lens/internal/agents/runtime"
 	"github.com/NextronSystems/thor-lens/internal/agents/scenario"
 	"github.com/NextronSystems/thor-lens/internal/agents/status"
 	"github.com/NextronSystems/thor-lens/internal/storage"
@@ -26,7 +27,10 @@ type AgentService struct {
 	caseDir      string
 	scenarioDir  string
 	mcpServerURL string
-	annotations  *storage.AnnotationsStore
+	// configPath is the agent configuration file; empty is getConfigPath().
+	// SetConfigPath sets it before the service is used.
+	configPath  string
+	annotations *storage.AnnotationsStore
 	// runs are the runs that may attribute annotations; MCP checks them.
 	runs     *agentRunRegistry
 	workers  map[string]*AgentWorker
@@ -34,6 +38,11 @@ type AgentService struct {
 	closing  bool // set by BeginClose and Close: no run starts any more
 	closed   bool // set by Close
 	mu       sync.RWMutex
+
+	// maxActiveRuns caps the active runs (see agent_admission.go), and
+	// admittedRuns counts the starts in progress that hold a place.
+	maxActiveRuns int
+	admittedRuns  int
 }
 
 // HasActiveRuns reports whether an agent worker can still read or annotate the
@@ -130,8 +139,8 @@ func NewAgentService(caseDir, scenarioDir string) (*AgentService, error) {
 		log.Warn().Int64("runs", interrupted).Msg("Reconciled agent runs interrupted by the previous service process")
 	}
 
-	// Default scenario directory if not provided
-	// Scenarios are project-wide, not case-specific, so use ./scenarios in current working directory
+	// Scenarios are not case-specific. A service passes the directory that
+	// ResolveRuntimePaths resolved; other callers get ./scenarios.
 	if scenarioDir == "" {
 		scenarioDir = "scenarios"
 	}
@@ -198,8 +207,9 @@ func (s *AgentService) Close() error {
 	return s.statusStore.Close()
 }
 
-// StartRun starts a new agent execution (single scenario)
-func (s *AgentService) StartRun(ctx context.Context, scenarioPath string, agentConfig *config.Config, dryRun bool, maxActions int) (string, error) {
+// startAdmittedRun starts a new agent execution (single scenario) that holds
+// a place among the active runs (see StartRun).
+func (s *AgentService) startAdmittedRun(ctx context.Context, scenarioPath string, agentConfig *config.Config, dryRun bool, maxActions int) (string, error) {
 	// Workers reach the case only through MCP; a server started with MCP
 	// disabled has no URL to give them.
 	s.mu.RLock()
@@ -246,6 +256,9 @@ func (s *AgentService) StartRun(ctx context.Context, scenarioPath string, agentC
 	}
 	if sc.Mission == "" {
 		return "", agentErrorf(errAgentInvalidRequest, "step-based scenarios are not implemented; use a mission-based scenario")
+	}
+	if err := agentruntime.ValidateLimits(sc, maxActions, "max_actions"); err != nil {
+		return "", agentErrorf(errAgentInvalidRequest, "%w", err)
 	}
 
 	// Generate run ID
@@ -446,45 +459,42 @@ type ThinkingLogEntry struct {
 
 // GetThinkingLog returns the thinking log for a run
 func (s *AgentService) GetThinkingLog(runID string, limit int) ([]ThinkingLogEntry, error) {
-	s.mu.RLock()
-	worker, exists := s.workers[runID]
-	s.mu.RUnlock()
-
-	if exists {
-		eng := worker.getEngine()
-		if eng != nil {
-			entries := eng.GetThinkingLog().GetRecent(limit)
-			result := make([]ThinkingLogEntry, 0, len(entries))
-			for _, e := range entries {
-				result = append(result, ThinkingLogEntry{
-					Decision: e.Decision, Details: e.Details, EventID: e.EventID, Kind: e.Kind,
-					Metadata: e.Metadata, Phase: string(e.Phase), Query: e.Query, ResultCount: e.ResultCount,
-					Summary: e.Summary, Timestamp: e.Timestamp, TodoID: e.TodoID, ToolName: e.ToolName,
-				})
-			}
-			return result, nil
-		}
+	if entries, live := s.liveThinkingLog(runID, limit); live {
+		return entries, nil
 	}
 
 	// Completed workers are removed from memory. Fall back to the durable
 	// operational trace so the existing endpoint remains useful after exit.
-	if _, err := s.statusStore.GetRun(runID); err != nil {
-		return nil, err
-	}
-	entries, err := s.statusStore.GetInvestigationTrace(runID, limit)
+	page, err := s.GetThinkingLogPage(runID, status.InvestigationTraceQuery{Limit: limit})
 	if err != nil {
 		return nil, err
 	}
+	return page.Entries, nil
+}
+
+// liveThinkingLog returns the newest limit entries of the thinking log of a
+// run whose worker is active, and false for any other run.
+func (s *AgentService) liveThinkingLog(runID string, limit int) ([]ThinkingLogEntry, bool) {
+	s.mu.RLock()
+	worker, exists := s.workers[runID]
+	s.mu.RUnlock()
+	if !exists {
+		return nil, false
+	}
+	eng := worker.getEngine()
+	if eng == nil {
+		return nil, false
+	}
+	entries := eng.GetThinkingLog().GetRecent(limit)
 	result := make([]ThinkingLogEntry, 0, len(entries))
-	for _, entry := range entries {
+	for _, e := range entries {
 		result = append(result, ThinkingLogEntry{
-			Decision: entry.Decision, Details: entry.Details, EventID: entry.EventID, Kind: entry.Kind,
-			Metadata: entry.Metadata, Phase: entry.Phase, Query: entry.Query, ResultCount: entry.ResultCount,
-			Sequence: &entry.Sequence, Summary: entry.Summary, Timestamp: entry.Timestamp,
-			TodoID: entry.TodoID, ToolName: entry.ToolName,
+			Decision: e.Decision, Details: e.Details, EventID: e.EventID, Kind: e.Kind,
+			Metadata: e.Metadata, Phase: string(e.Phase), Query: e.Query, ResultCount: e.ResultCount,
+			Summary: e.Summary, Timestamp: e.Timestamp, TodoID: e.TodoID, ToolName: e.ToolName,
 		})
 	}
-	return result, nil
+	return result, true
 }
 
 // GetRunProgress returns the current progress of a run
@@ -524,16 +534,29 @@ type BatchRunFailure struct {
 	Error        string `json:"error"`
 }
 
-// StartBatchRuns starts multiple agent executions in parallel. It returns the
-// IDs of the runs that started and the scenarios that did not; the error is
-// set only when no run started.
+// StartBatchRuns starts multiple agent executions in parallel, one for each
+// scenario file however often the request names it. The cap of active runs
+// admits the batch whole or refuses it whole. It returns the IDs of the runs
+// that started and the scenarios that did not; the error is set only when no
+// run started.
 func (s *AgentService) StartBatchRuns(ctx context.Context, scenarioPaths []string, agentConfig *config.Config, dryRun bool, maxActions int) ([]string, []BatchRunFailure, error) {
+	scenarioPaths, err := s.batchScenarioPaths(scenarioPaths)
+	if err != nil {
+		return nil, nil, err
+	}
+	admission, err := s.admitBatch(len(scenarioPaths))
+	if err != nil {
+		return nil, nil, err
+	}
+	defer admission.releaseAll()
+
 	var runIDs []string
 	var startErrors []error
 	failed := []BatchRunFailure{}
 
 	for _, scenarioPath := range scenarioPaths {
-		runID, err := s.StartRun(ctx, scenarioPath, agentConfig, dryRun, maxActions)
+		runID, err := s.startAdmittedRun(ctx, scenarioPath, agentConfig, dryRun, maxActions)
+		admission.releaseOne()
 		if err != nil {
 			startErrors = append(startErrors, fmt.Errorf("%s: %w", scenarioPath, err))
 			failed = append(failed, BatchRunFailure{ScenarioPath: scenarioPath, Error: err.Error()})
@@ -609,10 +632,16 @@ func (s *AgentService) GetRunStatus(runID string) (*status.AgentRun, error) {
 
 // ListRuns returns list of runs
 func (s *AgentService) ListRuns(statusFilter string, limit int) ([]status.AgentRun, error) {
+	return s.ListRunsAfter(statusFilter, limit, "")
+}
+
+// ListRunsAfter returns the runs after afterRunID, or the newest runs when it
+// is empty; see status.StatusStore.ListRunsAfter.
+func (s *AgentService) ListRunsAfter(statusFilter string, limit int, afterRunID string) ([]status.AgentRun, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	return s.statusStore.ListRuns(statusFilter, limit)
+	return s.statusStore.ListRunsAfter(statusFilter, limit, afterRunID)
 }
 
 // GetRunSteps returns steps for a run
@@ -798,10 +827,24 @@ func (s *AgentService) DeleteRun(runID string) error {
 	return s.statusStore.DeleteRun(runID)
 }
 
-// getConfigPath returns the path to the global agent config file
+// getConfigPath returns the agent configuration file of a service without a
+// data directory: config/agent_config.yaml in the working directory.
 func getConfigPath() string {
-	// Use ./config/agent_config.yaml in the working directory (project root)
 	return filepath.Join("config", "agent_config.yaml")
+}
+
+// SetConfigPath sets the agent configuration file the service reads and
+// saves (see Config.AgentConfigPath). Call it before the service is used.
+func (s *AgentService) SetConfigPath(path string) {
+	s.configPath = path
+}
+
+// ConfigPath returns the agent configuration file the service reads and saves.
+func (s *AgentService) ConfigPath() string {
+	if s.configPath == "" {
+		return getConfigPath()
+	}
+	return s.configPath
 }
 
 // GetConfig returns the agent configuration a run started without one uses, as
@@ -809,23 +852,22 @@ func getConfigPath() string {
 // environment's values. A file that exists but cannot be loaded is an error:
 // the run would otherwise start with other settings than the stored ones.
 func (s *AgentService) GetConfig() (*config.Config, error) {
-	return loadAgentConfig(config.LoadConfig, config.LoadDefaultConfig, false)
+	return loadAgentConfig(s.ConfigPath(), config.LoadConfig, config.LoadDefaultConfig, false)
 }
 
 // GetConfigRaw returns the current agent configuration with ${NAME} references
 // as written. The settings API reads and rewrites this form, so saving never
 // replaces a reference with the secret it stands for.
 func (s *AgentService) GetConfigRaw() (*config.Config, error) {
-	return loadAgentConfig(config.LoadConfigRaw, config.LoadDefaultConfigRaw, true)
+	return loadAgentConfig(s.ConfigPath(), config.LoadConfigRaw, config.LoadDefaultConfigRaw, true)
 }
 
-// loadAgentConfig loads the global configuration with one pair of loaders
-// (expanding or raw). A missing file falls back to the home-directory file and
-// then to the defaults. A file that exists but cannot be loaded falls back the
-// same way, with a warning, when fallBack is set, and is an error otherwise.
-func loadAgentConfig(load func(string) (*config.Config, error), loadDefault func() (*config.Config, error), fallBack bool) (*config.Config, error) {
-	// Load from global config location
-	configPath := getConfigPath()
+// loadAgentConfig loads the configuration at configPath with one pair of
+// loaders (expanding or raw). A missing file falls back to the home-directory
+// file and then to the defaults. A file that exists but cannot be loaded falls
+// back the same way, with a warning, when fallBack is set, and is an error
+// otherwise.
+func loadAgentConfig(configPath string, load func(string) (*config.Config, error), loadDefault func() (*config.Config, error), fallBack bool) (*config.Config, error) {
 	cfg, err := load(configPath)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
@@ -858,7 +900,7 @@ func loadAgentConfig(load func(string) (*config.Config, error), loadDefault func
 
 // SaveConfig saves agent configuration to the global config directory
 func (s *AgentService) SaveConfig(cfg *config.Config) error {
-	configPath := getConfigPath()
+	configPath := s.ConfigPath()
 	config.ApplyDefaults(cfg)
 	if err := config.Validate(cfg); err != nil {
 		return fmt.Errorf("invalid agent configuration: %w", err)
@@ -882,7 +924,11 @@ func (s *AgentService) SaveConfig(cfg *config.Config) error {
 		return fmt.Errorf("failed to back up the unreadable config file: %w", err)
 	}
 
-	// Write to file with restricted permissions (contains API keys)
+	// The file holds API keys: a new one is private, and an existing one is
+	// made private first, since the replacement keeps its permission bits.
+	if err := restrictExistingFile(configPath, 0o600); err != nil {
+		return fmt.Errorf("failed to restrict the config file's permissions: %w", err)
+	}
 	if err := writeFileAtomic(configPath, data, 0600); err != nil {
 		return fmt.Errorf("failed to write config file: %w", err)
 	}

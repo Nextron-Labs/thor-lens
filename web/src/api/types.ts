@@ -802,11 +802,15 @@ export interface AgentRun {
   limits?: AgentRunLimits;
   stats?: AgentStats;
   steps?: AgentStep[];
+  // The entries trace retention removed from the run's stored trace.
+  trace_entries_trimmed?: number;
 }
 
 export interface AgentRunLimits {
   max_runtime_seconds: number;
   max_llm_calls: number;
+  // Input plus output tokens; absent for runs recorded before runs had a token budget.
+  max_llm_tokens?: number;
   max_actions: number;
   max_steps: number;
   max_depth: number;
@@ -930,6 +934,7 @@ export interface ScenarioLimits {
   max_steps?: number;
   max_todos?: number;
   max_llm_calls?: number;
+  max_llm_tokens?: number;
   max_depth?: number;
   skip_pattern_threshold?: number;
 }

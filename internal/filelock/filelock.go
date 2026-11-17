@@ -8,6 +8,11 @@
 // The holder writes its owner text, "pid=<pid> started=<time>", into the lock
 // file, and Acquire reports it when another owner holds the lock.
 //
+// AcquireShared takes the lock as one of any number of shared owners, which
+// write no owner text. Acquire fails while a shared owner holds the lock, and
+// AcquireShared fails while an owner holds it through Acquire. Platforms with
+// neither flock nor LockFileEx have no shared lock.
+//
 // Held reports whether an owner holds a lock without taking it: it neither
 // creates nor writes the lock file, whose modification time therefore stays
 // the time its holder took it, and a missing lock file is not held. Where the
@@ -25,7 +30,8 @@ import (
 )
 
 // ErrLocked reports that another owner holds the lock: another process, or
-// another Lock in this process. Acquire returns it as a *LockedError.
+// another Lock in this process. Acquire and AcquireShared return it as a
+// *LockedError.
 var ErrLocked = errors.New("file is locked by another owner")
 
 // LockedError is the error Acquire returns when another owner holds the lock.
