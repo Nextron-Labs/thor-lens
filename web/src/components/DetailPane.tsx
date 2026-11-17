@@ -560,6 +560,7 @@ function TagComposer({ drafts, eventId, inputRef, autoFocus, error, onClearError
       // data-autofocus is where a dialog's focus trap puts the focus.
       autoFocus={autoFocus}
       data-autofocus={autoFocus || undefined}
+      aria-label="Add a tag"
       placeholder="Add tag..."
       size="xs"
       value={tag}
@@ -596,6 +597,7 @@ function CommentComposer({ drafts, eventId, error, saving, onClearError, onAdd }
     >
       <Stack gap="xs">
         <Textarea
+          aria-label="Add a comment"
           placeholder="Add a comment (markdown supported)..."
           size="xs"
           value={comment}

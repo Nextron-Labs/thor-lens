@@ -1104,6 +1104,16 @@ describe('DetailPane overview', () => {
     await waitFor(() => expect(screen.getByRole('tooltip').textContent).toContain('Scenario: hunt'));
   });
 
+  // A placeholder disappears once text is typed and is no label: the tag and
+  // comment fields carry their own names.
+  it('names the tag and comment fields', () => {
+    renderInspector({ root: TAGGED });
+    fireEvent.click(screen.getByRole('tab', { name: /Comments/ }));
+
+    expect(screen.getByRole('textbox', { name: 'Add a tag' })).toBe(tagBox());
+    expect(screen.getByRole('textbox', { name: 'Add a comment' })).toBe(commentBox());
+  });
+
   it('says why a tag could not be removed', async () => {
     const removed: string[] = [];
     removeTag = (tag) => {
