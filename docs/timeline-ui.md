@@ -137,6 +137,26 @@ and scroll position. Only comments and bookmarks written outside this page, by
 an MCP client or an agent run while Agents is not open, wait for the refresh
 button.
 
+The page's address holds the open case, the view, the event whose details are
+shown, the Case view's lane, and the Timeline's filters: the search text, the
+minimum score, the time range and **Show full case**, object types, hosts, tags,
+time kinds and bases, record roles, annotation authors and scan states, for
+example `/?case=host-a&view=timeline&event=<event ID>&q=svchost&host=WS-01`. A
+reload shows them again, and a copied link opens them in another tab or browser
+of the same THOR Lens service. A view change, a selected event and a pivot add
+a browser history entry, so **Back** and **Forward** step through them; typed
+search text, other filter changes, a lane change and `j` or `k` replace the
+current entry, so that Back does not step through every keystroke or row. The
+address does not hold the table's order (the browser keeps it per case), the
+histogram's mode and bar size, column widths, references opened from the
+details, the Case view's type, author and run filters, or unsent text. A
+parameter THOR Lens does not know, or a value it cannot use, keeps its default.
+A link never opens its case by itself, since that would close the open case for
+every tab, MCP client and AI worker: the open case, or the start page when none
+is open, says which case the link is for, and the link's view appears once
+that case is opened in the same tab. The browser tab's title names the shown
+event, the view and the case.
+
 ### Filters
 
 The evidence table supports:

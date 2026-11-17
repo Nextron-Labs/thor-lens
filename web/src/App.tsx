@@ -27,8 +27,18 @@ import { ExclusionConfirmModal, type ExclusionRequest } from './components/Exclu
 import { PageShell, type UndoNotice } from './components/PageShell';
 import { ServiceOperationsView } from './components/ServiceOperationsView';
 import { ViewRouter, WhileShown } from './components/ViewRouter';
+import { RoleAlert } from './components/RoleAlert';
 import * as api from './api/client';
-import type { AgentRun, CaseDecision, Comment, EventDetail, EventSummary, MCPInfo, ServerAppState } from './api/types';
+import type {
+  AgentRun,
+  CaseDecision,
+  CaseLane,
+  Comment,
+  EventDetail,
+  EventSummary,
+  MCPInfo,
+  ServerAppState,
+} from './api/types';
 import {
   DEFAULT_FILTERS,
   DEFAULT_SORT_MODE,
@@ -41,6 +51,7 @@ import { useExclusionHiddenRows } from './hooks/useExclusionHiddenRows';
 import { useHostComparison } from './hooks/useHostComparison';
 import { useInspectorStack } from './hooks/useInspectorStack';
 import { useKeyboard, extractParentPath } from './hooks/useKeyboard';
+import { useUrlHistory } from './hooks/useUrlHistory';
 import { shallowEqual } from './utils/shallowEqual';
 import { hasMeaningfulFacetValue } from './utils/facets';
 import { NO_TIMELINE_TIME_KINDS, rowsWithoutTimelineTime, timelinePointCount } from './utils/caseCoverage';
@@ -48,6 +59,14 @@ import { formatUtcFilterDateTime } from './utils/timelineRange';
 import { formatUtcDateTime } from './utils/eventTime';
 import { caseDecisionLabel, currentCaseDecision } from './utils/caseDecision';
 import { clearedFiltersSummary, quotedSearch } from './utils/filterSummary';
+import {
+  DEFAULT_CASE_LANE,
+  documentTitle,
+  filterParams,
+  formatUrlState,
+  parseUrlState,
+  type UrlState,
+} from './utils/urlState';
 
 export type ViewMode = 'timeline' | 'case' | 'agents' | 'operations';
 
@@ -87,6 +106,11 @@ const FULL_CASE_TIMELINE_SELECTION: TimelineSelectionSnapshot = {
   includeOutliers: true,
 };
 const MAX_TIMELINE_SELECTION_HISTORY = 50;
+
+// The histogram selection an address holds.
+function addressedSelection(address: Pick<UrlState, 'filters' | 'fullCase'>): TimelineSelectionSnapshot {
+  return { from: address.filters.from, to: address.filters.to, includeOutliers: address.fullCase };
+}
 const TAG_FACET_REFRESH_INTERVAL_MS = 5000;
 
 function PendingDetailPane({
@@ -161,10 +185,21 @@ function PendingDetailPane({
   );
 }
 
+// A notice above the views, until it is dismissed.
+interface CaseNotice {
+  id: number;
+  message: string;
+}
+
 interface AppProps {
   activeCaseName: string;
   caseActivationID: string;
   initialView?: Extract<ViewMode, 'timeline' | 'operations'>;
+  // What the address asked for when the page loaded or the case opened: the
+  // view, the shown event, the Case lane and the filters (utils/urlState.ts).
+  initialUrlState?: UrlState;
+  // Why this tab shows what it shows, such as a link to another case.
+  notice?: string;
   onCloseCase: (caseActivationID: string) => Promise<void>;
   onSwitchCase: (caseActivationID: string, caseName: string) => Promise<void>;
   onServiceCaseChanged: (appState: ServerAppState) => void;
@@ -174,11 +209,17 @@ function App({
   activeCaseName,
   caseActivationID,
   initialView = 'timeline',
+  initialUrlState,
+  notice: initialNotice,
   onCloseCase,
   onSwitchCase,
   onServiceCaseChanged,
 }: AppProps) {
-  const [viewMode, setViewMode] = useState<ViewMode>(initialView);
+  const [viewMode, setViewMode] = useState<ViewMode>(initialUrlState?.view ?? initialView);
+  const [caseLane, setCaseLane] = useState<CaseLane>(initialUrlState?.lane ?? DEFAULT_CASE_LANE);
+  const [notice, setNotice] = useState<CaseNotice | null>(
+    initialNotice ? { id: 0, message: initialNotice } : null,
+  );
   const timelineShown = viewMode === 'timeline';
   const caseShown = viewMode === 'case';
   const compactLayout = useMediaQuery('(max-width: 68.75em)') ?? false;
@@ -207,10 +248,10 @@ function App({
   const [timelineSelectionHistory, setTimelineSelectionHistory] = useState<{
     entries: TimelineHistoryEntry[];
     index: number;
-  }>({
-    entries: [CONFIGURED_TIMELINE_SELECTION],
+  }>(() => ({
+    entries: [initialUrlState ? addressedSelection(initialUrlState) : CONFIGURED_TIMELINE_SELECTION],
     index: 0,
-  });
+  }));
   const {
     meta,
     bootstrapError,
@@ -271,6 +312,8 @@ function App({
     setSortMode,
     timelineView: currentView,
     showTimelineView,
+    showAddressedFilters,
+    debouncedSearch,
     observationTimeAvailable,
     brushSelection,
     setBrushSelection,
@@ -306,7 +349,14 @@ function App({
     undoTagMerge,
     noteAnnotationsChanged,
     setEventCommentCount,
-  } = useAppState({ caseName: activeCaseName, timelineActive: timelineShown });
+  } = useAppState({
+    caseName: activeCaseName,
+    timelineActive: timelineShown,
+    initialFilters: initialUrlState && {
+      filters: initialUrlState.filters,
+      forceIncludeOutliers: initialUrlState.fullCase,
+    },
+  });
   const exclusionHiddenRows = useExclusionHiddenRows(exclusionFilters, meta?.timeline_rows, timelineShown);
 
   // A hidden Timeline's histogram measures no width. Keep the bucket count it
@@ -332,12 +382,47 @@ function App({
     inspectSelectedEvent,
   } = useInspectorStack(selectedEvent, eventDetail, setDetailPanelVisible);
 
+  // The event an address asked to show, while its details load (a reload,
+  // a link, Back or Forward). The address keeps it meanwhile.
+  const [addressedEventId, setAddressedEventId] = useState<string | null>(
+    initialUrlState?.eventId ?? null,
+  );
+  const addressedEventRequestRef = useRef(0);
+  const cancelAddressedEvent = useCallback(() => {
+    addressedEventRequestRef.current += 1;
+    setAddressedEventId(null);
+  }, []);
+
+  // An analyst's view change, selection or pivot adds a history entry; any
+  // other change of what the address holds replaces the current one.
+  const showAddressRef = useRef<(search: string) => void>(() => {});
+  const requestHistoryEntry = useUrlHistory(useMemo(() => formatUrlState({
+    caseName: activeCaseName,
+    view: viewMode,
+    eventId: addressedEventId ?? (showDetailPanel ? selectedEvent?.event_id ?? null : null),
+    lane: caseLane,
+    filters: { ...filters, search: debouncedSearch },
+    fullCase: forceIncludeOutliers,
+  }), [
+    activeCaseName,
+    addressedEventId,
+    caseLane,
+    debouncedSearch,
+    filters,
+    forceIncludeOutliers,
+    selectedEvent?.event_id,
+    showDetailPanel,
+    viewMode,
+  ]), (search) => showAddressRef.current(search));
+
   // Invalidate pending drill-downs at the start of a navigation action, even
   // before React commits the new row or panel visibility.
   const selectEvent = useCallback((event: EventSummary) => {
     invalidateInspection();
+    cancelAddressedEvent();
+    requestHistoryEntry();
     selectTimelineEvent(event);
-  }, [invalidateInspection, selectTimelineEvent]);
+  }, [cancelAddressedEvent, invalidateInspection, requestHistoryEntry, selectTimelineEvent]);
 
   const selectNext = useCallback(() => {
     invalidateInspection();
@@ -350,9 +435,68 @@ function App({
   }, [invalidateInspection, selectPrevTimelineEvent]);
 
   const setShowDetailPanel = useCallback((visible: boolean) => {
-    if (!visible) invalidateInspection();
+    if (!visible) {
+      invalidateInspection();
+      cancelAddressedEvent();
+    }
     setDetailPanelVisible(visible);
-  }, [invalidateInspection, setDetailPanelVisible]);
+  }, [cancelAddressedEvent, invalidateInspection, setDetailPanelVisible]);
+
+  // Shows the event an address names, without a history entry of its own:
+  // a loaded row at once, another one once its details load. An event that
+  // no longer loads leaves the details closed.
+  const showAddressedEvent = useCallback((eventId: string | null) => {
+    cancelAddressedEvent();
+    if (!eventId) {
+      setShowDetailPanel(false);
+      return;
+    }
+    if (selectedEvent?.event_id === eventId) {
+      setDetailPanelVisible(true);
+      return;
+    }
+    const loaded = events.find((event) => event.event_id === eventId);
+    if (loaded) {
+      invalidateInspection();
+      selectTimelineEvent(loaded);
+      return;
+    }
+    const request = addressedEventRequestRef.current;
+    setAddressedEventId(eventId);
+    void api.getEventDetail(eventId).then((detail) => {
+      if (request !== addressedEventRequestRef.current) return;
+      setAddressedEventId(null);
+      invalidateInspection();
+      selectTimelineEvent(detail);
+      showEventDetail(detail);
+    }, (error: unknown) => {
+      if (request !== addressedEventRequestRef.current) return;
+      console.warn('The event of the address could not be loaded:', error);
+      setAddressedEventId(null);
+    });
+  }, [
+    cancelAddressedEvent,
+    events,
+    invalidateInspection,
+    selectTimelineEvent,
+    selectedEvent?.event_id,
+    setDetailPanelVisible,
+    setShowDetailPanel,
+    showEventDetail,
+  ]);
+
+  // The event of the address the page opened with.
+  const initialEventIdRef = useRef(initialUrlState?.eventId ?? null);
+  useEffect(() => {
+    const eventId = initialEventIdRef.current;
+    initialEventIdRef.current = null;
+    if (eventId) showAddressedEvent(eventId);
+    // Once, when the case opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => () => {
+    addressedEventRequestRef.current += 1;
+  }, []);
 
   // Selection can also be cleared by a data refresh. Invalidate those changes
   // before asynchronous work can attach to the newly committed inspector.
@@ -467,9 +611,10 @@ function App({
 
   // Opening the Case view from another view closes the evidence details.
   const navigate = useCallback((view: ViewMode) => {
+    requestHistoryEntry();
     if (view === 'case' && viewMode !== 'case') setShowDetailPanel(false);
     setViewMode(view);
-  }, [setShowDetailPanel, viewMode]);
+  }, [requestHistoryEntry, setShowDetailPanel, viewMode]);
   const showTimeline = useCallback(() => navigate('timeline'), [navigate]);
 
   // The agent run whose items the Case view shows, until the analyst clears it.
@@ -482,6 +627,7 @@ function App({
   const viewRunInCase = useCallback((run: AgentRun) => {
     setCaseRunFilter({ runId: run.run_id, label: run.scenario_name });
     setCaseViewKey((key) => key + 1);
+    setCaseLane(DEFAULT_CASE_LANE);
     navigate('case');
   }, [navigate]);
 
@@ -528,6 +674,48 @@ function App({
     selectEvent(event);
     setViewMode('timeline');
   }, [resetFilters, selectEvent, setBrushSelection, setForceIncludeOutliers]);
+
+  // Back or Forward: show what the entry's address holds. An entry of another
+  // case, which this tab showed before a switch, shows nothing of it.
+  const showAddress = useCallback((search: string) => {
+    const address = parseUrlState(search);
+    if (address.caseName && address.caseName !== activeCaseName) {
+      setNotice({
+        id: Date.now(),
+        message: `That page was for case “${address.caseName}”, which is not open in this tab. Case “${activeCaseName}” stays open.`,
+      });
+      return;
+    }
+    setViewMode(address.view ?? initialView);
+    setCaseLane(address.lane ?? DEFAULT_CASE_LANE);
+    const shownFilters = filterParams({ ...filters, search: debouncedSearch }, forceIncludeOutliers).toString();
+    if (filterParams(address.filters, address.fullCase).toString() !== shownFilters) {
+      showAddressedFilters({ filters: address.filters, forceIncludeOutliers: address.fullCase });
+      setTimelineSelectionHistory({ entries: [addressedSelection(address)], index: 0 });
+    }
+    showAddressedEvent(address.eventId);
+  }, [
+    activeCaseName,
+    debouncedSearch,
+    filters,
+    forceIncludeOutliers,
+    initialView,
+    showAddressedEvent,
+    showAddressedFilters,
+  ]);
+  useLayoutEffect(() => {
+    showAddressRef.current = showAddress;
+  }, [showAddress]);
+
+  // The title names the shown event, the view and the case.
+  const titledEvent = (timelineShown || caseShown) && showDetailPanel ? selectedEvent : null;
+  const title = documentTitle(viewMode, activeCaseName, titledEvent && (titledEvent.title || titledEvent.entity));
+  useEffect(() => {
+    document.title = title;
+  }, [title]);
+  useEffect(() => () => {
+    document.title = 'THOR Lens';
+  }, []);
 
   // A write that failed takes the notice slot: it names the write and the
   // server's reason, and stays until it is dismissed or replaced.
@@ -840,6 +1028,7 @@ function App({
   // view already shown only brings its selected row back into view.
   const pivotTo = useCallback(
     (selection: TimelineSelectionSnapshot, after: TimelineView, seed: EventSummary | null, shows: string) => {
+      requestHistoryEntry();
       const before = currentView;
       const selectedBefore = selectedEvent;
       if (JSON.stringify(after) !== JSON.stringify(before)) {
@@ -859,7 +1048,7 @@ function App({
       }
       showPivotView(after, seed);
     },
-    [currentView, pushTimelineSelectionHistory, selectedEvent, showPivotView, showUndo]
+    [currentView, pushTimelineSelectionHistory, requestHistoryEntry, selectedEvent, showPivotView, showUndo]
   );
 
   // A search pivot keeps the order and leaves a selected range.
@@ -1433,15 +1622,15 @@ function App({
       onSetCaseDisposition={handleSetInspectedCaseDisposition}
       onShowRelatedLocation={(value) => {
         showRelatedByLocation(value);
-        if (viewMode === 'case') setViewMode('timeline');
+        if (viewMode === 'case') navigate('timeline');
       }}
       onShowRelatedTime={() => {
         showRelatedByTime(inspectedEvent);
-        if (viewMode === 'case') setViewMode('timeline');
+        if (viewMode === 'case') navigate('timeline');
       }}
       onShowRelatedElement={(value) => {
         showRelatedByElement(value);
-        if (viewMode === 'case') setViewMode('timeline');
+        if (viewMode === 'case') navigate('timeline');
       }}
       parentEvent={inspectorParent}
       referenceTarget={inspectedEntry?.referenceTarget}
@@ -1456,6 +1645,8 @@ function App({
     <CaseView
       key={caseViewKey}
       selectedEventId={selectedEvent?.event_id || null}
+      lane={caseLane}
+      onLaneChange={setCaseLane}
       refreshVersion={caseRefreshVersion}
       onSelectEvent={selectEvent}
       onAnnotationsChanged={handleCaseAnnotationsChanged}
@@ -1555,6 +1746,23 @@ function App({
 
   return (
     <PageShell currentView={viewMode} {...shellProps}>
+      {notice ? (
+        <RoleAlert
+          key={notice.id}
+          role="status"
+          variant="light"
+          color="forensicYellow"
+          icon={<IconInfoCircle size={16} />}
+          m="xs"
+          py="xs"
+          withCloseButton
+          closeButtonLabel="Dismiss notice"
+          onClose={() => setNotice(null)}
+        >
+          {notice.message}
+        </RoleAlert>
+      ) : null}
+
       <ViewRouter
         view={viewMode}
         timeline={timelineView}
@@ -1607,6 +1815,7 @@ function App({
           <TextSelectionMenu
             onAddToExclusion={requestExclusion}
             onSearchFor={(text) => {
+              requestHistoryEntry();
               applySearch(text);
               setViewMode('timeline');
             }}
@@ -1619,15 +1828,15 @@ function App({
             onClose={closeContextMenu}
             onShowRelatedLocation={(value) => {
               showRelatedByLocation(value);
-              setViewMode('timeline');
+              navigate('timeline');
             }}
             onShowRelatedTime={() => {
               if (contextMenuState) showRelatedByTime(contextMenuState.event);
-              setViewMode('timeline');
+              navigate('timeline');
             }}
             onShowRelatedElement={(value) => {
               showRelatedByElement(value);
-              setViewMode('timeline');
+              navigate('timeline');
             }}
             onToggleBookmark={(event) => void toggleEventBookmark(event)}
             onTag={focusTagOf}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Box, Button, Center, Loader, Stack, Text } from '@mantine/core';
 import { IconAlertCircle, IconRefresh } from '@tabler/icons-react';
 import App, { type ViewMode } from './App';
@@ -7,6 +7,7 @@ import type { CaseRemovalNotice } from './components/CaseList';
 import { activateCase, bindCaseAPIToAppState, closeCase, getAppState } from './api/client';
 import type { ServerAppState } from './api/types';
 import { readableError } from './utils/setupImport';
+import { parseUrlState, type UrlState } from './utils/urlState';
 
 type BootstrapState =
   | { status: 'loading'; message?: string }
@@ -17,6 +18,8 @@ type BootstrapState =
       caseKey: string;
       appState: ServerAppState;
       initialView: Extract<ViewMode, 'timeline' | 'operations'>;
+      initialUrlState?: UrlState;
+      notice?: string;
     };
 
 interface BootstrapError {
@@ -45,24 +48,56 @@ export default function RootApp() {
   const [setupInitialTab, setSetupInitialTab] = useState<SetupTab>('import');
   const [setupCaseNotice, setSetupCaseNotice] = useState<CaseRemovalNotice | undefined>();
 
+  // A link to a case that was not open when the page loaded: it opens when
+  // its case is opened in this tab. A link never opens a case by itself,
+  // since that closes the open case for every tab, MCP and the AI workers.
+  const pendingLinkRef = useRef<UrlState | null>(null);
+
+  // The address's view, shown event, lane and filters open with the case it
+  // names, or with any case when it names none.
   const showAppState = useCallback((
     appState: ServerAppState,
     requestedView: Extract<ViewMode, 'timeline' | 'operations'> = 'timeline',
     requestedSetupTab?: SetupTab,
+    pageLoad = false,
   ) => {
     bindCaseAPIToAppState(appState);
     setSetupCaseNotice(undefined);
     const activeCaseName = appState.active_case?.name;
+    const pendingLink = pendingLinkRef.current;
+    const address = pendingLink && pendingLink.caseName === activeCaseName
+      ? pendingLink
+      : parseUrlState(window.location.search);
+    if (address === pendingLink) pendingLinkRef.current = null;
+    if (pageLoad && address.caseName && address.caseName !== activeCaseName) {
+      pendingLinkRef.current = address;
+    }
     if (appState.mode === 'ready' && activeCaseName) {
+      const addressFits = !address.caseName || address.caseName === activeCaseName;
       setBootstrap({
         status: 'ready',
         caseKey: activeCaseName,
         appState,
         initialView: appState.mcp?.binding_mode === 'receiver' ? 'operations' : requestedView,
+        initialUrlState: addressFits ? address : undefined,
+        notice: pageLoad && !addressFits
+          ? `This link is for case “${address.caseName}”, but case “${activeCaseName}” is open. The link's `
+            + `view, filters and event are shown once case “${address.caseName}” is opened in this tab: `
+            + `Switch case… in the case menu, which closes case “${activeCaseName}” for every tab.`
+          : undefined,
       });
       return;
     }
 
+    if (pageLoad && address.caseName) {
+      setSetupInitialTab('cases');
+      setSetupCaseNotice({
+        kind: 'warning',
+        message: `This link is for case “${address.caseName}”, which is not open. Open it here to see the linked view.`,
+      });
+      setBootstrap({ status: 'setup', appState });
+      return;
+    }
     setSetupInitialTab(
       requestedSetupTab
       ?? (appState.mcp?.binding_mode === 'receiver' ? 'receiver' : 'cases'),
@@ -78,6 +113,8 @@ export default function RootApp() {
     if (appState.mode !== 'setup') {
       throw new Error('THOR Lens did not return to the start page.');
     }
+    // A reload of the start page does not offer the closed case's link.
+    window.history.replaceState(null, '', window.location.pathname);
     setSetupCaseNotice(undefined);
     setSetupInitialTab(targetTab);
     setBootstrap({ status: 'setup', appState });
@@ -156,6 +193,7 @@ export default function RootApp() {
           appState,
           'timeline',
           appState.mcp?.binding_mode === 'receiver' ? 'receiver' : 'import',
+          true,
         );
       })
       .catch((error: unknown) => {
@@ -173,6 +211,8 @@ export default function RootApp() {
         activeCaseName={bootstrap.appState.active_case?.name || bootstrap.caseKey}
         caseActivationID={bootstrap.appState.mcp?.case_activation_id || ''}
         initialView={bootstrap.initialView}
+        initialUrlState={bootstrap.initialUrlState}
+        notice={bootstrap.notice}
         onCloseCase={(caseActivationID) => handleCloseCase(caseActivationID, 'cases')}
         onSwitchCase={(caseActivationID, targetCaseName) => handleSwitchCase(
           caseActivationID,
