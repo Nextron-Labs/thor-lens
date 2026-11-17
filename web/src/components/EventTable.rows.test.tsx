@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { MantineProvider } from '@mantine/core';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { EventSummary } from '../api/types';
 import { DEFAULT_FILTERS } from '../hooks/useAppState';
@@ -200,6 +200,41 @@ describe('EventTable row copy', { timeout: 15_000 }, () => {
 
     expect((await screen.findByRole('alert')).textContent)
       .toBe('The row could not be copied. Select its text and copy it manually.');
+  });
+});
+
+// What a cell shows only on hover, its title, a row with keyboard focus
+// shows in place: its cells wrap instead of ending in an ellipsis.
+describe('EventTable row with keyboard focus', { timeout: 15_000 }, () => {
+  const wrapped = (row: HTMLElement) => [...row.querySelectorAll('td')].map((cell) => cell.style.whiteSpace);
+
+  it('shows every value of the row in full', () => {
+    renderTable([PLAIN, RICH]);
+    const row = bodyRows()[1];
+    expect(within(row).queryByText('lateral')).toBeNull();
+
+    act(() => row.focus());
+
+    expect(new Set(wrapped(row))).toEqual(new Set(['normal']));
+    // Every tag, not two and +1, and why the event is marked live.
+    expect(within(row).getByText('lateral')).toBeTruthy();
+    expect(within(row).getByText(/source scan is still receiving data/)).toBeTruthy();
+    expect(new Set(wrapped(bodyRows()[0]))).toEqual(new Set(['nowrap']));
+
+    act(() => row.blur());
+    expect(new Set(wrapped(row))).toEqual(new Set(['nowrap']));
+  });
+
+  it('keeps a clicked row on one line', () => {
+    renderTable([PLAIN, RICH]);
+    const row = bodyRows()[1];
+
+    fireEvent.mouseDown(row);
+    act(() => row.focus());
+    fireEvent.click(row);
+
+    expect(new Set(wrapped(row))).toEqual(new Set(['nowrap']));
+    expect(within(row).queryByText('lateral')).toBeNull();
   });
 });
 

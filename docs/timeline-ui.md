@@ -414,6 +414,26 @@ its visible cells, separated by tabs, unless text is selected. Selecting useful
 text also offers **Search for this** and **Copy string**, and below them
 **Add to exclusion filters** and, for a path, **Add parent path to exclusions**.
 
+The table renders only the rows near its viewport, and the selected row
+wherever it is, so that a long list scrolls and resizes its columns as quickly
+as a short one. It keeps at most 2,000 loaded rows, the most one request
+returns, so that a live refresh reloads them in one request: scrolling on
+drops the rows furthest back, and scrolling back loads them again. The
+selection, `j` and `k`, the event menu, row copy, and the scroll position kept
+across views work wherever the rows are.
+
+**Timeline Time (UTC)** and **Observed (UTC)** are wide enough by default for a
+timestamp with its seconds. A value that does not fit its column ends in an
+ellipsis, and its tooltip names it in full (a time with its fraction of a
+second, a type, a time kind). A row with keyboard focus, from `Tab`, `j`, or
+`k`, wraps its cells instead, so that it shows these values, every tag, and why
+a **Live** row is marked without a pointer; a clicked row stays on one line.
+The **Columns** menu repeats the descriptions that the time columns' headers
+show on hover. Each column's resize handle is a 24 px target on the column's
+edge, and the arrow keys resize a focused one. Column widths saved by an
+earlier version are kept, except the earlier defaults of the time columns,
+which become the wider ones.
+
 A saved exclusion hides every row whose entity, title, or raw record contains
 its text, ignoring case, in every view, every browser tab, later sessions, and
 the AI runs. So `Shift+F`, `Shift+P`, the event menu's exclusions, and the
