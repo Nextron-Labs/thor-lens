@@ -408,6 +408,31 @@ const CELL_STYLE: React.CSSProperties = {
 };
 const SCORE_CELL_STYLE: React.CSSProperties = { ...CELL_STYLE, paddingInline: 4 };
 
+// Rows the table renders beyond each edge of its viewport, and the step in
+// which the rendered rows move: scrolling re-renders the table every few
+// rows, not on every pixel.
+const OVERSCAN_ROWS = 20;
+const WINDOW_STEP_ROWS = 10;
+// The rows rendered while the viewport's height is not known yet.
+const INITIAL_WINDOW_ROWS = 60;
+// A row's height until one is measured.
+const DEFAULT_ROW_HEIGHT = 29;
+
+interface RowWindow {
+  start: number;
+  end: number;
+}
+
+// Stands in for the rows outside the window: they keep the table's height,
+// and assistive technology finds no row in their place.
+function SpacerRow({ rows, rowHeight, columns }: { rows: number; rowHeight: number; columns: number }) {
+  return (
+    <tr aria-hidden="true" data-rows={rows} style={{ height: rows * rowHeight }}>
+      <td colSpan={columns} style={{ padding: 0, border: 0 }} />
+    </tr>
+  );
+}
+
 // The visible cells of a row, separated by tabs. A row shows tabs and line
 // breaks as spaces, and the copy stays one line of cells.
 function rowText(event: EventSummary, visibleColumns: Set<ColumnId>): string {
@@ -446,6 +471,7 @@ interface EventRowProps {
   hostnameTails: ReadonlyMap<string, number>;
   onSelectEvent: (event: EventSummary) => void;
   onCopyRow: (text: string) => void;
+  onFocusChange: (eventId: string, focused: boolean) => void;
   onOpenContextMenu?: (event: EventSummary, position: { x: number; y: number }) => void;
 }
 
@@ -461,6 +487,7 @@ const EventRow = memo(function EventRow({
   hostnameTails,
   onSelectEvent,
   onCopyRow,
+  onFocusChange,
   onOpenContextMenu,
 }: EventRowProps) {
   const receiving = event.scan_state === 'receiving';
@@ -471,6 +498,12 @@ const EventRow = memo(function EventRow({
       className={ROW_CLASS_NAME}
       data-with-row-border
       data-hover
+      onFocus={(focusEvent) => {
+        if (focusEvent.target === focusEvent.currentTarget) onFocusChange(event.event_id, true);
+      }}
+      onBlur={(blurEvent) => {
+        if (blurEvent.target === blurEvent.currentTarget) onFocusChange(event.event_id, false);
+      }}
       onClick={(clickEvent) => {
         clickEvent.currentTarget.focus({ preventScroll: true });
         onSelectEvent(event);
@@ -508,8 +541,6 @@ const EventRow = memo(function EventRow({
         borderLeft: selected
           ? '2px solid var(--mantine-color-forensicBlue-5)'
           : receiving ? '2px solid var(--mantine-color-cyan-6)' : undefined,
-        contentVisibility: 'auto',
-        containIntrinsicSize: '33px',
       }}
     >
       {ALL_COLUMNS.map((column) => visibleColumns.has(column.id) && (
@@ -640,6 +671,14 @@ export function EventTable({
       : DEFAULT_COLUMN_WIDTHS,
     getInitialValueInEffect: false,
   });
+  const [rowHeight, setRowHeight] = useState(DEFAULT_ROW_HEIGHT);
+  const [rowWindow, setRowWindow] = useState<RowWindow>({ start: 0, end: INITIAL_WINDOW_ROWS });
+  // The row with the keyboard focus stays rendered until the focus leaves
+  // it: the selection moves the focus from it to the next row.
+  const [focusedEventId, setFocusedEventId] = useState<string | null>(null);
+  const changeRowFocus = useCallback((eventId: string, focused: boolean) => {
+    setFocusedEventId((current) => (focused ? eventId : current === eventId ? null : current));
+  }, []);
   const [initializedColumnGroups, setInitializedColumnGroups] = useLocalStorage<
     RecommendedColumnGroup[]
   >({
@@ -785,6 +824,7 @@ export function EventTable({
   const selectedEventIndex = selectedEventId
     ? events.findIndex(event => event.event_id === selectedEventId)
     : -1;
+  const hasEvents = events.length > 0;
 
   const handledRevealRef = useRef(revealRequest);
 
@@ -823,23 +863,67 @@ export function EventTable({
     }
   }, [loading, settledRevealRequest]);
 
-  // Rows put in front of the list leave the shown rows where they are. The
-  // viewport has no browser scroll anchoring, so this is the only adjustment.
-  const firstEventIdRef = useRef<string | undefined>(undefined);
+  // Rows put in front of the list, or dropped from its front when it keeps
+  // too many, leave the shown rows where they are. The viewport has no
+  // browser scroll anchoring, so this is the only adjustment.
+  const previousEventsRef = useRef(events);
   useLayoutEffect(() => {
-    const previousFirst = firstEventIdRef.current;
-    firstEventIdRef.current = events[0]?.event_id;
-    const added = events.findIndex((event) => event.event_id === previousFirst);
-    const rows = viewportRef.current?.querySelector('tbody')?.rows;
-    if (added > 0 && viewportRef.current && rows) {
-      viewportRef.current.scrollTop += rows[added].offsetTop - rows[0].offsetTop;
+    const previous = previousEventsRef.current;
+    previousEventsRef.current = events;
+    const viewport = viewportRef.current;
+    if (!viewport || previous.length === 0 || events.length === 0) return;
+    // The list goes on as it did after the rows in front: not a new list
+    // that holds the previous first row elsewhere.
+    const continues = (longer: EventSummary[], shorter: EventSummary[], offset: number) => (
+      shorter.length < 2 || longer[offset + 1]?.event_id === shorter[1].event_id
+    );
+    const added = events.findIndex((event) => event.event_id === previous[0].event_id);
+    if (added > 0 && continues(events, previous, added)) {
+      viewport.scrollTop += added * rowHeight;
+      return;
     }
-  }, [events]);
+    const dropped = added < 0 ? previous.findIndex((event) => event.event_id === events[0].event_id) : 0;
+    if (dropped > 0 && continues(previous, events, dropped)) viewport.scrollTop -= dropped * rowHeight;
+  }, [events, rowHeight]);
+
+  // The rows near the viewport, in steps of WINDOW_STEP_ROWS. A hidden
+  // Timeline (another view shown) keeps its window.
+  const updateRowWindow = useCallback(() => {
+    const viewport = viewportRef.current;
+    if (!viewport || viewport.clientHeight === 0) return;
+    const headerHeight = viewport.querySelector('thead')?.offsetHeight ?? 0;
+    const first = Math.floor(Math.max(0, viewport.scrollTop - headerHeight) / rowHeight);
+    const last = Math.ceil((viewport.scrollTop + viewport.clientHeight) / rowHeight);
+    const start = Math.max(0, Math.floor((first - OVERSCAN_ROWS) / WINDOW_STEP_ROWS) * WINDOW_STEP_ROWS);
+    const end = Math.ceil((last + OVERSCAN_ROWS) / WINDOW_STEP_ROWS) * WINDOW_STEP_ROWS;
+    setRowWindow((current) => (current.start === start && current.end === end ? current : { start, end }));
+  }, [rowHeight]);
+
+  useLayoutEffect(updateRowWindow, [events.length, updateRowWindow]);
+
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+    const observer = new ResizeObserver(updateRowWindow);
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, [updateRowWindow]);
+
+  // Rows are one line high, and a row that wraps is higher: measure the
+  // lowest of the first rendered rows.
+  useLayoutEffect(() => {
+    const rows = viewportRef.current?.querySelectorAll<HTMLElement>('tbody > tr:not([aria-hidden])') ?? [];
+    const heights = [...rows].slice(0, 3).map((row) => row.getBoundingClientRect().height).filter((height) => height > 0);
+    if (heights.length === 0) return;
+    const measured = Math.min(...heights);
+    if (Math.abs(measured - rowHeight) > 0.5) setRowHeight(measured);
+  }, [hasEvents, rowHeight, visibleColumns]);
 
   // Infinite scroll: load more when near either end
   const handleScroll = useCallback(() => {
     const viewport = viewportRef.current;
     if (!viewport) return;
+    updateRowWindow();
 
     const { scrollTop, scrollHeight, clientHeight } = viewport;
     if (hasEarlier && !loadingEarlier && scrollTop < 200) {
@@ -850,7 +934,7 @@ export function EventTable({
     if (hasMore && !loadingMore && scrollHeight - scrollTop - clientHeight < 200) {
       onLoadMore();
     }
-  }, [hasEarlier, loadingEarlier, onLoadEarlier, loadingMore, hasMore, onLoadMore]);
+  }, [hasEarlier, loadingEarlier, onLoadEarlier, loadingMore, hasMore, onLoadMore, updateRowWindow]);
 
   // Attach scroll listener
   useEffect(() => {
@@ -883,6 +967,21 @@ export function EventTable({
       [columnId]: Math.max(minimumColumnWidth(columnId), previous[columnId] + delta),
     }));
   };
+
+  const renderedColumns = ALL_COLUMNS.filter((column) => visibleColumns.has(column.id));
+  // The rows of the window, and the selected and the focused row wherever
+  // they are: they keep the keyboard focus when the window moves away.
+  const windowStart = Math.min(rowWindow.start, events.length);
+  const windowEnd = Math.min(rowWindow.end, events.length);
+  const focusedEventIndex = focusedEventId
+    ? events.findIndex((event) => event.event_id === focusedEventId)
+    : -1;
+  const renderedRanges: Array<[number, number]> = [...new Set([selectedEventIndex, focusedEventIndex])]
+    .filter((index) => index >= 0 && (index < windowStart || index >= windowEnd))
+    .map((index): [number, number] => [index, index + 1]);
+  if (windowEnd > windowStart) renderedRanges.push([windowStart, windowEnd]);
+  renderedRanges.sort((left, right) => left[0] - right[0]);
+  const renderedEnd = renderedRanges.length > 0 ? renderedRanges[renderedRanges.length - 1][1] : 0;
 
   if (loading && events.length === 0) {
     return (
@@ -1022,24 +1121,36 @@ export function EventTable({
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
-            {events.map((event, index) => {
-              const isSelected = event.event_id === selectedEventId;
-              return (
-                <EventRow
-                  key={event.event_id}
-                  event={event}
-                  selected={isSelected}
-                  tabbable={isSelected || (selectedEventIndex === -1 && index === 0)}
-                  rowRef={isSelected ? selectedRef : undefined}
-                  visibleColumns={visibleColumns}
-                  comparedHostnames={comparedHostnames}
-                  hostnameTails={hostnameTails}
-                  onSelectEvent={onSelectEvent}
-                  onCopyRow={copyRow}
-                  onOpenContextMenu={onOpenContextMenu}
-                />
-              );
+            {renderedRanges.flatMap(([start, end], rangeIndex) => {
+              const previousEnd = rangeIndex === 0 ? 0 : renderedRanges[rangeIndex - 1][1];
+              const rows: React.ReactNode[] = start > previousEnd
+                ? [<SpacerRow key={`spacer-${rangeIndex}`} rows={start - previousEnd} rowHeight={rowHeight} columns={renderedColumns.length} />]
+                : [];
+              for (let index = start; index < end; index += 1) {
+                const event = events[index];
+                const isSelected = index === selectedEventIndex;
+                rows.push(
+                  <EventRow
+                    key={event.event_id}
+                    event={event}
+                    selected={isSelected}
+                    tabbable={isSelected || (selectedEventIndex === -1 && index === renderedRanges[0][0])}
+                    rowRef={isSelected ? selectedRef : undefined}
+                    visibleColumns={visibleColumns}
+                    comparedHostnames={comparedHostnames}
+                    hostnameTails={hostnameTails}
+                    onSelectEvent={onSelectEvent}
+                    onCopyRow={copyRow}
+                    onFocusChange={changeRowFocus}
+                    onOpenContextMenu={onOpenContextMenu}
+                  />,
+                );
+              }
+              return rows;
             })}
+            {renderedEnd < events.length ? (
+              <SpacerRow key="spacer-end" rows={events.length - renderedEnd} rowHeight={rowHeight} columns={renderedColumns.length} />
+            ) : null}
           </Table.Tbody>
         </Table>
         {/* Loading more indicator */}
