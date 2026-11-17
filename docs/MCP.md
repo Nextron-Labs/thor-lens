@@ -311,6 +311,14 @@ Stdio mode does not take the per-case process lock that a web service holds, so 
 client can start it while another THOR Lens process has the same case open. It
 queries and annotates the case but never touches agent runs.
 
+A stdio session holds a shared lock of its own instead, `.thorlens.shared.lock`
+in the case directory, until it exits. Other stdio sessions and web services
+open the case as before, but `thorlens import --replace` refuses the case while
+a session runs, because the session would go on writing to the case that the
+import renames away. A session that starts while such an import runs stops with
+`case <name> is being replaced by thorlens import --replace`; start it again
+once the import has finished.
+
 Example client configuration:
 
 ```json
@@ -525,6 +533,45 @@ surfaced through the Case API and web interface. There is no public MCP tool for
 writing one directly. Each assessment uses the canonical verdict set
 `malicious`, `suspicious`, `benign`, or `unknown` and retains confidence,
 summary, engine-approved evidence references, and run/model/schema provenance.
+
+### Concurrent tool calls
+
+At most 16 tool calls run at once on an open case, counted over every
+transport and client together: Streamable HTTP, the legacy SSE transport and
+stdio. A call over that waits for a running call to finish, for at most 30
+seconds, and holds no query lease while it waits. If no call finishes in that
+time, it is refused with a tool error that a client can retry:
+
+```json
+{
+  "error": "THOR Lens is busy: 16 MCP tool calls are running and none finished within 30s; retry the call",
+  "retryable": true,
+  "max_concurrent_tool_calls": 16
+}
+```
+
+The refusal carries `_meta.thor_lens_case_activation_id` like every result.
+A call that is waiting when the case closes is refused with
+`active case is being deactivated`. The built-in agents send one call at a time
+per run, so they reach the limit only with many runs at once. Earlier versions
+ran every call at once.
+
+### Mutation log
+
+Every call of a tool that writes (the tools whose `readOnlyHint` is false; see
+[Tool annotations](#tool-annotations)) leaves one `info` line in the service
+log, whether it changed something, changed nothing, or failed. The line has
+`tool`, `session` (the `Mcp-Session-Id` of a Streamable HTTP session, the SSE
+session, or `stdio`), `client` (the name the client gave in `initialize`, when
+known), `run_id` (when the call names an agent run, or `begin_agent_run`
+registered one), `events` (the event IDs the call named), `changed` (the
+annotations, selections, filters or runs it added, changed or removed),
+`hidden_events` (for `add_exclusion_filter`), `result` (`applied`,
+`unchanged`, `error`, or `panic`) and `duration_ms`. It never holds a tag,
+comment, label, selection name, pattern, reason or run token. A panic in a tool
+or resource handler is logged at `error` with its value and stack; the client
+gets the JSON-RPC error described under [Errors](#errors). Earlier versions
+logged neither.
 
 ## Tool reference
 

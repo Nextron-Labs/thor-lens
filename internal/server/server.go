@@ -288,6 +288,14 @@ func run(ctx context.Context, cfg Config) error {
 		if strings.TrimSpace(cfg.CaseDir) == "" {
 			return fmt.Errorf("--mcp-stdio requires --case")
 		}
+		// The shared case lock, held until the session ends, lets a web
+		// service and other sessions open the case but makes import
+		// --replace refuse it.
+		sharedLock, err := lockCaseShared(cfg.CaseDir)
+		if err != nil {
+			return err
+		}
+		defer sharedLock.Close()
 		queryEngine, err := storage.NewDuckDBEngineWithOptions(cfg.CaseDir, cfg.QueryOptions())
 		if err != nil {
 			return fmt.Errorf("failed to initialize query engine: %w", err)
@@ -374,7 +382,7 @@ func run(ctx context.Context, cfg Config) error {
 
 	httpServer := &http.Server{
 		Addr:              addr,
-		Handler:           guardRequests(mux),
+		Handler:           logRequests(guardRequests(mux)),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    1 << 20,
@@ -451,7 +459,7 @@ func newSeparateMCPHTTPServer(cfg Config, host *caseHost) *http.Server {
 	host.registerMCPRoutes(mux)
 	return &http.Server{
 		Addr:              fmt.Sprintf("127.0.0.1:%d", mcpPort),
-		Handler:           guardRequests(mux),
+		Handler:           logRequests(guardRequests(mux)),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    1 << 20,

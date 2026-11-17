@@ -16,6 +16,14 @@ import (
 // and is never stale.
 const caseLockFileName = ".thorlens.lock"
 
+// sharedCaseLockFileName is the lock that an MCP stdio session (serve
+// --mcp-stdio) holds shared for as long as it has the case open. A web service
+// does not take it, so a service and any number of stdio sessions can have the
+// case open at once. `thorlens import --replace` takes it exclusively, as it
+// does the case lock (see lockCaseForReplacement in internal/importer), and so
+// refuses a case that a stdio session has open.
+const sharedCaseLockFileName = ".thorlens.shared.lock"
+
 // caseOpenElsewhereError reports that another THOR Lens process has the case
 // open.
 type caseOpenElsewhereError struct {
@@ -74,6 +82,30 @@ func lockCase(caseDir string) (*filelock.Lock, error) {
 	default:
 		log.Warn().Err(err).Str("case", name).Str("lock_file", lockPath).
 			Msg("Could not take the case lock; another THOR Lens process opening this case will not be detected")
+		return nil, nil
+	}
+}
+
+// lockCaseShared takes the shared case lock of an MCP stdio session without
+// waiting. Only a replacing import holds that lock exclusively, so that is the
+// one error. As lockCase does, it locks nothing, and returns a nil lock that
+// is safe to Close, for a directory without meta.json and when the lock
+// cannot be taken for another reason, which is logged.
+func lockCaseShared(caseDir string) (*filelock.Lock, error) {
+	if _, err := os.Stat(filepath.Join(caseDir, "meta.json")); err != nil {
+		return nil, nil
+	}
+	name := filepath.Base(caseDir)
+	lockPath := filepath.Join(caseDir, sharedCaseLockFileName)
+	lock, err := filelock.AcquireShared(lockPath)
+	switch {
+	case err == nil:
+		return lock, nil
+	case errors.Is(err, filelock.ErrLocked):
+		return nil, fmt.Errorf("case %s is being replaced by thorlens import --replace; start the MCP stdio session again once the import has finished", name)
+	default:
+		log.Warn().Err(err).Str("case", name).Str("lock_file", lockPath).
+			Msg("Could not take the shared case lock; import --replace of this case will not see this MCP stdio session")
 		return nil, nil
 	}
 }

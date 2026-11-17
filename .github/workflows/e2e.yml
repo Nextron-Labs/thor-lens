@@ -1,0 +1,103 @@
+name: Browser test
+
+# The Playwright test of the built application (web/e2e/, `make e2e`): it
+# imports a log through the browser importer and opens the Timeline, Case,
+# Agents and Operations views. Like the Windows and macOS jobs, it runs on
+# pushes to master, every night and on request, not on every pull request,
+# because Actions minutes count on a private repository. A pull request that
+# changes the test, this workflow or the web packages runs it too.
+on:
+  push:
+    branches: [master]
+  pull_request:
+    paths:
+      - .github/workflows/e2e.yml
+      - web/e2e/**
+      - web/package-lock.json
+  schedule:
+    - cron: "47 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    name: Browser test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+
+    steps:
+      # The nightly run skips the test when the newest successful run of this
+      # workflow on master has already tested the commit that master is at.
+      - name: Compare master with the last successful run
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=true
+          if [[ "${GITHUB_EVENT_NAME}" == schedule ]]; then
+            tested="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/e2e.yml/runs?branch=master&status=success&per_page=1" \
+              --jq '.workflow_runs[0].head_sha // ""')"
+            if [[ "${tested}" == "${GITHUB_SHA}" ]]; then
+              echo "A successful run has already tested ${GITHUB_SHA}; skipping."
+              run=false
+            fi
+          fi
+          echo "run=${run}" >>"${GITHUB_OUTPUT}"
+
+      - name: Check out repository
+        if: steps.check.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        if: steps.check.outputs.run == 'true'
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Set up Node.js
+        if: steps.check.outputs.run == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install frontend dependencies
+        if: steps.check.outputs.run == 'true'
+        run: npm ci
+        working-directory: web
+
+      # Playwright's headless Chromium, of the version that package-lock.json
+      # pins, and the system libraries it needs. Locally the test uses the
+      # installed Google Chrome instead.
+      - name: Install the browser
+        if: steps.check.outputs.run == 'true'
+        run: npx playwright install --with-deps --only-shell chromium
+        working-directory: web
+
+      - name: Run the browser test
+        if: steps.check.outputs.run == 'true'
+        run: make e2e
+
+      # The HTML report holds the failed test's trace and screenshot; the
+      # service's log lines are in the log of the step above.
+      - name: Keep the Playwright report
+        if: failure() && steps.check.outputs.run == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-report
+          path: web/playwright-report/
+          if-no-files-found: ignore
+          retention-days: 14

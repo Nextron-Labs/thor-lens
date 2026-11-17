@@ -167,7 +167,7 @@ func (h *APIHandler) HandleMeta(w http.ResponseWriter, r *http.Request) {
 	}
 	snapshot, err := h.querySnapshot(r.Context())
 	if err != nil || snapshot.meta == nil {
-		writeError(w, http.StatusInternalServerError, "Metadata not available")
+		writeInternalError(w, r, "Metadata not available", err)
 		return
 	}
 	meta := snapshot.meta
@@ -926,7 +926,7 @@ func (h *APIHandler) HandleGetSelectionEvents(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if !h.requireSelection(w, selectionID) {
+	if !h.requireSelection(w, r, selectionID) {
 		return
 	}
 	eventIDs, err := h.annotations.GetSelectionEvents(selectionID)
@@ -943,7 +943,7 @@ func (h *APIHandler) HandleAddToSelection(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if !h.requireSelection(w, selectionID) {
+	if !h.requireSelection(w, r, selectionID) {
 		return
 	}
 	var req struct {
@@ -969,7 +969,7 @@ func (h *APIHandler) HandleRemoveFromSelection(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if !h.requireSelection(w, selectionID) {
+	if !h.requireSelection(w, r, selectionID) {
 		return
 	}
 	eventID := r.PathValue("eventId")

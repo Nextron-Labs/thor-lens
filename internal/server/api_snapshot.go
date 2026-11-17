@@ -123,7 +123,7 @@ func (h *APIHandler) WithQuerySnapshot(next http.Handler) http.Handler {
 			writeError(w, http.StatusBadRequest, "could not read the request body")
 			return
 		}
-		snapshot, lease, ok := h.acquireQuerySnapshot(w, expected)
+		snapshot, lease, ok := h.acquireQuerySnapshot(w, r, expected)
 		if !ok {
 			return
 		}
@@ -142,7 +142,7 @@ func (h *APIHandler) WithQuerySnapshot(next http.Handler) http.Handler {
 // expected names (0 for the current one) and loads the case metadata of that
 // generation. When it cannot, it answers the request, 409 when the case data
 // changed, and returns false. The caller releases the lease.
-func (h *APIHandler) acquireQuerySnapshot(w http.ResponseWriter, expected uint64) (*apiQuerySnapshot, *storage.QueryGenerationLease, bool) {
+func (h *APIHandler) acquireQuerySnapshot(w http.ResponseWriter, r *http.Request, expected uint64) (*apiQuerySnapshot, *storage.QueryGenerationLease, bool) {
 	lease, err := h.query.AcquireQueryGeneration(expected)
 	if err != nil {
 		if errors.Is(err, storage.ErrQueryGenerationChanged) {
@@ -150,13 +150,13 @@ func (h *APIHandler) acquireQuerySnapshot(w http.ResponseWriter, expected uint64
 			writeError(w, http.StatusConflict, "case data changed; refresh and retry")
 			return nil, nil, false
 		}
-		writeError(w, http.StatusInternalServerError, "case data is unavailable")
+		writeInternalError(w, r, "case data is unavailable", err)
 		return nil, nil, false
 	}
 	meta, scanStates, err := h.metaCache.load(h.caseDir, lease.Generation())
 	if err != nil {
 		lease.Release()
-		writeError(w, http.StatusInternalServerError, "case metadata is unavailable")
+		writeInternalError(w, r, "case metadata is unavailable", err)
 		return nil, nil, false
 	}
 	return &apiQuerySnapshot{meta: meta, scanStates: scanStates, generation: lease.Generation()}, lease, true
