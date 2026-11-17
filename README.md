@@ -1240,6 +1240,9 @@ The local HTTP API has these route groups; the web UI uses most of them:
 | Config | `GET/POST /api/config` |
 | Agents | `/api/agents/...` for scenario editing, config, runs, progress, traces, annotations, rollback, pause/resume/stop, and deletion |
 | Health | `GET/HEAD /healthz` (outside `/api`; answers with or without a case; see [Monitoring the service](#monitoring-the-service)) |
+| Agent run list | `GET /api/agents/runs`, newest first: `limit` (default 500) and `after_run`, the last `run_id` of a page, which lists the runs after it (`400` when it names no run) |
+| Agent run trace | `GET /api/agents/runs/{id}/thinking`: `after` and `before` (sequence numbers) page through the stored trace, `phase`, `kind` and `q` narrow it, `limit` is the page size (at most 5,000); see [docs/agents/trace.md](docs/agents/trace.md#http-api) |
+| Agent run outcomes | `GET /api/agents/run-outcomes?run_id=…&run_id=…` (at most 100 runs): each run's outcome as `/api/agents/runs/{id}/outcome` answers it, and the runs without a record in `not_found` |
 
 The API handlers answer an error with its status and the JSON body
 `{"error": "<message>"}`. A `500` says what failed and, when you can fix the

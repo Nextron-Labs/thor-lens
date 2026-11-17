@@ -456,45 +456,42 @@ type ThinkingLogEntry struct {
 
 // GetThinkingLog returns the thinking log for a run
 func (s *AgentService) GetThinkingLog(runID string, limit int) ([]ThinkingLogEntry, error) {
-	s.mu.RLock()
-	worker, exists := s.workers[runID]
-	s.mu.RUnlock()
-
-	if exists {
-		eng := worker.getEngine()
-		if eng != nil {
-			entries := eng.GetThinkingLog().GetRecent(limit)
-			result := make([]ThinkingLogEntry, 0, len(entries))
-			for _, e := range entries {
-				result = append(result, ThinkingLogEntry{
-					Decision: e.Decision, Details: e.Details, EventID: e.EventID, Kind: e.Kind,
-					Metadata: e.Metadata, Phase: string(e.Phase), Query: e.Query, ResultCount: e.ResultCount,
-					Summary: e.Summary, Timestamp: e.Timestamp, TodoID: e.TodoID, ToolName: e.ToolName,
-				})
-			}
-			return result, nil
-		}
+	if entries, live := s.liveThinkingLog(runID, limit); live {
+		return entries, nil
 	}
 
 	// Completed workers are removed from memory. Fall back to the durable
 	// operational trace so the existing endpoint remains useful after exit.
-	if _, err := s.statusStore.GetRun(runID); err != nil {
-		return nil, err
-	}
-	entries, err := s.statusStore.GetInvestigationTrace(runID, limit)
+	page, err := s.GetThinkingLogPage(runID, status.InvestigationTraceQuery{Limit: limit})
 	if err != nil {
 		return nil, err
 	}
+	return page.Entries, nil
+}
+
+// liveThinkingLog returns the newest limit entries of the thinking log of a
+// run whose worker is active, and false for any other run.
+func (s *AgentService) liveThinkingLog(runID string, limit int) ([]ThinkingLogEntry, bool) {
+	s.mu.RLock()
+	worker, exists := s.workers[runID]
+	s.mu.RUnlock()
+	if !exists {
+		return nil, false
+	}
+	eng := worker.getEngine()
+	if eng == nil {
+		return nil, false
+	}
+	entries := eng.GetThinkingLog().GetRecent(limit)
 	result := make([]ThinkingLogEntry, 0, len(entries))
-	for _, entry := range entries {
+	for _, e := range entries {
 		result = append(result, ThinkingLogEntry{
-			Decision: entry.Decision, Details: entry.Details, EventID: entry.EventID, Kind: entry.Kind,
-			Metadata: entry.Metadata, Phase: entry.Phase, Query: entry.Query, ResultCount: entry.ResultCount,
-			Sequence: &entry.Sequence, Summary: entry.Summary, Timestamp: entry.Timestamp,
-			TodoID: entry.TodoID, ToolName: entry.ToolName,
+			Decision: e.Decision, Details: e.Details, EventID: e.EventID, Kind: e.Kind,
+			Metadata: e.Metadata, Phase: string(e.Phase), Query: e.Query, ResultCount: e.ResultCount,
+			Summary: e.Summary, Timestamp: e.Timestamp, TodoID: e.TodoID, ToolName: e.ToolName,
 		})
 	}
-	return result, nil
+	return result, true
 }
 
 // GetRunProgress returns the current progress of a run
@@ -632,10 +629,16 @@ func (s *AgentService) GetRunStatus(runID string) (*status.AgentRun, error) {
 
 // ListRuns returns list of runs
 func (s *AgentService) ListRuns(statusFilter string, limit int) ([]status.AgentRun, error) {
+	return s.ListRunsAfter(statusFilter, limit, "")
+}
+
+// ListRunsAfter returns the runs after afterRunID, or the newest runs when it
+// is empty; see status.StatusStore.ListRunsAfter.
+func (s *AgentService) ListRunsAfter(statusFilter string, limit int, afterRunID string) ([]status.AgentRun, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	return s.statusStore.ListRuns(statusFilter, limit)
+	return s.statusStore.ListRunsAfter(statusFilter, limit, afterRunID)
 }
 
 // GetRunSteps returns steps for a run

@@ -168,7 +168,9 @@ func TestAgentRunAnswerGolden(t *testing.T) {
 }
 
 // The durable trace has "sequence"; the live log does not. Both send every
-// other field, empty or not, and "result_count" only when it is set.
+// other field, empty or not, and "result_count" only when it is set. An
+// answer from the durable trace also says how many entries it has and
+// whether more come before or after the page.
 const goldenStoredThinking = `{
 	"count": 2,
 	"entries": [
@@ -179,7 +181,10 @@ const goldenStoredThinking = `{
 		{"decision": "stop", "details": "", "event_id": "", "kind": "decision", "metadata": null,
 			"phase": "deciding", "query": "", "result_count": 0, "sequence": 2, "summary": "Done",
 			"timestamp": "2026-08-05T11:00:01.5Z", "todo_id": "", "tool_name": ""}
-	]
+	],
+	"more_after": false,
+	"more_before": false,
+	"total": 2
 }`
 
 const goldenStoredThinkingLast = `{
@@ -188,7 +193,10 @@ const goldenStoredThinkingLast = `{
 		{"decision": "stop", "details": "", "event_id": "", "kind": "decision", "metadata": null,
 			"phase": "deciding", "query": "", "result_count": 0, "sequence": 2, "summary": "Done",
 			"timestamp": "2026-08-05T11:00:01.5Z", "todo_id": "", "tool_name": ""}
-	]
+	],
+	"more_after": false,
+	"more_before": true,
+	"total": 2
 }`
 
 const goldenLiveThinking = `{

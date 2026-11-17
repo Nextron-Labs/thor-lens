@@ -59,7 +59,8 @@ func writeAgentConfigFileError(w http.ResponseWriter, r *http.Request, msg strin
 	writeError(w, http.StatusInternalServerError, fmt.Sprintf("%s: %v", msg, err))
 }
 
-// HandleListAgentRuns lists agent runs
+// HandleListAgentRuns lists agent runs, newest first. after_run, the ID of
+// the last run of a page, lists the runs after it.
 func (h *APIHandler) HandleListAgentRuns(w http.ResponseWriter, r *http.Request) {
 	statusFilter := r.URL.Query().Get("status")
 	limit := 500 // Increased default to show more historical runs
@@ -69,7 +70,12 @@ func (h *APIHandler) HandleListAgentRuns(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	runs, err := h.agentService.ListRuns(statusFilter, limit)
+	afterRun := r.URL.Query().Get("after_run")
+	runs, err := h.agentService.ListRunsAfter(statusFilter, limit, afterRun)
+	if errors.Is(err, status.ErrRunNotFound) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("after_run names no run: %s; list from the start", afterRun))
+		return
+	}
 	if err != nil {
 		writeInternalError(w, r, "Failed to list agent runs", err)
 		return
@@ -117,6 +123,9 @@ func (h *APIHandler) HandleGetAgentRun(w http.ResponseWriter, r *http.Request) {
 	}
 	if run.Limits != nil {
 		response["limits"] = run.Limits
+	}
+	if run.TraceEntriesTrimmed > 0 {
+		response["trace_entries_trimmed"] = run.TraceEntriesTrimmed
 	}
 
 	if run.CompletedAt != nil {
@@ -262,27 +271,44 @@ func (h *APIHandler) HandleResumeAgentRun(w http.ResponseWriter, r *http.Request
 	writeJSON(w, map[string]string{"status": "ok"})
 }
 
-// HandleGetAgentThinking gets the thinking log for a run
+// HandleGetAgentThinking gets the thinking log for a run: the newest entries
+// of an active worker's live log, or a page of the stored trace. after and
+// before page through the stored trace by sequence number; phase, kind and q
+// narrow it. Each of them reads the stored trace, also of an active run.
 func (h *APIHandler) HandleGetAgentThinking(w http.ResponseWriter, r *http.Request) {
 	runID := r.PathValue("run_id")
 
-	limit := 50
-	if limitStr := r.URL.Query().Get("limit"); limitStr != "" {
-		if parsed, err := strconv.Atoi(limitStr); err == nil && parsed > 0 {
-			limit = parsed
+	query, paged, err := parseTraceQuery(r.URL.Query())
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !paged {
+		if entries, live := h.agentService.liveThinkingLog(runID, query.Limit); live {
+			writeJSON(w, map[string]interface{}{
+				"entries": entries,
+				"count":   len(entries),
+			})
+			return
 		}
 	}
 
-	entries, err := h.agentService.GetThinkingLog(runID, limit)
+	page, err := h.agentService.GetThinkingLogPage(runID, query)
 	if err != nil {
 		writeAgentError(w, r, "Failed to load agent run thinking", err)
 		return
 	}
-
-	writeJSON(w, map[string]interface{}{
-		"entries": entries,
-		"count":   len(entries),
-	})
+	answer := map[string]interface{}{
+		"entries":     page.Entries,
+		"count":       len(page.Entries),
+		"total":       page.Total,
+		"more_before": page.MoreBefore,
+		"more_after":  page.MoreAfter,
+	}
+	if page.TrimmedEntries > 0 {
+		answer["trimmed_entries"] = page.TrimmedEntries
+	}
+	writeJSON(w, answer)
 }
 
 // HandleGetAgentRunAnnotations returns the annotations attributed to one
