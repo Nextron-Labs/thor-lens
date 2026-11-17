@@ -19,7 +19,7 @@ export const THOR_SCORE_BANDS: ReadonlyArray<{
   { band: 'info', label: 'Info', min: 21, color: '#f0e6b0' },
   { band: 'notice', label: 'Notice', min: 40, color: '#f7c548' },
   { band: 'warning', label: 'Warning', min: 60, color: '#f78c4f' },
-  { band: 'alert', label: 'Alert', min: 81, color: '#f2283c' },
+  { band: 'alert', label: 'Alert', min: 81, color: '#fb353a' },
 ];
 
 // The highest score drawn as no score.
