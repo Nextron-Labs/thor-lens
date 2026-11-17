@@ -462,3 +462,66 @@ describe('App drafts', () => {
     expect(unloadAsks()).toBe(false);
   });
 });
+
+// The service has one open case. When another tab closes or switches it,
+// this tab says so where it lands, instead of changing without a word.
+describe('App when another tab moves the case', () => {
+  const statusWith = (text: string) => screen.getByText(text, { exact: false }).closest('[role="status"]');
+
+  // The page reads the service state again when its window gets focus.
+  async function anotherTabMovesTheCase(next: ServerAppState) {
+    appState = next;
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await new Promise((resolve) => { window.setTimeout(resolve, 20); });
+    });
+    await settle();
+  }
+
+  it('names the case another tab opened, and keeps unsent text for when this case opens again', async () => {
+    await openTimeline();
+    await selectRow('Event 0 title');
+    fireEvent.change(openCommentBox(), { target: { value: 'Seen on host1 before.' } });
+
+    await anotherTabMovesTheCase(readyState(OTHER_CASE));
+    await screen.findByRole('button', { name: `Current case ${OTHER_CASE}. Show case actions` });
+    expect(statusWith(
+      `Case “${CASE_NAME}” was closed in another tab or window, and case “${OTHER_CASE}” is open now. `
+        + `Unsent comment or tag text on 1 event of case “${CASE_NAME}” is kept in this tab until that case is opened here again.`,
+    )).toBeTruthy();
+    expect(unloadAsks()).toBe(true);
+
+    await anotherTabMovesTheCase(readyState(CASE_NAME));
+    await screen.findByRole('button', { name: `Current case ${CASE_NAME}. Show case actions` });
+    await screen.findByText('Event 0 title');
+    await selectRow('Event 0 title');
+    expect(openCommentBox().value).toBe('Seen on host1 before.');
+  });
+
+  it('says that another tab closed the case', async () => {
+    await openTimeline();
+
+    await anotherTabMovesTheCase({ mode: 'setup', mcp: { ...mcpInfo(''), available: false, case_activation_id: undefined } });
+    await screen.findByRole('tab', { name: /Open case/ });
+    expect(statusWith(`Case “${CASE_NAME}” was closed in another tab or window.`)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Timeline' })).toBeNull();
+  });
+
+  it('reads the service state at once when a write is refused because the case changed', async () => {
+    await openTimeline();
+    await selectRow('Event 0 title');
+    fireEvent.change(openCommentBox(), { target: { value: 'Seen on host1 before.' } });
+    appState = readyState(OTHER_CASE);
+    commentReply = () => json(
+      { error: 'this case was closed or replaced, for example in another browser tab; the request was not carried out' },
+      409,
+      'Conflict',
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add Comment' }));
+    expect(await screen.findByText(
+      `Case “${CASE_NAME}” was closed in another tab or window, and case “${OTHER_CASE}” is open now.`,
+      { exact: false },
+    )).toBeTruthy();
+  });
+});
