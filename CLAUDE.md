@@ -48,6 +48,12 @@ npm run lint
 npm test
 ```
 
+`make check` runs what CI runs on every pull request, with the same commands:
+the required-file and `.gitignore` check, `gofmt`, `go vet`,
+`go test -race ./...`, `npm ci`, the frontend lint and tests, `make build`,
+`make build-agents`, `make check-licenses` and the smoke test. Run it before
+handing a change in; it does not run the browser tests.
+
 Frontend tests are Vitest files next to the code (`*.test.ts(x)`). They run
 in Node; a test that needs the DOM starts with `// @vitest-environment jsdom`.
 
@@ -79,7 +85,9 @@ Or import and open a case explicitly:
 ```
 
 Do not commit case data, raw audit logs, model credentials, or populated agent
-configuration files.
+configuration files. The one approved audit trail in `testdata/audit/` is the
+exception to the audit-log rule; committed tests do not read it (see
+[`docs/test-data.md`](docs/test-data.md)).
 
 ## MCP
 

@@ -42,8 +42,8 @@ work separate from the immutable evidence.
 - [`scenarios/README.md`](scenarios/README.md) is the canonical scenario-schema
   reference; [`docs/agents/scenarios.md`](docs/agents/scenarios.md) covers
   editing, execution, and evaluation.
-- [`docs/test-data.md`](docs/test-data.md) describes demo logs, fixtures, and
-  ground truth.
+- [`docs/test-data.md`](docs/test-data.md) describes the approved shared audit
+  trail, demo logs, fixtures, and ground truth.
 
 ## Screenshots
 
@@ -120,13 +120,24 @@ required flag, and an unexpected argument.
 `make build` builds the web UI and the main `thorlens` binary. The web UI build
 is not committed: `make build` writes it to `internal/server/static/dist/`,
 which Git ignores, and embeds it in the binary. A plain `go build ./cmd/thorlens`
-or `go install` needs no Node.js, but that binary serves a page at `/` that says
-it was built without its web interface, and logs a warning when it starts; the
-HTTP API and MCP work as usual. Build the standalone agent CLI separately with:
+or `go install ./cmd/thorlens` in the clone needs no Node.js, but that binary
+serves a page at `/` that says it was built without its web interface, and logs
+a warning when it starts; the HTTP API and MCP work as usual. Build the
+standalone agent CLI separately with:
 
 ```bash
 make build-agents
 ```
+
+The Go module path, `github.com/NextronSystems/thor-lens`, is not the address
+of the repository, `github.com/Nextron-Labs/thor-lens`. Build from a clone.
+`go install github.com/Nextron-Labs/thor-lens/cmd/thorlens@latest` fails
+because the module declares the other path, and
+`go install github.com/NextronSystems/thor-lens/cmd/thorlens@latest` works only
+with read access to the private repository and
+`GOPRIVATE=github.com/NextronSystems/thor-lens`, through GitHub's redirect.
+It downloads the whole module, the 65 MB test log in `testdata/audit/`
+included, and builds the binary without its web interface.
 
 ## Importing Logs
 
@@ -721,6 +732,7 @@ instructions for an AI client running on another system.
 | `make build-release` | Build a release for this machine's platform into `dist/`, as the Release workflow does (see [Releases](#releases)): the web UI from `npm ci` and both binaries with one version, the release line from `internal/version/VERSION` and the commit, such as `0.7-4f3d2e6`, or `THORLENS_VERSION=...` for a release; then the smoke test, the archive, its SBOM and `SHA256SUMS`. The other targets stamp the binaries the same way, but their web UI shows only the release line; a plain `go build` reports the release line. |
 | `make notices` | Write the third-party notices for this machine's binaries to `dist/THIRD_PARTY_NOTICES.txt`. |
 | `make check-licenses` | Check the licences of the linked Go modules and the production web packages against `.github/third-party-licenses.json`. |
+| `make check` | Run the checks that CI runs on every pull request, with its commands: the required-file and `.gitignore` check, `gofmt`, `go vet ./...`, `go test -race ./...`, `npm ci`, `npm run lint` and `npm test` in `web/`, `make build`, `make build-agents`, `make check-licenses` and the smoke test (port `18080`, or `THORLENS_SMOKE_PORT=...`). It needs `curl` and `jq` and leaves both binaries built. The Windows, macOS, vulnerability and fuzz jobs run only in CI. |
 | `make rebuild` | Rebuild frontend and backend. |
 | `make dev` | Start backend server for `./cases/demo` on port `8080`. |
 | `make dev-frontend` | Start Vite dev server on port `5173`. |
