@@ -1398,6 +1398,14 @@ describe('SetupPage header', () => {
     expect(screen.getByText('Investigation workspace')).toBeTruthy();
   });
 
+  it('puts the page under its header in one main region with the page heading', async () => {
+    renderSetupPage();
+    await settle();
+    const main = screen.getByRole('main');
+    expect(within(main).getByRole('heading', { level: 1, name: 'Start or continue an investigation' })).toBeTruthy();
+    expect(within(main).getByRole('tab', { name: /Import/ })).toBeTruthy();
+  });
+
   it('says a case is open in the glossary of the rest of the app', async () => {
     const activeCase: CaseSummary = { name: 'alpha' };
     const activeMCP = mcpInfo({ available: true, active_case: 'alpha', case_activation_id: 'activation-1' });
