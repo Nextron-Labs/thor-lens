@@ -403,3 +403,62 @@ describe('App address', () => {
     expect(address().get('case')).toBe(CASE_NAME);
   });
 });
+
+// Whether leaving or reloading the page asks first.
+function unloadAsks(): boolean {
+  const unload = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(unload);
+  return unload.defaultPrevented;
+}
+
+const commentBox = () => screen.getByPlaceholderText<HTMLTextAreaElement>('Add a comment (markdown supported)...');
+const tagBox = () => screen.getByPlaceholderText<HTMLInputElement>('Add tag...');
+
+function openCommentBox() {
+  fireEvent.click(screen.getByRole('tab', { name: /Comments/ }));
+  return commentBox();
+}
+
+// Unsent comment and tag text stays with its event above the views, until it
+// is sent; the page asks before it is lost.
+describe('App drafts', () => {
+  it('keeps unsent comment and tag text across a view switch and a row click', async () => {
+    await openTimeline();
+    await selectRow('Event 0 title');
+    fireEvent.change(openCommentBox(), { target: { value: 'Seen on host1 before.' } });
+    fireEvent.change(tagBox(), { target: { value: 'dropper' } });
+
+    await navigate('Case');
+    await navigate('Timeline');
+    await selectRow('Event 0 title');
+    expect(openCommentBox().value).toBe('Seen on host1 before.');
+    expect(tagBox().value).toBe('dropper');
+
+    // A stray click on another row shows that row's own, empty, fields.
+    await selectRow('Event 1 title');
+    await waitFor(() => expect(tagBox().value).toBe(''));
+    await selectRow('Event 0 title');
+    await waitFor(() => expect(tagBox().value).toBe('dropper'));
+    expect(openCommentBox().value).toBe('Seen on host1 before.');
+  });
+
+  it('asks before unsent text is lost, and not once it is sent', async () => {
+    await openTimeline();
+    await selectRow('Event 0 title');
+    expect(unloadAsks()).toBe(false);
+
+    fireEvent.change(openCommentBox(), { target: { value: 'Seen on host1 before.' } });
+    expect(unloadAsks()).toBe(true);
+
+    // Closing the case says what it discards.
+    fireEvent.click(screen.getByRole('button', { name: `Current case ${CASE_NAME}. Show case actions` }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Close case…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Close this case?' });
+    expect(dialog.textContent).toContain('Unsent comment or tag text on 1 event in this tab is discarded when the case closes.');
+    fireEvent.click(screen.getByRole('button', { name: 'Keep case open' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add Comment' }));
+    await waitFor(() => expect(commentBox().value).toBe(''));
+    expect(unloadAsks()).toBe(false);
+  });
+});
