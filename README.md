@@ -984,6 +984,19 @@ Keyboard shortcuts:
 | `d` | Clear histogram brush selection |
 | `c` | Clear search |
 
+Case view shortcuts (while the Case view is shown):
+
+| Key | Action |
+|-----|--------|
+| `j` / `Down` | Next item, opened in the inspector |
+| `k` / `Up` | Previous item |
+| `x` | Select or unselect the item |
+| `1` … `9` | Verdict on the selected items or the item, in the order of the Verdict menu |
+| `0` | Restore the items or withdraw their confirmation |
+| `Shift+F10` / `Menu` | Open the event menu of the item (`Menu` is the context-menu key) |
+| `/` | Search the lane |
+| `Esc` | Clear the selection |
+
 ## Agentic Workflows
 
 THOR Lens includes an agent system that can run YAML investigation scenarios
