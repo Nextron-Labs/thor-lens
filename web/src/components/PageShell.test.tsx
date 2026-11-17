@@ -113,3 +113,14 @@ describe('PageShell landmarks and headings', () => {
     expect(window.location.hash).toBe('');
   });
 });
+
+describe('PageShell dialogs', () => {
+  it('names the close button of the close-case dialog', async () => {
+    renderShell('timeline');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Current case case1. Show case actions' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Close case…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Close this case?' });
+    expect(within(dialog).getByRole('button', { name: 'Close dialog' })).toBeTruthy();
+  });
+});
