@@ -259,8 +259,11 @@ function alertTexts(): string[] {
   return screen.queryAllByRole('alert').map((element) => element.textContent ?? '');
 }
 
+// An empty status line, such as the import's before an import, says nothing.
 function statusTexts(): string[] {
-  return screen.queryAllByRole('status').map((element) => element.textContent ?? '');
+  return screen.queryAllByRole('status')
+    .map((element) => element.textContent ?? '')
+    .filter((text) => text !== '');
 }
 
 function alertWith(text: string): HTMLElement {

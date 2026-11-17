@@ -131,7 +131,7 @@ export function ImportForm({
               <ThemeIcon variant="light" color="forensicBlue" size="lg">
                 <IconFileImport size={18} />
               </ThemeIcon>
-              <Title order={2} size="h3">Import THOR evidence</Title>
+              <Title order={2} size="h3" tabIndex={-1} data-import-focus>Import THOR evidence</Title>
             </Group>
             <Text size="sm" c="dimmed">
               Choose a THOR Audit Trail or standard THOR log. Optionally add more files

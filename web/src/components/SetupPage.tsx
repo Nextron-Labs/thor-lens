@@ -41,7 +41,7 @@ import { APP_VERSION } from '../version';
 import thorLensLogo from '../assets/thor-lens-logo.png';
 import thorLensLogoRetina from '../assets/thor-lens-logo@2x.png';
 import { ImportForm } from './ImportForm';
-import { ImportFailedView, ImportLostView, ImportProgressView } from './ImportProgressViews';
+import { ImportFailedView, ImportLostView, ImportProgressView, ImportStatusAnnouncer } from './ImportProgressViews';
 import { ImportSummary } from './ImportSummary';
 import { NetworkIngestPanel } from './NetworkIngestPanel';
 import { DeactivateServiceCaseModal, type ServiceCaseCloseTarget } from './DeactivateServiceCaseModal';
@@ -612,6 +612,7 @@ export function SetupPage({
 
             <Tabs.Panel value="import" pt="lg">
               {pageContent}
+              <ImportStatusAnnouncer state={importState} />
             </Tabs.Panel>
             <Tabs.Panel value="cases" pt="lg">
               {casesContent}

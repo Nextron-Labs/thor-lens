@@ -141,7 +141,7 @@ export function ImportSummary({
               {needsReview ? <IconAlertTriangle size={25} /> : <IconCheck size={26} />}
             </ThemeIcon>
             <Box>
-              <Title order={2} size="h3">
+              <Title order={2} size="h3" tabIndex={-1} data-import-focus>
                 {needsReview ? 'Import completed with warnings' : 'Import completed'}
               </Title>
               <Text c="dimmed" mt={3}>
