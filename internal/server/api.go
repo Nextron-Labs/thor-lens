@@ -707,9 +707,11 @@ func (h *APIHandler) HandleDeleteTag(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]string{"status": "ok"})
 }
 
-// HandleSetCaseDisposition records a human-only decision: a dismissal excludes
-// an event from the active Case View and default exports while preserving its
-// evidence, and a confirmation (malicious or suspicious) makes it actionable.
+// HandleSetCaseDisposition records a human-only decision on every timeline
+// point of the event's source record: a dismissal excludes them from the
+// active Case View and default exports while preserving their evidence, and a
+// confirmation (malicious or suspicious) makes them actionable. It answers the
+// event's decision.
 func (h *APIHandler) HandleSetCaseDisposition(w http.ResponseWriter, r *http.Request) {
 	eventID := r.PathValue("id")
 	var req struct {
@@ -724,44 +726,58 @@ func (h *APIHandler) HandleSetCaseDisposition(w http.ResponseWriter, r *http.Req
 	if !h.requireEvent(w, r, eventID) {
 		return
 	}
-	var (
-		disposition *storage.CaseDisposition
-		err         error
-		failure     string
-	)
-	switch strings.TrimSpace(req.Disposition) {
+	disposition := strings.TrimSpace(req.Disposition)
+	failure := "Failed to dismiss event"
+	switch disposition {
 	case storage.CaseDispositionDismissed:
-		disposition, err = h.annotations.DismissCaseEvent(eventID, req.Reason, req.Note)
-		failure = "Failed to dismiss event"
 	case storage.CaseDispositionConfirmed:
-		disposition, err = h.annotations.ConfirmCaseEvent(eventID, req.Reason, req.Note)
 		failure = "Failed to confirm event"
 	default:
 		writeError(w, http.StatusBadRequest, "Disposition must be dismissed or confirmed")
 		return
 	}
-	if err != nil {
-		if errors.Is(err, storage.ErrInvalidCaseDispositionReason) || errors.Is(err, storage.ErrInvalidCaseDispositionNote) {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		writeInternalError(w, r, failure, err)
+	if err := storage.ValidateCaseEventDecision(disposition, req.Reason, req.Note); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, disposition)
+	h.decideCaseRecord(w, r, eventID, caseDispositionGroup{
+		Disposition: disposition,
+		Reason:      req.Reason,
+		Note:        req.Note,
+	}, failure)
 }
 
-// HandleRestoreCaseEvent ends the current human dismissal or confirmation
-// without deleting any audit history, comments, or AI annotations.
+// HandleRestoreCaseEvent ends the current human dismissal or confirmation of
+// every timeline point of the event's source record without deleting any
+// audit history, comments, or AI annotations. It answers the event's
+// decision, active.
 func (h *APIHandler) HandleRestoreCaseEvent(w http.ResponseWriter, r *http.Request) {
 	eventID := r.PathValue("id")
 	if !h.requireEvent(w, r, eventID) {
 		return
 	}
-	disposition, err := h.annotations.RestoreCaseEvent(eventID)
-	if err != nil {
-		writeInternalError(w, r, "Failed to restore event", err)
+	h.decideCaseRecord(w, r, eventID, caseDispositionGroup{Disposition: storage.CaseDispositionActive}, "Failed to restore event")
+}
+
+// decideCaseRecord records decision on the source record of eventID and
+// answers the event's decision: active when it never had one.
+func (h *APIHandler) decideCaseRecord(w http.ResponseWriter, r *http.Request, eventID string, decision caseDispositionGroup, failure string) {
+	decision.EventIDs = []string{eventID}
+	if _, refused := h.decideCaseEvents(r.Context(), []caseDispositionGroup{decision}, true); refused != nil {
+		refused.write(w, r, failure)
 		return
+	}
+	disposition, err := h.annotations.GetCaseDisposition(eventID)
+	if err != nil {
+		writeInternalError(w, r, failure, err)
+		return
+	}
+	if disposition == nil {
+		disposition = &storage.CaseDisposition{
+			EventID:  eventID,
+			Status:   storage.CaseDispositionActive,
+			Category: storage.AnnotationCategoryHuman,
+		}
 	}
 	writeJSON(w, disposition)
 }

@@ -41,6 +41,8 @@ const (
 )
 
 var (
+	ErrInvalidCaseDisposition       = errors.New("case disposition must be dismissed, confirmed or active")
+	ErrInvalidCaseRestore           = errors.New("an active case disposition takes no reason or note")
 	ErrInvalidCaseDispositionReason = errors.New("invalid case disposition reason")
 	ErrInvalidCaseDispositionNote   = fmt.Errorf("case disposition note must not exceed %d characters", maxCaseDispositionNoteCharacters)
 	ErrReservedCaseDispositionTag   = errors.New("case:not-relevant is managed by the case disposition action")
@@ -256,6 +258,83 @@ func (s *AnnotationsStore) ConfirmCaseEvent(eventID, verdict, note string) (*Cas
 // the case.
 func (s *AnnotationsStore) RestoreCaseEvent(eventID string) (*CaseDisposition, error) {
 	return s.decideCaseEvent(eventID, CaseDispositionActive, "", "")
+}
+
+// CaseEventDecision is the decision on one event that DecideCaseEvents
+// records: Status is CaseDispositionDismissed or CaseDispositionConfirmed with
+// its Reason and an optional Note, or CaseDispositionActive, which ends the
+// current decision and takes neither.
+type CaseEventDecision struct {
+	EventID string
+	Status  string
+	Reason  string
+	Note    string
+}
+
+// CaseDecisionChange is what DecideCaseEvents did to one event.
+type CaseDecisionChange struct {
+	EventID string
+	// Previous is the event's decision before, nil when it never had one.
+	Previous *CaseDisposition
+	// Changed is false when the event already had the decision.
+	Changed bool
+}
+
+// ValidateCaseEventDecision returns the error DecideCaseEvents gives a
+// decision with this status, reason and note, or nil when it accepts it.
+func ValidateCaseEventDecision(status, reason, note string) error {
+	_, err := normalizeCaseEventDecision(status, reason, note)
+	return err
+}
+
+func normalizeCaseEventDecision(status, reason, note string) (caseDecision, error) {
+	switch status {
+	case CaseDispositionDismissed, CaseDispositionConfirmed:
+	case CaseDispositionActive:
+		if strings.TrimSpace(reason) != "" || strings.TrimSpace(note) != "" {
+			return caseDecision{}, ErrInvalidCaseRestore
+		}
+	default:
+		return caseDecision{}, ErrInvalidCaseDisposition
+	}
+	return normalizeCaseDecision(status, reason, note)
+}
+
+// DecideCaseEvents records decisions, in order, in one transaction: every one
+// of them, or none when one is invalid or a write fails. Each is written as
+// DismissCaseEvent, ConfirmCaseEvent or RestoreCaseEvent writes it, and an
+// event that already has its decision is left as it is. The changes are in
+// the order of decisions.
+func (s *AnnotationsStore) DecideCaseEvents(decisions []CaseEventDecision) ([]CaseDecisionChange, error) {
+	normalized := make([]caseDecision, len(decisions))
+	for i, decision := range decisions {
+		if strings.TrimSpace(decision.EventID) == "" {
+			return nil, fmt.Errorf("event ID is required")
+		}
+		var err error
+		if normalized[i], err = normalizeCaseEventDecision(decision.Status, decision.Reason, decision.Note); err != nil {
+			return nil, err
+		}
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	changes := make([]CaseDecisionChange, len(decisions))
+	for i, decision := range decisions {
+		eventID := strings.TrimSpace(decision.EventID)
+		previous, changed, err := decideCaseEventTx(tx, eventID, normalized[i])
+		if err != nil {
+			return nil, err
+		}
+		changes[i] = CaseDecisionChange{EventID: eventID, Previous: previous, Changed: changed}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return changes, nil
 }
 
 // caseDecision is a decision that normalizeCaseDecision accepted: its status,
