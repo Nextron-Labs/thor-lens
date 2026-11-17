@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -38,7 +39,9 @@ func ValidateLogTimezone(name string) error {
 // completed successfully and been synced to disk. With Config.Replace, an
 // existing case is moved to a hidden sibling directory and kept, unless
 // Config.DiscardPrevious deletes it; a case that another THOR Lens process has
-// open is refused before the import starts. When Config.Context is cancelled
+// open is refused before the import starts. Anything at the case path that is
+// not a THOR Lens case (see requireCase) is refused with or without
+// Config.Replace and left alone. When Config.Context is cancelled
 // before the case is published, Run removes the staging and publishes nothing.
 func Run(cfg Config) (*Result, error) {
 	return runWithWriterFactory(cfg, func(eventsDir string) (eventWriter, error) {
@@ -73,16 +76,21 @@ func runWithWriterFactory(cfg Config, writerFactory eventWriterFactory) (*Result
 	if err != nil {
 		return nil, fmt.Errorf("inspect case directory: %w", err)
 	}
+	if caseExists {
+		if err := requireCase(caseDir); err != nil {
+			return nil, err
+		}
+	}
 	if caseExists && !cfg.Replace {
 		return nil, fmt.Errorf("%w: %s (use --replace to replace it)", ErrCaseExists, caseDir)
 	}
-	var replacedCaseLock *filelock.Lock
+	var replacedCaseLocks caseReplacementLocks
 	if caseExists {
-		replacedCaseLock, err = lockCaseForReplacement(caseDir)
+		replacedCaseLocks, err = lockCaseForReplacement(caseDir)
 		if err != nil {
 			return nil, err
 		}
-		defer replacedCaseLock.Close()
+		defer replacedCaseLocks.Close()
 	}
 
 	stageDir, err := os.MkdirTemp(parentDir, "."+filepath.Base(caseDir)+".import-*")
@@ -95,6 +103,10 @@ func runWithWriterFactory(cfg Config, writerFactory eventWriterFactory) (*Result
 			_ = os.RemoveAll(stageDir)
 		}
 	}()
+	// Released before the staging is removed: Windows cannot delete the open
+	// lock file.
+	stagingLock := LockStaging(stageDir)
+	defer stagingLock.Close()
 
 	stageCfg := cfg
 	stageCfg.CaseDir = stageDir
@@ -112,11 +124,12 @@ func runWithWriterFactory(cfg Config, writerFactory eventWriterFactory) (*Result
 	if err := importCancelled(cfg.Context); err != nil {
 		return nil, err
 	}
+	releaseStagingLock(stagingLock, stageDir)
 
 	progress.report(result.progress(ProgressPhasePublishing, len(cfg.LogPaths)), true)
-	// Windows cannot rename a directory while a file in it is open, so the
-	// lock is released right before the case is renamed away.
-	_ = replacedCaseLock.Close()
+	if releaseCaseLocksBeforeRename {
+		replacedCaseLocks.Close()
+	}
 	keptDir, err := publishStagedCase(stageDir, caseDir, caseExists, cfg.DiscardPrevious)
 	if err != nil {
 		return nil, err
@@ -175,6 +188,59 @@ func resolveLogTimezone(name string) (*time.Location, string, error) {
 		return nil, "", fmt.Errorf("load log timezone %q: %w", name, err)
 	}
 	return location, name, nil
+}
+
+// notACaseError reports that the case path is taken by something that is not
+// a THOR Lens case. Run never moves or deletes it, with or without
+// Config.Replace, so the message does not suggest --replace. It matches
+// ErrCaseExists, as the case name is taken all the same.
+type notACaseError struct {
+	path   string
+	reason string
+}
+
+func (e *notACaseError) Error() string {
+	return fmt.Sprintf("%s already exists and is not a THOR Lens case (%s); choose another case name, or move it away yourself", e.path, e.reason)
+}
+
+func (e *notACaseError) Is(target error) bool { return target == ErrCaseExists }
+
+// requireCase returns a *notACaseError unless caseDir is a THOR Lens case: a
+// directory, not a link, that holds the meta.json file and the events folder
+// that every import and every live case write. Neither is followed if it is a
+// link. A directory that has only one of them is refused too: an import that
+// fails leaves nothing at the case path, as it publishes the case by renaming
+// its staging, so such a directory is not one of the cases that THOR Lens
+// writes. meta.json is not parsed: a case whose metadata is damaged can still
+// be replaced.
+func requireCase(caseDir string) error {
+	info, err := os.Lstat(caseDir)
+	switch {
+	case err != nil:
+		return fmt.Errorf("inspect case directory: %w", err)
+	case info.Mode()&os.ModeSymlink != 0:
+		return &notACaseError{path: caseDir, reason: "it is a link"}
+	case !info.IsDir():
+		return &notACaseError{path: caseDir, reason: "it is not a folder"}
+	}
+	for _, part := range []struct {
+		name   string
+		folder bool
+	}{{name: "meta.json"}, {name: "events", folder: true}} {
+		info, err := os.Lstat(filepath.Join(caseDir, part.name))
+		if err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("inspect case directory: %w", err)
+		}
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || info.IsDir() != part.folder ||
+			(!part.folder && !info.Mode().IsRegular()) {
+			what := "meta.json file"
+			if part.folder {
+				what = "events folder"
+			}
+			return &notACaseError{path: caseDir, reason: "it has no " + what}
+		}
+	}
+	return nil
 }
 
 func pathExists(path string) (bool, error) {
@@ -265,31 +331,68 @@ func publishStagedCase(stageDir, caseDir string, replacing, discardPrevious bool
 // internal/server).
 const caseLockFileName = ".thorlens.lock"
 
-// lockCaseForReplacement takes, without waiting, the case lock of the case
-// that a replacing import is going to rename away. A case that another THOR
-// Lens process has open is refused before anything is imported: the service
-// would go on with the evidence of the new case and the annotation stores of
-// the old one. The caller holds the lock while it imports, so no service opens
-// the case meanwhile. Like the service's lockCase, it locks nothing, and
-// returns a nil lock that is safe to Close, for a directory without meta.json
-// (no service can have it open) and when the lock cannot be taken for another
-// reason, which is logged.
-func lockCaseForReplacement(caseDir string) (*filelock.Lock, error) {
-	if _, err := os.Stat(filepath.Join(caseDir, "meta.json")); err != nil {
-		return nil, nil
+// sharedCaseLockFileName is the lock that an MCP stdio session holds shared in
+// a case directory for as long as it has the case open (see lockCaseShared in
+// internal/server).
+const sharedCaseLockFileName = ".thorlens.shared.lock"
+
+// releaseCaseLocksBeforeRename is set where a directory cannot be renamed
+// while a file in it is open: Windows. There the replacing import lets go of
+// the case locks right before it renames the case away, and a process that
+// opens the case in that moment holds files in it, so Windows refuses the
+// rename and the case stays as it was. Elsewhere the locks are held until the
+// new case is in place.
+const releaseCaseLocksBeforeRename = runtime.GOOS == "windows"
+
+// caseReplacementLocks are the locks that a replacing import holds on the case
+// it renames away. Close releases them and is safe to call more than once.
+type caseReplacementLocks []*filelock.Lock
+
+func (locks caseReplacementLocks) Close() {
+	for _, lock := range locks {
+		_ = lock.Close()
 	}
-	lockPath := filepath.Join(caseDir, caseLockFileName)
-	lock, err := filelock.Acquire(lockPath)
-	switch {
-	case err == nil:
-		return lock, nil
-	case errors.Is(err, filelock.ErrLocked):
-		return nil, fmt.Errorf("case %s is open in another THOR Lens process; close the case there or stop that process before replacing it", caseDir)
-	default:
-		log.Warn().Err(err).Str("lock_file", lockPath).
-			Msg("Could not take the case lock; a THOR Lens process that has the case open is not detected")
-		return nil, nil
+}
+
+// lockCaseForReplacement takes, without waiting and exclusively, the case
+// lock and the shared case lock of the case that a replacing import is going
+// to rename away. A case that a service or an MCP stdio session has open is
+// refused before anything is imported: either would go on with the evidence of
+// the new case and the annotation stores of the old one. The caller holds the
+// locks while it imports and, except on Windows (see
+// releaseCaseLocksBeforeRename), until the new case is in place, so nothing
+// opens the case meanwhile. Like the service's lockCase, it goes on without a
+// lock that cannot be taken for another reason, and logs that.
+func lockCaseForReplacement(caseDir string) (caseReplacementLocks, error) {
+	var locks caseReplacementLocks
+	for _, holder := range []struct {
+		file, refusal, unseen string
+	}{
+		{
+			file:    caseLockFileName,
+			refusal: "case %s is open in another THOR Lens process; close the case there or stop that process before replacing it",
+			unseen:  "a THOR Lens process that has the case open",
+		},
+		{
+			file:    sharedCaseLockFileName,
+			refusal: "case %s is open in an MCP stdio session (thorlens serve --mcp-stdio); end that session before replacing it",
+			unseen:  "an MCP stdio session that has the case open",
+		},
+	} {
+		lockPath := filepath.Join(caseDir, holder.file)
+		lock, err := filelock.Acquire(lockPath)
+		switch {
+		case err == nil:
+			locks = append(locks, lock)
+		case errors.Is(err, filelock.ErrLocked):
+			locks.Close()
+			return nil, fmt.Errorf(holder.refusal, caseDir)
+		default:
+			log.Warn().Err(err).Str("lock_file", lockPath).
+				Msg("Could not take a case lock; " + holder.unseen + " is not detected")
+		}
 	}
+	return locks, nil
 }
 
 // syncStagedCase flushes every file and directory of the staged case to disk

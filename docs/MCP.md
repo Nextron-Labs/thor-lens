@@ -311,6 +311,14 @@ Stdio mode does not take the per-case process lock that a web service holds, so 
 client can start it while another THOR Lens process has the same case open. It
 queries and annotates the case but never touches agent runs.
 
+A stdio session holds a shared lock of its own instead, `.thorlens.shared.lock`
+in the case directory, until it exits. Other stdio sessions and web services
+open the case as before, but `thorlens import --replace` refuses the case while
+a session runs, because the session would go on writing to the case that the
+import renames away. A session that starts while such an import runs stops with
+`case <name> is being replaced by thorlens import --replace`; start it again
+once the import has finished.
+
 Example client configuration:
 
 ```json

@@ -373,11 +373,29 @@ into a private staging directory and swaps the result in only after every event,
 diagnostic, and metadata write has succeeded; if the import fails, the existing
 case stays exactly as it was.
 
-`--replace` refuses a case that a THOR Lens service has open, before it imports
-anything: close the case in that service, or stop it, and run the import again.
-While the import runs it holds the case lock itself, so a service that tries to
-open the old case meanwhile reports that the case is open in another THOR Lens
-process.
+`--replace` and `--discard-previous` act only on a THOR Lens case: a folder with
+a `meta.json` file and an `events` folder, as every import and every
+network-received case writes. Anything else at the case path, such as a folder
+of evidence or a file that happens to have the case's name, a link, or a folder
+that has only one of the two, is refused with or without the flags, before
+anything is imported, and stays as it was (see [import says the path is not a
+THOR Lens case](#import-says-the-path-is-not-a-thor-lens-case)). A case whose
+`meta.json` is damaged can still be replaced.
+
+`--replace` refuses a case that a THOR Lens service or an MCP stdio session
+(`thorlens serve --mcp-stdio`) has open, before it imports anything: close the
+case in that service, or stop it or the session, and run the import again (see
+[import --replace says the case is open](#import---replace-says-the-case-is-open)).
+While the import runs it holds the case locks itself, so a service that tries
+to open the old case meanwhile reports that the case is open in another THOR
+Lens process, and a stdio session that starts meanwhile stops with `case <name>
+is being replaced by thorlens import --replace`. On Linux and macOS it holds
+them until the new case is in place. Windows cannot rename a folder in which a
+file is open, so there the import lets go of the locks right before it renames
+the old case away; a process that opens the case in that moment keeps files in
+it open, Windows refuses the rename, and the import fails with the case as it
+was. Either way, nothing goes on writing to the old case after it was renamed.
+MCP stdio sessions of earlier versions take no lock and are not detected.
 
 The previous case is kept, not deleted. It is renamed, not copied, to the hidden
 directory `<cases-dir>/.replaced-<name>-<UTC time>`, for example
@@ -400,7 +418,8 @@ for good.
 To carry the old notes over, stop `thorlens serve` and, before you open the new
 case, copy the stores from the kept directory. Notes belong to event IDs, which
 stay the same when the same log files (same names and content) are imported
-under the same case name. Copy every file that starts with the store name: after
+under the same case name; for inputs that share a file name, the folders that
+tell them apart count as part of the name (see [Architecture](#architecture)). Copy every file that starts with the store name: after
 an unclean shutdown the `-wal` file holds recent notes that the main file does
 not yet contain.
 
@@ -1542,6 +1561,25 @@ SQLite annotations, dispositions, and AI assessments ---------^
 
 Every timeline event has a deterministic `event_id` derived from stable event fields, so annotations can survive re-imports when the underlying evidence is unchanged. `import --replace` keeps the previous case's annotation stores so they can be carried over; see [Replacing a case](#replacing-a-case).
 
+The ID also depends on the case name and on the name of the input file, which
+`source_file` and `meta.json`'s `source_files` record. An input is named by its
+file name; for the ID a `.gz`, `.zst`, or `.zstd` suffix does not count, so a
+compressed and a decompressed copy get the same IDs. When inputs of one import
+share a file name, each is named instead by the shortest end of its absolute
+path that none of the others has, in forward slashes on every platform:
+`--log ev/hostA/thor.jsonl --log ev/hostB/thor.jsonl` names them
+`hostA/thor.jsonl` and `hostB/thor.jsonl` from any working directory and
+however the paths are typed (`./ev/...`, `ev/...`, or absolute). A file given
+twice, once relative and once absolute, is imported twice, as `thor.jsonl` and
+`thor.jsonl#input-2`. No local path is stored beyond the folders that tell the
+inputs apart. Inputs whose file names differ, and single inputs, keep the bare
+file name, as browser imports (which refuse two files of the same name) and
+network-received cases (whose source files never share a name) always do. A
+case imported by an earlier version from inputs that share a file name keeps
+its IDs and `source_file` values, the paths as they were typed, until it is
+imported again; the new import gives those inputs new IDs, so notes on their
+events do not carry over.
+
 ## Troubleshooting
 
 ### Build tools are missing
@@ -1731,6 +1769,28 @@ import summary prints its path. [Replacing a case](#replacing-a-case) describes
 how to copy the notes into the new case and how to delete the old directory.
 With `--discard-previous` the previous case is deleted instead.
 
+### import --replace says the case is open
+
+`thorlens import --replace` stops before it imports anything with `case <path>
+is open in another THOR Lens process` when a `thorlens serve` has the case open,
+or with `case <path> is open in an MCP stdio session (thorlens serve
+--mcp-stdio)` when an MCP client has started a stdio session on it. Close the
+case in the web interface or stop that service, or end the session (for most
+clients, quit the client or turn the server off in its settings), and run the
+import again. Each stdio session holds a shared lock, `.thorlens.shared.lock`
+in the case directory, until it exits; the file itself stays and is harmless.
+
+### import says the path is not a THOR Lens case
+
+`thorlens import` stops before it imports anything with `<path> already exists
+and is not a THOR Lens case (<reason>); choose another case name, or move it
+away yourself`. Something other than a case has the case's name in the cases
+directory: a folder without `meta.json` (`it has no meta.json file`) or without
+an `events` folder (`it has no events folder`), a file (`it is not a folder`), or
+a link (`it is a link`). `--replace` and `--discard-previous` never move or
+delete it. Check what it is, then import under another case name, or move or
+delete it yourself and run the import again.
+
 ### Hidden directories in the cases directory use disk space
 
 Imports, browser uploads, and case deletions work in hidden directories next to
@@ -1749,10 +1809,17 @@ is not undone: the case is complete and listed after the next start. A crash or
 
 `thorlens serve` deletes these directories when it starts, once nothing has
 written to them for 24 hours. It waits that long because another THOR Lens
-service or a `thorlens import` may be using the same cases directory. To free the
-space sooner, stop every THOR Lens process that uses the cases directory and
-delete them. Do not delete `.replaced-<name>-<UTC time>` directories this way:
-they are cases kept by `import --replace`.
+service or a `thorlens import` may be using the same cases directory. An import
+or upload that is still running holds a lock in its directory,
+`.thorlens-staging.lock`, and `thorlens serve` keeps a directory whose lock is
+held however old it is, so an import on a computer that slept for days keeps
+its directory. The kernel releases the lock when the import ends, however it
+ends, so this never keeps a leftover directory. Directories of imports by
+earlier versions, and directories on file systems that cannot lock files, have
+no held lock and are deleted by their age alone. To free the space sooner, stop
+every THOR Lens process that uses the cases directory and delete them. Do not
+delete `.replaced-<name>-<UTC time>` directories this way: they are cases kept
+by `import --replace`.
 
 ### Newly received records are not ready for analysis
 

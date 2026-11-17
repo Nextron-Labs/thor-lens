@@ -271,6 +271,14 @@ func run(ctx context.Context, cfg Config) error {
 		if strings.TrimSpace(cfg.CaseDir) == "" {
 			return fmt.Errorf("--mcp-stdio requires --case")
 		}
+		// The shared case lock, held until the session ends, lets a web
+		// service and other sessions open the case but makes import
+		// --replace refuse it.
+		sharedLock, err := lockCaseShared(cfg.CaseDir)
+		if err != nil {
+			return err
+		}
+		defer sharedLock.Close()
 		queryEngine, err := storage.NewDuckDBEngine(cfg.CaseDir)
 		if err != nil {
 			return fmt.Errorf("failed to initialize query engine: %w", err)

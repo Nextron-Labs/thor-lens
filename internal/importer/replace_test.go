@@ -125,8 +125,10 @@ func requireAnalystWork(t *testing.T, caseDir string) {
 
 // snapshotTree returns every file below root (relative path to content) and
 // every directory (relative path to "<dir>"), to compare before and after. The
-// case lock file at root is left out: a replacing import takes the case lock,
-// as a service does when it opens the case, and the lock file stays.
+// case lock files at root are left out: a replacing import takes the case
+// locks, as a service and an MCP stdio session do when they open the case, and
+// the lock files stay. Windows does not let a test read a lock file that
+// another handle holds.
 func snapshotTree(t *testing.T, root string) map[string]string {
 	t.Helper()
 	snapshot := make(map[string]string)
@@ -142,7 +144,7 @@ func snapshotTree(t *testing.T, root string) map[string]string {
 			snapshot[relative] = "<dir>"
 			return nil
 		}
-		if relative == caseLockFileName {
+		if relative == caseLockFileName || relative == sharedCaseLockName {
 			return nil
 		}
 		data, err := os.ReadFile(path)
