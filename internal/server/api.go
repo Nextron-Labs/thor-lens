@@ -501,7 +501,7 @@ func (h *APIHandler) HandleCaseEvents(w http.ResponseWriter, r *http.Request) {
 		r.Context(),
 		membership.EventIDs,
 		membership.Dispositions,
-		selection.sortDescending(),
+		selection,
 		limit,
 		offset,
 	)

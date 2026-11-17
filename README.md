@@ -1381,6 +1381,14 @@ event in request order, the points it covered, whether each changed, and the
 decision each had before (`previous`, `null` when it had none), and counts the
 changed points in `changed`.
 
+`GET /api/case-events` and `GET /api/case-events/export` search and filter
+the lane like the event list: `q` keeps the events its text matches and
+`min_score` (0 to 100) those that score at least that much. `sort_by=score`
+orders the lane by score instead of time (`sort_by=time`, the default), in
+`sort_direction`. `total` and the export follow the search and the filter;
+`lane_totals` still count the whole lanes. Earlier versions ignored these
+parameters.
+
 `POST /api/imports` takes the `case_name` and `log_timezone` fields before the
 `file` parts and refuses as soon as it can, without reading the rest of the
 upload: `400` for an invalid name or timezone, a file before `case_name`, an
