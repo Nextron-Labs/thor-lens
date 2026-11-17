@@ -109,7 +109,7 @@ func (h *caseHost) handleRemoveCase(w http.ResponseWriter, r *http.Request) {
 	// directory outside the configured cases directory.
 	root, err := os.OpenRoot(h.casesDir)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not open cases directory")
+		writeInternalError(w, r, "could not open cases directory", err)
 		return
 	}
 	defer root.Close()
@@ -120,7 +120,7 @@ func (h *caseHost) handleRemoveCase(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "case not found")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "could not inspect case")
+		writeInternalError(w, r, "could not inspect case", err)
 		return
 	}
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {

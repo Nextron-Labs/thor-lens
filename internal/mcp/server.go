@@ -55,6 +55,11 @@ type Handler struct {
 	// toolTimeout bounds one tool call; zero selects defaultToolTimeout. Tests
 	// shorten it.
 	toolTimeout time.Duration
+	// toolCalls holds one slot per running tool call (withToolCallLimit), and
+	// toolCallWait bounds the wait for a slot; zero selects toolCallSlotWait.
+	// Tests shorten both.
+	toolCalls    chan struct{}
+	toolCallWait time.Duration
 
 	lifecycleMu        sync.Mutex
 	lifecycleCtx       context.Context
@@ -99,6 +104,7 @@ func NewHandlerWithCaseActivationID(
 		caseActivationID: caseActivationID,
 		lifecycleCtx:     lifecycleCtx,
 		cancelLifecycle:  cancelLifecycle,
+		toolCalls:        make(chan struct{}, maxConcurrentToolCalls),
 	}
 
 	// Create MCP server
@@ -114,12 +120,16 @@ func NewHandlerWithCaseActivationID(
 		// The first registered middleware is the outermost one. Recovery goes
 		// first so a panic anywhere below it, including the lifecycle wrapper
 		// and addTool, becomes a JSON-RPC error after the deferred lease and
-		// request releases have run. The SSE and stdio transports call
-		// HandleMessage on a bare goroutine where an escaped panic would end
-		// the whole service.
-		server.WithRecovery(),
-		server.WithResourceRecovery(),
+		// request releases have run; it is logged with its stack. The SSE and
+		// stdio transports call HandleMessage on a bare goroutine where an
+		// escaped panic would end the whole service. The mutation log sees
+		// every call of a write tool, refused ones included. The call limit
+		// sits inside the lifecycle, so closing the case ends a wait for a slot.
+		server.WithToolHandlerMiddleware(withLoggedToolRecovery),
+		server.WithResourceHandlerMiddleware(withLoggedResourceRecovery),
+		server.WithToolHandlerMiddleware(h.withMutationLog),
 		server.WithToolHandlerMiddleware(h.withToolLifecycle),
+		server.WithToolHandlerMiddleware(h.withToolCallLimit),
 		server.WithResourceHandlerMiddleware(h.withResourceLifecycle),
 	)
 

@@ -354,7 +354,7 @@ func run(ctx context.Context, cfg Config) error {
 
 	httpServer := &http.Server{
 		Addr:              addr,
-		Handler:           guardRequests(mux),
+		Handler:           logRequests(guardRequests(mux)),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    1 << 20,
@@ -431,7 +431,7 @@ func newSeparateMCPHTTPServer(cfg Config, host *caseHost) *http.Server {
 	host.registerMCPRoutes(mux)
 	return &http.Server{
 		Addr:              fmt.Sprintf("127.0.0.1:%d", mcpPort),
-		Handler:           guardRequests(mux),
+		Handler:           logRequests(guardRequests(mux)),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    1 << 20,
