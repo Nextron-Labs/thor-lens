@@ -223,6 +223,65 @@ describe('EventTable columns', { timeout: 15_000 }, () => {
     ]);
   });
 
+  it('shows a timestamp with its seconds at the default width, and in full on hover', () => {
+    window.localStorage.setItem('thor-lens:table-columns:v3:case', JSON.stringify(['time', 'observed_at', 'title']));
+    renderTable([RICH]);
+
+    // 19 characters of 11 px monospace and the cell's padding.
+    expect(screen.getByRole('columnheader', { name: /^Timeline Time/ }).style.width).toBe('160px');
+    expect(screen.getByRole('columnheader', { name: /^Observed/ }).style.width).toBe('160px');
+    const [time, observed] = rowViews().map((row) => [row['Timeline Time (UTC)'], row['Observed (UTC)']])[0];
+    expect(time.titles).toEqual(['2024-03-01T12:30:15.000Z']);
+    expect(observed.titles).toEqual(['2024-03-02T08:00:00.000Z']);
+  });
+
+  it('ends a type or time kind that does not fit in an ellipsis, and names it on hover', () => {
+    window.localStorage.setItem('thor-lens:table-columns:v3:case', JSON.stringify(['type', 'time_kind', 'title']));
+    const long = { ...RICH, object_type: 'PowerShell module analysis cache module entry', time_kind: 'INVALID_OUT_OF_RANGE' };
+    renderTable([long]);
+
+    const [cells] = rowViews();
+    expect(cells.Type.titles).toEqual(['PowerShell module analysis cache module entry']);
+    expect(cells['Time Kind'].titles).toEqual(['INVALID_OUT_OF_RANGE']);
+    const badge = screen.getByText(long.object_type).closest<HTMLElement>('.mantine-Badge-root')!;
+    expect(badge.style.maxWidth).toBe('100%');
+    const kind = screen.getByText('INVALID_OUT_OF_RANGE');
+    expect([kind.style.overflow, kind.style.textOverflow]).toEqual(['hidden', 'ellipsis']);
+  });
+
+  it('keeps column widths stored by an earlier version, and widens the old time default', () => {
+    window.localStorage.setItem('thor-lens:table-columns:v3:case', JSON.stringify(['time', 'observed_at', 'type', 'time_kind', 'title', 'entity']));
+    // An earlier version's widths: the old defaults of the time columns, a
+    // resized title, and no type width at all.
+    window.localStorage.setItem('thor-lens:table-column-widths:v3:case', JSON.stringify({
+      time: 125, observed_at: 140, time_kind: 75, title: 300, entity: 450,
+    }));
+    renderTable([PLAIN]);
+
+    expect(screen.getAllByRole('columnheader').map((header) => [header.textContent, header.style.width || null])).toEqual([
+      ['Timeline Time (UTC)', '160px'],
+      ['Observed (UTC)', '140px'],
+      ['Type', '95px'],
+      ['Time Kind', '100px'],
+      ['Title', '300px'],
+      ['Entity', null],
+    ]);
+  });
+
+  it('gives each resize handle a target of at least 24 px each way', () => {
+    renderTable([PLAIN]);
+    for (const handle of screen.getAllByRole('separator')) {
+      expect([handle.style.width, handle.style.minHeight]).toEqual(['24px', '24px']);
+    }
+  });
+
+  it('describes the time columns in the columns menu, where the keyboard reaches them', () => {
+    renderTable([PLAIN]);
+    fireEvent.click(screen.getByRole('button', { name: 'Columns' }));
+    const item = screen.getAllByRole('menuitem').find((menuItem) => menuItem.textContent?.startsWith('Time Kind'));
+    expect(item?.textContent).toContain('UNTIMED means no suitable timeline time');
+  });
+
   it('lists the available columns in the columns menu', () => {
     renderTable([PLAIN]);
     fireEvent.click(screen.getByRole('button', { name: 'Columns' }));
