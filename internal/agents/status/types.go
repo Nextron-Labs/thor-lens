@@ -30,9 +30,12 @@ type AgentRun struct {
 type AgentRunLimits struct {
 	MaxRuntimeSeconds int64 `json:"max_runtime_seconds"`
 	MaxLLMCalls       int   `json:"max_llm_calls"`
-	MaxActions        int   `json:"max_actions"`
-	MaxSteps          int   `json:"max_steps"`
-	MaxDepth          int   `json:"max_depth"`
+	// MaxLLMTokens is the run's budget of input plus output tokens; zero for
+	// a run recorded before runs had one.
+	MaxLLMTokens int64 `json:"max_llm_tokens,omitempty"`
+	MaxActions   int   `json:"max_actions"`
+	MaxSteps     int   `json:"max_steps"`
+	MaxDepth     int   `json:"max_depth"`
 }
 
 // AgentStep represents a step in an agent execution

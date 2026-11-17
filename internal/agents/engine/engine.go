@@ -23,11 +23,19 @@ import (
 
 const maxTodoAttempts = 2
 
+// maxRevisionRetries bounds how often one attempt at an event analyzes it
+// again because its annotations changed during the analysis. Such a retry is
+// not a failure of the attempt: in a batch of runs it is another run's write.
+const maxRevisionRetries = 3
+
 // Common errors
 var (
 	ErrStopped      = errors.New("engine stopped")
 	ErrLimitReached = errors.New("limit reached")
 	errTodoSkipped  = errors.New("todo skipped")
+	// errAnnotationsChanged reports an event whose annotations changed while
+	// the model analyzed it.
+	errAnnotationsChanged = errors.New("event annotations changed during analysis; retrying with fresh analyst context")
 )
 
 const (
@@ -133,15 +141,18 @@ type Engine struct {
 
 	// Control
 	control controller
+	// runClock measures the active time of the current run; Run sets it.
+	runClock *activeClock
 
 	// Limits
 	limits struct {
-		maxRuntime  time.Duration
-		maxLLMCalls int
-		maxActions  int
-		maxTodos    int
-		maxSteps    int
-		maxDepth    int
+		maxRuntime   time.Duration
+		maxLLMCalls  int
+		maxActions   int
+		maxTodos     int
+		maxSteps     int
+		maxDepth     int
+		maxLLMTokens int64 // input plus output tokens; zero is no budget
 	}
 
 	// Callback for progress updates
@@ -164,6 +175,9 @@ type runState struct {
 	completionReason string
 	limitReached     bool
 	stepsTaken       int
+	// providerFailures counts the model calls in a row that failed at the
+	// provider (see noteProviderOutcome).
+	providerFailures int
 }
 
 func newRunState() runState {
@@ -187,6 +201,7 @@ type EngineConfig struct {
 	DebugMode          bool
 	MaxRuntime         time.Duration
 	MaxLLMCalls        int
+	MaxLLMTokens       int64
 	MaxActions         int
 	MaxTodos           int
 	MaxSteps           int
@@ -214,6 +229,9 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 	}
 	if cfg.MaxLLMCalls <= 0 {
 		cfg.MaxLLMCalls = DefaultMaxLLMCalls
+	}
+	if cfg.MaxLLMTokens <= 0 {
+		cfg.MaxLLMTokens = DefaultMaxLLMTokens
 	}
 	if cfg.MaxActions <= 0 {
 		cfg.MaxActions = DefaultMaxActions
@@ -249,6 +267,7 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 
 	e.limits.maxRuntime = cfg.MaxRuntime
 	e.limits.maxLLMCalls = cfg.MaxLLMCalls
+	e.limits.maxLLMTokens = cfg.MaxLLMTokens
 	e.limits.maxActions = cfg.MaxActions
 	e.limits.maxTodos = cfg.MaxTodos
 	e.limits.maxSteps = cfg.MaxSteps
@@ -278,9 +297,11 @@ func (e *Engine) Run(ctx context.Context, sc *scenario.Scenario, runID string) e
 		}
 	}()
 
-	// Create deadline context
-	ctx, cancel := context.WithTimeout(ctx, e.limits.maxRuntime)
-	defer cancel()
+	// The run context ends after max_runtime of active time: time spent
+	// paused does not count.
+	ctx, clock := newActiveClock(ctx, e.limits.maxRuntime)
+	e.runClock = clock
+	defer clock.stop()
 	e.loadCaseTags(ctx)
 
 	// Phase 1: Parse mission into goals and initial todos
@@ -353,7 +374,7 @@ func (e *Engine) finishRun(ctx context.Context, err error) error {
 			e.setControlState(StateStopped)
 			return nil
 		}
-		if ctx.Err() != nil && errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(context.Cause(ctx), errMaxRuntime) || (ctx.Err() != nil && errors.Is(err, context.DeadlineExceeded)) {
 			e.debugLog("Investigation reached time limit")
 			e.limitReached = true
 			e.completionReason = fmt.Sprintf("max runtime (%s) reached", e.limits.maxRuntime)
@@ -477,10 +498,14 @@ func (e *Engine) parseMission(ctx context.Context) error {
 	e.thinkingLog.Add(PhasePlanning, "Parsing mission", "Analyzing mission to extract goals and initial investigation tasks...")
 
 	// Call LLM to parse mission
-	if err := e.beginLLMCall(); err != nil {
+	callCtx, call, err := e.startLLMCall(ctx)
+	if err != nil {
 		return err
 	}
-	plan, err := e.llmClient.ParseMission(ctx, e.redactLLMText(e.scenario.Mission))
+	plan, err := e.llmClient.ParseMission(callCtx, e.redactLLMText(e.scenario.Mission))
+	if stop := call.end(err); stop != nil {
+		return stop
+	}
 	if err != nil {
 		e.debugLog("LLM ParseMission failed: %v", err)
 		return fmt.Errorf("LLM failed to parse mission: %w", err)
@@ -568,6 +593,7 @@ func (e *Engine) investigationLoop(ctx context.Context) error {
 	iteration := 0
 	for {
 		iteration++
+		e.state.finishTodo()
 		e.debugLog("Loop iteration %d - pending todos: %d", iteration, e.state.GetProgress().Pending)
 
 		// Check control state
@@ -672,9 +698,10 @@ func (e *Engine) investigationLoop(ctx context.Context) error {
 // without consuming a retry or terminally failing the popped todo. Only the run
 // context ends the run: a request-scoped timeout such as http.Client.Timeout
 // also satisfies errors.Is(err, context.DeadlineExceeded), but while the run
-// context is alive it fails just this todo.
+// context is alive it fails just this todo. A model provider that cannot
+// serve the run ends it too, and fails it (see finishRun).
 func (e *Engine) todoInterruption(ctx context.Context, err error) error {
-	if errors.Is(err, ErrLimitReached) || errors.Is(err, ErrStopped) {
+	if errors.Is(err, ErrLimitReached) || errors.Is(err, ErrStopped) || errors.Is(err, errProviderFailed) {
 		return err
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
@@ -1151,24 +1178,25 @@ func priorityFromScore(score float64) int {
 }
 
 // investigateEvent investigates a single event in phases: it loads the event,
-// lets the model analyze it and decide on actions, re-reads it and records the
-// assessment, gates and applies the actions, and expands the event's branch.
+// lets the model analyze it, re-reads it and records the assessment, lets the
+// model decide on actions, gates and applies them, and expands the event's
+// branch. The assessment is recorded before the follow-up call that decides
+// the actions, so a failure of that call does not discard it.
 func (e *Engine) investigateEvent(ctx context.Context, todo *TodoItem) error {
 	event, annotationRevision, err := e.loadForAnalysis(ctx, todo)
 	if err != nil {
 		return err
 	}
-	analyzed, err := e.analyze(ctx, todo, event)
-	if err != nil {
-		return err
-	}
-	event, dismissed, err := e.refreshBeforeMutation(ctx, todo, annotationRevision)
+	analyzed, event, dismissed, err := e.analyzeCurrent(ctx, todo, event, annotationRevision)
 	if err != nil || dismissed {
 		return err
 	}
 	assessmentOutcome, err := e.recordEventAssessment(ctx, todo.EventID, todo, analyzed.eventData.Investigation, analyzed.analysis)
 	if err != nil {
 		return fmt.Errorf("persist AI assessment: %w", err)
+	}
+	if err := e.decideActions(ctx, todo, analyzed); err != nil {
+		return err
 	}
 	plan := e.planMutations(todo, event, analyzed, assessmentOutcome)
 	if err := e.applyMutations(ctx, todo, event, analyzed, plan); err != nil {
@@ -1253,12 +1281,12 @@ type eventAnalysis struct {
 	contextData   []llm.EventData   // the bounded context the model saw
 	eventData     llm.EventData
 	seedEventID   string
+	goals         []llm.GoalData
 	analysis      *llm.Analysis
-	actionPlan    *llm.ActionPlan
+	actionPlan    *llm.ActionPlan // set by decideActions
 }
 
-// analyze collects the event's context and lets the model analyze the event
-// and decide on actions.
+// analyze collects the event's context and lets the model analyze the event.
 func (e *Engine) analyze(ctx context.Context, todo *TodoItem, event *mcpclient.Event) (*eventAnalysis, error) {
 	eventID := todo.EventID
 
@@ -1318,10 +1346,14 @@ func (e *Engine) analyze(ctx context.Context, todo *TodoItem, event *mcpclient.E
 		fmt.Sprintf("Analyzing event with %d context events", len(contextData)),
 		event.Title, eventID, todo.ID)
 
-	if err := e.beginLLMCall(); err != nil {
+	callCtx, call, err := e.startLLMCall(ctx)
+	if err != nil {
 		return nil, err
 	}
-	analysis, err := e.llmClient.AnalyzeEvent(ctx, eventData, contextData)
+	analysis, err := e.llmClient.AnalyzeEvent(callCtx, eventData, contextData)
+	if stop := call.end(err); stop != nil {
+		return nil, stop
+	}
 	if err != nil {
 		return nil, fmt.Errorf("LLM analysis failed: %w", err)
 	}
@@ -1336,34 +1368,75 @@ func (e *Engine) analyze(ctx context.Context, todo *TodoItem, event *mcpclient.E
 	e.thinkingLog.AddWithContext(PhaseAnalyzing,
 		fmt.Sprintf("Analysis: %s (%s)", analysis.Summary, analysis.Severity),
 		analysis.Reasoning, eventID, todo.ID)
-
-	// Decide on actions
-	if err := e.beginLLMCall(); err != nil {
-		return nil, err
-	}
-	actionPlan, err := e.llmClient.DecideActions(ctx, eventData, analysis, goalData)
-	if err != nil {
-		return nil, fmt.Errorf("LLM action decision failed: %w", err)
-	}
-	if actionPlan == nil {
-		return nil, fmt.Errorf("LLM returned an empty action plan")
-	}
-	e.thinkingLog.AddWithContext(PhaseDeciding,
-		fmt.Sprintf("Decided on %d actions", len(actionPlan.Actions)),
-		actionPlan.Explanation, eventID, todo.ID)
 	return &eventAnalysis{
 		contextEvents: contextEvents,
 		contextData:   contextData,
 		eventData:     eventData,
 		seedEventID:   seedEventID,
+		goals:         goalData,
 		analysis:      analysis,
-		actionPlan:    actionPlan,
 	}, nil
+}
+
+// decideActions lets the model decide on actions for the analyzed event, the
+// analysis's follow-up call.
+func (e *Engine) decideActions(ctx context.Context, todo *TodoItem, analyzed *eventAnalysis) error {
+	callCtx, call, err := e.startLLMCall(ctx)
+	if err != nil {
+		return err
+	}
+	actionPlan, err := e.llmClient.DecideActions(callCtx, analyzed.eventData, analyzed.analysis, analyzed.goals)
+	if stop := call.end(err); stop != nil {
+		return stop
+	}
+	if err != nil {
+		return fmt.Errorf("LLM action decision failed: %w", err)
+	}
+	if actionPlan == nil {
+		return fmt.Errorf("LLM returned an empty action plan")
+	}
+	e.thinkingLog.AddWithContext(PhaseDeciding,
+		fmt.Sprintf("Decided on %d actions", len(actionPlan.Actions)),
+		actionPlan.Explanation, todo.EventID, todo.ID)
+	analyzed.actionPlan = actionPlan
+	return nil
+}
+
+// analyzeCurrent analyzes the event and re-reads it. When its annotations
+// changed during the analysis (another run wrote to it, or an analyst did),
+// the analysis did not see them, so the event is analyzed again as re-read,
+// at most maxRevisionRetries times; these retries do not use one of the
+// todo's attempts. It returns the analysis and the event as last read, or
+// dismissed for an event an analyst dismissed meanwhile.
+func (e *Engine) analyzeCurrent(ctx context.Context, todo *TodoItem, event *mcpclient.Event, annotationRevision string) (*eventAnalysis, *mcpclient.Event, bool, error) {
+	for retry := 0; ; retry++ {
+		analyzed, err := e.analyze(ctx, todo, event)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		current, dismissed, err := e.refreshBeforeMutation(ctx, todo, annotationRevision)
+		if errors.Is(err, errAnnotationsChanged) && retry < maxRevisionRetries {
+			e.thinkingLog.AddWithContext(PhaseAnalyzing, "Annotations changed during analysis",
+				fmt.Sprintf("Analyzing the event again with its current annotations (%d of at most %d); this does not use one of the todo's attempts.",
+					retry+1, maxRevisionRetries),
+				todo.EventID, todo.ID)
+			if err := e.checkControlPoint(ctx); err != nil {
+				return nil, nil, false, err
+			}
+			event, annotationRevision = current, e.annotationRevision(current)
+			continue
+		}
+		if err != nil || dismissed {
+			return nil, nil, dismissed, err
+		}
+		return analyzed, current, false, nil
+	}
 }
 
 // refreshBeforeMutation re-reads the todo's event after the analysis. It
 // reports an event an analyst dismissed meanwhile, which is then processed,
-// and fails when the event's annotations changed.
+// and returns the re-read event with errAnnotationsChanged when the event's
+// annotations changed.
 func (e *Engine) refreshBeforeMutation(ctx context.Context, todo *TodoItem, annotationRevision string) (*mcpclient.Event, bool, error) {
 	eventID := todo.EventID
 
@@ -1391,7 +1464,7 @@ func (e *Engine) refreshBeforeMutation(ctx context.Context, todo *TodoItem, anno
 		return nil, true, nil
 	}
 	if freshRevision := e.annotationRevision(freshEvent); freshRevision != annotationRevision {
-		return nil, false, fmt.Errorf("event annotations changed during analysis; retrying with fresh analyst context")
+		return freshEvent, false, errAnnotationsChanged
 	}
 	return freshEvent, false, nil
 }

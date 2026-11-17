@@ -24,6 +24,7 @@ var (
 	serveMCPLegacySSE         bool
 	serveScenarioDir          string
 	serveDataDir              string
+	serveMaxAgentRuns         int
 	serveIngestListen         string
 	serveIngestSenderAddress  string
 	serveIngestCase           string
@@ -100,6 +101,7 @@ func init() {
 	serveCmd.Flags().BoolVar(&serveMCPLegacySSE, "mcp-legacy-sse", false, "Also serve the legacy MCP SSE transport at /mcp/sse and /mcp/message for older clients (off by default; prefer /mcp)")
 	serveCmd.Flags().StringVar(&serveScenarioDir, "scenario-dir", "", "Path to scenarios directory (default: <data-dir>/scenarios)")
 	serveCmd.Flags().StringVar(&serveDataDir, "data-dir", "", "Directory for the agent configuration (config/), the scenarios (scenarios/) and the cases (cases/) (default: the working directory)")
+	serveCmd.Flags().IntVar(&serveMaxAgentRuns, "max-agent-runs", server.DefaultMaxAgentRuns, fmt.Sprintf("Agent runs that may be active at once (1-%d); a start over it is refused with 429", server.MaxAgentRunsLimit))
 	serveCmd.Flags().StringVar(&serveIngestListen, "ingest-listen", "", "Listen address for receiving THOR Syslog JSON/SYSLOGJSON (accepts every reachable source over TCP without TLS encryption by default)")
 	serveCmd.Flags().StringVar(&serveIngestSenderAddress, "ingest-sender-address", "", "Address THOR senders should connect to when it differs from the listen address, for example with Docker, NAT, or port forwarding")
 	serveCmd.Flags().StringVar(&serveIngestCase, "ingest-case", "", "Case name for received logs (default: resume one unfinished automatic session or create live-thor-network-YYYY-MM-DD[-N])")
@@ -119,6 +121,11 @@ func init() {
 }
 
 func runServe(cmd *cobra.Command, args []string) error {
+	// A server.Config without the setting gets the default; the flag must
+	// name a cap.
+	if serveMaxAgentRuns < 1 {
+		return usageErrorf("--max-agent-runs must be between 1 and %d", server.MaxAgentRunsLimit)
+	}
 	cfg, err := server.ResolveRuntimePaths(buildServerConfig())
 	if err != nil {
 		return err
@@ -202,6 +209,7 @@ func buildServerConfig() server.Config {
 		MCPLegacySSE:         serveMCPLegacySSE,
 		ScenarioDir:          serveScenarioDir,
 		DataDir:              serveDataDir,
+		MaxAgentRuns:         serveMaxAgentRuns,
 		IngestListen:         serveIngestListen,
 		IngestSenderAddress:  serveIngestSenderAddress,
 		IngestCase:           serveIngestCase,

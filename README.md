@@ -482,6 +482,7 @@ Serve options:
 | `--data-dir` | Directory for the agent configuration (`config/agent_config.yaml`), the scenarios (`scenarios/`) and the cases (`cases/`). Default: the working directory. |
 | `--query-memory-mib` | MiB of memory each query engine may hold before it spills to disk. Default: `0`, half of the machine's memory. |
 | `--query-temp-dir` | Directory below which query engines spill, each in a directory of its own that is removed when it closes. Default: the operating system's temporary directory. |
+| `--max-agent-runs` | Agent runs that may be active at once (pending, running, paused, or stopping). A start beyond it answers `429`. Default: `4`; accepted range: `1`–`64`. |
 | `--mcp-stdio` | Run MCP over stdio only; no web server is started. Requires `--case`. |
 | `--mcp-port` | MCP HTTP port. Default: same as the web UI; `0` disables MCP, and with it the start of built-in agent runs; a positive different port starts a separate loopback-only MCP listener. Preferred endpoint: `/mcp`. |
 | `--mcp-legacy-sse` | Also serve the legacy SSE transport at `/mcp/sse` and `/mcp/message` for clients that cannot use `/mcp`. Off by default; without it those routes answer `404`. Cannot be combined with `--mcp-stdio` or `--mcp-port 0`. |
@@ -1021,6 +1022,17 @@ Agents support:
   provider selection and run limits but without structured-assessment storage
   (see [Standalone CLI](docs/agents/scenarios.md#standalone-cli)).
 
+Every run has a budget: its scenario's `max_runtime` of active time (pauses do
+not count), `max_llm_calls` requests to the model provider, retries included,
+and `max_llm_tokens` input and output tokens, checked before each request. The
+built-in scenarios allow 240 minutes, 400 calls and 3 million tokens (600 calls
+and 4.5 million tokens for score-shadow correlation); a run that reaches a
+limit ends partial and keeps its work. A run fails at once with the HTTP
+status and the provider's message when the provider refuses the API key, its
+access, or the model, and after five failed model calls in a row. At most four
+runs may be active at once (`--max-agent-runs`). See
+[Limits and outcomes](docs/agents/scenarios.md#limits-and-outcomes).
+
 ### Choosing a Model
 
 Generic LLM leaderboards do not reflect the asymmetric costs of security triage: sending benign findings to review wastes analyst time, while suppressing a real threat can hide an incident. The [Nextron THOR AI Benchmarks](https://nextron-labs.github.io/thor-ai-benchmarks/#explorer?preset=cw-vs-balanced-ots) compare models on enriched THOR findings using operational measures such as critical miss rate, false review load, threat capture rate, and Balanced Operational Triage Score (OTS).
@@ -1385,6 +1397,20 @@ worker has not returned yet (a stop records the run as cancelled at once),
 and for a run whose annotations were undone already. The scenario editor's `GET` and `PUT
 /api/agents/scenarios/content` answer `404` for a missing file and `500` when
 the file cannot be read or written.
+
+A start answers `429` while `--max-agent-runs` runs (default 4) are active,
+and creates no run; the request succeeds unchanged once one has ended. A start
+answers `400`, naming each limit, when the scenario's limits or `max_actions`
+are negative, above their maximum, or (`max_runtime`) not a whole number of
+seconds (see [`scenarios/README.md`](scenarios/README.md#limits)). `POST
+/api/agents/runs/batch` starts each scenario file once, however often or in
+whatever spelling `scenario_paths` names it. It answers `400` when the batch
+names more files than may be active at once, and `429`, starting none of its
+runs, when they do not all fit the free places; a batch is admitted whole or
+not at all, so that a retry does not start a second copy of the runs that fit.
+Earlier versions started a run for every entry and had no cap. A run's
+`limits` and a scenario's `effective_limits` also carry `max_llm_tokens`, the
+run's token budget; a run recorded before it existed has none.
 
 `GET /api/agents/config` never returns an API key; each provider carries
 `has_key`, which says whether one is stored. `POST /api/agents/config` stores a
@@ -1851,6 +1877,22 @@ Senders stay connected and their records wait. Free disk space, or remove
 received scans the case does not need, and receiving resumes by itself. To
 change a limit, restart the service with a different value. See
 [Limits on what senders store](docs/network-ingestion.md#limits-on-what-senders-store).
+
+### An agent run does not start: 429 or "agent runs are active"
+
+At most `--max-agent-runs` runs (default 4) may be active at once, paused and
+stopping runs included. Wait for one to end, or stop one, and start again; a
+batch needs a free place for each of its scenarios. Restart `thorlens serve`
+with a larger `--max-agent-runs` to allow more parallel runs.
+
+### An agent run fails at once with "the model provider cannot serve this run"
+
+The provider refused the run's first model call (`HTTP 401`: the API key,
+`HTTP 403`: the key's access to the model, `HTTP 404` or an unknown model: the
+model name or base URL), or failed five calls in a row (`HTTP 402` for missing
+credit, `429`, `5xx`, or no answer). The run's error names the status and the
+provider's message. Fix the agent configuration (Agent Management, Configure
+LLM) or the provider account, then start the run again.
 
 ### MCP client cannot connect
 

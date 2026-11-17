@@ -92,6 +92,7 @@ func newCaseRuntime(cfg Config, caseDir string) (*caseRuntime, error) {
 	} else {
 		agentService.SetAssessmentStore(annotations)
 		agentService.SetConfigPath(cfg.AgentConfigPath())
+		agentService.SetMaxActiveRuns(cfg.MaxAgentRuns)
 		// Built-in runs register where MCP checks run provenance.
 		runtime.agentRuns = agentService.runs
 		// With MCP disabled the service gets no URL and refuses to start runs.

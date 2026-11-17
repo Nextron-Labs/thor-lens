@@ -160,12 +160,12 @@ func TestScenarioListReportsIDAndEffectiveLimits(t *testing.T) {
 	}{
 		// No limits section: every runtime default.
 		"goals-without-limits.yaml": {"goals-without-limits", map[string]any{
-			"max_runtime_seconds": float64(1800), "max_llm_calls": float64(100), "max_actions": float64(500),
+			"max_runtime_seconds": float64(1800), "max_llm_calls": float64(100), "max_llm_tokens": float64(750000), "max_actions": float64(500),
 			"max_steps": float64(1000), "max_depth": float64(4),
 		}},
 		// max_total_actions and max_runtime declared; max_steps only in prose.
 		"comment-in-prose.yaml": {"comment-in-prose", map[string]any{
-			"max_runtime_seconds": float64(900), "max_llm_calls": float64(100), "max_actions": float64(25),
+			"max_runtime_seconds": float64(900), "max_llm_calls": float64(100), "max_llm_tokens": float64(750000), "max_actions": float64(25),
 			"max_steps": float64(1000), "max_depth": float64(4),
 		}},
 	}

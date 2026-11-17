@@ -123,25 +123,35 @@ limits:
   max_steps: 50
   max_todos: 200
   max_llm_calls: 40
+  max_llm_tokens: 300000
   max_depth: 4
   skip_pattern_threshold: 5
 ```
 
 All numeric values are integers. Use positive values to override a limit;
-missing, zero, or negative values use the runtime default. `max_runtime` uses
-Go duration syntax such as `30s`, `10m`, `2h`, or `1h30m` and must be greater
-than zero to override the default. A `max_runtime` that does not parse, such
-as `10` without a unit, fails validation.
+missing or zero values use the runtime default. `max_runtime` uses Go duration
+syntax such as `30s`, `10m`, `2h`, or `1h30m`. A `max_runtime` that does not
+parse, such as `10` without a unit, fails validation.
 
-| Field | Meaning | Runtime default |
-|---|---|---:|
-| `max_total_actions` | Maximum combined tags, comments, and bookmarks | `500` |
-| `max_runtime` | Maximum wall-clock runtime | `30m` |
-| `max_steps` | Maximum investigation task attempts, retries included | `max_todos` |
-| `max_todos` | Maximum investigation tasks a run may queue (its discovery cap) | `1000` |
-| `max_llm_calls` | Maximum model requests the engine makes (see below) | `100` |
-| `max_depth` | Maximum context/follow-up depth | `4` |
-| `skip_pattern_threshold` | Repetition threshold before equivalent findings are skipped | `5` |
+A run checks its limits when it starts, from Agent Management, the API, or
+`thorlens-agents run`, and refuses to start, naming each problem, when a value
+is negative or above the maximum below, or when `max_runtime` is not a whole
+number of seconds (`500ms`, `1500ms`). The API answers `400`. Earlier versions
+replaced a negative value with the default and rounded a fractional
+`max_runtime` down to whole seconds, so `500ms` ran for the 30-minute default.
+The same applies to the API's `max_actions` and the CLI's `--max-actions`.
+Validation and saving a scenario do not check these ranges.
+
+| Field | Meaning | Runtime default | Maximum |
+|---|---|---:|---:|
+| `max_total_actions` | Maximum combined tags, comments, and bookmarks | `500` | `100000` |
+| `max_runtime` | Maximum active runtime; time spent paused does not count | `30m` | `24h` |
+| `max_steps` | Maximum investigation task attempts, retries included | `max_todos` | `100000` |
+| `max_todos` | Maximum investigation tasks a run may queue (its discovery cap) | `1000` | `100000` |
+| `max_llm_calls` | Maximum requests to the model provider, retries included (see below) | `100` | `10000` |
+| `max_llm_tokens` | Maximum input plus output tokens of those requests (see below) | `750000` | `100000000` |
+| `max_depth` | Maximum context/follow-up depth | `4` | `20` |
+| `skip_pattern_threshold` | Repetition threshold before equivalent findings are skipped | `5` | `1000` |
 
 `max_todos` counts every task a run queues, whether or not it is processed. A
 task discovered after the cap is reached is not queued; a duplicate of queued,
@@ -152,14 +162,31 @@ and it then ends partial with the reason
 sets `max_steps` above `max_todos` can use the extra steps only for retries.
 The built-in scenarios do not set `max_todos`, so they keep the cap of `1000`.
 
-`max_llm_calls` counts each mission-planning, event-analysis, and
-action-decision request once, however many provider attempts it takes:
-transient-failure retries (`llm.retry_attempts`) and corrective retries after
-malformed structured output (`llm.structured_output_retries`, see
-[`../docs/agents/config.md`](../docs/agents/config.md#reliability-controls))
-do not count against it. A task the engine retries makes new requests, which
-count. A run's **HTTP Requests** statistic counts every provider attempt,
-retries included.
+`max_llm_calls` counts every request the engine sends to the model provider:
+each mission-planning, event-analysis, and action-decision request, and each
+of its transient-failure retries (`llm.retry_attempts`) and corrective retries
+after malformed structured output (`llm.structured_output_retries`, see
+[`../docs/agents/config.md`](../docs/agents/config.md#reliability-controls)).
+A retry the budget has no room for is not sent, and the run stops at the
+limit. Earlier versions counted each request once however many attempts it
+took, so retries were free.
+
+`max_llm_tokens` bounds the input plus output tokens the provider reports for
+the run's requests. Before each request, a retry included, the engine adds the
+request's estimate (its size at four bytes a token plus the output-token limit
+it asks for, `llm.max_output_tokens`) to the tokens used so far, and stops the
+run at the limit instead of sending a request that would take it over. For an
+answer that reports no usage, as some OpenAI-compatible servers send, the
+tokens are estimated at four bytes a token of the prompts and the answer. The
+default, 750,000, fits the default 100 calls at the about 7,500 tokens a call
+used in the built-in scenarios' runs. A run recorded before this limit existed
+shows its tokens without one.
+
+The built-in scenarios set `max_runtime: 240m`, `max_llm_calls: 400` and
+`max_llm_tokens: 3000000` (score-shadow correlation: 600 calls and 4,500,000
+tokens). Their earlier limits were 1080 minutes and 1,080 or 2,700 calls; their
+runs on a Windows service case that ended on their own used 195 and
+212 calls, 1.2 and 1.7 million tokens, and 38 and 42 minutes.
 
 ## Deterministic discovery
 

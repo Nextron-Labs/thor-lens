@@ -29,6 +29,9 @@ func agentErrorStatus(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, errAgentConflict):
 		return http.StatusConflict
+	case errors.Is(err, errAgentTooManyRuns):
+		// The request is valid and succeeds unchanged once a run has ended.
+		return http.StatusTooManyRequests
 	case errors.Is(err, errAgentUnavailable):
 		return http.StatusServiceUnavailable
 	default:
