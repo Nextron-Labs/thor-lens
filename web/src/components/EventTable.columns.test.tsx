@@ -198,19 +198,19 @@ describe('EventTable columns', { timeout: 15_000 }, () => {
       [
         'Timeline Time (UTC)',
         'Incident or artifact time used for timeline placement. Observed only means THOR recorded when it assessed the element, but no timeline time is available.',
-        '125px', null, 'Resize Timeline Time (UTC) column', '50', '125',
+        '160px', null, 'Resize Timeline Time (UTC) column', '50', '160',
       ],
       [
         'Observed (UTC)',
         'When THOR observed or assessed the element. This scan time does not determine incident timeline placement.',
-        '125px', null, 'Resize Observed (UTC) column', '50', '125',
+        '160px', null, 'Resize Observed (UTC) column', '50', '160',
       ],
       ['Host', null, '110px', null, 'Resize Host column', '50', '110'],
       ['Type', null, '95px', null, 'Resize Type column', '50', '95'],
       [
         'Time Kind',
         'The kind of timeline timestamp. UNTIMED means no suitable timeline time; a THOR observation time may still be available.',
-        '75px', null, 'Resize Time Kind column', '50', '75',
+        '100px', null, 'Resize Time Kind column', '50', '100',
       ],
       ['Time Basis', null, '90px', null, 'Resize Time Basis column', '50', '90'],
       ['Role', null, '100px', null, 'Resize Role column', '50', '100'],
@@ -285,7 +285,7 @@ describe('EventTable columns', { timeout: 15_000 }, () => {
   it('lists the available columns in the columns menu', () => {
     renderTable([PLAIN]);
     fireEvent.click(screen.getByRole('button', { name: 'Columns' }));
-    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
+    expect(screen.getAllByRole('menuitem').map((item) => item.querySelector('label')?.textContent)).toEqual([
       'Score', 'Level', 'Timeline Time (UTC)', 'Observed (UTC)', 'Host', 'Type', 'Time Kind',
       'Time Basis', 'Role', 'Module', 'Title', 'Entity', 'Source', 'Tags',
     ]);
@@ -298,10 +298,10 @@ describe('EventTable columns', { timeout: 15_000 }, () => {
     expect(plain).toEqual({
       Score: { text: ['-'], colors: [DIMMED] },
       Level: { text: ['-'], colors: [DIMMED] },
-      'Timeline Time (UTC)': { text: ['2024-03-01 12:00:00'], colors: [DIMMED], fonts: [MONO] },
+      'Timeline Time (UTC)': { text: ['2024-03-01 12:00:00'], titles: ['2024-03-01T12:00:00.000Z'], colors: [DIMMED], fonts: [MONO] },
       'Observed (UTC)': { text: ['-'], colors: [DIMMED], fonts: [MONO] },
       Host: { text: ['-'], colors: [DIMMED], fonts: [MONO] },
-      Type: { text: ['file'], backgrounds: ['rgb(53, 220, 255)'], colors: ['rgb(0, 0, 0)'] },
+      Type: { text: ['file'], titles: ['file'], backgrounds: ['rgb(53, 220, 255)'], colors: ['rgb(0, 0, 0)'] },
       'Time Kind': { text: ['-'], colors: [DIMMED] },
       'Time Basis': { text: ['-'] },
       Role: { text: ['-'], colors: [DIMMED] },
@@ -315,8 +315,8 @@ describe('EventTable columns', { timeout: 15_000 }, () => {
     expect(rich).toEqual({
       Score: { text: ['73'], backgrounds: [scoreBandColor('warning', 'css')], colors: ['rgb(0, 0, 0)'] },
       Level: { text: ['Alert'], colors: [scoreBandColor('alert', 'css')] },
-      'Timeline Time (UTC)': { text: ['2024-03-01 12:30:15'], colors: [DIMMED], fonts: [MONO] },
-      'Observed (UTC)': { text: ['2024-03-02 08:00:00'], colors: [DIMMED], fonts: [MONO] },
+      'Timeline Time (UTC)': { text: ['2024-03-01 12:30:15'], titles: ['2024-03-01T12:30:15.000Z'], colors: [DIMMED], fonts: [MONO] },
+      'Observed (UTC)': { text: ['2024-03-02 08:00:00'], titles: ['2024-03-02T08:00:00.000Z'], colors: [DIMMED], fonts: [MONO] },
       Host: {
         text: ['host-b'],
         titles: ['host-b'],
@@ -324,8 +324,8 @@ describe('EventTable columns', { timeout: 15_000 }, () => {
         colors: [DIMMED],
         fonts: [MONO],
       },
-      Type: { text: ['process'], backgrounds: ['rgb(17, 197, 88)'], colors: ['rgb(0, 0, 0)'] },
-      'Time Kind': { text: ['CREATED'], colors: [DIMMED] },
+      Type: { text: ['process'], titles: ['process'], backgrounds: ['rgb(17, 197, 88)'], colors: ['rgb(0, 0, 0)'] },
+      'Time Kind': { text: ['CREATED'], titles: ['CREATED'], colors: [DIMMED] },
       'Time Basis': { text: ['No timeline time'], titles: ['none'], colors: [DIMMED] },
       Role: { text: ['Scan activity'], colors: [DIMMED] },
       Module: { text: ['ProcessCheck'], titles: ['ProcessCheck'], colors: [DIMMED] },
@@ -342,7 +342,7 @@ describe('EventTable columns', { timeout: 15_000 }, () => {
     expect(assessed).toEqual({
       Score: { text: ['45'], backgrounds: [scoreBandColor('notice', 'css')], colors: ['rgb(0, 0, 0)'] },
       Level: { text: ['Notice'], colors: [scoreBandColor('notice', 'css')] },
-      'Timeline Time (UTC)': { text: ['2024-03-01 13:00:00'], colors: [DIMMED], fonts: [MONO] },
+      'Timeline Time (UTC)': { text: ['2024-03-01 13:00:00'], titles: ['2024-03-01T13:00:00.000Z'], colors: [DIMMED], fonts: [MONO] },
       'Observed (UTC)': { text: ['-'], colors: [DIMMED], fonts: [MONO] },
       Host: {
         text: ['host-a'],
@@ -351,8 +351,8 @@ describe('EventTable columns', { timeout: 15_000 }, () => {
         colors: [DIMMED],
         fonts: [MONO],
       },
-      Type: { text: ['registry'], backgrounds: ['rgb(5, 132, 220)'], colors: ['rgb(0, 0, 0)'] },
-      'Time Kind': { text: ['MODIFIED'], colors: [DIMMED] },
+      Type: { text: ['registry'], titles: ['registry'], backgrounds: ['rgb(5, 132, 220)'], colors: ['rgb(0, 0, 0)'] },
+      'Time Kind': { text: ['MODIFIED'], titles: ['MODIFIED'], colors: [DIMMED] },
       'Time Basis': { text: ['Occurred'], titles: ['occurrence'] },
       Role: { text: ['Assessment'], colors: [DIMMED] },
       Module: { text: ['-'], colors: [DIMMED] },

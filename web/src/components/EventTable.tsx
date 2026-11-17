@@ -5,20 +5,36 @@ import { IconStarFilled, IconColumns, IconChevronDown, IconLoader, IconMessageCi
 import type { EventSummary, ExclusionFilter } from '../api/types';
 import type { EventSortMode, Filters } from '../hooks/useAppState';
 import { getComparisonHostnameColor, getObjectTypeColor } from '../theme';
-import { formatEventTime, formatUtcDateTime } from '../utils/eventTime';
+import { formatEventTime, formatUtcDateTime, parseAsUtc } from '../utils/eventTime';
 import { hostnameTailStarts } from '../utils/hostnameLabel';
 import { getThorLevelBand, getThorScoreColor, scoreBandColor } from '../utils/thorScore';
 import { ActiveFilterSummary } from './ActiveFilterSummary';
+import './EventTable.css';
 
 const MIN_COLUMN_WIDTH = 50;
 const MIN_SCORE_COLUMN_WIDTH = 40;
 const MULTI_HOST_SCORE_WIDTH = 44;
+// The default widths of earlier versions that this one widened. A stored
+// width equal to one of them is that default, not a choice.
+const EARLIER_DEFAULT_WIDTHS: Readonly<Record<string, number>> = { time: 125, observed_at: 125, time_kind: 75 };
+
+const SMALL_ELLIPSIS_STYLE: React.CSSProperties = { fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis' };
+const LIVE_EXPLANATION = 'This event is available now, but its source scan is still receiving data. Additional findings may appear.';
+
+// A stored UTC time in full, with its fraction of a second.
+function isoTime(value: string): string {
+  const date = parseAsUtc(value);
+  return Number.isNaN(date.getTime()) ? value : date.toISOString();
+}
 
 // What a cell shows besides its event.
 interface ColumnContext {
   comparedHostnames: string[];
   // Where each host name's distinguishing tail begins (hostnameTailStarts).
   hostnameTails: ReadonlyMap<string, number>;
+  // The row has keyboard focus: it shows in full what its cells cut short
+  // or name only on hover.
+  expanded: boolean;
 }
 
 interface ColumnDescriptor<Id extends string = string> {
@@ -81,11 +97,13 @@ const COLUMN_DESCRIPTORS = [
     id: 'time',
     label: 'Timeline Time (UTC)',
     defaultVisible: true,
-    defaultWidth: 125,
+    // 19 characters of 11 px monospace and the cell's padding.
+    defaultWidth: 160,
     description: 'Incident or artifact time used for timeline placement. Observed only means THOR recorded when it assessed the element, but no timeline time is available.',
+    cellTitle: (event) => formatEventTime(event),
     text: (event) => formatEventTime(event, true),
     render: (event) => (
-      <Text size="xs" c="dimmed" ff="monospace" style={{ fontSize: 11 }}>
+      <Text size="xs" c="dimmed" ff="monospace" style={SMALL_ELLIPSIS_STYLE}>
         {formatEventTime(event, true)}
       </Text>
     ),
@@ -94,11 +112,12 @@ const COLUMN_DESCRIPTORS = [
     id: 'observed_at',
     label: 'Observed (UTC)',
     defaultVisible: false,
-    defaultWidth: 125,
+    defaultWidth: 160,
     description: 'When THOR observed or assessed the element. This scan time does not determine incident timeline placement.',
+    cellTitle: (event) => event.observed_at ? isoTime(event.observed_at) : undefined,
     text: (event) => event.observed_at ? formatUtcDateTime(event.observed_at).replace(' UTC', '') : '-',
     render: (event) => (
-      <Text size="xs" c="dimmed" ff="monospace" style={{ fontSize: 11 }}>
+      <Text size="xs" c="dimmed" ff="monospace" style={SMALL_ELLIPSIS_STYLE}>
         {event.observed_at ? formatUtcDateTime(event.observed_at).replace(' UTC', '') : '-'}
       </Text>
     ),
@@ -110,7 +129,7 @@ const COLUMN_DESCRIPTORS = [
     defaultWidth: 110,
     cellTitle: (event) => event.hostname || undefined,
     text: (event) => event.hostname || '-',
-    render: (event, { comparedHostnames, hostnameTails }) => (
+    render: (event, { comparedHostnames, hostnameTails, expanded }) => (
       <Group gap={5} wrap="nowrap" style={{ minWidth: 0 }}>
         {event.hostname ? (
           <Box
@@ -118,7 +137,11 @@ const COLUMN_DESCRIPTORS = [
             style={{ width: 7, height: 7, borderRadius: 2, background: getComparisonHostnameColor(event.hostname, comparedHostnames), flexShrink: 0 }}
           />
         ) : null}
-        <HostnameText hostname={event.hostname || '-'} tailStart={hostnameTails.get(event.hostname || '') ?? 0} />
+        <HostnameText
+          hostname={event.hostname || '-'}
+          tailStart={hostnameTails.get(event.hostname || '') ?? 0}
+          expanded={expanded}
+        />
       </Group>
     ),
   },
@@ -127,8 +150,11 @@ const COLUMN_DESCRIPTORS = [
     label: 'Type',
     defaultVisible: true,
     defaultWidth: 95,
+    cellTitle: (event) => event.object_type,
     text: (event) => event.object_type,
-    render: (event) => (
+    // A type wider than its column ends in an ellipsis, or wraps in a row
+    // with keyboard focus.
+    render: (event, { expanded }) => (
       <Badge
         size="xs"
         variant="filled"
@@ -136,7 +162,10 @@ const COLUMN_DESCRIPTORS = [
           backgroundColor: getObjectTypeColor(event.object_type),
           color: '#000',
           fontWeight: 600,
+          maxWidth: '100%',
+          height: expanded ? 'auto' : undefined,
         }}
+        styles={expanded ? { label: { whiteSpace: 'normal' } } : undefined}
       >
         {event.object_type}
       </Badge>
@@ -146,11 +175,12 @@ const COLUMN_DESCRIPTORS = [
     id: 'time_kind',
     label: 'Time Kind',
     defaultVisible: true,
-    defaultWidth: 75,
+    defaultWidth: 100,
     description: 'The kind of timeline timestamp. UNTIMED means no suitable timeline time; a THOR observation time may still be available.',
+    cellTitle: (event) => event.time_kind || undefined,
     text: (event) => event.time_kind || '-',
     render: (event) => (
-      <Text size="xs" c="dimmed" style={{ fontSize: 11 }}>
+      <Text size="xs" c="dimmed" style={SMALL_ELLIPSIS_STYLE}>
         {event.time_kind || '-'}
       </Text>
     ),
@@ -203,8 +233,8 @@ const COLUMN_DESCRIPTORS = [
     defaultVisible: true,
     defaultWidth: 220,
     text: (event) => event.title,
-    render: (event) => (
-      <Box style={{ display: 'flex', alignItems: 'center', gap: 4, overflow: 'hidden' }}>
+    render: (event, { expanded }) => (
+      <Box style={{ display: 'flex', alignItems: 'center', gap: 4, overflow: 'hidden', flexWrap: expanded ? 'wrap' : undefined }}>
         {event.bookmarked && (
           <IconStarFilled size={12} style={{ flexShrink: 0, color: 'var(--mantine-color-forensicYellow-4)' }} />
         )}
@@ -220,10 +250,7 @@ const COLUMN_DESCRIPTORS = [
           </Badge>
         )}
         {event.scan_state === 'receiving' ? (
-          <Tooltip
-            label="This event is available now, but its source scan is still receiving data. Additional findings may appear."
-            withArrow
-          >
+          <Tooltip label={LIVE_EXPLANATION} withArrow>
             <Badge
               size="xs"
               variant="light"
@@ -238,6 +265,9 @@ const COLUMN_DESCRIPTORS = [
         <Text size="xs" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
           {event.title}
         </Text>
+        {expanded && event.scan_state === 'receiving' ? (
+          <Text size="xs" c="dimmed">{LIVE_EXPLANATION}</Text>
+        ) : null}
       </Box>
     ),
   },
@@ -273,14 +303,14 @@ const COLUMN_DESCRIPTORS = [
     defaultVisible: false,
     defaultWidth: 90,
     text: (event) => (event.tags || []).join(', '),
-    render: (event) => event.tags && event.tags.length > 0 && (
+    render: (event, { expanded }) => event.tags && event.tags.length > 0 && (
       <Group gap={2}>
-        {event.tags.slice(0, 2).map(tag => (
+        {(expanded ? event.tags : event.tags.slice(0, 2)).map(tag => (
           <Badge key={tag} size="xs" variant="light" color="forensicGreen">
             {tag}
           </Badge>
         ))}
-        {event.tags.length > 2 && (
+        {!expanded && event.tags.length > 2 && (
           <Text size="xs" c="dimmed">+{event.tags.length - 2}</Text>
         )}
       </Group>
@@ -381,8 +411,11 @@ const HOSTNAME_HEAD_STYLE: React.CSSProperties = { ...ELLIPSIS_STYLE, flex: '0 1
 const HOSTNAME_TAIL_STYLE: React.CSSProperties = { ...ELLIPSIS_STYLE, flex: '0 1 auto', minWidth: 0 };
 
 // A host name that too narrow a column shortens in the middle, so that the
-// tail that tells the hosts of a case apart stays visible.
-function HostnameText({ hostname, tailStart }: { hostname: string; tailStart: number }) {
+// tail that tells the hosts of a case apart stays visible. Expanded, it wraps.
+function HostnameText({ hostname, tailStart, expanded }: { hostname: string; tailStart: number; expanded: boolean }) {
+  if (expanded) {
+    return <Text component="span" size="xs" c="dimmed" ff="monospace" style={{ fontSize: 11 }}>{hostname}</Text>;
+  }
   return (
     <Text component="span" size="xs" c="dimmed" ff="monospace" style={{ fontSize: 11, display: 'flex', minWidth: 0 }}>
       {tailStart > 0 ? <span style={HOSTNAME_HEAD_STYLE}>{hostname.slice(0, tailStart)}</span> : null}
@@ -407,6 +440,9 @@ const CELL_STYLE: React.CSSProperties = {
   whiteSpace: 'nowrap',
 };
 const SCORE_CELL_STYLE: React.CSSProperties = { ...CELL_STYLE, paddingInline: 4 };
+// A row with keyboard focus wraps its cells instead of cutting them.
+const EXPANDED_CELL_STYLE: React.CSSProperties = { ...CELL_STYLE, whiteSpace: 'normal', overflowWrap: 'anywhere' };
+const EXPANDED_SCORE_CELL_STYLE: React.CSSProperties = { ...EXPANDED_CELL_STYLE, paddingInline: 4 };
 
 // Rows the table renders beyond each edge of its viewport, and the step in
 // which the rendered rows move: scrolling re-renders the table every few
@@ -431,6 +467,18 @@ function SpacerRow({ rows, rowHeight, columns }: { rows: number; rowHeight: numb
       <td colSpan={columns} style={{ padding: 0, border: 0 }} />
     </tr>
   );
+}
+
+// The stored column widths, from this version or an earlier one: a width
+// that is missing, not a usable number or an earlier default is the default.
+function resolveColumnWidths(stored: unknown, defaults: Record<ColumnId, number>): Record<ColumnId, number> {
+  const values = stored && typeof stored === 'object' ? stored as Partial<Record<ColumnId, unknown>> : {};
+  return Object.fromEntries(ALL_COLUMNS.map(({ id }) => {
+    const value = values[id];
+    const usable = typeof value === 'number' && Number.isFinite(value)
+      && value >= minimumColumnWidth(id) && value !== EARLIER_DEFAULT_WIDTHS[id];
+    return [id, usable ? value : defaults[id]];
+  })) as Record<ColumnId, number>;
 }
 
 // The visible cells of a row, separated by tabs. A row shows tabs and line
@@ -476,7 +524,9 @@ interface EventRowProps {
 }
 
 // Memoized so that selecting an event, resizing a column or any parent state
-// change re-renders only the rows whose own props changed.
+// change re-renders only the rows whose own props changed. A row that gets
+// keyboard focus, from Tab or from j and k, expands: what its cells cut short
+// or name only on hover is shown in full. A click keeps it on one line.
 const EventRow = memo(function EventRow({
   event,
   selected,
@@ -491,21 +541,33 @@ const EventRow = memo(function EventRow({
   onOpenContextMenu,
 }: EventRowProps) {
   const receiving = event.scan_state === 'receiving';
-  const context = { comparedHostnames, hostnameTails };
+  const [expanded, setExpanded] = useState(false);
+  // A pointer pressed on the row: the focus that follows is not the keyboard's.
+  const pointerDownRef = useRef(false);
+  const context = { comparedHostnames, hostnameTails, expanded };
   return (
     <tr
       ref={rowRef}
       className={ROW_CLASS_NAME}
       data-with-row-border
       data-hover
+      onMouseDown={() => {
+        pointerDownRef.current = true;
+      }}
       onFocus={(focusEvent) => {
-        if (focusEvent.target === focusEvent.currentTarget) onFocusChange(event.event_id, true);
+        if (focusEvent.target !== focusEvent.currentTarget) return;
+        setExpanded(!pointerDownRef.current);
+        pointerDownRef.current = false;
+        onFocusChange(event.event_id, true);
       }}
       onBlur={(blurEvent) => {
-        if (blurEvent.target === blurEvent.currentTarget) onFocusChange(event.event_id, false);
+        if (blurEvent.target !== blurEvent.currentTarget) return;
+        setExpanded(false);
+        onFocusChange(event.event_id, false);
       }}
       onClick={(clickEvent) => {
         clickEvent.currentTarget.focus({ preventScroll: true });
+        pointerDownRef.current = false;
         onSelectEvent(event);
       }}
       onKeyDown={(keyboardEvent) => {
@@ -547,7 +609,9 @@ const EventRow = memo(function EventRow({
         <td
           key={column.id}
           className={CELL_CLASS_NAME}
-          style={column.id === 'score' ? SCORE_CELL_STYLE : CELL_STYLE}
+          style={column.id === 'score'
+            ? expanded ? EXPANDED_SCORE_CELL_STYLE : SCORE_CELL_STYLE
+            : expanded ? EXPANDED_CELL_STYLE : CELL_STYLE}
           title={column.cellTitle?.(event)}
         >
           {column.render(event, context)}
@@ -664,13 +728,18 @@ export function EventTable({
     const renderedColumns = ALL_COLUMNS.filter((column) => visibleColumns.has(column.id));
     return renderedColumns.length > 0 ? renderedColumns[renderedColumns.length - 1].id : null;
   }, [visibleColumns]);
-  const [columnWidths, setColumnWidths] = useLocalStorage<Record<ColumnId, number>>({
+  const defaultColumnWidths = useMemo(() => multiHost
+    ? { ...DEFAULT_COLUMN_WIDTHS, score: MULTI_HOST_SCORE_WIDTH }
+    : DEFAULT_COLUMN_WIDTHS, [multiHost]);
+  const [storedColumnWidths, setColumnWidths] = useLocalStorage<Record<ColumnId, number>>({
     key: `thor-lens:table-column-widths:v3:${storageScope}`,
-    defaultValue: multiHost
-      ? { ...DEFAULT_COLUMN_WIDTHS, score: MULTI_HOST_SCORE_WIDTH }
-      : DEFAULT_COLUMN_WIDTHS,
+    defaultValue: defaultColumnWidths,
     getInitialValueInEffect: false,
   });
+  const columnWidths = useMemo(
+    () => resolveColumnWidths(storedColumnWidths, defaultColumnWidths),
+    [defaultColumnWidths, storedColumnWidths],
+  );
   const [rowHeight, setRowHeight] = useState(DEFAULT_ROW_HEIGHT);
   const [rowWindow, setRowWindow] = useState<RowWindow>({ start: 0, end: INITIAL_WINDOW_ROWS });
   // The row with the keyboard focus stays rendered until the focus leaves
@@ -964,7 +1033,10 @@ export function EventTable({
   const adjustColumnWidth = (columnId: ColumnId, delta: number) => {
     setColumnWidths((previous) => ({
       ...previous,
-      [columnId]: Math.max(minimumColumnWidth(columnId), previous[columnId] + delta),
+      [columnId]: Math.max(
+        minimumColumnWidth(columnId),
+        resolveColumnWidths(previous, defaultColumnWidths)[columnId] + delta,
+      ),
     }));
   };
 
@@ -1066,7 +1138,7 @@ export function EventTable({
         >
           <Table.Thead>
             <Table.Tr>
-              {ALL_COLUMNS.filter(col => visibleColumns.has(col.id)).map(col => (
+              {renderedColumns.map((col, columnIndex) => (
                 <Table.Th 
                   key={col.id}
                   title={col.description}
@@ -1096,24 +1168,20 @@ export function EventTable({
                         adjustColumnWidth(col.id, 10);
                       }
                     }}
+                    className="event-table-resize-handle"
+                    data-resizing={resizingColumn === col.id || undefined}
+                    data-last={columnIndex === renderedColumns.length - 1 || undefined}
+                    // A 24 px target centred on the column's edge, above the
+                    // next header; the last one ends at the table's edge.
                     style={{
                       position: 'absolute',
-                      right: 0,
+                      right: columnIndex === renderedColumns.length - 1 ? 0 : -12,
                       top: 0,
                       bottom: 0,
-                      width: 6,
+                      width: 24,
+                      minHeight: 24,
+                      zIndex: 1,
                       cursor: 'col-resize',
-                      background: resizingColumn === col.id ? 'var(--mantine-color-forensicBlue-5)' : 'transparent',
-                    }}
-                    onMouseEnter={(e) => {
-                      if (!resizingColumn) {
-                        e.currentTarget.style.background = 'var(--mantine-color-dark-4)';
-                      }
-                    }}
-                    onMouseLeave={(e) => {
-                      if (!resizingColumn) {
-                        e.currentTarget.style.background = 'transparent';
-                      }
                     }}
                   />
                 </Table.Th>
@@ -1225,7 +1293,7 @@ function TableHeader({
             </Text>
           ) : null}
         </Group>
-        <Menu shadow="md" width={180} position="bottom-end">
+        <Menu shadow="md" width={260} position="bottom-end">
           <Menu.Target>
             <Button 
               variant="subtle" 
@@ -1245,13 +1313,15 @@ function TableHeader({
                 onClick={() => onToggleColumn(col.id)}
                 closeMenuOnClick={false}
               >
-                {/* Display only: the item's onClick is the single toggle. */}
+                {/* Display only: the item's onClick is the single toggle. The
+                    description is the header's tooltip, for the keyboard. */}
                 <Checkbox
                   checked={visibleColumns.has(col.id)}
                   readOnly
                   tabIndex={-1}
                   style={{ pointerEvents: 'none' }}
                   label={col.label}
+                  description={col.description}
                   size="xs"
                 />
               </Menu.Item>
