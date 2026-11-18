@@ -8,6 +8,8 @@ import { activateCase, bindCaseAPIToAppState, closeCase, getAppState } from './a
 import type { ServerAppState } from './api/types';
 import { createDetailsMemories, DetailsMemoryContext } from './hooks/useAnnotationDrafts';
 import { useUnloadGuard } from './hooks/useUnloadGuard';
+import { resolveProfile } from './utils/profile';
+import { ProfileContext } from './utils/profileContext';
 import { readableError } from './utils/setupImport';
 import { parseUrlState, type UrlState } from './utils/urlState';
 
@@ -225,8 +227,11 @@ export default function RootApp() {
 
     void getAppState(controller.signal)
       .then((appState) => {
+        // A service opens on its receiver, a workstation on the importer.
+        const receiverFirst = appState.mcp?.binding_mode === 'receiver'
+          || (resolveProfile(appState.profile, appState.mcp) === 'service' && appState.ingestion?.enabled === true);
         showAppState(appState, {
-          setupTab: appState.mcp?.binding_mode === 'receiver' ? 'receiver' : 'import',
+          setupTab: receiverFirst ? 'receiver' : 'import',
           pageLoad: true,
         });
       })
@@ -241,37 +246,41 @@ export default function RootApp() {
   if (bootstrap.status === 'ready') {
     const caseName = bootstrap.appState.active_case?.name || bootstrap.caseKey;
     return (
-      <DetailsMemoryContext.Provider value={detailsMemories.of(caseName)}>
-        <App
-          key={`${bootstrap.caseKey}:${bootstrap.appState.mcp?.case_activation_id || 'unbound'}`}
-          activeCaseName={caseName}
-          caseActivationID={bootstrap.appState.mcp?.case_activation_id || ''}
-          initialView={bootstrap.initialView}
-          initialUrlState={bootstrap.initialUrlState}
-          notice={bootstrap.notice}
-          onCloseCase={(caseActivationID) => handleCloseCase(caseActivationID, caseName, 'cases')}
-          onSwitchCase={(caseActivationID, targetCaseName) => handleSwitchCase(
-            caseActivationID,
-            caseName,
-            targetCaseName,
-          )}
-          onServiceCaseChanged={(appState) => handleServiceCaseChanged(appState, caseName)}
-        />
-      </DetailsMemoryContext.Provider>
+      <ProfileContext.Provider value={resolveProfile(bootstrap.appState.profile, bootstrap.appState.mcp)}>
+        <DetailsMemoryContext.Provider value={detailsMemories.of(caseName)}>
+          <App
+            key={`${bootstrap.caseKey}:${bootstrap.appState.mcp?.case_activation_id || 'unbound'}`}
+            activeCaseName={caseName}
+            caseActivationID={bootstrap.appState.mcp?.case_activation_id || ''}
+            initialView={bootstrap.initialView}
+            initialUrlState={bootstrap.initialUrlState}
+            notice={bootstrap.notice}
+            onCloseCase={(caseActivationID) => handleCloseCase(caseActivationID, caseName, 'cases')}
+            onSwitchCase={(caseActivationID, targetCaseName) => handleSwitchCase(
+              caseActivationID,
+              caseName,
+              targetCaseName,
+            )}
+            onServiceCaseChanged={(appState) => handleServiceCaseChanged(appState, caseName)}
+          />
+        </DetailsMemoryContext.Provider>
+      </ProfileContext.Provider>
     );
   }
 
   if (bootstrap.status === 'setup') {
     return (
-      <SetupPage
-        initialImport={bootstrap.appState.active_import}
-        initialIngestion={bootstrap.appState.ingestion}
-        initialMCP={bootstrap.appState.mcp}
-        initialActiveCase={bootstrap.appState.active_case}
-        initialTab={setupInitialTab}
-        initialCaseNotice={setupCaseNotice}
-        onReady={handleOpenAnalysis}
-      />
+      <ProfileContext.Provider value={resolveProfile(bootstrap.appState.profile, bootstrap.appState.mcp)}>
+        <SetupPage
+          initialImport={bootstrap.appState.active_import}
+          initialIngestion={bootstrap.appState.ingestion}
+          initialMCP={bootstrap.appState.mcp}
+          initialActiveCase={bootstrap.appState.active_case}
+          initialTab={setupInitialTab}
+          initialCaseNotice={setupCaseNotice}
+          onReady={handleOpenAnalysis}
+        />
+      </ProfileContext.Provider>
     );
   }
 

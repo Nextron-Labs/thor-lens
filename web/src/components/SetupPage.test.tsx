@@ -7,6 +7,8 @@ import type { CaseSummary, ImportJob, MCPInfo, ServerAppState } from '../api/typ
 import { theme } from '../theme';
 import { formatBytes, formatCount } from '../utils/format';
 import { SetupPage } from './SetupPage';
+import type { ServiceProfile } from '../utils/profile';
+import { ProfileContext } from '../utils/profileContext';
 
 // These tests drive the launcher against a fake server: every fetch goes to a
 // route the test defines, and the browser upload runs through a fake
@@ -1418,7 +1420,11 @@ describe('SetupPage header', () => {
     await settle();
     const header = screen.getByRole('banner');
     expect(within(header).queryByText(/workspace|service operations/i)).toBeNull();
-    expect(screen.getByText('Investigation workspace')).toBeTruthy();
+    // The header names the profile, which is no state of the page, in a
+    // badge that is no control.
+    const profile = within(header).getByText('Workstation');
+    expect(profile.closest('button, a, [role="button"], [tabindex]')).toBeNull();
+    expect(screen.getByText('Workstation profile')).toBeTruthy();
   });
 
   it('puts the page under its header in one main region with the page heading', async () => {
@@ -1437,7 +1443,68 @@ describe('SetupPage header', () => {
     await settle();
     expect(within(screen.getByRole('banner')).queryByText(/workspace|service operations/i)).toBeNull();
     expect(screen.queryByText(/service operations/i)).toBeNull();
-    expect(screen.getByText('Investigation workspace')).toBeTruthy();
+    expect(screen.getByText('Workstation profile')).toBeTruthy();
+  });
+});
+
+describe('SetupPage profile', () => {
+  function renderWithProfile(profile: ServiceProfile, props: Partial<ComponentProps<typeof SetupPage>> = {}) {
+    render(
+      <MantineProvider theme={theme} env="test">
+        <ProfileContext.Provider value={profile}>
+          <SetupPage onReady={vi.fn()} {...props} />
+        </ProfileContext.Provider>
+      </MantineProvider>,
+    );
+  }
+
+  it('shows a workstation in its color, with the importer first', async () => {
+    renderWithProfile('workstation');
+    await settle();
+    const header = screen.getByRole('banner');
+    expect(within(header).getByText('Workstation').closest('[data-profile]')?.getAttribute('data-profile')).toBe('workstation');
+    expect(header.getAttribute('style')).toContain('forensicBlue');
+    expect(screen.getByRole('heading', { level: 1, name: 'Start or continue an investigation' })).toBeTruthy();
+
+    const card = screen.getByRole('region', { name: 'Workstation profile' });
+    expect(within(card).getByText('This THOR Lens runs on a workstation')).toBeTruthy();
+    expect(within(card).getByText('This system only')).toBeTruthy();
+    expect(card.getAttribute('style')).toContain('forensicBlue');
+
+    expect(screen.getAllByRole('tab')[0].textContent).toContain('Import logs');
+    const order = screen.getAllByRole('tab').map((tab) => tab.textContent ?? '');
+    expect(order.findIndex((text) => text.includes('Import logs')))
+      .toBeLessThan(order.findIndex((text) => text.includes('Network receiver')));
+  });
+
+  it('shows a service in its color, with the receiver and AI access first', async () => {
+    const serviceMCP = mcpInfo({ local_only: false, authentication: 'token' });
+    route('GET /api/app-state', () => json({ mode: 'setup', profile: 'service', mcp: serviceMCP, ingestion: { enabled: true } }));
+    route('GET /api/ingest', () => json({ enabled: true }));
+    renderWithProfile('service', {
+      initialTab: 'receiver',
+      initialMCP: serviceMCP,
+      initialIngestion: { enabled: true },
+    });
+    await settle();
+    const header = screen.getByRole('banner');
+    expect(within(header).getByText('Service').closest('[data-profile]')?.getAttribute('data-profile')).toBe('service');
+    expect(header.getAttribute('style')).toContain('forensicGreen');
+    expect(screen.getByText('Service profile')).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 1, name: 'Collect THOR scans and serve them to AI clients' })).toBeTruthy();
+
+    const card = screen.getByRole('region', { name: 'Service profile' });
+    expect(within(card).getByText('This THOR Lens runs as a service')).toBeTruthy();
+    expect(within(card).getByText('Other systems on the network')).toBeTruthy();
+    expect(within(card).getByText('Access token')).toBeTruthy();
+    expect(within(card).getByText('Network receiver and file import')).toBeTruthy();
+    expect(card.getAttribute('style')).toContain('forensicGreen');
+
+    const order = screen.getAllByRole('tab').map((tab) => tab.textContent ?? '');
+    expect(order[0]).toContain('Network receiver');
+    expect(order[1]).toContain('Connect AI');
+    expect(order[3]).toContain('Import logs');
+    expect(screen.getByRole('tab', { name: /Network receiver/ }).getAttribute('aria-selected')).toBe('true');
   });
 });
 

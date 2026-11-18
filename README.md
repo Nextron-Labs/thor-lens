@@ -19,9 +19,26 @@ the receiver, the storage and the MCP tools and differ only in the options of
 | Web interface and MCP | On `127.0.0.1`, without a login | On the network, with the [access token](#serving-on-a-network) |
 | Main interface | The web interface | MCP for AI clients; the web interface shows the receiver and the case |
 
+![The two profiles of THOR Lens: a workstation in blue, a service in green, on one shared core](images/profiles.svg)
+
 Nothing else separates them: a workstation can turn the receiver on, and a
 service imports files. The rest of this document describes the options one by
 one.
+
+THOR Lens says which profile it runs in, in the color of the diagram: **blue**
+for a workstation, **green** for a service.
+
+- The start banner of `thorlens serve` prints `Profile: workstation` or
+  `Profile: service`.
+- The web interface carries the color on the upper edge of its header and
+  names the profile in a badge next to the logo, on every view.
+- The start page opens with the profile, what reaches this service, whether it
+  asks for the access token, and how evidence arrives. A service lists the
+  network receiver and **Connect AI** first, a workstation the importer.
+
+The profile follows from one option: THOR Lens is a service when the web
+interface and MCP listen beyond loopback (`--bind-address`), and a workstation
+otherwise. `GET /api/app-state` reports it as `profile`.
 
 ## What It Does
 

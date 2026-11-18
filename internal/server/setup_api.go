@@ -21,7 +21,9 @@ const (
 )
 
 type serverAppState struct {
-	Mode         string              `json:"mode"`
+	Mode string `json:"mode"`
+	// Profile is ProfileWorkstation or ProfileService, see Config.Profile.
+	Profile      string              `json:"profile"`
 	ActiveCase   *caseSummary        `json:"active_case,omitempty"`
 	ActiveImport *importJobDTO       `json:"active_import,omitempty"`
 	Ingestion    ingestionServiceDTO `json:"ingestion"`
@@ -69,6 +71,7 @@ func (h *caseHost) appState() serverAppState {
 func (h *caseHost) appStateWithLists(lists ingestionLists) serverAppState {
 	state := serverAppState{
 		Mode:      "setup",
+		Profile:   h.cfg.Profile(),
 		Ingestion: lists.applyToReceiver(h.ingestionState()),
 		MCP:       mcpSetupState(h.cfg),
 	}

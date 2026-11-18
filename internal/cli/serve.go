@@ -384,6 +384,12 @@ func printServeAddress(stdout io.Writer, cfg server.Config) {
 		fmt.Fprintf(stdout, "   URL:  http://%s\n", net.JoinHostPort(bind, port))
 	}
 
+	if cfg.Profile() == server.ProfileService {
+		fmt.Fprintln(stdout, "   Profile: service (the web interface and MCP are reachable from other systems)")
+	} else {
+		fmt.Fprintln(stdout, "   Profile: workstation (the web interface and MCP are reachable on this system only)")
+	}
+
 	switch {
 	case cfg.Access.Required:
 		fmt.Fprintln(stdout, "   Access: token required. Browser: any user name, the token as password. MCP and API: Authorization: Bearer <token>")

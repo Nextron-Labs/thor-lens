@@ -36,8 +36,8 @@ func TestPrintServeBannerDescribesAddressAndAccess(t *testing.T) {
 		{
 			name:    "loopback without a token",
 			cfg:     server.Config{Port: 8080, MCPPort: -1},
-			want:    []string{"URL:  http://127.0.0.1:8080\n"},
-			wantNot: []string{"Access"},
+			want:    []string{"URL:  http://127.0.0.1:8080\n", "Profile: workstation (the web interface and MCP are reachable on this system only)"},
+			wantNot: []string{"Access", "Profile: service"},
 		},
 		{
 			name: "every interface with a new token",
@@ -45,6 +45,7 @@ func TestPrintServeBannerDescribesAddressAndAccess(t *testing.T) {
 				Access: server.AccessSetup{Resolved: true, Required: true, Generated: true, TokenFile: "/data/config/auth-token"}},
 			want: []string{
 				"URL:  http://<address of this system>:8080 (listening on every interface, 0.0.0.0:8080)",
+				"Profile: service (the web interface and MCP are reachable from other systems)",
 				"Access: token required",
 				"Authorization: Bearer <token>",
 				"Access token: " + token + " (new, saved in /data/config/auth-token)",

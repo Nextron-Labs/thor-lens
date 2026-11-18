@@ -465,6 +465,9 @@ export interface MCPInfo {
 
 export interface ServerAppState {
   mode: 'setup' | 'ready';
+  // 'workstation' or 'service'; see utils/profile.ts. Earlier services
+  // report none.
+  profile?: string;
   // Without hostnames, source_files, ingestion.scans and ingestion.sources,
   // and ingestion below without session.scans and session.sources, unless
   // include on GET /api/app-state asks for them.

@@ -130,6 +130,13 @@ func TestBindAddressDecidesTheLocalEndpointAndReachability(t *testing.T) {
 		if cfg.listensBeyondLoopback() != test.wantBeyond {
 			t.Errorf("--bind-address %q: beyond loopback = %v, want %v", test.bind, !test.wantBeyond, test.wantBeyond)
 		}
+		wantProfile := ProfileWorkstation
+		if test.wantBeyond {
+			wantProfile = ProfileService
+		}
+		if cfg.Profile() != wantProfile {
+			t.Errorf("--bind-address %q: Profile() = %q, want %q", test.bind, cfg.Profile(), wantProfile)
+		}
 		state := mcpSetupState(cfg)
 		if state.LocalOnly == test.wantBeyond || state.Authentication != "none" {
 			t.Errorf("--bind-address %q: setup local_only/authentication = %v/%q", test.bind, state.LocalOnly, state.Authentication)
