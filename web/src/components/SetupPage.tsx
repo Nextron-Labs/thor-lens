@@ -28,6 +28,7 @@ import type {
   NetworkIngestResponse,
 } from '../api/types';
 import { useImportJob } from '../hooks/useImportJob';
+import { useUnloadGuard } from '../hooks/useUnloadGuard';
 import { useImportSelection } from '../hooks/useImportSelection';
 import { useLauncherState } from '../hooks/useLauncherState';
 import { formatCount } from '../utils/format';
@@ -107,6 +108,7 @@ export function SetupPage({
     reset: resetImport,
   } = useImportJob(initialImport);
   const uploading = importState.phase === 'uploading';
+  useUnloadGuard(uploading);
   const checkingImportAvailability = importState.phase === 'checking';
   const uploadProgress = importState.phase === 'uploading' ? importState.progress : { loaded: 0, total: 0 };
   const pollError = importState.phase === 'processing' ? importState.pollError : null;

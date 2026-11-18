@@ -127,8 +127,14 @@ keyboard-shortcut hints, and they give the histogram's controls at least 24 px
 each way.
 
 Switching to another view and back keeps the Timeline as it was left: the
-loaded rows and their scroll position, the expanded filter sections, and the
-histogram. It queries again only when its filters changed meanwhile (a pivot
+loaded rows and their scroll position, the expanded filter sections, the
+histogram, and the selected event (opening the Case view closes its details).
+Unsent comment and tag text stays with the event it was typed for, together
+with the tab its details were on, across view switches, other rows and closed
+details, until it is sent; leaving or reloading the page with unsent text, or
+while files upload, asks first, and **Close case…** and **Switch case…** say
+how many events' text they discard. The Timeline queries again only when its
+filters changed meanwhile (a pivot
 from the Case view, for example) or new data arrived in a live case; the tag
 counts and the open details refresh. Annotations changed meanwhile (Case view
 decisions, the details, agent runs reported in Agents, clearing tags, and any
@@ -136,6 +142,34 @@ change of the tag counts) reload the loaded rows in place, keeping their number
 and scroll position. Only comments and bookmarks written outside this page, by
 an MCP client or an agent run while Agents is not open, wait for the refresh
 button.
+
+The page's address holds the open case, the view, the event whose details are
+shown, the Case view's lane, and the Timeline's filters: the search text, the
+minimum score, the time range and **Show full case**, object types, hosts, tags,
+time kinds and bases, record roles, annotation authors and scan states, for
+example `/?case=host-a&view=timeline&event=<event ID>&q=svchost&host=WS-01`. A
+reload shows them again, and a copied link opens them in another tab or browser
+of the same THOR Lens service. A view change, a selected event and a pivot add
+a browser history entry, so **Back** and **Forward** step through them; typed
+search text, other filter changes, a lane change and `j` or `k` replace the
+current entry, so that Back does not step through every keystroke or row. The
+address does not hold the table's order (the browser keeps it per case), the
+histogram's mode and bar size, column widths, references opened from the
+details, the Case view's type, author and run filters, or unsent text. A
+parameter THOR Lens does not know, or a value it cannot use, keeps its default.
+A link never opens its case by itself, since that would close the open case for
+every tab, MCP client and AI worker: the open case, or the start page when none
+is open, says which case the link is for, and the link's view appears once
+that case is opened in the same tab. The browser tab's title names the shown
+event, the view and the case.
+
+The service has one open case for all tabs. When another tab or window closes
+it or opens another case, this tab says so where it lands, in the case that is
+open now or on the start page: which case was closed and which one is open.
+The closed case's unsent comment and tag text, and its address, stay in this
+tab and return when that case is opened here again. The tab notices within 5
+seconds, when it gets focus, or at once when the service refuses one of its
+requests because the case changed.
 
 ### Filters
 

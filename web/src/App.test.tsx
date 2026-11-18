@@ -319,6 +319,8 @@ beforeAll(() => {
 beforeEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
+  // The case's address: each test opens the page at /.
+  window.history.replaceState(null, '', '/');
   server = {
     appState: { mode: 'ready', active_case: { name: CASE_NAME }, mcp: MCP_INFO },
     meta: caseMeta(),

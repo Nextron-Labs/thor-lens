@@ -1572,6 +1572,17 @@ close request as `If-Match: "<case_activation_id>"`. `POST /api/case/close`
 returns `428 Precondition Required` when the header is missing and `412
 Precondition Failed` when another case activation has replaced it.
 
+The web UI sends the activation it opened in the `Thor-Lens-Case-Activation-ID`
+header with every request for case data. A request whose activation is no
+longer the open one, because another tab or client closed or replaced the
+case, is not carried out and answers `409 Conflict` with `this case was closed
+or replaced, for example in another browser tab; the request was not carried
+out`; the page then reads `GET /api/app-state` and says where the case went.
+Earlier versions answered `the current case changed; return to Operations and
+reopen the intended case`. A request without the header goes to the open case.
+MCP requests are not affected: a stale activation there keeps its own answers
+(see [`docs/MCP.md`](docs/MCP.md)).
+
 ### Request checks
 
 THOR Lens has no authentication and listens on loopback only. Both listeners,
