@@ -20,6 +20,13 @@ var ErrUnsupportedJSONDocument = errors.New("unsupported JSON document format: e
 // NUL-filled "unparsed record".
 var ErrUnsupportedUTF16 = errors.New("UTF-16 input is not supported; convert to UTF-8")
 
+// ErrUnsupportedJSONLogV1 is returned when the input is a THOR JSON log in the
+// flat v1 layout, which THOR 10 writes unless --jsonv2 is given. Its findings
+// hold the scanned object and its reasons as numbered top-level fields
+// (file, md5, reason_1, subscore_1, ...), which Lens does not map to objects,
+// reasons and timestamps.
+var ErrUnsupportedJSONLogV1 = errors.New("THOR JSON log v1 is not supported: write JSON log v2 with THOR 10 (--jsonfile --jsonv2) or scan with THOR 11")
+
 // ErrBinaryInput is returned when the start of the content, after Gzip or
 // Zstandard decoding, holds a NUL byte between two other bytes of a line. A
 // THOR log is UTF-8 text, which holds none; read line by line, binary content
@@ -93,7 +100,8 @@ type formatProbe struct {
 
 // DetectFormat reads the first valid JSON line of a file and determines the format.
 // Input that starts with a UTF-16 byte order mark fails with ErrUnsupportedUTF16,
-// binary input with ErrBinaryInput; a UTF-8 byte order mark is skipped.
+// binary input with ErrBinaryInput and a JSON log v1 with
+// ErrUnsupportedJSONLogV1; a UTF-8 byte order mark is skipped.
 func DetectFormat(path string) (LogFormat, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -170,6 +178,9 @@ func DetectFormat(path string) (LogFormat, error) {
 
 			// Standard THOR log: has log_version or module field
 			if probe.LogVersion != "" || probe.Module != "" || isV3ThorLog(probe) {
+				if probe.Meta == nil && isJSONLogV1(probe.LogVersion) {
+					return FormatUnknown, ErrUnsupportedJSONLogV1
+				}
 				return FormatThorLog, nil
 			}
 
@@ -252,6 +263,15 @@ func holdsBinaryNUL(window []byte) bool {
 		start = end + next
 	}
 	return false
+}
+
+// isJSONLogV1 reports whether a standard THOR log record that has no v3 meta
+// envelope is in the flat JSON log v1 layout, by its log_version: one that
+// names v1, or none at all. JSON log v2 and v3 records always name their
+// version, so a flat record without one is read as v1.
+func isJSONLogV1(logVersion string) bool {
+	version := strings.ToLower(strings.TrimSpace(logVersion))
+	return version == "" || version == "v1" || strings.HasPrefix(version, "v1.")
 }
 
 func isV3ThorLog(probe formatProbe) bool {

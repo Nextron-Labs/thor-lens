@@ -7,7 +7,8 @@ work separate from the immutable evidence.
 
 ## What It Does
 
-- Imports THOR v11 audit trail JSONL and standard THOR JSON logs.
+- Imports THOR v11 audit trail JSONL and THOR JSON logs v3 and v2; see
+  [Supported log formats](#supported-log-formats).
 - Supports single files, multiple files, directories, and Gzip (`.gz`) or Zstandard (`.zst`, `.zstd`) compressed logs.
 - Receives THOR JSON Log v3 streams over TCP or TLS and tracks each host/scan
   attempt independently through receiving, complete, partial, or unknown
@@ -141,12 +142,51 @@ with read access to the private repository and
 It downloads the whole module, the 65 MB test log in `testdata/audit/`
 included, and builds the binary without its web interface.
 
+## Supported Log Formats
+
+THOR Lens reads newline-delimited JSON written by THOR, plain or compressed
+with Gzip (`.gz`) or Zstandard (`.zst`, `.zstd`), and detects the format from
+the content. The table names every THOR output and whether Lens accepts it as
+a file import and on the [network receiver](#network-ingestion).
+
+| Format | How THOR produces it | File import | Network receiver |
+|---|---|---|---|
+| THOR 11 audit trail | THOR 11 with `--audit-trail`; default name `<hostname>_thor_audit_<time>.jsonl.zst` | **Supported**: full timeline from the timestamps of every object | Not supported: THOR writes it to a file only |
+| THOR JSON log v3 | THOR 11 default output, `<hostname>_thor_<time>.jsonl`; sent with `--remote-log <host>:<port>:JSON:TCP` | **Supported**: full timeline from the timestamps of the assessed objects | **Supported** (`JSON` and `SYSLOGJSON`, over `TCP` or `TCPTLS`) |
+| THOR JSON log v2 | THOR 10 with `--jsonfile --jsonv2` | **Supported with limits**, see below | Not supported |
+| THOR JSON log v1 | THOR 10 with `--jsonfile` alone; the default JSON schema of THOR 10 | **Not supported** | Not supported |
+| THOR 10 audit trail | THOR 10 with `--audit-trail` (experimental, another schema) | Not supported | Not supported |
+| THOR text log | THOR 10 default output (`.txt`); THOR 11 with `--text` | Not supported | Not supported |
+| Syslog in `DEFAULT`, `CEF` or `SYSLOGKV` format, or over UDP | `--syslog` (THOR 10) or `--remote-log` (THOR 11) with one of these formats | — | Not supported |
+| HTML report, hash list and statistics CSV | written next to the logs by THOR 10 and THOR 11 | Not supported | Not supported |
+
+JSON log v2 is the format to use with THOR 10. Lens reads its records as scan
+output rather than as a forensic timeline:
+
+- every record becomes one event at the time THOR logged it (`LOGGED`); the
+  timestamps of the assessed file, process, or registry key do not position it;
+- the object type is the THOR module, such as `Filescan` or `ProcessCheck`, so
+  the views and MCP tools that select `file`, `process`, or `registry` objects
+  do not find these events;
+- scans are not tracked for completion, so population analysis has no
+  denominator.
+
+Search, scores, levels, hostnames, and scan IDs work as for v3, and the
+reasons are kept with each record.
+
+JSON log v1 holds a finding's object and its reasons as numbered top-level
+fields (`file`, `md5`, `reason_1`, `subscore_1`, …). Lens does not map that
+layout. A record without `log_version` and without the v3 `meta` envelope is
+read as v1, because v2 and v3 records always name their version. An import
+that includes a v1 file fails and names the file; see
+[Import rejects a THOR JSON log v1](#import-rejects-a-thor-json-log-v1).
+
 ## Importing Logs
 
-The importer auto-detects supported newline-delimited formats:
+The importer auto-detects the [supported formats](#supported-log-formats):
 
 - THOR v11 audit trail JSONL: records with `id`, `object`, timestamps, reasons, and references.
-- Standard THOR JSON logs: v1/v2/v3 records with hostname, level, module, and message fields. For v3, `meta.time` is retained as observation time while schema-defined subject timestamps position evidence on the timeline.
+- THOR JSON logs v2 and v3: records with hostname, level, module, and message fields. For v3, `meta.time` is retained as observation time while schema-defined subject timestamps position evidence on the timeline.
 
 For standard JSON log v3, THOR Lens never treats `meta.time` as proof that the
 assessed object changed at scan time. It retains that value as `observed_at` and
@@ -1811,6 +1851,17 @@ No line of the selected files is a THOR audit trail or THOR JSON log record,
 for example a THOR text log, an HTML report, or a CSV export. The error lists
 each file with its number of lines and the detected format. Import the JSON or
 JSONL output of THOR instead.
+
+### Import rejects a THOR JSON log v1
+
+`detect format for <file>: THOR JSON log v1 is not supported: write JSON log v2
+with THOR 10 (--jsonfile --jsonv2) or scan with THOR 11` means that the file is
+a THOR 10 JSON log in the flat v1 schema: its records name `"log_version":"v1.0.0"`
+or no `log_version` at all. The import fails also when other files are imported
+with it. Scan again with THOR 10 and `--jsonfile --jsonv2`, or with THOR 11,
+and import that log; see [Supported log formats](#supported-log-formats). A v1
+record between the records of a v2 or v3 log does not fail the import: it is
+kept as an unparsed record and listed in the import diagnostics.
 
 ### Import rejects a UTF-16 file
 

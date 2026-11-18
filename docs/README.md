@@ -3,6 +3,8 @@
 These documents describe the current application behavior. The project-level
 [`README.md`](../README.md) is the best starting point for installation, import,
 and day-to-day use; the pages here cover individual subsystems in more detail.
+Its [Supported log formats](../README.md#supported-log-formats) table names
+every THOR output and whether THOR Lens reads it as a file or over the network.
 
 - [Product vision](product-vision.md): the investigative value of the complete
   audit timeline, score-guided triage, structured verdicts, and high- and
