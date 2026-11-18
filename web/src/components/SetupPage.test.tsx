@@ -439,6 +439,26 @@ describe('SetupPage import flow', () => {
     expect(onReady).toHaveBeenCalledWith('host-a', 'timeline');
   });
 
+  // Leaving the page cancels an upload, but not an import the service runs.
+  it('asks before the page is left while files upload, and only then', async () => {
+    const unloadAsks = () => {
+      const unload = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(unload);
+      return unload.defaultPrevented;
+    };
+    renderSetupPage();
+    await screen.findByRole('button', { name: 'Import and create case' });
+    expect(unloadAsks()).toBe(false);
+
+    const upload = await startUpload();
+    expect(unloadAsks()).toBe(true);
+
+    route('GET /api/imports/job-1', () => json(importJob({ status: 'importing' })));
+    await act(async () => upload.respond(201, 'Created', importJob()));
+    await screen.findByRole('heading', { name: 'Importing host-a.jsonl.gz' });
+    expect(unloadAsks()).toBe(false);
+  });
+
   it('keeps polling after a failed refresh and offers "Back to import" when the import fails', async () => {
     routeSequence(
       'GET /api/imports/job-1',

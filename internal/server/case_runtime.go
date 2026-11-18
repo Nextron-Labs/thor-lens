@@ -390,6 +390,7 @@ func registerCaseAPIRoutes(mux *http.ServeMux, api *APIHandler, agentsAvailable 
 	mux.HandleFunc("DELETE /api/event/{id}/tags/{tag}", api.HandleDeleteTag)
 	mux.HandleFunc("PUT /api/event/{id}/case-disposition", api.HandleSetCaseDisposition)
 	mux.HandleFunc("DELETE /api/event/{id}/case-disposition", api.HandleRestoreCaseEvent)
+	mux.HandleFunc("POST /api/case-dispositions", api.HandleSetCaseDispositions)
 	mux.HandleFunc("GET /api/event/{id}/comments", api.HandleGetComments)
 	mux.HandleFunc("POST /api/event/{id}/comments", api.HandleAddComment)
 	mux.HandleFunc("DELETE /api/event/{id}/comments/{commentId}", api.HandleDeleteComment)

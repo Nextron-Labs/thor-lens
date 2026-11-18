@@ -984,6 +984,19 @@ Keyboard shortcuts:
 | `d` | Clear histogram brush selection |
 | `c` | Clear search |
 
+Case view shortcuts (while the Case view is shown):
+
+| Key | Action |
+|-----|--------|
+| `j` / `Down` | Next item, opened in the inspector |
+| `k` / `Up` | Previous item |
+| `x` | Select or unselect the item |
+| `1` … `9` | Verdict on the selected items or the item, in the order of the Verdict menu |
+| `0` | Restore the items or withdraw their confirmation |
+| `Shift+F10` / `Menu` | Open the event menu of the item (`Menu` is the context-menu key) |
+| `/` | Search the lane |
+| `Esc` | Clear the selection |
+
 ## Agentic Workflows
 
 THOR Lens includes an agent system that can run YAML investigation scenarios
@@ -1240,7 +1253,8 @@ The local HTTP API has these route groups; the web UI uses most of them:
 | Tag merge | `POST /api/tags/merge` (gives the chosen tags one name; see below) |
 | Tag merge Undo | `POST /api/tags/merge/{id}/undo` (reverts that merge) |
 | Bookmarks | `PUT/DELETE /api/event/{id}/bookmark` |
-| Case disposition | `PUT/DELETE /api/event/{id}/case-disposition` (an analyst's verdict; see below) |
+| Case disposition | `PUT/DELETE /api/event/{id}/case-disposition` (an analyst's verdict on the event's source record; see below) |
+| Case dispositions | `POST /api/case-dispositions` (several verdicts, restores or an Undo in one request; see below) |
 | Selections | `GET/POST /api/selections`, `GET/POST /api/selections/{id}/events`, `DELETE /api/selections/{id}/events/{eventId}` |
 | Exclusions | `GET/POST /api/exclusion-filters`, `DELETE /api/exclusion-filters/{id}`; read-only counts: `GET /api/exclusion-filters/preview?pattern=...` (the rows one pattern would hide) and `GET /api/exclusion-filters/hidden` (the rows the saved filters hide together) |
 | Exports | `GET /api/case-events/export` with `format=csv` or `format=html` (the default); `POST /api/export/selection/{id}` and `POST /api/export/query` are not implemented and answer `501` |
@@ -1354,6 +1368,39 @@ the rows of `GET /api/case-events` carry the current `case_disposition`
 (`active` once the decision was withdrawn), and
 the case exports name it in a `Human Disposition` column (the last CSV column)
 and a **Disposition** line.
+
+A verdict covers the event's whole source record: every timeline point that
+shares its host, source file and line, and object ID (a file's CREATED,
+MODIFIED and ACCESSED times, for example), whether the Case view had loaded
+them or not, so no point of a dismissed record stays in a lane or its export.
+`PUT` and `DELETE` decide all of them in one transaction, and the answer is the
+named event's disposition. Earlier versions decided the named point only;
+records decided that way keep their points' decisions until the next verdict
+on them.
+
+`POST /api/case-dispositions` decides several items in one request:
+`{"decisions": [{"disposition": "dismissed", "reason": "duplicate", "note": "…",
+"event_ids": ["…", "…"]}]}`. A decision is `dismissed` or `confirmed` with its
+reason, as above, or `active`, which ends the current one and takes no reason
+or note. Each covers the source records of its `event_ids`; with
+`"scope": "event"` it covers the named events only, which is how the Case
+view's **Undo** returns each point to its own earlier decision. A request names
+at most 5,000 events and decides at most 5,000 timeline points. The batch is
+decided whole or not at all: a malformed decision, an invalid event ID, more
+than 5,000 events or points, or two decisions that cover one source record answer
+`400`, and an event the timeline does not have answers `404` with its ID in
+`missing_event_ids`; neither writes anything. The answer lists, for each named
+event in request order, the points it covered, whether each changed, and the
+decision each had before (`previous`, `null` when it had none), and counts the
+changed points in `changed`.
+
+`GET /api/case-events` and `GET /api/case-events/export` search and filter
+the lane like the event list: `q` keeps the events its text matches and
+`min_score` (0 to 100) those that score at least that much. `sort_by=score`
+orders the lane by score instead of time (`sort_by=time`, the default), in
+`sort_direction`. `total` and the export follow the search and the filter;
+`lane_totals` still count the whole lanes. Earlier versions ignored these
+parameters.
 
 `POST /api/imports` takes the `case_name` and `log_timezone` fields before the
 `file` parts and refuses as soon as it can, without reading the rest of the
@@ -1571,6 +1618,17 @@ Closing a case is guarded against stale clients. Read the current
 close request as `If-Match: "<case_activation_id>"`. `POST /api/case/close`
 returns `428 Precondition Required` when the header is missing and `412
 Precondition Failed` when another case activation has replaced it.
+
+The web UI sends the activation it opened in the `Thor-Lens-Case-Activation-ID`
+header with every request for case data. A request whose activation is no
+longer the open one, because another tab or client closed or replaced the
+case, is not carried out and answers `409 Conflict` with `this case was closed
+or replaced, for example in another browser tab; the request was not carried
+out`; the page then reads `GET /api/app-state` and says where the case went.
+Earlier versions answered `the current case changed; return to Operations and
+reopen the intended case`. A request without the header goes to the open case.
+MCP requests are not affected: a stale activation there keeps its own answers
+(see [`docs/MCP.md`](docs/MCP.md)).
 
 ### Request checks
 

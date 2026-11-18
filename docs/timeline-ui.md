@@ -127,8 +127,14 @@ keyboard-shortcut hints, and they give the histogram's controls at least 24 px
 each way.
 
 Switching to another view and back keeps the Timeline as it was left: the
-loaded rows and their scroll position, the expanded filter sections, and the
-histogram. It queries again only when its filters changed meanwhile (a pivot
+loaded rows and their scroll position, the expanded filter sections, the
+histogram, and the selected event (opening the Case view closes its details).
+Unsent comment and tag text stays with the event it was typed for, together
+with the tab its details were on, across view switches, other rows and closed
+details, until it is sent; leaving or reloading the page with unsent text, or
+while files upload, asks first, and **Close case…** and **Switch case…** say
+how many events' text they discard. The Timeline queries again only when its
+filters changed meanwhile (a pivot
 from the Case view, for example) or new data arrived in a live case; the tag
 counts and the open details refresh. Annotations changed meanwhile (Case view
 decisions, the details, agent runs reported in Agents, clearing tags, and any
@@ -136,6 +142,34 @@ change of the tag counts) reload the loaded rows in place, keeping their number
 and scroll position. Only comments and bookmarks written outside this page, by
 an MCP client or an agent run while Agents is not open, wait for the refresh
 button.
+
+The page's address holds the open case, the view, the event whose details are
+shown, the Case view's lane, and the Timeline's filters: the search text, the
+minimum score, the time range and **Show full case**, object types, hosts, tags,
+time kinds and bases, record roles, annotation authors and scan states, for
+example `/?case=host-a&view=timeline&event=<event ID>&q=svchost&host=WS-01`. A
+reload shows them again, and a copied link opens them in another tab or browser
+of the same THOR Lens service. A view change, a selected event and a pivot add
+a browser history entry, so **Back** and **Forward** step through them; typed
+search text, other filter changes, a lane change and `j` or `k` replace the
+current entry, so that Back does not step through every keystroke or row. The
+address does not hold the table's order (the browser keeps it per case), the
+histogram's mode and bar size, column widths, references opened from the
+details, the Case view's type, author and run filters, or unsent text. A
+parameter THOR Lens does not know, or a value it cannot use, keeps its default.
+A link never opens its case by itself, since that would close the open case for
+every tab, MCP client and AI worker: the open case, or the start page when none
+is open, says which case the link is for, and the link's view appears once
+that case is opened in the same tab. The browser tab's title names the shown
+event, the view and the case.
+
+The service has one open case for all tabs. When another tab or window closes
+it or opens another case, this tab says so where it lands, in the case that is
+open now or on the start page: which case was closed and which one is open.
+The closed case's unsent comment and tag text, and its address, stay in this
+tab and return when that case is opened here again. The tab notices within 5
+seconds, when it gets focus, or at once when the service refuses one of its
+requests because the case changed.
 
 ### Filters
 
@@ -380,6 +414,26 @@ its visible cells, separated by tabs, unless text is selected. Selecting useful
 text also offers **Search for this** and **Copy string**, and below them
 **Add to exclusion filters** and, for a path, **Add parent path to exclusions**.
 
+The table renders only the rows near its viewport, and the selected row
+wherever it is, so that a long list scrolls and resizes its columns as quickly
+as a short one. It keeps at most 2,000 loaded rows, the most one request
+returns, so that a live refresh reloads them in one request: scrolling on
+drops the rows furthest back, and scrolling back loads them again. The
+selection, `j` and `k`, the event menu, row copy, and the scroll position kept
+across views work wherever the rows are.
+
+**Timeline Time (UTC)** and **Observed (UTC)** are wide enough by default for a
+timestamp with its seconds. A value that does not fit its column ends in an
+ellipsis, and its tooltip names it in full (a time with its fraction of a
+second, a type, a time kind). A row with keyboard focus, from `Tab`, `j`, or
+`k`, wraps its cells instead, so that it shows these values, every tag, and why
+a **Live** row is marked without a pointer; a clicked row stays on one line.
+The **Columns** menu repeats the descriptions that the time columns' headers
+show on hover. Each column's resize handle is a 24 px target on the column's
+edge, and the arrow keys resize a focused one. Column widths saved by an
+earlier version are kept, except the earlier defaults of the time columns,
+which become the wider ones.
+
 A saved exclusion hides every row whose entity, title, or raw record contains
 its text, ignoring case, in every view, every browser tab, later sessions, and
 the AI runs. So `Shift+F`, `Shift+P`, the event menu's exclusions, and the
@@ -546,11 +600,20 @@ boundary is a material decision change and may add one new supporting comment.
 The full structured assessment history remains retained in the case database
 for audit and rollback even when reworded supporting comments are collapsed.
 
-Filter a lane by assessment, comment, tag, or bookmark and by analyst/AI origin,
-then choose newest-first or oldest-first. A verdict counts as an analyst
-comment for these filters.
+The toolbar has two rows: the lanes and the view's actions, then the lane's
+selection box, search, score filter, filters and order. Neither row wraps at
+1440 px with the inspector closed; a narrower view wraps them. Filter a
+lane by assessment, comment, tag, or bookmark and by analyst/AI origin. A
+verdict counts as an analyst comment for these filters. **Search this lane**
+keeps the items whose text matches, as the Timeline's search does, and the
+score filter keeps those from THOR's Notice (40), Warning (60) or Alert (81)
+band up; above the list, `12 of 304 timeline points` then counts the matches,
+while the lane controls still count the whole lanes. Order a lane by **Time**,
+newest or oldest first, or by **Score**, highest or lowest first; ordered by
+score, the items stand under their score band instead of their day.
 
-An analyst gives an item a human verdict from its card or from the inspector's
+An analyst gives an item a human verdict from its row or card, from the
+selection's **Verdict** menu, by key, or from the inspector's
 **Verdict** menu. **Confirm as** malicious or suspicious moves it to
 **Actionable**. **Dismiss as** not relevant, an incorrect AI interpretation,
 false positive, benign/expected, duplicate, out of scope, or other moves it to
@@ -572,12 +635,26 @@ reloads as many items as were loaded, so the list stays where the analyst was.
 An item is one source record. Its timeline points in the lane, for example a
 file's ACCESSED, MODIFIED, and CREATED times, appear together where the first
 of them falls, and each point opens in the inspector. A point that loads with a
-later page joins its item. One verdict or restore covers every loaded point of
-the item, and one **Undo** returns them to the decisions they had before. Points the server refuses stay in the
-case, and the view reports how many. The lane counts and the item count above
-the list count timeline points.
+later page joins its item. A verdict or restore covers every point of the
+record, decided on the server, also the points not loaded yet and those no
+annotation had brought into the case; the inspector's **Verdict** does the
+same. A dismissed record therefore leaves the lane and its export whole, and a
+confirmed one brings all its points into **Actionable**. One **Undo** returns
+each point to the decision it had before. The server saves a decision whole or
+not at all; a refused one changes nothing and the view says why. Records that
+earlier versions decided one point at a time keep those decisions until their
+next verdict. The lane counts and the item count above the list count timeline
+points.
 
-The view opens as a compact **List**: one row per item with its time, score,
+Select items with their boxes: Shift-click selects every item from the one
+chosen last, and the box at the start of the second toolbar row selects every
+item of the lane, loading the pages still to come, up to 500 items. A bar under
+the toolbar counts the selection and gives it one **Verdict** with one reason
+(one note for **Other**), or **Restore** in **Dismissed**, and **Clear
+selection**; one **Undo** covers the whole selection. A decision that is being
+saved locks only its own rows, so the analyst can go on with the next item.
+
+The view opens as a compact **List**: one row per item with its selection box, time, score,
 object type, title and path, the leading AI verdict (**AI notes** for AI
 annotations without a structured assessment), an **Analyst** mark when an
 analyst annotated it (the confirmation instead when it is confirmed), and the
@@ -587,7 +664,8 @@ every case. The inspector's Overview shows the selected point's type, times,
 source, and object ID, so the cards show only the path and the points' times.
 
 The selected Case lane can be exported as CSV or a printable HTML report.
-Exports honor the lane, selected annotation types, origins, and sort direction.
+Exports honor the lane, selected annotation types, origins, search, score
+filter, and order, and the report names the search and the filter.
 A CSV text cell that starts like a spreadsheet formula (`=`, `+`, `-`, `@`, a
 tab, or a carriage return) is written with a leading apostrophe, so it opens as
 text; the Score, Source Line, and AI Confidence columns stay numbers.
@@ -597,8 +675,18 @@ the events it assessed or still annotates. A bar under the toolbar names the
 run, and **Show all items** clears it. While the filter is on, the lane counts,
 the pages, the item rows, and the exports cover only the run's items, and each
 item stays in the lane that every run's assessments and the analyst's verdicts
-give it. An item holds the run's timeline points of its record, so a verdict
-covers those points.
+give it. An item holds the run's timeline points of its record; a verdict
+covers every point of the record, as it does without the filter.
+
+The Case view has keys of its own while it is shown; see
+[Keyboard shortcuts](#keyboard-shortcuts). `j` and `k` step through the items
+and open each in the inspector, `x` selects the current item, `1` to `9` give
+the verdicts in the order of the **Verdict** menu, which shows each key, and
+`0` restores the items or withdraws their confirmation. A number key acts on the
+selection, or on the current item when nothing is selected; in **Dismissed** it
+does nothing, as the rows there offer only **Restore**. `Shift+F10` or the
+context-menu key opens the event menu on the current item, `/` focuses the
+lane's search, and `Esc` clears the selection.
 
 ![Assessment-aware Case review](../images/case-review.jpg)
 
@@ -664,6 +752,22 @@ drawer and do nothing. While the event menu is open, `b`, `t`, `Shift+F`, and
 | `Shift+P` | Add its parent path to exclusions, after the same confirmation. |
 | `d` | Clear the histogram selection. |
 | `c` | Clear search. |
+
+### Case view
+
+While the Case view is shown, these keys act on it, under the same rules: not
+in a text field, a dialog or an open menu. The Timeline's keys do not act there.
+
+| Key | Action |
+|---|---|
+| `j` or `Down` | Make the next item the current one and open it in the inspector. |
+| `k` or `Up` | Make the previous item the current one. |
+| `x` | Select or unselect the current item. |
+| `1` … `9` | A verdict on the selected items, or on the current item, in the order of the **Verdict** menu: `1` Confirm as malicious, `2` Confirm as suspicious, `3` to `9` Dismiss as Not relevant, Incorrect AI interpretation, False positive, Benign / expected, Duplicate, Out of scope, Other (asks for a note). |
+| `0` | Restore the items, or withdraw their confirmation. |
+| `Shift+F10` or `Menu` | Open the event menu of the current item (`Menu` is the context-menu key). |
+| `/` | Focus the lane's search. |
+| `Esc` | Clear the selection. |
 
 ## Accessibility
 

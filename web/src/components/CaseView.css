@@ -2,10 +2,43 @@
   container-type: inline-size;
 }
 
+/* Two rows: the lanes and the view's actions, then the lane's selection,
+   search, filters and order. Each row stays on one line at 1440 px; a
+   narrower view wraps them. */
+.case-view-toolbar {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: 6px;
+  padding: 8px var(--mantine-spacing-md);
+  border-bottom: 1px solid var(--mantine-color-dark-5);
+  background: var(--mantine-color-dark-7);
+}
+
 /* The lanes scroll sideways on a screen narrower than they are. */
 .case-view-lanes {
   max-width: 100%;
+  min-width: 0;
   overflow-x: auto;
+}
+
+/* The selection box, the search and the score filter stay on one line. */
+.case-view-search-group {
+  flex: 1 1 18rem;
+  min-width: 0;
+  max-width: 30rem;
+}
+
+.case-view-search {
+  flex: 1 1 9rem;
+  min-width: 8rem;
+  max-width: 22rem;
+}
+
+.case-view-selection {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--mantine-color-dark-5);
+  background: var(--mantine-color-forensicBlue-light);
 }
 
 .case-event-card--dismissed {
@@ -151,12 +184,12 @@
 
 .case-event-row {
   display: grid;
-  grid-template-columns: 2.75rem 2.5rem minmax(0, 1fr) auto minmax(0, 15rem) auto;
-  grid-template-areas: "time score main points verdicts actions";
+  grid-template-columns: 1.25rem 2.75rem 2.5rem minmax(0, 1fr) auto minmax(0, 15rem) auto;
+  grid-template-areas: "check time score main points verdicts actions";
   align-items: center;
   column-gap: var(--mantine-spacing-xs);
   min-height: 36px;
-  padding: 2px var(--mantine-spacing-xs) 2px 0;
+  padding: 2px var(--mantine-spacing-xs) 2px 6px;
   border-left: 3px solid var(--case-type-color);
   border-bottom: 1px solid var(--mantine-color-dark-6);
   background: var(--mantine-color-dark-7);
@@ -172,8 +205,18 @@
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--case-type-color) 70%, transparent);
 }
 
+.case-event-row--checked {
+  background: color-mix(in srgb, var(--mantine-color-forensicBlue-9) 28%, var(--mantine-color-dark-7));
+}
+
 .case-event-row--dismissed {
   opacity: 0.72;
+}
+
+.case-event-row-check {
+  grid-area: check;
+  display: flex;
+  justify-content: center;
 }
 
 .case-event-row-time {
@@ -235,10 +278,10 @@
 /* Narrow screens: the title on the first line, its time and verdicts under it. */
 @container (max-width: 40rem) {
   .case-event-row {
-    grid-template-columns: 2.5rem minmax(0, 1fr) auto auto;
+    grid-template-columns: 1.25rem 2.5rem minmax(0, 1fr) auto auto;
     grid-template-areas:
-      "score main main actions"
-      "time verdicts points actions";
+      "check score main main actions"
+      "check time verdicts points actions";
     row-gap: 0;
     padding-block: 4px;
   }

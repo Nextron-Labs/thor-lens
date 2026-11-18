@@ -13,6 +13,8 @@ import type {
   ExclusionMatches,
   CaseEventsFilter,
   CaseEventsResponse,
+  CaseDispositionDecision,
+  CaseDispositionsResponse,
   ServerAppState,
   CaseSummary,
   CaseSystemInfo,
@@ -40,6 +42,7 @@ const CASE_ACTIVATION_HEADER = 'Thor-Lens-Case-Activation-ID';
 
 let caseAPIBinding: { caseName: string; activationID: string } | null = null;
 const caseAPIBindingListeners = new Set<() => void>();
+const caseAPIConflictListeners = new Set<() => void>();
 
 export function bindCaseAPIToAppState(appState: ServerAppState): void {
   const caseName = appState.active_case?.name?.trim() || '';
@@ -63,8 +66,19 @@ export function onCaseAPIBindingChange(listener: () => void): () => void {
   };
 }
 
-export function fetchWithCaseBinding(input: RequestInfo | URL, options?: RequestInit): Promise<Response> {
+// Calls listener when a request bound to a case answers 409 Conflict. The
+// service refuses so a request for a case that another tab or client closed
+// or replaced; the listener reads the service state again to find out.
+export function onCaseAPIConflict(listener: () => void): () => void {
+  caseAPIConflictListeners.add(listener);
+  return () => {
+    caseAPIConflictListeners.delete(listener);
+  };
+}
+
+export async function fetchWithCaseBinding(input: RequestInfo | URL, options?: RequestInit): Promise<Response> {
   const headers = new Headers(options?.headers);
+  const bound = caseAPIBinding !== null;
   if (caseAPIBinding) {
     headers.set(CASE_ACTIVATION_HEADER, caseAPIBinding.activationID);
   }
@@ -72,7 +86,9 @@ export function fetchWithCaseBinding(input: RequestInfo | URL, options?: Request
   if (method !== 'GET' && method !== 'HEAD') {
     headers.set(SETUP_REQUEST_HEADER, '1');
   }
-  return fetch(input, { ...options, headers });
+  const response = await fetch(input, { ...options, headers });
+  if (bound && response.status === 409) caseAPIConflictListeners.forEach((listener) => listener());
+  return response;
 }
 
 async function apiResponseError(res: Response): Promise<Error> {
@@ -519,10 +535,19 @@ export async function getCaseEvents(
   if (filter.categories?.length) params.set('categories', filter.categories.join(','));
   params.set('lane', filter.lane);
   if (filter.runId) params.set('run_id', filter.runId);
+  setCaseLaneSearch(params, filter);
   if (filter.sortDirection) params.set('sort_direction', filter.sortDirection);
   if (filter.limit) params.set('limit', String(filter.limit));
   if (filter.offset) params.set('offset', String(filter.offset));
   return fetchJSON<CaseEventsResponse>(`${API_BASE}/case-events?${params}`, { signal });
+}
+
+// The search, score filter and score order within a Case lane; the defaults
+// send nothing.
+function setCaseLaneSearch(params: URLSearchParams, filter: CaseEventsFilter) {
+  if (filter.search?.trim()) params.set('q', filter.search.trim());
+  if (filter.minScore) params.set('min_score', String(filter.minScore));
+  if (filter.sortBy === 'score') params.set('sort_by', 'score');
 }
 
 function getCaseExportURL(
@@ -533,6 +558,7 @@ function getCaseExportURL(
   if (filter.types?.length) params.set('types', filter.types.join(','));
   if (filter.categories?.length) params.set('categories', filter.categories.join(','));
   if (filter.runId) params.set('run_id', filter.runId);
+  setCaseLaneSearch(params, filter);
   if (filter.sortDirection) params.set('sort_direction', filter.sortDirection);
   return `${API_BASE}/case-events/export?${params}`;
 }
@@ -575,6 +601,28 @@ export async function setCaseDisposition(eventId: string, decision: CaseDecision
   if (!res.ok) {
     throw await apiResponseError(res);
   }
+}
+
+// Records several decisions in one request, whole or not at all. Each covers
+// the source records of its events; scope 'event' covers the named events
+// only, as Undo needs.
+export async function setCaseDispositions(
+  decisions: CaseDispositionDecision[],
+  scope: 'record' | 'event' = 'record',
+): Promise<CaseDispositionsResponse> {
+  const body = {
+    ...(scope === 'event' ? { scope } : {}),
+    decisions: decisions.map((decision) => {
+      if (decision.disposition === 'active') return { disposition: 'active', event_ids: decision.event_ids };
+      const { disposition, reason, note, event_ids: eventIds } = decision;
+      return { disposition, reason, ...(note?.trim() ? { note: note.trim() } : {}), event_ids: eventIds };
+    }),
+  };
+  return fetchJSON<CaseDispositionsResponse>(`${API_BASE}/case-dispositions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
 }
 
 export async function restoreCaseEvent(eventId: string): Promise<void> {

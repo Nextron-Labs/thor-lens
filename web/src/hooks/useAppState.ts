@@ -5,7 +5,7 @@ import { useFacetCounts } from './useFacetCounts';
 import { useHistogramData } from './useHistogramData';
 import { useLatestEvidence } from './useLatestEvidence';
 import { useLiveCaseRefresh } from './useLiveCaseRefresh';
-import { useTimelineFilters } from './useTimelineFilters';
+import { useTimelineFilters, type AddressedFilters } from './useTimelineFilters';
 
 // The filter types and helpers the components import from here.
 export {
@@ -16,6 +16,7 @@ export {
   estimateBucketCount,
 } from './useTimelineFilters';
 export type {
+  AddressedFilters,
   BrushSelection,
   BucketSizeAvailability,
   BucketSizeOption,
@@ -32,13 +33,15 @@ export interface AppStateOptions {
   caseName: string;
   // False while the Case, Agents or Operations view replaces the Timeline.
   timelineActive: boolean;
+  // The filters the Timeline opens with (a reload or a link).
+  initialFilters?: AddressedFilters;
 }
 
 // The Timeline's state, which App reads, composed of one hook per concern.
 // Each hook reads what the hooks before it return. The facet counts come
 // first because the case load fills them. React runs the effects in this
 // order, so the case load's requests go out before the Timeline's queries.
-export function useAppState({ caseName, timelineActive }: AppStateOptions) {
+export function useAppState({ caseName, timelineActive, initialFilters }: AppStateOptions) {
   const {
     objectTypeCounts,
     objectTypeCountsReady,
@@ -122,7 +125,8 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     setDebouncedSearch,
     timelineView,
     showTimelineView,
-  } = useTimelineFilters({ caseName, meta, initialMetaSettled, uiConfig, exclusionFilters });
+    showAddressedFilters,
+  } = useTimelineFilters({ caseName, initialFilters, meta, initialMetaSettled, uiConfig, exclusionFilters });
   const {
     buckets,
     scoreBuckets,
@@ -297,6 +301,9 @@ export function useAppState({ caseName, timelineActive }: AppStateOptions) {
     observationTimeAvailable,
     timelineView,
     showTimelineView,
+    showAddressedFilters,
+    // The search text the queries use, which the address holds.
+    debouncedSearch,
 
     // Brush selection
     brushSelection,

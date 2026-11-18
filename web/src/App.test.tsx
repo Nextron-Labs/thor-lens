@@ -284,6 +284,21 @@ async function respond(method: string, url: URL, body?: string): Promise<Respons
     else server.dismissedCaseEvents.delete(disposition[1]);
     return json({ status: 'ok' });
   }
+  // The Case view decides its items with POST /api/case-dispositions.
+  if (method === 'POST' && path === '/api/case-dispositions') {
+    const { decisions } = JSON.parse(body || '{}') as {
+      decisions: Array<{ disposition: string; event_ids: string[] }>;
+    };
+    const results = decisions.flatMap(({ disposition: decided, event_ids: eventIds }) => eventIds.map((eventId) => {
+      const previous = server.dismissedCaseEvents.has(eventId)
+        ? { event_id: eventId, disposition: 'dismissed', reason: 'false_positive' }
+        : null;
+      if (decided === 'dismissed') server.dismissedCaseEvents.add(eventId);
+      else server.dismissedCaseEvents.delete(eventId);
+      return { event_id: eventId, points: [{ event_id: eventId, previous, changed: true }] };
+    }));
+    return json({ results, changed: results.length });
+  }
   if (method === 'POST' && path === '/api/config') return json({ status: 'ok' });
   if (method === 'POST' && path === '/api/exclusion-filters') return json({ id: 1, created: false });
   if (method === 'DELETE' && path === '/api/tags') return json({ status: 'ok' });
@@ -319,6 +334,8 @@ beforeAll(() => {
 beforeEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
+  // The case's address: each test opens the page at /.
+  window.history.replaceState(null, '', '/');
   server = {
     appState: { mode: 'ready', active_case: { name: CASE_NAME }, mcp: MCP_INFO },
     meta: caseMeta(),
@@ -2852,7 +2869,10 @@ describe('App view switches', () => {
   const timelineQueryCounts = () => Object.fromEntries(
     TIMELINE_QUERIES.map((path) => [path, requestsTo('GET', path).length]),
   );
-  const eventTitles = () => screen.queryAllByText(/^Event \d+ title$/);
+  // The rows the table holds: those it renders, and those its spacers
+  // stand for outside the rendered window.
+  const loadedRows = () => [...screen.getByRole('table', { name: 'Evidence' }).querySelector('tbody')!.rows]
+    .reduce((count, row) => count + Number(row.dataset.rows ?? 1), 0);
   const tableViewport = () => screen.getByText('Event 0 title').closest<HTMLElement>('.mantine-ScrollArea-viewport')!;
   const caseCards = () => screen.queryAllByRole('button', { name: /^Open case event / });
   const caseViewport = () => caseCards()[0].closest<HTMLElement>('.mantine-ScrollArea-viewport')!;
@@ -2899,11 +2919,11 @@ describe('App view switches', () => {
     server.events = makeEvents(120);
     await renderTimeline();
     fireEvent.scroll(tableViewport());
-    await waitFor(() => expect(eventTitles()).toHaveLength(120));
+    await waitFor(() => expect(loadedRows()).toBe(120));
     tableViewport().scrollTop = 900;
 
     await leaveTimelineAndReturn();
-    expect(eventTitles()).toHaveLength(120);
+    expect(loadedRows()).toBe(120);
     expect(tableViewport().scrollTop).toBe(900);
   });
 
@@ -2926,7 +2946,7 @@ describe('App view switches', () => {
     );
     await renderTimeline();
     fireEvent.scroll(tableViewport());
-    await waitFor(() => expect(eventTitles()).toHaveLength(120));
+    await waitFor(() => expect(loadedRows()).toBe(120));
     tableViewport().scrollTop = 900;
 
     await navigate('Case');
@@ -2942,7 +2962,7 @@ describe('App view switches', () => {
     await waitFor(() => expect(
       within(screen.getByText('Event 1 title').closest('tr')!).queryByText('reviewed'),
     ).not.toBeNull());
-    expect(eventTitles()).toHaveLength(120);
+    expect(loadedRows()).toBe(120);
     expect(tableViewport().scrollTop).toBe(900);
   });
 
@@ -3572,11 +3592,16 @@ describe('App pivots', () => {
       expect(pages[pages.length - 1].url.searchParams.get('offset')).toBe('200');
       expect(selectedRow()?.textContent).toContain('Event 350 title');
 
+      // The rows put in front keep the shown rows in place: scroll up again.
+      viewport().scrollTop = 0;
       fireEvent.scroll(viewport());
       await waitFor(() => expect(rowTitles()[0]).toBe('Event 100 title'));
+      viewport().scrollTop = 0;
       fireEvent.scroll(viewport());
       await waitFor(() => expect(rowTitles()[0]).toBe('Event 0 title'));
-      expect(rowTitles()).toEqual(Array.from({ length: 400 }, (_, index) => `Event ${index} title`));
+      // All 400 rows, the table rendering those near its viewport.
+      const rows = [...screen.getByRole('table', { name: 'Evidence' }).querySelector('tbody')!.rows];
+      expect(rows.reduce((count, row) => count + Number(row.dataset.rows ?? 1), 0)).toBe(400);
     });
   });
 

@@ -210,17 +210,35 @@ export function calculateAutoBucketSize(availability: BucketSizeAvailability): C
   return CONCRETE_BUCKET_SIZES.find((size) => availability[size]) || 'year';
 }
 
+// The filters an address holds (utils/urlState.ts), which a reload, a link
+// or Back and Forward show.
+export type AddressedFilters = Pick<TimelineView, 'filters' | 'forceIncludeOutliers'>;
+
 type TimelineFiltersOptions = {
   // The active case's directory name. It is known before /api/meta answers.
   caseName: string;
+  // The filters the Timeline opens with; the defaults when absent.
+  initialFilters?: AddressedFilters;
 } & Pick<CaseBootstrap, 'meta' | 'initialMetaSettled' | 'uiConfig' | 'exclusionFilters'>;
+
+// The histogram's range of filters that set one at both ends.
+function rangeOf(filters: Filters): BrushSelection | null {
+  return filters.from && filters.to ? { from: filters.from, to: filters.to } : null;
+}
 
 // The Timeline's filters, sort, brush selection and histogram controls, and
 // the requests they make: the histogram query and the filters of the facet
 // counts and of the event list.
-export function useTimelineFilters({ caseName, meta, initialMetaSettled, uiConfig, exclusionFilters }: TimelineFiltersOptions) {
+export function useTimelineFilters({
+  caseName,
+  initialFilters,
+  meta,
+  initialMetaSettled,
+  uiConfig,
+  exclusionFilters,
+}: TimelineFiltersOptions) {
   const [histogramMode, setHistogramMode] = useState<HistogramMode>('count');
-  const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
+  const [filters, setFilters] = useState<Filters>(initialFilters?.filters ?? DEFAULT_FILTERS);
   // Read the stored sort before the first query. Metadata names the same case
   // as the directory unless it was renamed, so the key normally stays the same
   // when /api/meta answers.
@@ -260,11 +278,11 @@ export function useTimelineFilters({ caseName, meta, initialMetaSettled, uiConfi
   // filter resets and search pivots apply theirs at once (submitSearch,
   // resetFilters, applySearch), so no query pairs a stale search with the
   // current filters or another search's date window.
-  const [debouncedSearch, setDebouncedSearch] = useState(DEFAULT_FILTERS.search);
+  const [debouncedSearch, setDebouncedSearch] = useState(filters.search);
   const [bucketSizeOverride, setBucketSizeOverride] = useState<BucketSizeOption>('auto');
   const [histogramMaxBuckets, setHistogramMaxBuckets] = useState(DEFAULT_HISTOGRAM_MAX_BUCKETS);
-  const [brushSelection, setBrushSelectionState] = useState<BrushSelection | null>(null);
-  const [forceIncludeOutliers, setForceIncludeOutliers] = useState(false);
+  const [brushSelection, setBrushSelectionState] = useState<BrushSelection | null>(() => rangeOf(filters));
+  const [forceIncludeOutliers, setForceIncludeOutliers] = useState(initialFilters?.forceIncludeOutliers ?? false);
   // Whether the histogram fits its axis to the result. Case range turns it off.
   const [histogramFitEnabled, setHistogramFitEnabled] = useState(true);
   const [foundHistogramFit, setFoundHistogramFit] = useState<HistogramFit | null>(null);
@@ -522,6 +540,14 @@ export function useTimelineFilters({ caseName, meta, initialMetaSettled, uiConfi
     forceIncludeOutliers,
   }), [filters, sortMode, pivotSorted, brushSelection, forceIncludeOutliers]);
 
+  // Shows the filters of an address that Back or Forward returned to. The
+  // address holds no order, so the analyst's own returns.
+  const showAddressedFilters = useCallback((view: AddressedFilters) => {
+    resetFilters(view.filters);
+    setBrushSelectionState(rangeOf(view.filters));
+    setForceIncludeOutliers(view.forceIncludeOutliers);
+  }, [resetFilters]);
+
   // Shows a pivot's view or the one a step over it returns to, at once.
   const showTimelineView = useCallback((view: TimelineView) => {
     resetFilters(view.filters);
@@ -542,6 +568,7 @@ export function useTimelineFilters({ caseName, meta, initialMetaSettled, uiConfi
     setSortMode: chooseSortMode,
     timelineView,
     showTimelineView,
+    showAddressedFilters,
     observationTimeAvailable,
     brushSelection,
     setBrushSelection,
