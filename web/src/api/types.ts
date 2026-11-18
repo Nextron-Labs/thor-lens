@@ -705,9 +705,33 @@ export interface CaseEventsFilter {
   lane: CaseLane;
   // Only the events this agent run assessed or annotated.
   runId?: string;
+  // Only the events this text matches, as the Timeline's search does.
+  search?: string;
+  // Only the events that score at least this much.
+  minScore?: number;
+  sortBy?: 'time' | 'score';
   sortDirection?: 'asc' | 'desc';
   limit?: number;
   offset?: number;
+}
+
+// One decision of POST /api/case-dispositions and the events it covers:
+// active ends the current decision.
+export type CaseDispositionDecision =
+  | (CaseDecision & { event_ids: string[] })
+  | { disposition: 'active'; event_ids: string[] };
+
+// A timeline point a decision covered, and the decision it had before.
+export interface CaseDecidedPoint {
+  event_id: string;
+  previous: CaseDecisionState | null;
+  changed: boolean;
+}
+
+export interface CaseDispositionsResponse {
+  // One per named event, in request order: the points of its source record.
+  results: Array<{ event_id: string; points: CaseDecidedPoint[] }>;
+  changed: number;
 }
 
 // Filtered counts response

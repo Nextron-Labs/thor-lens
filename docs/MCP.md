@@ -665,6 +665,11 @@ API record a disposition; no MCP tool sets one. Each decision also adds an
 analyst comment that starts with `Human decision:`. Earlier versions knew only
 `dismissed` and `active`.
 
+An analyst's verdict covers every timeline point of the event's source record
+(the points that share its host, source file and line, and object ID), so the
+other times of a dismissed file are dismissed too, and agent annotations on
+them are refused as well. Earlier versions decided one point at a time.
+
 `search_events` returns `data_version` and `exclusion_version` with every page.
 Pass both first-page values back on every later page. Lens rejects the request
 if live evidence or the user's exclusion filters changed, allowing the caller

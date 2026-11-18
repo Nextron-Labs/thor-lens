@@ -326,6 +326,25 @@ describe('App address', () => {
     expect(window.history.length).toBe(start + 2);
   });
 
+  it('steps through Case items with j and k without a history entry for each key', async () => {
+    openPage(`/?case=${CASE_NAME}&view=case`);
+    const first = await screen.findByRole('button', { name: 'Open case event Case event 0' });
+    await settle();
+    const start = window.history.length;
+
+    fireEvent.keyDown(first, { key: 'j' });
+    await waitFor(() => expect(address().get('event')).toBe(EVENTS[0].event_id));
+    fireEvent.keyDown(document.activeElement!, { key: 'j' });
+    await waitFor(() => expect(address().get('event')).toBe(EVENTS[1].event_id));
+    await settle(200);
+    expect(window.history.length).toBe(start);
+
+    // A click on an item is the analyst's selection: it adds an entry.
+    fireEvent.click(screen.getByRole('button', { name: 'Open case event Case event 0' }));
+    await waitFor(() => expect(address().get('event')).toBe(EVENTS[0].event_id));
+    expect(window.history.length).toBe(start + 1);
+  });
+
   it('Back and Forward step through view changes and selections', async () => {
     await openTimeline();
     await selectRow('Event 1 title');

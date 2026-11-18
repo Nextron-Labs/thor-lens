@@ -42,6 +42,12 @@ type caseEventsSelection struct {
 	// RunID, when set, keeps only the events that agent run assessed or
 	// annotated (Agents, View in Case).
 	RunID string
+	// Search and MinScore narrow the lane's events as the Timeline's search
+	// and minimum score do; the lane totals still count the whole lanes.
+	Search   string
+	MinScore float64
+	// SortBy is "time" (the default) or "score".
+	SortBy string
 }
 
 type caseEventsMembership struct {
@@ -183,6 +189,17 @@ func (h *APIHandler) parseCaseEventsSelection(r *http.Request) (caseEventsSelect
 	if err := validateEnum(sortDirection, "sort_direction", "asc", "desc"); err != nil {
 		return caseEventsSelection{}, err
 	}
+	sortBy := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("sort_by")))
+	if sortBy == "" {
+		sortBy = "time"
+	}
+	if err := validateEnum(sortBy, "sort_by", "time", "score"); err != nil {
+		return caseEventsSelection{}, err
+	}
+	minScore, err := parseScoreQuery(r, "min_score", 0)
+	if err != nil {
+		return caseEventsSelection{}, err
+	}
 	return caseEventsSelection{
 		AnnotationTypes: annotationTypes,
 		Categories:      categories,
@@ -190,6 +207,9 @@ func (h *APIHandler) parseCaseEventsSelection(r *http.Request) (caseEventsSelect
 		Lane:            lane,
 		SortDirection:   sortDirection,
 		RunID:           strings.TrimSpace(r.URL.Query().Get("run_id")),
+		Search:          strings.TrimSpace(r.URL.Query().Get("q")),
+		MinScore:        minScore,
+		SortBy:          sortBy,
 	}, nil
 }
 
@@ -481,11 +501,11 @@ func (h *APIHandler) loadCaseEvents(
 	ctx context.Context,
 	eventIDs []string,
 	dispositionsByEvent map[string]*storage.CaseDisposition,
-	sortDescending bool,
+	selection caseEventsSelection,
 	limit int,
 	offset int,
 ) (*storage.EventsResult, error) {
-	result, err := h.searchCaseEvents(ctx, eventIDs, sortDescending, limit, offset)
+	result, err := h.searchCaseEvents(ctx, eventIDs, selection, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -495,12 +515,13 @@ func (h *APIHandler) loadCaseEvents(
 	return result, nil
 }
 
-// searchCaseEvents returns a page of the events eventIDs names, in Case View
-// order, without their annotations.
+// searchCaseEvents returns a page of the events eventIDs names that match the
+// selection's search and minimum score, in its order, without their
+// annotations.
 func (h *APIHandler) searchCaseEvents(
 	ctx context.Context,
 	eventIDs []string,
-	sortDescending bool,
+	selection caseEventsSelection,
 	limit int,
 	offset int,
 ) (*storage.EventsResult, error) {
@@ -512,10 +533,27 @@ func (h *APIHandler) searchCaseEvents(
 		}, nil
 	}
 
+	// The search reads the lane's rows only: the event list's search scans the
+	// text of the whole timeline.
+	if selection.Search != "" {
+		matched, err := h.query.SearchEventIDsContext(ctx, eventIDs, selection.Search)
+		if err != nil {
+			return nil, fmt.Errorf("search case events: %w", err)
+		}
+		if len(matched) == 0 {
+			return &storage.EventsResult{Events: []storage.EventRow{}, Offset: offset}, nil
+		}
+		eventIDs = matched
+	}
+	sortBy := "timestamp"
+	if selection.SortBy == "score" {
+		sortBy = "score"
+	}
 	result, err := h.query.GetEventsContext(ctx, storage.EventsFilter{
 		EventIDs:             eventIDs,
-		SortBy:               "timestamp",
-		SortDescending:       sortDescending,
+		MinScore:             selection.MinScore,
+		SortBy:               sortBy,
+		SortDescending:       selection.sortDescending(),
 		NonChronologicalLast: true,
 		Limit:                limit,
 		Offset:               offset,
@@ -626,7 +664,7 @@ func (h *APIHandler) HandleCaseEventsExport(w http.ResponseWriter, r *http.Reque
 	result, err := h.searchCaseEvents(
 		r.Context(),
 		membership.EventIDs,
-		selection.sortDescending(),
+		selection,
 		max(1, len(membership.EventIDs)),
 		0,
 	)
@@ -1032,6 +1070,15 @@ func caseExportFilterLabel(selection caseEventsSelection) string {
 	label := typeLabel + " · " + strings.Join(categoryLabels, " + ") + " · " + laneLabel
 	if selection.RunID != "" {
 		label += " · agent run " + selection.RunID
+	}
+	if selection.Search != "" {
+		label += fmt.Sprintf(" · search %q", selection.Search)
+	}
+	if selection.MinScore > 0 {
+		label += fmt.Sprintf(" · score %g or higher", selection.MinScore)
+	}
+	if selection.SortBy == "score" {
+		label += " · by score"
 	}
 	return label
 }

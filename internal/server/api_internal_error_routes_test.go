@@ -185,6 +185,7 @@ func TestInternalErrorsOfTheCaseAPI(t *testing.T) {
 			requests: []internalErrorRoute{
 				{method: http.MethodPut, target: "/api/event/{event}/case-disposition", body: `{"disposition":"dismissed","reason":"duplicate"}`, want: "Failed to dismiss event"},
 				{method: http.MethodDelete, target: "/api/event/{event}/case-disposition", want: "Failed to restore event"},
+				{method: http.MethodPost, target: "/api/case-dispositions", body: `{"decisions":[{"disposition":"dismissed","reason":"duplicate","event_ids":["{event}"]}]}`, want: "Failed to save the case decisions"},
 			},
 		},
 		{
