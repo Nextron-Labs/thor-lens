@@ -12,6 +12,9 @@ interface ResizableLayoutProps {
   maxLeftWidth?: number;
   minRightWidth?: number;
   maxRightWidth?: number;
+  // Each makes its side panel a complementary landmark of that name.
+  leftPanelLabel?: string;
+  rightPanelLabel?: string;
 }
 
 export function ResizableLayout({
@@ -24,6 +27,8 @@ export function ResizableLayout({
   maxLeftWidth = 400,
   minRightWidth = 280,
   maxRightWidth = 600,
+  leftPanelLabel,
+  rightPanelLabel,
 }: ResizableLayoutProps) {
   // Read the stored widths on the first render: useLocalStorage otherwise
   // lays out the defaults first and moves the panels once its effect has run.
@@ -108,7 +113,11 @@ export function ResizableLayout({
       {leftPanel !== undefined && (
         <>
           {/* Left Panel */}
-          <Box style={{ width: leftWidth, flexShrink: 0, display: 'flex', flexDirection: 'column' }}>
+          <Box
+            component={leftPanelLabel ? 'aside' : 'div'}
+            aria-label={leftPanelLabel}
+            style={{ width: leftWidth, flexShrink: 0, display: 'flex', flexDirection: 'column' }}
+          >
             {leftPanel}
           </Box>
 
@@ -185,7 +194,11 @@ export function ResizableLayout({
           />
 
           {/* Right Panel */}
-          <Box style={{ width: rightWidth, flexShrink: 0, display: 'flex', flexDirection: 'column' }}>
+          <Box
+            component={rightPanelLabel ? 'aside' : 'div'}
+            aria-label={rightPanelLabel}
+            style={{ width: rightWidth, flexShrink: 0, display: 'flex', flexDirection: 'column' }}
+          >
             {rightPanel}
           </Box>
         </>

@@ -769,6 +769,32 @@ in a text field, a dialog or an open menu. The Timeline's keys do not act there.
 | `/` | Focus the lane's search. |
 | `Esc` | Clear the selection. |
 
+## Accessibility
+
+Every view of an open case has the same landmarks, so a screen reader can move
+between its parts. The case header is the banner, and its view buttons are the
+**Case views** navigation. The view is the one main region, named by its
+level-1 heading: `Timeline: <case>`, `Case: <case>`, `Agents: <case>` or
+`Operations: <case>`. On the Timeline, the filters panel is the **Filters**
+region; on the Timeline and in the Case view, the details of the selected
+event are the **Evidence details** region, headed by the event's title. The
+histogram is headed **Evidence over time**, and the Agents view **Agent
+Management**. On narrower screens the filters and the details open as dialogs
+instead. The first `Tab` on the page reaches **Skip to main content**, which
+appears while it has the focus and moves the focus past the header to the main
+region. The start page has its header as the banner and its content as the main
+region.
+
+From the keyboard, `/` moves to evidence search in the filters, `Enter` opens
+the details of the selected event, and `t` moves to their tag input (see the
+table above). In the details, who added an AI tag or bookmark, and the
+reference an event was reached by, are tooltips that open on keyboard focus as
+well as on hover. A dialog's close button is named **Close dialog** unless the
+dialog names it more precisely. The browser import speaks through one status
+line, at its milestones only: each phase, and every quarter of the upload and
+of the import. It says when the import completes, fails or is cancelled, and
+the focus then moves to the summary, the failure or the import form.
+
 ## Older imported cases
 
 Cases whose Parquet schema predates `raw_record` remain usable, but their **Raw

@@ -614,7 +614,7 @@ describe('TimelineHistogram height handle', () => {
     renderHistogram({ buckets: COUNT_FILTERED });
 
     fireEvent.mouseDown(separator(), { clientY: 100 });
-    expect(separator().style.background).toBe('var(--mantine-color-forensicBlue-5)');
+    expect(separator().style.backgroundColor).toBe('var(--mantine-color-forensicBlue-5)');
     fireEvent.mouseMove(document, { clientY: 150 });
     expect(separator().getAttribute('aria-valuenow')).toBe('170');
     expect(chart()!.style.height).toBe('170px');
@@ -624,7 +624,7 @@ describe('TimelineHistogram height handle', () => {
     expect(separator().getAttribute('aria-valuenow')).toBe('40');
 
     fireEvent.mouseUp(document);
-    expect(separator().style.background).toBe('var(--mantine-color-dark-5)');
+    expect(separator().style.backgroundColor).toBe('var(--mantine-color-dark-5)');
     fireEvent.mouseMove(document, { clientY: 150 });
     expect(separator().getAttribute('aria-valuenow')).toBe('40');
   });
@@ -643,9 +643,9 @@ describe('TimelineHistogram height handle', () => {
     renderHistogram({ buckets: COUNT_FILTERED });
 
     fireEvent.mouseEnter(separator());
-    expect(separator().style.background).toBe('var(--mantine-color-forensicBlue-5)');
+    expect(separator().style.backgroundColor).toBe('var(--mantine-color-forensicBlue-5)');
     fireEvent.mouseLeave(separator());
-    expect(separator().style.background).toBe('var(--mantine-color-dark-5)');
+    expect(separator().style.backgroundColor).toBe('var(--mantine-color-dark-5)');
   });
 });
 

@@ -259,8 +259,11 @@ function alertTexts(): string[] {
   return screen.queryAllByRole('alert').map((element) => element.textContent ?? '');
 }
 
+// An empty status line, such as the import's before an import, says nothing.
 function statusTexts(): string[] {
-  return screen.queryAllByRole('status').map((element) => element.textContent ?? '');
+  return screen.queryAllByRole('status')
+    .map((element) => element.textContent ?? '')
+    .filter((text) => text !== '');
 }
 
 function alertWith(text: string): HTMLElement {
@@ -1418,6 +1421,14 @@ describe('SetupPage header', () => {
     expect(screen.getByText('Investigation workspace')).toBeTruthy();
   });
 
+  it('puts the page under its header in one main region with the page heading', async () => {
+    renderSetupPage();
+    await settle();
+    const main = screen.getByRole('main');
+    expect(within(main).getByRole('heading', { level: 1, name: 'Start or continue an investigation' })).toBeTruthy();
+    expect(within(main).getByRole('tab', { name: /Import/ })).toBeTruthy();
+  });
+
   it('says a case is open in the glossary of the rest of the app', async () => {
     const activeCase: CaseSummary = { name: 'alpha' };
     const activeMCP = mcpInfo({ available: true, active_case: 'alpha', case_activation_id: 'activation-1' });
@@ -1949,6 +1960,125 @@ describe('SetupPage import progress', () => {
     expect(alertTexts()).toEqual(['The import stopped before it could be completed.']);
     expect(screen.queryByRole('progressbar')).toBeNull();
     expect(requestsTo('GET /api/imports/job-1')).toHaveLength(0);
+  });
+
+  describe('announcements', () => {
+    // The one status line a screen reader hears about the import. The
+    // progress view itself is no live region: its figures change at every
+    // poll.
+    const importStatus = () => screen.getByRole('status', { name: 'Import status' });
+    const cleanResult = {
+      input_lines: 10,
+      source_records: 10,
+      imported_normally: 10,
+      imported_with_warnings: 0,
+      unparsed: 0,
+      lost: 0,
+      timeline_rows: 10,
+      untimed_rows: 0,
+      diagnostics: 0,
+      duration_ms: 1500,
+      file_results: [],
+    };
+
+    // Polls the job as often as the sequence has answers and returns each
+    // text the status line took, without repeats.
+    async function heardDuringPolls(polls: number, heard: string[] = []) {
+      const listen = () => {
+        const text = importStatus().textContent ?? '';
+        if (heard[heard.length - 1] !== text) heard.push(text);
+      };
+      listen();
+      for (let poll = 0; poll < polls; poll += 1) {
+        act(() => {
+          vi.advanceTimersByTime(750);
+        });
+        await settle();
+        listen();
+      }
+      return heard;
+    }
+
+    it('speaks at the upload and import milestones only, then moves the focus to the summary', async () => {
+      route('GET /api/app-state', () => json(setupState));
+      renderSetupPage();
+      const upload = await startUpload();
+      expect(screen.getByRole('progressbar').closest('[aria-live]')).toBeNull();
+      const heard: string[] = [];
+      for (const loaded of [0, 100, 240, 260, 400, 520, 760, 1000]) {
+        act(() => upload.progress(loaded, 1000));
+        const text = importStatus().textContent ?? '';
+        if (heard[heard.length - 1] !== text) heard.push(text);
+      }
+
+      routeSequence(
+        'GET /api/imports/job-1',
+        ...[120, 180, 260, 300, 490].map((processed) => () => json(importJob({
+          status: 'importing',
+          phase: 'processing',
+          processed_bytes: processed,
+        }))),
+        () => json(importJob({ status: 'importing', phase: 'finalizing', processed_bytes: 1000 })),
+        () => {
+          route('GET /api/app-state', () => json(readyState('host-a')));
+          return json(importJob({ status: 'completed', processed_bytes: 1000, result: cleanResult }));
+        },
+      );
+      await act(async () => upload.respond(202, 'Accepted', importJob({ status: 'importing', phase: 'processing' })));
+      await settle();
+      await heardDuringPolls(8, heard);
+
+      expect(heard).toEqual([
+        'Uploading the evidence',
+        'Uploading the evidence: 25 percent',
+        'Uploading the evidence: 50 percent',
+        'Uploading the evidence: 75 percent',
+        'Uploading the evidence: 100 percent',
+        'Importing records',
+        'Importing records: 25 percent',
+        'Finishing the timeline files: 100 percent',
+        'Import completed: case host-a is ready.',
+      ]);
+      const heading = screen.getByRole('heading', { name: 'Import completed' });
+      expect(document.activeElement).toBe(heading);
+    });
+
+    it('says that the import failed and moves the focus to the failure', async () => {
+      routeSequence(
+        'GET /api/imports/job-1',
+        () => json(importJob({ status: 'importing', phase: 'processing', processed_bytes: 400 })),
+        () => json(importJob({ status: 'failed', processed_bytes: 400, error: 'disk full' })),
+      );
+      renderSetupPage({ initialImport: importJob({ status: 'importing', phase: 'processing', processed_bytes: 400 }) });
+      await screen.findByRole('progressbar', { name: 'Importing records: 40 percent' });
+
+      expect(await heardDuringPolls(2)).toEqual(['Importing records: 25 percent', 'Import failed.']);
+      expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Import failed' }));
+      expect(alertTexts()).toEqual(['disk full']);
+    });
+
+    it('says that the import was cancelled and moves the focus to the form', async () => {
+      routeSequence(
+        'GET /api/imports/job-1',
+        () => json(importJob({ status: 'importing', processed_bytes: 250, cancel_requested: true })),
+        () => json(importJob({ status: 'cancelled', phase: 'cancelled', processed_bytes: 250, cancel_requested: true })),
+      );
+      renderSetupPage({ initialImport: importJob({ status: 'importing', processed_bytes: 250, cancel_requested: true }) });
+      await screen.findByRole('progressbar', { name: 'Cancelling: 25 percent' });
+
+      expect(await heardDuringPolls(2)).toEqual(['Cancelling the import', 'Import cancelled.']);
+      expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Import THOR evidence' }));
+    });
+
+    it('says that the upload was cancelled', async () => {
+      renderSetupPage();
+      const upload = await startUpload();
+      act(() => upload.progress(300, 1000));
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel upload' }));
+      await screen.findByRole('heading', { name: 'Import THOR evidence' });
+      expect(importStatus().textContent).toBe('Upload cancelled.');
+      expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Import THOR evidence' }));
+    });
   });
 
   it('shows a clean import as ready', async () => {

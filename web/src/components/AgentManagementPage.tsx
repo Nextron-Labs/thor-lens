@@ -414,7 +414,7 @@ export function AgentManagementPage({ onAnnotationsChanged, onViewRunInCase }: A
       >
         <Group justify="space-between" align="center" wrap="wrap">
           <Box>
-            <Text size="lg" fw={600} mb={4}>
+            <Text component="h2" size="lg" fw={600} mb={4}>
               Agent Management
             </Text>
             <Group gap="md" mt="xs">

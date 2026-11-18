@@ -141,6 +141,13 @@ describe('AgentRunCard outcome', () => {
     expect(onViewInCase).toHaveBeenCalledWith(run);
   });
 
+  // WCAG 2.5.8 asks for 24 px. jsdom lays nothing out, so the height is the
+  // one the button declares.
+  it('gives View in Case a 24 px target', () => {
+    renderCard({ onViewInCase: vi.fn() });
+    expect(screen.getByRole('button', { name: 'View in Case' }).style.getPropertyValue('--button-height')).toBe('24px');
+  });
+
   it('describes a run that only tagged events', () => {
     renderCard({
       run: { ...run, status: 'completed', error_message: undefined },

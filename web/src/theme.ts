@@ -217,6 +217,8 @@ export const theme = createTheme({
         withColumnBorders: false,
       },
     },
+    // A dialog's close button shows only an ×; this names it for screen
+    // readers. A dialog that names its own keeps that name.
     Modal: {
       defaultProps: {
         centered: true,
@@ -224,6 +226,12 @@ export const theme = createTheme({
           backgroundOpacity: 0.78,
           blur: 2,
         },
+        closeButtonProps: { 'aria-label': 'Close dialog' },
+      },
+    },
+    Drawer: {
+      defaultProps: {
+        closeButtonProps: { 'aria-label': 'Close dialog' },
       },
     },
     Tabs: {

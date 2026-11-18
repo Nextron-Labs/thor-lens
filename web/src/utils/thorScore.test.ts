@@ -104,6 +104,17 @@ describe('THOR score palette', () => {
     }
   });
 
+  // A score band also colours text: the `81+` shortcut and the minimum of the
+  // filters, a run's top scores on the Agents view. Those sit on the panels
+  // of dark 7 and 8, where text needs 4.5:1.
+  it('keeps score text readable on the panels it sits on', () => {
+    for (const band of SCORED_BANDS) {
+      for (const panel of [7, 8].map((shade) => mergedTheme.colors.dark[shade])) {
+        expect(contrastRatio(bandHex(band), panel), `${band} on ${panel}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
   it('tells every two bands apart with normal vision and with each dichromacy', () => {
     for (const vision of VISIONS) {
       for (const [index, first] of BANDS.entries()) {

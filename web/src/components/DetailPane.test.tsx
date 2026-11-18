@@ -1068,6 +1068,52 @@ describe('DetailPane overview', () => {
     expect(screen.queryByText('dropper')).toBeNull();
   });
 
+  // Who added an AI tag or bookmark is in a tooltip, which the keyboard
+  // reaches too: the tag takes the focus, which shows the tooltip and makes
+  // it the tag's description.
+  it('shows the provenance of an AI tag and an AI bookmark on keyboard focus', async () => {
+    // Tab moves the focus, so the browser shows it (:focus-visible).
+    const tabTo = (element: HTMLElement) => {
+      fireEvent.keyDown(document.body, { key: 'Tab' });
+      act(() => element.focus());
+    };
+    renderInspector({
+      root: {
+        ...TAGGED,
+        bookmark_categories: ['agent'],
+        bookmarks: [{
+          event_id: TAGGED.event_id,
+          label: '',
+          category: 'agent',
+          created_at: '2024-01-10T12:00:00Z',
+          provenance: { run_id: 'run-2', scenario_id: 'hunt' },
+        }],
+      },
+    });
+
+    const tag = within(shownPanel()).getByText('c2').closest<HTMLElement>('[tabindex="0"]');
+    expect(tag).not.toBeNull();
+    tabTo(tag!);
+    const tagTooltip = await screen.findByRole('tooltip');
+    expect(tagTooltip.textContent).toContain('Scenario: triage');
+    expect(tag!.getAttribute('aria-describedby')).toBe(tagTooltip.id);
+
+    const bookmark = screen.getByText('AI').closest<HTMLElement>('[tabindex="0"]');
+    expect(bookmark).not.toBeNull();
+    tabTo(bookmark!);
+    await waitFor(() => expect(screen.getByRole('tooltip').textContent).toContain('Scenario: hunt'));
+  });
+
+  // A placeholder disappears once text is typed and is no label: the tag and
+  // comment fields carry their own names.
+  it('names the tag and comment fields', () => {
+    renderInspector({ root: TAGGED });
+    fireEvent.click(screen.getByRole('tab', { name: /Comments/ }));
+
+    expect(screen.getByRole('textbox', { name: 'Add a tag' })).toBe(tagBox());
+    expect(screen.getByRole('textbox', { name: 'Add a comment' })).toBe(commentBox());
+  });
+
   it('says why a tag could not be removed', async () => {
     const removed: string[] = [];
     removeTag = (tag) => {

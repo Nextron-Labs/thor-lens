@@ -578,6 +578,27 @@ describe('App page shell', () => {
     expect(timelineParts()).toEqual(NO_TIMELINE_PARTS);
   });
 
+  // A screen reader jumps between the filters, the evidence and its details
+  // by landmark, and finds each view and its parts by heading.
+  it('names the regions of each view and heads them', async () => {
+    await renderTimeline();
+    const timeline = screen.getByRole('main', { name: `Timeline: ${CASE_NAME}` });
+    expect(within(timeline).getByRole('complementary', { name: 'Filters' })).toBeTruthy();
+    expect(within(timeline).getByRole('heading', { level: 2, name: 'Evidence over time' })).toBeTruthy();
+    expect(screen.queryByRole('complementary', { name: 'Evidence details' })).toBeNull();
+
+    fireEvent.click(screen.getByText('Event 0 title'));
+    const details = await screen.findByRole('complementary', { name: 'Evidence details' });
+    expect(within(details).getByRole('heading', { level: 2, name: 'Event 0 title' })).toBeTruthy();
+
+    await navigate('Case');
+    expect(screen.getByRole('main', { name: `Case: ${CASE_NAME}` })).toBeTruthy();
+
+    await navigate('Agents');
+    const agents = screen.getByRole('main', { name: `Agents: ${CASE_NAME}` });
+    expect(await within(agents).findByRole('heading', { level: 2, name: 'Agent Management' })).toBeTruthy();
+  });
+
   it('shows the Operations view without the Timeline parts', async () => {
     await renderTimeline();
     await navigate('Operations');

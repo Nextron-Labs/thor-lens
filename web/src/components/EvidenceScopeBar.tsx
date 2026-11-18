@@ -52,6 +52,9 @@ interface EvidenceScopeBarProps {
 
 // The active-filter chips are as tall as their remove control, a touch target.
 const CHIP_HEIGHT = 24;
+// The bar's buttons are compact but 24 px tall, a touch target's minimum
+// (WCAG 2.5.8), like its chips.
+const SCOPE_BUTTON_STYLE = { '--button-height': `${CHIP_HEIGHT}px` };
 
 // A one-click view of the scope bar. It is hidden without rows and filled
 // in its colour while the filters show its view.
@@ -111,6 +114,7 @@ function ExclusionHiddenRowsButton({
         color="forensicYellow"
         leftSection={counting ? <Loader size={10} color="forensicYellow" /> : <IconEyeOff size={12} />}
         onClick={onClick}
+        style={SCOPE_BUTTON_STYLE}
       >
         {label}
       </Button>
@@ -250,6 +254,7 @@ export function EvidenceScopeBar({
                 variant={shortcut.active ? 'filled' : 'subtle'}
                 color={shortcut.active ? shortcut.activeColor : 'gray'}
                 onClick={shortcut.onClick}
+                style={SCOPE_BUTTON_STYLE}
               >
                 {shortcut.label}
               </Button>

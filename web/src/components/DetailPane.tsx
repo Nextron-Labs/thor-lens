@@ -313,6 +313,10 @@ const CommentCard = memo(function CommentCard({
   );
 });
 
+// The inspector's tooltips that say more than their target shows open on
+// keyboard focus and on a tap too; their targets take the focus.
+const FOCUS_TOOLTIP_EVENTS = { hover: true, focus: true, touch: true };
+
 function annotationProvenanceLabel(kind: string, provenance?: AnnotationProvenance) {
   if (!provenance) {
     return (
@@ -556,6 +560,7 @@ function TagComposer({ drafts, eventId, inputRef, autoFocus, error, onClearError
       // data-autofocus is where a dialog's focus trap puts the focus.
       autoFocus={autoFocus}
       data-autofocus={autoFocus || undefined}
+      aria-label="Add a tag"
       placeholder="Add tag..."
       size="xs"
       value={tag}
@@ -592,6 +597,7 @@ function CommentComposer({ drafts, eventId, error, saving, onClearError, onAdd }
     >
       <Stack gap="xs">
         <Textarea
+          aria-label="Add a comment"
           placeholder="Add a comment (markdown supported)..."
           size="xs"
           value={comment}
@@ -644,6 +650,7 @@ function EventTags({
             size="sm"
             variant="light"
             color={isAgentTag ? 'forensicBlue' : 'gray'}
+            tabIndex={isAgentTag ? 0 : undefined}
             leftSection={isAgentTag ? <IconRobot size={11} /> : undefined}
             rightSection={!isAgentTag ? (
               <ActionIcon
@@ -668,6 +675,7 @@ function EventTags({
             multiline
             w={360}
             withArrow
+            events={FOCUS_TOOLTIP_EVENTS}
           >
             {badge}
           </Tooltip>
@@ -983,7 +991,7 @@ export function DetailPane({
                   Scan activity
                 </Badge>
               )}
-              <Text size="sm" fw={600} lineClamp={2}>
+              <Text component="h2" size="sm" fw={600} m={0} lineClamp={2}>
                 {event.title}
               </Text>
             </Group>
@@ -1030,16 +1038,25 @@ export function DetailPane({
             Back to {parentEvent.title || parentEvent.entity || 'previous event'}
           </Button>
           {referenceTarget ? (
-            <Text
-              size="xs"
-              c="dimmed"
-              ff="monospace"
-              lineClamp={1}
-              title={referenceTarget}
-              style={{ minWidth: 0, flex: 1 }}
+            <Tooltip
+              label={referenceTarget}
+              multiline
+              maw={360}
+              withArrow
+              events={FOCUS_TOOLTIP_EVENTS}
+              styles={{ tooltip: { overflowWrap: 'anywhere' } }}
             >
-              via {referenceTarget}
-            </Text>
+              <Text
+                size="xs"
+                c="dimmed"
+                ff="monospace"
+                lineClamp={1}
+                tabIndex={0}
+                style={{ minWidth: 0, flex: 1 }}
+              >
+                via {referenceTarget}
+              </Text>
+            </Tooltip>
           ) : (
             <Box style={{ flex: 1 }} />
           )}
@@ -1424,8 +1441,9 @@ export function DetailPane({
               multiline
               w={360}
               withArrow
+              events={FOCUS_TOOLTIP_EVENTS}
             >
-              <Badge size="sm" variant="light" color="forensicBlue" leftSection={<IconRobot size={12} />}>
+              <Badge size="sm" variant="light" color="forensicBlue" leftSection={<IconRobot size={12} />} tabIndex={0}>
                 AI
               </Badge>
             </Tooltip>

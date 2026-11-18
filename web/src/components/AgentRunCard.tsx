@@ -222,6 +222,8 @@ function RunOutcome({
             color="forensicBlue"
             leftSection={<IconListDetails size={12} />}
             onClick={() => onViewInCase(run)}
+            // A 24 px target (WCAG 2.5.8); compact-xs is 22.
+            style={{ '--button-height': '24px' }}
           >
             View in Case
           </Button>

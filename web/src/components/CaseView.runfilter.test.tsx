@@ -90,6 +90,15 @@ function caseView(runFilter: { runId: string; label: string } | null, onClearRun
 }
 
 describe('CaseView run filter', { timeout: 15_000 }, () => {
+  // WCAG 2.5.8 asks for 24 px. jsdom lays nothing out, so the height is the
+  // one the button declares.
+  it('gives Show all items a 24 px target', async () => {
+    render(caseView({ runId: 'run-7', label: 'Persistence sweep triage' }, vi.fn()));
+    const filter = await screen.findByRole('status', { name: 'Agent run filter' });
+    expect(within(filter).getByRole('button', { name: 'Show all items' }).style.getPropertyValue('--button-height'))
+      .toBe('24px');
+  });
+
   it('shows only the run’s items, names the filter and clears it', async () => {
     const onClearRunFilter = vi.fn();
     const { rerender } = render(caseView({ runId: 'run-7', label: 'Persistence sweep triage' }, onClearRunFilter));

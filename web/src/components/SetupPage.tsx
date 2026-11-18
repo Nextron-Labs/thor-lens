@@ -42,7 +42,7 @@ import { APP_VERSION } from '../version';
 import thorLensLogo from '../assets/thor-lens-logo.png';
 import thorLensLogoRetina from '../assets/thor-lens-logo@2x.png';
 import { ImportForm } from './ImportForm';
-import { ImportFailedView, ImportLostView, ImportProgressView } from './ImportProgressViews';
+import { ImportFailedView, ImportLostView, ImportProgressView, ImportStatusAnnouncer } from './ImportProgressViews';
 import { ImportSummary } from './ImportSummary';
 import { NetworkIngestPanel } from './NetworkIngestPanel';
 import { DeactivateServiceCaseModal, type ServiceCaseCloseTarget } from './DeactivateServiceCaseModal';
@@ -478,7 +478,7 @@ export function SetupPage({
         </Container>
       </Box>
 
-      <Container size="xl" py={{ base: 'xl', sm: 48 }}>
+      <Container component="main" size="xl" py={{ base: 'xl', sm: 48 }}>
         <Stack gap="xl">
           <Box maw={720}>
             <Text tt="uppercase" size="xs" fw={700} c="forensicBlue.3" lts="0.08em">
@@ -614,6 +614,7 @@ export function SetupPage({
 
             <Tabs.Panel value="import" pt="lg">
               {pageContent}
+              <ImportStatusAnnouncer state={importState} />
             </Tabs.Panel>
             <Tabs.Panel value="cases" pt="lg">
               {casesContent}

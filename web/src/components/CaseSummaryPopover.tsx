@@ -75,7 +75,7 @@ export function CaseSummaryPopover({
     >
       <Popover.Target>
         <Tooltip label="Case summary and what the counts include" withArrow>
-          <ActionIcon variant="subtle" color="gray" size="sm" aria-label="Open case summary">
+          <ActionIcon variant="subtle" color="gray" size={24} aria-label="Open case summary">
             <IconInfoCircle size={15} />
           </ActionIcon>
         </Tooltip>

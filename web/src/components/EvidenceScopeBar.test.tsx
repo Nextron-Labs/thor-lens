@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { ComponentProps } from 'react';
-import { MantineProvider } from '@mantine/core';
+import { MantineProvider, rem } from '@mantine/core';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { CaseMeta } from '../api/types';
@@ -261,6 +261,18 @@ describe('EvidenceScopeBar shortcuts', () => {
     expect(shortcuts()).toEqual(['No timeline time (active, forensicBlue)']);
     expect(await tooltipOf('No timeline time'))
       .toBe('Show evidence without a usable timeline timestamp: 4 rows. THOR observation times may still be available.');
+  });
+});
+
+// WCAG 2.5.8 asks for 24 px. jsdom lays nothing out, so the size is the one
+// each control declares.
+describe('EvidenceScopeBar targets', () => {
+  it('gives the shortcuts, the hidden-rows button and the case summary 24 px targets', () => {
+    renderBar({ exclusionHiddenRows: { counting: true } });
+    for (const name of ['Assessments', 'Detection-bearing', 'No timeline time', 'Scan messages', 'Counting hidden rows…']) {
+      expect(screen.getByRole('button', { name }).style.getPropertyValue('--button-height'), name).toBe('24px');
+    }
+    expect(screen.getByRole('button', { name: 'Open case summary' }).style.getPropertyValue('--ai-size')).toBe(rem(24));
   });
 });
 

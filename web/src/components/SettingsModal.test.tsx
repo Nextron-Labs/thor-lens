@@ -193,6 +193,16 @@ function daysField(): HTMLInputElement {
   return screen.getByPlaceholderText('Days') as HTMLInputElement;
 }
 
+// A screen reader names each field of the time window by its visible label,
+// not by its placeholder.
+describe('SettingsModal time window fields', { timeout: 15_000 }, () => {
+  it('names the minimum date and the future days buffer', () => {
+    mountSettings({ timeline_min_date: '2000-01-01T00:00:00Z', timeline_future_days: 7 });
+    expect(screen.getByRole('textbox', { name: 'Timeline minimum date' })).toBe(minDateField());
+    expect(screen.getByRole('textbox', { name: 'Future days buffer' })).toBe(daysField());
+  });
+});
+
 // The reset clears the form; Save applies it and Cancel keeps the saved
 // window, also when the dialog opens again.
 describe('SettingsModal time window reset', { timeout: 15_000 }, () => {

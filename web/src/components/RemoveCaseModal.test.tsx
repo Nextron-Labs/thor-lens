@@ -113,6 +113,13 @@ describe('RemoveCaseModal', () => {
     expect(onConfirm).toHaveBeenCalledTimes(1);
   });
 
+  it('names its close button', () => {
+    servePreview({ saved_work: noWork });
+    renderModal({ name: 'alpha', removal_token: 'token' });
+    const dialog = screen.getByRole('dialog', { name: 'Permanently delete case?' });
+    expect(within(dialog).getByRole('button', { name: 'Close dialog' })).toBeTruthy();
+  });
+
   it('lists everything in the case folder that removal deletes', () => {
     servePreview({ saved_work: noWork });
     render(
