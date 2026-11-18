@@ -4,6 +4,8 @@ set -euo pipefail
 
 required_files=(
   Makefile
+  Dockerfile
+  .dockerignore
   go.mod
   go.sum
   cmd/thorlens/main.go

@@ -283,10 +283,10 @@ configuration from an operator-entered SSH user, hostname or IP, and local
 port. When the page itself was opened through a non-loopback hostname, that
 hostname is offered as a starting value. Lens deliberately does not enumerate
 interfaces and claim one address is reachable: VPNs, NAT, multiple interfaces,
-and containers make that inference unreliable. THOR Lens does not yet ship a
-Docker image or Compose configuration. A future container deployment must make
-the web/MCP port reachable on the Docker host first; use that host's reachable
-name or address rather than a container-internal IP.
+and containers make that inference unreliable. For the
+[container image](../README.md#container-image), use the Docker host's
+reachable name or address and its published port rather than a
+container-internal IP.
 
 On loopback, MCP has no application-level authentication unless the service
 was given an [access token](#access-token). The SSH tunnel supplies

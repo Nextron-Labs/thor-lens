@@ -102,9 +102,9 @@ select and copy the text manually.
 THOR Lens uses the browser hostname as a suggestion only when the page was
 opened through a non-loopback address. It does not guess a LAN address from
 local interfaces because VPN, NAT, Docker, and multi-interface systems can make
-that address unreachable. THOR Lens does not yet ship a Docker image or Compose
-configuration. A future container deployment must publish the web/MCP port on
-the Docker host; that host, rather than a container-internal address, is the SSH
+that address unreachable. For the
+[container image](../README.md#container-image), the Docker host and its
+published port, rather than a container-internal address, are the SSH
 destination. See the
 [MCP remote-access guide](MCP.md#remote-access-through-ssh) for complete
 commands and security notes.

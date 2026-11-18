@@ -61,6 +61,13 @@ is wrong.`,
 	SilenceErrors: true,
 	SilenceUsage:  true,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+		// serve reads the flags the command line leaves out from the
+		// environment, the log flags included, so before logging is set up.
+		if cmd == serveCmd {
+			if err := applyFlagEnvironment(cmd); err != nil {
+				return err
+			}
+		}
 		if err := configureLogging(); err != nil {
 			return err
 		}

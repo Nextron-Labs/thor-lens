@@ -512,6 +512,9 @@ To bypass the start page and open one case immediately, use the existing form:
 
 For `serve`, `--case` is the path to an imported case directory. If you imported with `--case investigation1`, serve it with `--case ./cases/investigation1`.
 
+Every serve option can also be set in the environment as `THORLENS_<OPTION>`,
+such as `THORLENS_PORT=9090`; see [Container image](#container-image).
+
 Serve options:
 
 | Option | Description |
@@ -629,6 +632,100 @@ inside the container, but only the host reaches it. Without the token the
 service answers only requests addressed to `127.0.0.1`, `localhost` or `[::1]`,
 as before. That check is not authentication: do not combine `--no-auth` with a
 port that other systems can reach.
+
+### Container image
+
+The `Dockerfile` builds THOR Lens as a service: the network receiver for THOR
+scans, MCP for AI clients and the web interface in one container. The image is
+not published to a registry yet; build it from a checkout:
+
+```bash
+docker build -t thor-lens .
+docker run -d --name thor-lens -p 8080:8080 -p 9443:9443 -v thor-lens-data:/data thor-lens
+docker logs thor-lens
+```
+
+The start banner in the log shows the new [access token](#serving-on-a-network)
+once. Later, read it with `docker exec thor-lens cat /data/config/auth-token`,
+or set your own with `-e THORLENS_AUTH_TOKEN=<token>`. Open
+`http://<docker host>:8080`, enter any user name and the token as the password,
+and connect AI clients to `http://<docker host>:8080/mcp` as the **Connect AI**
+tab shows.
+
+| Port | Purpose | Who needs it |
+|------|---------|--------------|
+| `8080` | Web interface, API and MCP, with the access token, not encrypted | Analysts and AI clients |
+| `9443` | Network receiver for THOR JSON Log v3 over TCP | The systems that THOR scans |
+
+Send a scan to the container with
+`--remote-log <docker host>:9443:JSON:TCP` on the THOR command line (see
+[Network ingestion](#network-ingestion)). The received records become one
+case, which opens for the web interface and MCP after its first batch.
+
+In the container, `serve` runs as the unprivileged user `10001` with these
+defaults, which make it a service rather than a workstation tool:
+
+| Variable | Default in the image | Meaning |
+|----------|----------------------|---------|
+| `THORLENS_DATA_DIR` | `/data` | Cases, scenarios, agent configuration and the access token; mount a volume here |
+| `THORLENS_BIND_ADDRESS` | `0.0.0.0` | A published port reaches the web interface and MCP, which then ask for the access token |
+| `THORLENS_INGEST_LISTEN` | `0.0.0.0:9443` | The network receiver is on |
+
+Every `serve` option can be set this way: `THORLENS_` and the option's name in
+capitals with underscores, such as `THORLENS_INGEST_SENDER_ADDRESS` for
+`--ingest-sender-address` or `THORLENS_LOG_FORMAT=json`. An option on the
+command line wins over its variable, a repeatable option takes a
+comma-separated list, and an empty variable is ignored. This works outside a
+container too. Options after the image name replace the default command, not
+the variables:
+
+```bash
+docker run -d --name thor-lens -p 8080:8080 -p 9443:9443 -v thor-lens-data:/data \
+  -e THORLENS_INGEST_SENDER_ADDRESS=lens.example.org:9443 \
+  -e THORLENS_INGEST_CASE=incident-2026-11 \
+  thor-lens
+```
+
+- **Without the receiver.** An empty `-e THORLENS_INGEST_LISTEN=` turns the
+  network receiver off, for a container that only serves imported cases.
+- **Sender address.** The setup page shows a copy-ready THOR command. The
+  container cannot know the name under which senders reach the Docker host, so
+  give it with `THORLENS_INGEST_SENDER_ADDRESS`.
+- **Only this host.** To reach the web interface and MCP from the Docker host
+  alone, without a token, publish the port on loopback and turn the token off:
+  `-p 127.0.0.1:8080:8080 -e THORLENS_NO_AUTH=true`. The receiver port can
+  still be published to the network.
+- **Sender addresses.** With Docker Desktop and some network modes the
+  receiver sees the address of Docker's gateway instead of the sender's, so
+  `THORLENS_INGEST_ALLOW_CIDR` cannot tell senders apart there; restrict the
+  published port with the host's firewall instead. Lens attributes records to
+  hosts and scans by the hostname and scan ID in the records, not by the
+  sender's address.
+- **Importing files.** Mount the logs and import them into the data volume;
+  the case then appears under **Open a case**:
+
+  ```bash
+  docker run -d --name thor-lens -p 8080:8080 -v thor-lens-data:/data -v "$PWD/logs:/import:ro" thor-lens
+  docker exec thor-lens thorlens import --log /import/host1_thor_audit.jsonl.zst --case incident-1
+  ```
+
+- **AI workers.** `thorlens-agents` and the built-in AI workers are in the
+  image. Their configuration is `/data/config/agent_config.yaml`, which
+  **Agents** in the web interface writes; the model runs elsewhere.
+- **Bind mounts.** A host directory mounted at `/data` must be writable by
+  user `10001`. A named volume needs nothing.
+- **Encryption.** Neither port is encrypted by default. Put a TLS reverse
+  proxy in front of port 8080 on a network that is not trusted, and give the
+  receiver a certificate with `THORLENS_INGEST_TLS_CERT` and
+  `THORLENS_INGEST_TLS_KEY` (see [Network ingestion](#network-ingestion)).
+- **Health.** The image's health check asks `/healthz`, which needs no token.
+
+`docker build --build-arg THORLENS_VERSION=0.7.0 -t thor-lens:0.7.0 .` sets the
+version that the binaries and the web interface show. The build needs access
+to the Go module proxy and the npm registry. The **Container image** workflow
+(`.github/workflows/container.yml`) builds the image and runs
+`.github/scripts/container-smoke-test.sh` against it on pushes to master and
+on pull requests that change the image or the pinned dependencies.
 
 ### Browser imports
 
@@ -1284,10 +1381,9 @@ tunnel port; it offers them for copying once the user and host are filled in,
 and shows the client setup command for the tunnel's local endpoint. It does
 not guess a LAN address when the browser uses loopback;
 Docker, VPN, NAT, and multi-interface systems make such guesses unreliable.
-The repository does not yet ship a Docker image or Compose configuration. A
-future container deployment must publish the web port on the Docker host before
-this tunnel can target it; the SSH destination is then the Docker host, not a
-container-internal address.
+For the [container image](#container-image), the SSH destination is the Docker
+host, not a container-internal address, and the tunnel targets the port that
+is published there.
 
 See [the complete MCP guide](docs/MCP.md#remote-access-through-ssh) for separate
 MCP-port examples and security notes.
