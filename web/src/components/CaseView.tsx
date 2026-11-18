@@ -115,6 +115,9 @@ export interface CaseRunFilter {
 
 interface CaseViewProps {
   selectedEventId: string | null;
+  // The lane shown, when the caller holds it (App keeps it in the address).
+  lane?: CaseLane;
+  onLaneChange?: (lane: CaseLane) => void;
   refreshVersion: number;
   onSelectEvent: (event: EventSummary) => void;
   onAnnotationsChanged?: () => void | Promise<void>;
@@ -1269,6 +1272,8 @@ function groupLabel(groupKey: string): string {
 
 export function CaseView({
   selectedEventId,
+  lane: controlledLane,
+  onLaneChange,
   refreshVersion,
   onSelectEvent,
   onAnnotationsChanged,
@@ -1277,7 +1282,9 @@ export function CaseView({
   onClearRunFilter,
 }: CaseViewProps) {
   const [typeFilter, setTypeFilter] = useState<CaseTypeFilter>('all');
-  const [lane, setLane] = useState<CaseLane>('actionable');
+  const [ownLane, setOwnLane] = useState<CaseLane>('actionable');
+  const lane = controlledLane ?? ownLane;
+  const setLane = onLaneChange ?? setOwnLane;
   const [sortDirection, setSortDirection] = useState<CaseSortDirection>('desc');
   const [sortBy, setSortBy] = useState<CaseSortBy>('time');
   const [categories, setCategories] = useState<AnnotationCategory[]>(ALL_CATEGORIES);

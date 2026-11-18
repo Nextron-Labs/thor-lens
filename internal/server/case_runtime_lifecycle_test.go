@@ -31,9 +31,10 @@ func TestCaseAPIRejectsRequestPinnedToPreviousActivation(t *testing.T) {
 	if response.Code != http.StatusConflict {
 		t.Fatalf("status = %d, want 409; body=%s", response.Code, response.Body.String())
 	}
-	// The browser shows this body in the view whose request was refused.
-	if body := response.Body.String(); !strings.Contains(body, "the current case changed; return to Operations and reopen the intended case") {
-		t.Errorf("body = %s, want it to say that the current case changed", body)
+	// The browser shows this body where the refused request was made, such
+	// as under an unsent comment: it says what happened, for an analyst.
+	if body := response.Body.String(); !strings.Contains(body, "this case was closed or replaced, for example in another browser tab; the request was not carried out") {
+		t.Errorf("body = %s, want it to say that the case was closed or replaced", body)
 	}
 	if called {
 		t.Fatal("stale case-bound request reached the replacement runtime")

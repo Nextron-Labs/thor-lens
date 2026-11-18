@@ -42,6 +42,7 @@ const CASE_ACTIVATION_HEADER = 'Thor-Lens-Case-Activation-ID';
 
 let caseAPIBinding: { caseName: string; activationID: string } | null = null;
 const caseAPIBindingListeners = new Set<() => void>();
+const caseAPIConflictListeners = new Set<() => void>();
 
 export function bindCaseAPIToAppState(appState: ServerAppState): void {
   const caseName = appState.active_case?.name?.trim() || '';
@@ -65,8 +66,19 @@ export function onCaseAPIBindingChange(listener: () => void): () => void {
   };
 }
 
-export function fetchWithCaseBinding(input: RequestInfo | URL, options?: RequestInit): Promise<Response> {
+// Calls listener when a request bound to a case answers 409 Conflict. The
+// service refuses so a request for a case that another tab or client closed
+// or replaced; the listener reads the service state again to find out.
+export function onCaseAPIConflict(listener: () => void): () => void {
+  caseAPIConflictListeners.add(listener);
+  return () => {
+    caseAPIConflictListeners.delete(listener);
+  };
+}
+
+export async function fetchWithCaseBinding(input: RequestInfo | URL, options?: RequestInit): Promise<Response> {
   const headers = new Headers(options?.headers);
+  const bound = caseAPIBinding !== null;
   if (caseAPIBinding) {
     headers.set(CASE_ACTIVATION_HEADER, caseAPIBinding.activationID);
   }
@@ -74,7 +86,9 @@ export function fetchWithCaseBinding(input: RequestInfo | URL, options?: Request
   if (method !== 'GET' && method !== 'HEAD') {
     headers.set(SETUP_REQUEST_HEADER, '1');
   }
-  return fetch(input, { ...options, headers });
+  const response = await fetch(input, { ...options, headers });
+  if (bound && response.status === 409) caseAPIConflictListeners.forEach((listener) => listener());
+  return response;
 }
 
 async function apiResponseError(res: Response): Promise<Error> {
