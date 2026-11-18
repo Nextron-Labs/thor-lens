@@ -186,6 +186,91 @@ describe('ConnectAIPanel SSH tunnel', () => {
   });
 });
 
+describe('ConnectAIPanel with an access token', () => {
+  it('gives every client the token as a bearer token from the environment', () => {
+    renderPanel({ authentication: 'token' });
+
+    expect(screen.getByText('Access token')).toBeTruthy();
+    expect(screen.getAllByText(
+      'codex mcp add thor-lens --url http://127.0.0.1:8080/mcp --bearer-token-env-var THORLENS_AUTH_TOKEN',
+    ).length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Claude Code' }));
+    expect(screen.getAllByText(
+      "claude mcp add --transport http --scope project thor-lens http://127.0.0.1:8080/mcp --header 'Authorization: Bearer ${THORLENS_AUTH_TOKEN}'",
+    ).length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Generic' }));
+    const generic = JSON.parse(screen.getAllByText(/"mcpServers"/)[0].textContent!);
+    expect(generic.mcpServers['thor-lens']).toEqual({
+      type: 'http',
+      url: 'http://127.0.0.1:8080/mcp',
+      headers: { Authorization: 'Bearer ${THORLENS_AUTH_TOKEN}' },
+    });
+    expect(screen.getAllByText(/Set the environment variable/).length).toBeGreaterThan(0);
+  });
+
+  it('sends no header and shows no token note without a token', () => {
+    renderPanel();
+
+    expect(screen.getAllByText('codex mcp add thor-lens --url http://127.0.0.1:8080/mcp').length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Set the environment variable/)).toBeNull();
+  });
+
+  it('gives the tunnel command the token as well', () => {
+    renderPanel({ authentication: 'token' });
+    openRemoteGuide();
+    type('Local tunnel port', '18080');
+
+    expect(screen.getAllByText(
+      'codex mcp add thor-lens --url http://127.0.0.1:18080/mcp --bearer-token-env-var THORLENS_AUTH_TOKEN',
+    ).length).toBeGreaterThan(0);
+  });
+});
+
+describe('ConnectAIPanel reached over the network', () => {
+  const originalLocation = window.location;
+
+  afterEach(() => {
+    Object.defineProperty(window, 'location', { configurable: true, value: originalLocation });
+  });
+
+  function openedAt(url: string) {
+    Object.defineProperty(window, 'location', { configurable: true, value: new URL(url) });
+  }
+
+  it('names the endpoint by the host this page was opened under', () => {
+    openedAt('http://lens.example.org:8080/');
+    renderPanel({ local_only: false, authentication: 'token' });
+
+    expect(screen.getAllByText('http://lens.example.org:8080/mcp').length).toBeGreaterThan(0);
+    expect(screen.getByText('Network reachable')).toBeTruthy();
+    expect(screen.getByText(
+      'codex mcp add thor-lens --url http://lens.example.org:8080/mcp --bearer-token-env-var THORLENS_AUTH_TOKEN',
+    )).toBeTruthy();
+  });
+
+  it('keeps the port of a separate MCP listener', () => {
+    openedAt('http://lens.example.org:8080/');
+    renderPanel({ local_only: false, endpoint: 'http://127.0.0.1:9091/mcp' });
+
+    expect(screen.getAllByText('http://lens.example.org:9091/mcp').length).toBeGreaterThan(0);
+  });
+
+  it('keeps the loopback endpoint of a service that only this system reaches', () => {
+    openedAt('http://lens.example.org:8080/');
+    renderPanel({ local_only: true });
+
+    expect(screen.getAllByText('http://127.0.0.1:8080/mcp').length).toBeGreaterThan(0);
+  });
+
+  it('keeps the loopback endpoint when the page itself was opened on loopback', () => {
+    renderPanel({ local_only: false });
+
+    expect(screen.getAllByText('http://127.0.0.1:8080/mcp').length).toBeGreaterThan(0);
+  });
+});
+
 describe('ConnectAIPanel copy feedback', () => {
   it('confirms a copied endpoint', async () => {
     renderPanel();

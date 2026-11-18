@@ -154,6 +154,9 @@ func ResolveLimits(sc *scenario.Scenario, requestedMaxActions int) Limits {
 // configuration nor the scenario.
 type EngineOptions struct {
 	MCPServerURL string
+	// MCPAuthToken is the access token of a THOR Lens service that asks for
+	// one; the MCP client sends it as a bearer token.
+	MCPAuthToken string
 	// RunToken is the token of the run's registration, which the MCP client
 	// sends with every call so that the run's annotations are attributed.
 	RunToken string
@@ -172,6 +175,7 @@ type EngineOptions struct {
 func BuildEngineConfig(cfg *config.Config, provider Provider, limits Limits, opts EngineOptions) engine.EngineConfig {
 	return engine.EngineConfig{
 		MCPServerURL:       opts.MCPServerURL,
+		MCPAuthToken:       opts.MCPAuthToken,
 		RunToken:           opts.RunToken,
 		LLMProvider:        provider.ID,
 		LLMConfig:          provider.Config,

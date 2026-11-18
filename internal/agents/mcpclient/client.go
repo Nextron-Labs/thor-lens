@@ -42,6 +42,10 @@ const (
 	defaultMaxResponseBytes = 256 << 20
 )
 
+// AuthTokenEnv names the environment variable that holds the access token of
+// a THOR Lens service, for thorlens serve and for thorlens-agents.
+const AuthTokenEnv = "THORLENS_AUTH_TOKEN"
+
 // Client is an MCP client that communicates with THOR Lens MCP server
 type Client struct {
 	baseURL          string
@@ -51,6 +55,7 @@ type Client struct {
 	annotationMu     sync.RWMutex
 	annotation       AnnotationProvenance
 	runToken         string
+	authToken        string
 	caseActivationMu sync.RWMutex
 	caseActivationID string
 	initialBinding   chan struct{}
@@ -119,6 +124,14 @@ func (c *Client) SetAnnotationProvenance(provenance AnnotationProvenance) {
 func (c *Client) SetRunToken(token string) {
 	c.annotationMu.Lock()
 	c.runToken = token
+	c.annotationMu.Unlock()
+}
+
+// SetAuthToken sets the access token of a THOR Lens service that asks for
+// one, which every later call sends as a bearer token; empty sends none.
+func (c *Client) SetAuthToken(token string) {
+	c.annotationMu.Lock()
+	c.authToken = strings.TrimSpace(token)
 	c.annotationMu.Unlock()
 }
 
@@ -347,10 +360,13 @@ func (c *Client) post(ctx context.Context, body []byte, session string) (int, ht
 		httpReq.Header.Set(mcpprotocol.CaseActivationIDHeader, activationID)
 	}
 	c.annotationMu.RLock()
-	runToken := c.runToken
+	runToken, authToken := c.runToken, c.authToken
 	c.annotationMu.RUnlock()
 	if runToken != "" {
 		httpReq.Header.Set(mcpprotocol.AgentRunTokenHeader, runToken)
+	}
+	if authToken != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+authToken)
 	}
 
 	resp, err := c.httpClient.Do(httpReq)
@@ -374,6 +390,10 @@ func (c *Client) post(ctx context.Context, body []byte, session string) (int, ht
 // decodeRPCResponse reads the JSON-RPC answer to a request: status must be
 // 200 and the body a response without an error.
 func decodeRPCResponse(status int, respBody []byte) (*jsonRPCResponse, error) {
+	if status == http.StatusUnauthorized {
+		return nil, fmt.Errorf("MCP error (status %d): the THOR Lens service needs its access token; set %s for this process: %s",
+			status, AuthTokenEnv, snippet(respBody, maxErrorBodyBytes))
+	}
 	if status != http.StatusOK {
 		return nil, fmt.Errorf("MCP error (status %d): %s", status, snippet(respBody, maxErrorBodyBytes))
 	}

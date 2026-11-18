@@ -106,7 +106,8 @@ Example project-level `.mcp.json`:
 ```
 
 A positive `--mcp-port <port>` that differs from the web port moves all MCP
-routes to a real, separate loopback-only HTTP listener on that port. The routes
+routes to a real, separate HTTP listener on that port, on loopback unless
+`--bind-address` names another address. The routes
 are no longer served by the web port in this mode. Supplying the web port keeps
 the shared listener; `--mcp-port 0` disables MCP while leaving the web
 application running. Built-in agent runs work through MCP, so that server
@@ -152,6 +153,48 @@ send none of these headers and need no extra one. These checks are not
 authentication: any local user or process can still call the endpoint. See
 [Request checks](../README.md#request-checks).
 
+### Access token
+
+A service that listens beyond loopback (`--bind-address`), or that was given a
+token, asks every MCP request for its access token:
+
+```text
+Authorization: Bearer <token>
+```
+
+Without it the endpoint answers `401` with `WWW-Authenticate: Bearer` and a
+JSON error, before any MCP message is read. With the token, the `Host` may be
+any name under which the service is reached; the `Origin` and `Sec-Fetch-Site`
+rules above stay in force. Clients read the token from their environment, so
+that it is not written into a shared configuration file:
+
+```bash
+export THORLENS_AUTH_TOKEN=<token>
+codex mcp add thor-lens --url http://lens.example.org:8080/mcp --bearer-token-env-var THORLENS_AUTH_TOKEN
+claude mcp add --transport http --scope project thor-lens http://lens.example.org:8080/mcp \
+  --header 'Authorization: Bearer ${THORLENS_AUTH_TOKEN}'
+```
+
+```json
+{
+  "mcpServers": {
+    "thor-lens": {
+      "type": "http",
+      "url": "http://lens.example.org:8080/mcp",
+      "headers": { "Authorization": "Bearer ${THORLENS_AUTH_TOKEN}" }
+    }
+  }
+}
+```
+
+The setup page's **Connect AI** tab shows these for the address the page was
+opened under. It names the kind of authentication and never the token.
+`thorlens-agents run` and the built-in AI workers send the token as well; the
+former reads `THORLENS_AUTH_TOKEN`. The token is one shared secret: every
+client that has it has the same access as the web interface, and MCP over HTTP
+is not encrypted. See [Serving on a network](../README.md#serving-on-a-network)
+for where the token comes from and for TLS.
+
 A request body may take at most 1 MiB (1,048,576 bytes), on `POST /mcp` and
 on the legacy `POST /mcp/message` alike. A larger body answers `413` with a
 JSON-RPC error, also when the request declares no length, and the message is
@@ -162,7 +205,9 @@ not processed. Earlier versions read bodies of any size.
 The HTTP and MCP listeners are loopback-only by default. This prevents another
 host from connecting directly to port `8080`, but an AI client on another
 system can use an authenticated, encrypted SSH tunnel without changing the
-THOR Lens listener.
+THOR Lens listener. A service that listens beyond loopback is reached directly
+with its [access token](#access-token) instead; the tunnel remains the way to
+encrypt the connection.
 
 Run the tunnel on the system where Codex, Claude Code, or the other MCP client
 will run:
@@ -243,7 +288,8 @@ Docker image or Compose configuration. A future container deployment must make
 the web/MCP port reachable on the Docker host first; use that host's reachable
 name or address rather than a container-internal IP.
 
-MCP currently has no application-level authentication. The SSH tunnel supplies
+On loopback, MCP has no application-level authentication unless the service
+was given an [access token](#access-token). The SSH tunnel supplies
 transport encryption and SSH authentication while keeping the service bound to
 loopback; the MCP HTTP transport itself is not TLS-encrypted. The THOR Lens host
 must have a reachable SSH service and the selected account must be permitted to

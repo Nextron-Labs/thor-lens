@@ -98,6 +98,7 @@ func newCaseRuntime(cfg Config, caseDir string) (*caseRuntime, error) {
 		// With MCP disabled the service gets no URL and refuses to start runs.
 		if mcpURL, enabled := MCPEndpoint(cfg); enabled {
 			agentService.SetMCPServerURL(mcpURL)
+			agentService.SetMCPAuthToken(cfg.AuthToken)
 			log.Debug().Str("mcp_url", mcpURL).Msg("Agent service configured with MCP URL")
 		}
 		runtime.agentService = agentService

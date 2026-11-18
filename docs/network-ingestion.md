@@ -4,10 +4,12 @@ THOR Lens can receive THOR 11 JSON Log v3 records directly from THOR over a
 separate Syslog TCP or TCP-TLS listener. The receiver is optional and disabled
 when `--ingest-listen` is omitted. With no receiver configured, the setup page
 reports network receiving as disabled while file import and existing-case
-workflows continue to work normally. The browser and MCP HTTP endpoints remain
-bound to loopback. Exposing the receiver does not expose case data or MCP. An
-AI client on another system can reach MCP through the separate
-[SSH-tunnel workflow](MCP.md#remote-access-through-ssh).
+workflows continue to work normally. The browser and MCP HTTP endpoints have
+their own address, loopback unless `--bind-address` names another one.
+Exposing the receiver does not expose case data or MCP. An AI client on
+another system can reach MCP through the separate
+[SSH-tunnel workflow](MCP.md#remote-access-through-ssh), or directly at a
+service that [listens on the network with its access token](../README.md#serving-on-a-network).
 
 The receiver stores accepted records in a durable, append-only receive session
 and incrementally projects committed records into a queryable case. As soon as

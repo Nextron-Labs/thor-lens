@@ -490,8 +490,9 @@ The server listens on the fixed loopback address `127.0.0.1` and HTTP port
 cases, scenarios and agent configuration below its working directory, or below
 `--data-dir` when that is given, and prints their absolute paths at start (see
 [Operations](docs/operations.md#where-the-files-are)). The port and
-cases directory can be changed explicitly; the HTTP bind address remains
-loopback-only:
+cases directory can be changed explicitly. The web interface and MCP stay on
+loopback unless `--bind-address` names another address; see
+[Serving on a network](#serving-on-a-network):
 
 ```bash
 ./thorlens serve --port 9090 --cases-dir ./investigations
@@ -518,13 +519,16 @@ Serve options:
 | `--case, -c` | Optional path to an imported case directory to open immediately. |
 | `--cases-dir` | Directory containing saved cases and receiving browser imports. Default: `<data-dir>/cases`. |
 | `--port, -p` | Local HTTP server port. Default: `8080`. |
+| `--bind-address` | IP address the web interface and MCP listen on. Default: `127.0.0.1`. `0.0.0.0` or `::` listens on every interface, as a container needs it. Any address beyond loopback needs the access token; see [Serving on a network](#serving-on-a-network). |
+| `--auth-token-file` | File with the access token every request must carry (at least 16 characters, no blanks). The environment variable `THORLENS_AUTH_TOKEN` sets the token too and wins over the file. Default beyond loopback: `<data-dir>/config/auth-token`, written with a new token when it is missing. A token given this way is required on loopback as well. |
+| `--no-auth` | Serve a `--bind-address` beyond loopback without the access token. The service then answers only requests addressed to `127.0.0.1`, `localhost` or `[::1]`, as through `docker run -p 127.0.0.1:8080:8080` or an SSH tunnel. Cannot be combined with a token. |
 | `--scenario-dir` | Path to scenarios for the agent UI. Default: `<data-dir>/scenarios`. Missing built-in scenarios are written there at start; existing files are never replaced. |
 | `--data-dir` | Directory for the agent configuration (`config/agent_config.yaml`), the scenarios (`scenarios/`) and the cases (`cases/`). Default: the working directory. |
 | `--query-memory-mib` | MiB of memory each query engine may hold before it spills to disk. Default: `0`, half of the machine's memory. |
 | `--query-temp-dir` | Directory below which query engines spill, each in a directory of its own that is removed when it closes. Default: the operating system's temporary directory. |
 | `--max-agent-runs` | Agent runs that may be active at once (pending, running, paused, or stopping). A start beyond it answers `429`. Default: `4`; accepted range: `1`–`64`. |
 | `--mcp-stdio` | Run MCP over stdio only; no web server is started. Requires `--case`. |
-| `--mcp-port` | MCP HTTP port. Default: same as the web UI; `0` disables MCP, and with it the start of built-in agent runs; a positive different port starts a separate loopback-only MCP listener. Preferred endpoint: `/mcp`. |
+| `--mcp-port` | MCP HTTP port. Default: same as the web UI; `0` disables MCP, and with it the start of built-in agent runs; a positive different port starts a separate MCP listener on `--bind-address`. Preferred endpoint: `/mcp`. |
 | `--mcp-legacy-sse` | Also serve the legacy SSE transport at `/mcp/sse` and `/mcp/message` for clients that cannot use `/mcp`. Off by default; without it those routes answer `404`. Cannot be combined with `--mcp-stdio` or `--mcp-port 0`. |
 | `--ingest-listen` | Enable the separate TCP/TLS receiver at this address. Without an explicit `--case`, THOR Lens opens its destination case after the first queryable batch. If no source CIDR is supplied, any source that can reach this listener may connect. The web UI remains bound to loopback. |
 | `--ingest-sender-address` | Reachable `host:port` shown in THOR sender instructions when it differs from the bind address, especially for wildcard binds, containers, or NAT. |
@@ -560,6 +564,71 @@ other than `GET`, `HEAD` or `OPTIONS`) and every `4xx` and `5xx` answer, at
 Query strings and bodies are never logged: they can hold search terms and
 evidence. Earlier versions logged times as `3:04PM` in local time, wrote color
 codes into redirected logs and logged a request only when it failed with `500`.
+
+### Serving on a network
+
+By default only this system reaches the web interface and MCP, and they ask
+for no credentials. `--bind-address` makes them reachable from other systems,
+which a container or a shared analysis server needs:
+
+```bash
+./thorlens serve --bind-address 0.0.0.0 --ingest-listen 0.0.0.0:9443 \
+  --ingest-sender-address lens.example.org:9443
+```
+
+The network receiver keeps its own address and port (`--ingest-listen`), so
+THOR senders can be admitted from a wider network than analysts and AI clients.
+
+On any address beyond loopback every request needs the **access token**, one
+shared secret without user accounts:
+
+- **Where it comes from.** `THORLENS_AUTH_TOKEN` in the environment, or the
+  file named by `--auth-token-file`. Without either, `serve` reads
+  `<data-dir>/config/auth-token` and, when that file does not exist, writes a
+  new random token there (readable by its owner only) and prints it once in
+  the start banner. Later starts read the same file, so configured clients
+  keep working; delete the file to get a new token. A token you supply needs
+  at least 16 characters and no blanks.
+- **Browser.** The browser shows its login dialog. Enter any user name and the
+  token as the password.
+- **MCP clients and scripts.** Send `Authorization: Bearer <token>`. The
+  **Connect AI** tab shows the setup command for Codex, Claude Code and other
+  clients; they read the token from `THORLENS_AUTH_TOKEN` in their own
+  environment, so neither the page nor the command holds it:
+
+  ```bash
+  curl -H "Authorization: Bearer $THORLENS_AUTH_TOKEN" http://lens.example.org:8080/api/app-state
+  ```
+
+- **Built-in AI workers** get the token from the service. `thorlens-agents run
+  --server http://lens.example.org:8080/mcp` reads it from
+  `THORLENS_AUTH_TOKEN`.
+- **`GET /healthz`** answers without the token, so a container health check
+  needs none; it holds no case data.
+
+The start banner says which of these applies, for example:
+
+```text
+   URL:  http://<address of this system>:8080 (listening on every interface, 0.0.0.0:8080)
+   Access: token required. Browser: any user name, the token as password. MCP and API: Authorization: Bearer <token>
+   Access token: in /data/config/auth-token
+```
+
+The token is the only protection of the cases: whoever has it can read every
+case, change annotations and delete cases. Lens does not count or slow down
+failed attempts, which is why a supplied token must be long. **The connection
+is not encrypted**, so the token and the evidence cross the network in clear
+text. On a network that is not trusted, keep the service on loopback and put a
+reverse proxy that terminates TLS in front of it, or use an
+[SSH tunnel](#remote-access-through-ssh).
+
+`--no-auth` turns the token off for an address beyond loopback. It is meant
+for a container whose port is published on the host's loopback only
+(`docker run -p 127.0.0.1:8080:8080`): the service must listen on `0.0.0.0`
+inside the container, but only the host reaches it. Without the token the
+service answers only requests addressed to `127.0.0.1`, `localhost` or `[::1]`,
+as before. That check is not authentication: do not combine `--no-auth` with a
+port that other systems can reach.
 
 ### Browser imports
 
@@ -1173,9 +1242,11 @@ Configure `.mcp.json`:
 
 ### Remote access through SSH
 
-The web server and MCP endpoint are intentionally bound to loopback. To connect
-an AI client running on another system, open an SSH tunnel from that client
-system to the machine running THOR Lens:
+The web server and MCP endpoint are bound to loopback by default. To connect
+an AI client running on another system without changing that, open an SSH
+tunnel from that client system to the machine running THOR Lens. The other way
+is [`--bind-address` with the access token](#serving-on-a-network); the tunnel
+also encrypts the connection, which the token does not:
 
 ```bash
 ssh -N -o ExitOnForwardFailure=yes \
@@ -1672,9 +1743,10 @@ MCP requests are not affected: a stale activation there keeps its own answers
 
 ### Request checks
 
-THOR Lens has no authentication and listens on loopback only. Both listeners,
-the web port and a separate `--mcp-port`, refuse the requests that a web page
-open in the analyst's browser could send by itself:
+Without an access token THOR Lens has no authentication and is reached on
+loopback only. Both listeners, the web port and a separate `--mcp-port`,
+refuse the requests that a web page open in the analyst's browser could send
+by itself:
 
 - The `Host` header must name `127.0.0.1`, `localhost` or `[::1]`. The port is
   not checked, so an SSH tunnel to another local port keeps working. Any other
@@ -1700,7 +1772,23 @@ curl -X POST -H 'X-THOR-Lens-Request: 1' -H 'Content-Type: application/json' \
 These checks are not authentication. Any user or process on the THOR Lens host
 can send these headers, so it can still call the loopback API and the MCP
 endpoint, read every case, change annotations and delete cases. Run THOR Lens
-on a host whose local users you trust.
+on a host whose local users you trust, or give it an access token.
+
+With an [access token](#serving-on-a-network) the checks change in three
+points:
+
+- Every request needs the token, as `Authorization: Bearer <token>` or as the
+  password of HTTP Basic authentication; without it the answer is `401` with a
+  `WWW-Authenticate` challenge (`Basic`, on `/mcp` `Bearer`). `GET` and `HEAD`
+  `/healthz` need none.
+- The `Host` header may name any host, because the service is reached under
+  the names of its system; a request without a `Host` still answers `403`. A
+  page on another site has no token to send.
+- An `Origin` must name the request's host under `http` or `https`, so that the
+  web interface also works behind a reverse proxy that terminates TLS.
+
+The `Sec-Fetch-Site` rule and the `X-THOR-Lens-Request` and content type rules
+apply unchanged.
 
 The web interface comes with a Content Security Policy that allows only its
 own scripts and keeps it out of other pages' frames, and every answer carries
@@ -1782,7 +1870,8 @@ different one:
 service runs. It needs no case and no request header, answers while a case
 opens or closes, and passes the same Host check as every route, so probe
 `http://127.0.0.1:8080/healthz` or `localhost`, directly or through an SSH
-tunnel. It answers `200` with a small JSON object: `status` (`ok`), `version`,
+tunnel. A service with an [access token](#serving-on-a-network) answers it
+without the token and under any host name. It answers `200` with a small JSON object: `status` (`ok`), `version`,
 `case_active`, and, when the service runs a receiver, `receiver` with its
 `lifecycle`, `health`, `transport`, `active_connections`, `receipt_paused`,
 `receipt_stopped` and `projection_status`:

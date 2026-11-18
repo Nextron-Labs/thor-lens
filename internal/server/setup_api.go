@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"path/filepath"
+	"strings"
 	"time"
 
 	thormcp "github.com/NextronSystems/thor-lens/internal/mcp"
@@ -141,13 +142,22 @@ func mcpSetupState(cfg Config) mcpSetupDTO {
 		Enabled:        enabled,
 		Endpoint:       endpoint,
 		Transport:      "streamable_http",
-		LocalOnly:      true,
-		Authentication: "none",
+		LocalOnly:      !cfg.listensBeyondLoopback(),
+		Authentication: mcpAuthentication(cfg),
 		ServerName:     thormcp.ServerName,
 		Version:        version.Version,
 		ToolCount:      thormcp.RegisteredToolCount,
 		ResourceCount:  thormcp.RegisteredResourceCount,
 	}
+}
+
+// mcpAuthentication names what an MCP client must send: "none", or "token"
+// for the access token as a bearer token. It never returns the token.
+func mcpAuthentication(cfg Config) string {
+	if strings.TrimSpace(cfg.AuthToken) == "" {
+		return "none"
+	}
+	return "token"
 }
 
 func requireSetupRequest(w http.ResponseWriter, r *http.Request) bool {

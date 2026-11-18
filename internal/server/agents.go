@@ -27,6 +27,7 @@ type AgentService struct {
 	caseDir      string
 	scenarioDir  string
 	mcpServerURL string
+	mcpAuthToken string
 	// configPath is the agent configuration file; empty is getConfigPath().
 	// SetConfigPath sets it before the service is used.
 	configPath  string
@@ -214,6 +215,7 @@ func (s *AgentService) startAdmittedRun(ctx context.Context, scenarioPath string
 	// disabled has no URL to give them.
 	s.mu.RLock()
 	mcpServerURL := s.mcpServerURL
+	mcpAuthToken := s.mcpAuthToken
 	annotations := s.annotations
 	s.mu.RUnlock()
 	if mcpServerURL == "" {
@@ -267,6 +269,7 @@ func (s *AgentService) startAdmittedRun(ctx context.Context, scenarioPath string
 	// Create and start worker
 	worker := NewAgentWorker(runID, sc, scenarioPath, agentConfig, s.statusStore, dryRun, maxActions)
 	worker.SetMCPServerURL(mcpServerURL)
+	worker.SetMCPAuthToken(mcpAuthToken)
 	worker.SetAssessmentStore(annotations)
 	// The run may attribute annotations while its worker runs; runWorker
 	// ends the registration.
@@ -387,6 +390,14 @@ func (s *AgentService) SetMCPServerURL(url string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.mcpServerURL = url
+}
+
+// SetMCPAuthToken sets the access token the workers send to the MCP server;
+// empty for a service without one.
+func (s *AgentService) SetMCPAuthToken(token string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.mcpAuthToken = token
 }
 
 // SetAssessmentStore provides the trusted in-process sink used by workers to

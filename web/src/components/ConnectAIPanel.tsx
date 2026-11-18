@@ -52,11 +52,18 @@ function isLoopbackHost(hostname: string): boolean {
   return LOOPBACK_HOSTS.has(hostname.trim().replace(/^\[|\]$/g, '').toLowerCase());
 }
 
-function endpointURL(endpoint: string | undefined): string {
+// The service reports the endpoint on its own system. Where it is reachable
+// from others and this page was opened under such a name, that name replaces
+// the loopback host: it is an address that reaches the service.
+function endpointURL(endpoint: string | undefined, reachableFromNetwork: boolean): string {
   const fallback = `${window.location.origin}/mcp`;
   if (!endpoint?.trim()) return fallback;
   try {
-    return new URL(endpoint, window.location.origin).toString().replace(/\/$/, '');
+    const url = new URL(endpoint, window.location.origin);
+    if (reachableFromNetwork && isLoopbackHost(url.hostname) && !isLoopbackHost(window.location.hostname)) {
+      url.hostname = window.location.hostname;
+    }
+    return url.toString().replace(/\/$/, '');
   } catch {
     return fallback;
   }
@@ -109,21 +116,33 @@ function displayTransport(value: string | undefined): string {
 function displayAuthentication(value: string | undefined): string {
   if (!value) return 'Not reported';
   if (value.toLowerCase() === 'none') return 'None';
+  if (value.toLowerCase() === 'token') return 'Access token';
   return value.replace(/[-_]/g, ' ');
 }
 
-function clientSnippet(client: MCPClient, endpoint: string): string {
+// The client reads the access token from this variable, so that neither this
+// page nor a copied command holds the token itself.
+const ACCESS_TOKEN_VARIABLE = 'THORLENS_AUTH_TOKEN';
+
+function clientSnippet(client: MCPClient, endpoint: string, needsToken: boolean): string {
   switch (client) {
     case 'codex':
-      return `codex mcp add thor-lens --url ${endpoint}`;
+      return needsToken
+        ? `codex mcp add thor-lens --url ${endpoint} --bearer-token-env-var ${ACCESS_TOKEN_VARIABLE}`
+        : `codex mcp add thor-lens --url ${endpoint}`;
     case 'claude':
-      return `claude mcp add --transport http --scope project thor-lens ${endpoint}`;
+      // Single quotes keep the reference, which Claude Code resolves when it
+      // connects, out of the shell's hands and the token out of .mcp.json.
+      return needsToken
+        ? `claude mcp add --transport http --scope project thor-lens ${endpoint} --header 'Authorization: Bearer \${${ACCESS_TOKEN_VARIABLE}}'`
+        : `claude mcp add --transport http --scope project thor-lens ${endpoint}`;
     case 'generic':
       return JSON.stringify({
         mcpServers: {
           'thor-lens': {
             type: 'http',
             url: endpoint,
+            ...(needsToken ? { headers: { Authorization: `Bearer \${${ACCESS_TOKEN_VARIABLE}}` } } : {}),
           },
         },
       }, null, 2);
@@ -154,16 +173,18 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
   const [sshUser, setSSHUser] = useState('');
   const [sshHost, setSSHHost] = useState(initialSSHHost);
   const [localTunnelPort, setLocalTunnelPort] = useState('');
-  const endpoint = endpointURL(info?.endpoint);
+  const needsToken = info?.authentication?.toLowerCase() === 'token';
+  const reportedEndpoint = endpointURL(info?.endpoint, false);
   const activeCase = info?.active_case?.trim() || activeCaseName?.trim() || '';
   const inferredLocalOnly = (() => {
     try {
-      return isLoopbackHost(new URL(endpoint).hostname);
+      return isLoopbackHost(new URL(reportedEndpoint).hostname);
     } catch {
       return true;
     }
   })();
   const localOnly = info?.local_only ?? inferredLocalOnly;
+  const endpoint = endpointURL(info?.endpoint, !localOnly);
   const explicitlyDisabled = info?.enabled === false;
   const waitingForReceiverData = info?.status_reason === 'waiting_for_first_batch';
   const activationFailed = info?.status_reason === 'activation_failed';
@@ -171,7 +192,7 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
   const availability = mcpStatus(info, activeCaseName);
   const bindingLabel = mcpBindingLabel(info);
   const activity = mcpActivity(info);
-  const snippet = clientSnippet(client, endpoint);
+  const snippet = clientSnippet(client, endpoint, needsToken);
   const tunnel = tunnelEndpointDetails(endpoint);
   const requestedLocalPort = localTunnelPort.trim() || tunnel.port;
   const parsedLocalPort = Number(requestedLocalPort);
@@ -197,7 +218,7 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
       ? undefined
       : `Correct the connection details above to make this ${sshGuideNoun} copy-ready.`;
   const tunnelLocalEndpoint = `${tunnel.protocol}//127.0.0.1:${requestedLocalPort}${tunnel.path}`;
-  const tunnelSnippet = clientSnippet(client, tunnelLocalEndpoint);
+  const tunnelSnippet = clientSnippet(client, tunnelLocalEndpoint, needsToken);
   const tunnelCopyBlocked = localTunnelPortValid
     ? undefined
     : 'Enter a valid local tunnel port to make this copy-ready.';
@@ -350,6 +371,15 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
             />
           </Group>
           <CopyField value={snippet} label={snippetLabel} block />
+          {needsToken ? (
+            <Text size="xs" c="dimmed" mt={6}>
+              This service asks for its access token. Set the environment variable{' '}
+              <Text span ff="monospace">{ACCESS_TOKEN_VARIABLE}</Text> to the token where the AI client runs; the
+              client sends it as <Text span ff="monospace">Authorization: Bearer</Text>. THOR Lens prints a new
+              token once when it starts and keeps it in <Text span ff="monospace">config/auth-token</Text> of its
+              data directory.
+            </Text>
+          ) : null}
         </Box>
 
         <Box>

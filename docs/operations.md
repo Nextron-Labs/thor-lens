@@ -188,6 +188,13 @@ Free disk space:
   [Request checks](../README.md#request-checks)), but every user and process on
   the host can call the API and MCP, read every case, change annotations and
   delete cases. Run THOR Lens on a host whose local users you trust.
+- **Network access.** `--bind-address` beyond loopback makes the API and MCP
+  reachable from other systems. Every request then needs the access token, one
+  shared secret that gives full access; the connection is not encrypted. Keep
+  the token file (`<data-dir>/config/auth-token`) readable by the service
+  account only, and use a TLS reverse proxy or an SSH tunnel on a network that
+  is not trusted (see
+  [Serving on a network](../README.md#serving-on-a-network)).
 - **MCP.** Every MCP client on the host has the same access as the web
   interface. `--mcp-port 0` turns MCP off, and with it built-in agent runs; the
   legacy SSE routes are off unless `--mcp-legacy-sse` turns them on.

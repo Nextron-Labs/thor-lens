@@ -28,6 +28,7 @@ type AgentWorker struct {
 	dryRun           bool
 	limits           status.AgentRunLimits
 	mcpServerURL     string
+	mcpAuthToken     string
 	runToken         string // proves the run's registration to MCP
 	assessmentStore  *storage.AnnotationsStore
 	lifecycleMu      sync.RWMutex
@@ -62,6 +63,11 @@ func NewAgentWorker(runID string, sc *scenario.Scenario, scenarioPath string, ag
 // SetMCPServerURL sets the MCP server URL for the worker
 func (w *AgentWorker) SetMCPServerURL(url string) {
 	w.mcpServerURL = url
+}
+
+// SetMCPAuthToken sets the access token the worker sends to the MCP server.
+func (w *AgentWorker) SetMCPAuthToken(token string) {
+	w.mcpAuthToken = token
 }
 
 // SetAssessmentStore configures the case-local, trusted persistence target for
@@ -214,6 +220,7 @@ func (w *AgentWorker) runWithEngine(ctx context.Context) (string, string, error)
 
 	cfg := agentruntime.BuildEngineConfig(w.config, provider, w.engineLimits(), agentruntime.EngineOptions{
 		MCPServerURL:       w.mcpServerURL,
+		MCPAuthToken:       w.mcpAuthToken,
 		RunToken:           w.runToken,
 		DryRun:             w.dryRun,
 		AssessmentRecorder: assessmentRecorder,
