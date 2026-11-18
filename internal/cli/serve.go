@@ -82,6 +82,13 @@ MCP:
   - --mcp-stdio serves MCP over stdio for the --case only, without the web
     server
 
+Profiles:
+  - Workstation, the default: the web interface and MCP on 127.0.0.1 without
+    a login, for the analyst on this system
+  - Service: --bind-address and --ingest-listen on a network address, as the
+    container image sets them. Other systems send THOR scans to the receiver
+    and reach MCP and the web interface with the access token
+
 Network access:
   - --bind-address 0.0.0.0 makes the web interface and MCP reachable from
     other systems, as a container needs it. Every request then needs the

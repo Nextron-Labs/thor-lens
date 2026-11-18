@@ -5,6 +5,24 @@ THOR audit logs. It imports or receives THOR evidence, serves a fast web UI for
 timeline and assessment-aware case review, and keeps analyst decisions and AI
 work separate from the immutable evidence.
 
+## Two Profiles
+
+THOR Lens is one program that runs in two profiles. They share the importer,
+the receiver, the storage and the MCP tools and differ only in the options of
+`thorlens serve`:
+
+| | Workstation | Service |
+|---|---|---|
+| For | An analyst who examines THOR logs on their own system | A team or AI agents that work on the scans of many systems |
+| Start | `./thorlens serve` | The [container image](#container-image), or `./thorlens serve --bind-address 0.0.0.0 --ingest-listen 0.0.0.0:9443` |
+| Evidence comes from | Files, imported in the browser or with `thorlens import` | THOR scans that send their log to the [network receiver](#network-ingestion); files as well |
+| Web interface and MCP | On `127.0.0.1`, without a login | On the network, with the [access token](#serving-on-a-network) |
+| Main interface | The web interface | MCP for AI clients; the web interface shows the receiver and the case |
+
+Nothing else separates them: a workstation can turn the receiver on, and a
+service imports files. The rest of this document describes the options one by
+one.
+
 ## What It Does
 
 - Imports THOR v11 audit trail JSONL and THOR JSON logs v3 and v2; see

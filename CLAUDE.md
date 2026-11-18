@@ -5,6 +5,12 @@ audit-trail and standard JSON logs. The main application imports evidence into
 partitioned Parquet, queries it with DuckDB, stores mutable analyst and agent
 annotations in SQLite, and serves a React web interface.
 
+THOR Lens runs in two profiles that share one code base: the **workstation**
+profile (`thorlens serve` on loopback, no login, file import) and the
+**service** profile (the container image: network receiver, MCP and web
+interface behind an access token). See "Two Profiles" in the README. Do not
+fork behavior by profile; a profile is a set of `serve` options.
+
 ## Source of truth
 
 - [`README.md`](README.md) covers installation, imports, serving, the case
@@ -33,6 +39,12 @@ internal/timeline/     Normalized event and case metadata types
 scenarios/             Built-in scenarios and schema documentation
 web/                   React frontend
 ```
+
+The packages form layers, which `internal/architecture` tests: core
+(`importer`, `ingest`, `storage`, `mcp`, `timeline`, `types`, `config` and the
+small helper packages) imports only core; `agents` may import core; `server`
+may import core and agents; `cli` may import everything. A new package below
+`internal/` must be given a layer in that test.
 
 ## Build and verify
 

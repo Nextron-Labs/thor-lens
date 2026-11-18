@@ -46,13 +46,22 @@ It provides:
   - Serve: Local web interface for importing, exploring and annotating events,
     MCP for AI clients, and an optional network receiver for THOR scans
 
-Quick start:
+It runs in two profiles, which differ only in the options of serve:
+  - Workstation: on an analyst's system, reached on 127.0.0.1 without a
+    login, to import and explore THOR logs
+  - Service: in a container or on a server, with the network receiver for
+    THOR scans, and MCP and the web interface behind an access token
+
+Quick start, the workstation profile:
   thorlens serve
 
 This opens the browser-based case importer and case selection. The existing
 command-line workflow remains available:
   1. thorlens import --log <audit.json> --case <name>
   2. thorlens serve --case ./cases/<name>
+
+The service profile:
+  thorlens serve --bind-address 0.0.0.0 --ingest-listen 0.0.0.0:9443
 
 Exit status: 0 on success, 1 when the command fails, 2 when the command line
 is wrong.`,
