@@ -987,8 +987,15 @@ func (r *Receiver) updateScanLocked(key, hostname, scanID string, envelope recor
 	if isFooterStart(envelope) {
 		scan.FooterStarted = true
 	}
-	if envelope.Type == "THOR message" && !scan.FooterStarted {
+	// A v2 report counts no messages but the errors.
+	if envelope.Type == "THOR message" && !scan.FooterStarted &&
+		(envelope.v2 == nil || normalizedLevel(envelope.Meta.Level) == "errors") {
 		appendCount(scan.Messages, normalizedLevel(envelope.Meta.Level))
+	}
+	// A v2 report names its totals on "Results" and again on "Thor Scan
+	// finished". One without readable totals leaves the coverage unknown.
+	if findings, messages, ok := envelope.v2ReportedTotals(); ok {
+		scan.ReportedAssessments, scan.ReportedMessages = findings, messages
 	}
 	if envelope.Type == "THOR message" && envelope.Meta.Module == "Report" && envelope.Message == "Assessments" {
 		if counts, valid := reportCounts(envelope, "assessments"); valid {

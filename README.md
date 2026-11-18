@@ -10,7 +10,7 @@ work separate from the immutable evidence.
 - Imports THOR v11 audit trail JSONL and THOR JSON logs v3 and v2; see
   [Supported log formats](#supported-log-formats).
 - Supports single files, multiple files, directories, and Gzip (`.gz`) or Zstandard (`.zst`, `.zstd`) compressed logs.
-- Receives THOR JSON Log v3 streams over TCP or TLS and tracks each host/scan
+- Receives THOR JSON Log v3 and v2 streams over TCP or TLS and tracks each host/scan
   attempt independently through receiving, complete, partial, or unknown
   states while retaining reported THOR errors separately.
 - Starts without an open case so audit trails can be imported and saved cases can be opened directly in the browser.
@@ -153,7 +153,7 @@ a file import and on the [network receiver](#network-ingestion).
 |---|---|---|---|
 | THOR 11 audit trail | THOR 11 with `--audit-trail`; default name `<hostname>_thor_audit_<time>.jsonl.zst` | **Supported**: full timeline from the timestamps of every object | Not supported: THOR writes it to a file only |
 | THOR JSON log v3 | THOR 11 default output, `<hostname>_thor_<time>.jsonl`; sent with `--remote-log <host>:<port>:JSON:TCP` | **Supported**: full timeline from the timestamps of the assessed objects | **Supported** (`JSON` and `SYSLOGJSON`, over `TCP` or `TCPTLS`) |
-| THOR JSON log v2 | THOR 10 with `--jsonfile --jsonv2` | **Supported with limits**, see below | Not supported |
+| THOR JSON log v2 | THOR 10 with `--jsonfile --jsonv2`; sent with `--syslog <host>:<port>:JSON:TCP --jsonv2` | **Supported with limits**, see below | **Supported with the same limits** (`JSON` and `SYSLOGJSON`, over `TCP` or `TCPTLS`) |
 | THOR JSON log v1 | THOR 10 with `--jsonfile` alone; the default JSON schema of THOR 10 | **Not supported** | Not supported |
 | THOR 10 audit trail | THOR 10 with `--audit-trail` (experimental, another schema) | Not supported | Not supported |
 | THOR text log | THOR 10 default output (`.txt`); THOR 11 with `--text` | Not supported | Not supported |
@@ -168,11 +168,16 @@ output rather than as a forensic timeline:
 - the object type is the THOR module, such as `Filescan` or `ProcessCheck`, so
   the views and MCP tools that select `file`, `process`, or `registry` objects
   do not find these events;
-- scans are not tracked for completion, so population analysis has no
-  denominator.
+- a file import does not track v2 scans for completion, so population
+  analysis has no denominator for them. The network receiver does: it reads
+  the `Thor Scan finished` record and compares THOR's totals of alerts,
+  warnings, notices and errors with the records it received.
 
 Search, scores, levels, hostnames, and scan IDs work as for v3, and the
 reasons are kept with each record.
+
+These statements come from v2 logs that THOR 11 wrote in its legacy formats.
+Lens has not been tested with logs of a THOR 10 installation.
 
 JSON log v1 holds a finding's object and its reasons as numbered top-level
 fields (`file`, `md5`, `reason_1`, `subscore_1`, …). Lens does not map that
@@ -655,10 +660,11 @@ tab shows.
 | Port | Purpose | Who needs it |
 |------|---------|--------------|
 | `8080` | Web interface, API and MCP, with the access token, not encrypted | Analysts and AI clients |
-| `9443` | Network receiver for THOR JSON Log v3 over TCP | The systems that THOR scans |
+| `9443` | Network receiver for THOR JSON Log v3 and v2 over TCP | The systems that THOR scans |
 
 Send a scan to the container with
-`--remote-log <docker host>:9443:JSON:TCP` on the THOR command line (see
+`--remote-log <docker host>:9443:JSON:TCP` on the THOR 11 command line, or
+`--syslog <docker host>:9443:JSON:TCP --jsonv2` with THOR 10 (see
 [Network ingestion](#network-ingestion)). The received records become one
 case, which opens for the web interface and MCP after its first batch.
 
@@ -855,7 +861,7 @@ limit are retained as diagnostics, while oversized frames are counted and
 discarded. Either makes the scans of its connection ineligible for clean
 population statistics; on a connection that carried no scan, such as a port
 probe, it is counted as noise and changes nothing. A sender that constructs
-valid THOR JSON Log v3 records can still submit them, under any host name and
+valid THOR JSON Log records can still submit them, under any host name and
 scan ID, so restrict the listener with `--ingest-allow-cidr`, host firewall
 rules, or both when the network is not trusted. Lens records the address of
 each scan's first and last sender, flags a scan fed by several addresses, and
@@ -1901,7 +1907,7 @@ Import
 THOR JSONL/JSON/LOG (plain, .gz, .zst, .zstd) -> importer -> partitioned Parquet + meta.json
 
 Receive
-THOR JSON Log v3 -> durable receive spools -> live Parquet generations
+THOR JSON Log v3 or v2 -> durable receive spools -> live Parquet generations
 
 Serve
 Parquet -> DuckDB -> HTTP API / MCP -> Web UI / LLM tools
