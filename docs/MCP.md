@@ -748,9 +748,9 @@ before.
 ### Catalogue size
 
 A client holds the whole `tools/list` response in every prompt of its model,
-before the first reply arrives. The response is about 106 KB for the 51 tools:
-15 KB of tool descriptions, 48 KB of input schemas, of which the three budget
-arguments above take 10 KB, and 35 KB of output schemas, all of them of the
+before the first reply arrives. The response is about 110 KB for the 51 tools:
+15 KB of tool descriptions, 49 KB of input schemas, of which the three budget
+arguments above take 10 KB, and 38 KB of output schemas, all of them of the
 six population tools. The 15 tools that write take 20 KB of it.
 
 Descriptions therefore do not repeat what the schema beside them says, and a
@@ -761,12 +761,12 @@ groups: `condition.exclude` takes the same groups, and each condition of
 `bulk_add_tag` and `apply_agent_annotation_bundle` point to `add_tag` for the
 [canonical form](#canonical-tags). The schemas themselves are complete for
 every tool, because a tool checks its arguments against the schema it
-publishes. A test bounds the response at 107,000 bytes, so the catalogue does
+publishes. A test bounds the response at 111,000 bytes, so the catalogue does
 not grow unnoticed.
 
 #### Shorter catalogues
 
-That leaves 105 KB, which is most of a small context window. A client whose
+That leaves 110 KB, which is most of a small context window. A client whose
 model has one names a shorter catalogue in the URL of the endpoint it
 configures, as it names `max_bytes` in a call: only the client knows its
 window, and one service answers a small model and a large one side by side.
@@ -784,9 +784,9 @@ window, and one service answers a small model and a large one side by side.
 
 | `catalogue` | `tools/list` publishes | Tools | Size |
 |---|---|--:|--:|
-| `full`, or no parameter | Every tool, the population tools with their output schemas | 51 | 105 KB |
+| `full`, or no parameter | Every tool, the population tools with their output schemas | 51 | 110 KB |
 | `read` | The tools that change nothing, without output schemas | 36 | 51 KB |
-| `triage` | The read tools for a first pass over a case, without output schemas | 19 | 33 KB |
+| `triage` | The read tools for a first pass over a case, without output schemas | 19 | 34 KB |
 
 The `triage` catalogue lists `get_case_info` and `get_schema`; the event
 queries `search_events`, `get_high_score_events`, `get_event`,
@@ -807,8 +807,8 @@ text and as `structuredContent`; a client that was given no schema does not
 validate it. A client that hands its model only the name, the description and
 the input schema of each tool, the form of a function definition, never put
 the output schemas into the prompt. For it the saving is that of the shorter
-list alone: those three parts take 64 KB for `full`, 45 KB for `read` and
-29 KB for `triage`.
+list alone: those three parts take 64 KB for `full`, 46 KB for `read` and
+31 KB for `triage`.
 
 The value matches without regard to case, and an empty one means `full`. Any
 other value, or two different ones, is refused with HTTP 400 and the message

@@ -71,7 +71,10 @@ func TestBudgetArgumentsAreDeclaredByToolClassAndPlan(t *testing.T) {
 			continue
 		}
 		schema, _ := properties["max_bytes"].(map[string]any)
-		if schema["type"] != "integer" || schema["minimum"] != float64(minResponseBudgetBytes) || schema["maximum"] != float64(maxResponseBudgetBytes) {
+		// mcp-go stores a bound with the type it was given.
+		minimum, _ := numericValue(schema["minimum"])
+		maximum, _ := numericValue(schema["maximum"])
+		if schema["type"] != "integer" || minimum != float64(minResponseBudgetBytes) || maximum != float64(maxResponseBudgetBytes) {
 			t.Errorf("%s max_bytes schema = %v", name, schema)
 		}
 	}
