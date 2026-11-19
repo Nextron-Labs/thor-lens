@@ -392,7 +392,7 @@ describe('ServiceOperationsView receiver controls', () => {
       sender: null,
     });
 
-    fireEvent.click(within(summary).getByRole('button', { name: 'How to send a THOR scan here' }));
+    fireEvent.click(within(summary).getByRole('button', { name: 'THOR sender command' }));
     await settle();
     expect(screen.getByText(/ --remote-log /).textContent)
       .toBe('sudo ./thor-linux-64 --remote-log 127.0.0.1:9514:JSON:TCP');
@@ -755,8 +755,7 @@ describe('ServiceOperationsView MCP status', () => {
     renderView(mcp ? { ...mcpBase, ...mcp } as MCPInfo : undefined);
     await settle();
 
-    const section = screen.getByRole('region', { name: 'MCP & AI workers' });
-    expect(within(section).getByText('Access to this case from connected AI clients.')).toBeTruthy();
+    const section = screen.getByRole('region', { name: 'MCP for AI clients' });
     expect({
       status: [...section.querySelectorAll('.mantine-Badge-root')].map(badge),
       binding: figure('Case binding', section),
@@ -768,6 +767,136 @@ describe('ServiceOperationsView MCP status', () => {
       requests: [requests ?? '—'],
       workers: [workers ?? '—'],
     });
+  });
+});
+
+// The overview answers first where to connect: the address THOR sends scans
+// to and the address AI clients use. Figures open on request.
+describe('ServiceOperationsView connection points', () => {
+  const mcp: MCPInfo = {
+    enabled: true,
+    available: true,
+    endpoint: 'http://127.0.0.1:8080/mcp',
+    transport: 'streamable-http',
+    local_only: false,
+    authentication: 'token',
+    server_name: 'thor-lens',
+    version: '1',
+    tool_count: 49,
+    resource_count: 1,
+    active_case: 'case-a',
+  };
+
+  function listening(fields: Partial<NetworkIngestResponse>): NetworkIngestResponse {
+    return {
+      ...receiving([], { case_name: 'case-a', records: 0 }),
+      case_name: 'case-a',
+      transport: 'tcp',
+      ...fields,
+    };
+  }
+
+  function address(section: HTMLElement): string | null {
+    return section.querySelector('code')?.textContent ?? null;
+  }
+
+  function details(section: HTMLElement): HTMLButtonElement {
+    return within(section).getByRole<HTMLButtonElement>('button', { name: 'Details' });
+  }
+
+  it('shows the receiver address with its port and the MCP endpoint, figures closed', async () => {
+    route('GET /api/ingest', () => listening({
+      listen_address: '0.0.0.0:9443',
+      sender_address: 'lens.example:9443',
+      allowed_sender_cidrs: ['0.0.0.0/0'],
+    }));
+    renderView(mcp);
+    await settle();
+
+    const where = screen.getByLabelText('Where to connect');
+    const receiverSection = within(where).getByRole('region', { name: 'Network receiver' });
+    const mcpSection = within(where).getByRole('region', { name: 'MCP for AI clients' });
+    expect({
+      // The connection points come before the case figures.
+      first: where.compareDocumentPosition(screen.getByLabelText('Case summary')) & Node.DOCUMENT_POSITION_FOLLOWING,
+      receiver: address(receiverSection),
+      receiverFacts: within(receiverSection).getByText(/^Port /).textContent,
+      receiverCopy: within(receiverSection).getByRole<HTMLButtonElement>('button', { name: 'Copy receiver address' }).disabled,
+      receiverDetails: details(receiverSection).getAttribute('aria-expanded'),
+      mcp: address(mcpSection),
+      mcpFacts: within(mcpSection).getByText(/^Streamable HTTP/).textContent,
+      mcpCopy: within(mcpSection).getByRole<HTMLButtonElement>('button', { name: 'Copy MCP endpoint' }).disabled,
+      mcpDetails: details(mcpSection).getAttribute('aria-expanded'),
+    }).toEqual({
+      first: Node.DOCUMENT_POSITION_FOLLOWING,
+      receiver: 'tcp://lens.example:9443',
+      receiverFacts: 'Port 9443 · TCP without TLS encryption · Any reachable source',
+      receiverCopy: false,
+      receiverDetails: 'false',
+      mcp: 'http://127.0.0.1:8080/mcp',
+      mcpFacts: 'Streamable HTTP · Access token required · 49 tools',
+      mcpCopy: false,
+      mcpDetails: 'false',
+    });
+
+    fireEvent.click(details(receiverSection));
+    expect(details(receiverSection).getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('names the port and asks for the host of a receiver on every interface', async () => {
+    route('GET /api/ingest', () => listening({ listen_address: '0.0.0.0:9443' }));
+    renderView(mcp);
+    await settle();
+
+    const section = screen.getByRole('region', { name: 'Network receiver' });
+    expect({
+      address: address(section),
+      port: within(section).getByText(/^Port /).textContent,
+      copy: within(section).getByRole<HTMLButtonElement>('button', { name: 'Copy receiver address' }).disabled,
+      hint: within(section).getByText(/in place of <THOR_LENS_HOST>/).textContent,
+      activity: within(section).getByText('Nothing received yet.').tagName,
+    }).toEqual({
+      address: 'tcp://<THOR_LENS_HOST>:9443',
+      port: 'Port 9443 · TCP without TLS encryption · Not reported',
+      copy: true,
+      hint: 'Put the name or IP address under which the source systems reach this system in place of <THOR_LENS_HOST>.',
+      activity: 'P',
+    });
+  });
+
+  it('says how to start a receiver that is off, and that MCP is disabled', async () => {
+    renderView({ ...mcp, enabled: false, available: false });
+    await settle();
+
+    const receiverSection = screen.getByRole('region', { name: 'Network receiver' });
+    const mcpSection = screen.getByRole('region', { name: 'MCP for AI clients' });
+    expect({
+      receiver: address(receiverSection),
+      off: within(receiverSection).getByText(/^The network receiver is off\./).textContent,
+      mcp: address(mcpSection),
+      disabled: within(mcpSection).getByText('MCP access is disabled for this THOR Lens service.').tagName,
+    }).toEqual({
+      receiver: '--ingest-listen <address>:9443',
+      off: 'The network receiver is off. Start THOR Lens with --ingest-listen <address>:9443 to receive scans.',
+      mcp: null,
+      disabled: 'P',
+    });
+  });
+
+  it('shows receiver errors without opening the figures', async () => {
+    route('GET /api/ingest', () => ({
+      ...listening({ listen_address: '127.0.0.1:9514' }),
+      session: { case_name: 'case-a', records: 20, transport_errors: 1, rejected: 2, last_received_at: ago(120) },
+    }));
+    vi.setSystemTime(NOW);
+    renderView(mcp);
+    await settle();
+
+    const section = screen.getByRole('region', { name: 'Network receiver' });
+    expect(within(section).getByText(/receiver errors/).textContent)
+      .toBe('3 receiver errors: 1 transport · 2 rejected records');
+    expect(within(section).getByText(/^20 records received/).textContent)
+      .toBe('20 records received · last input 2 minutes ago');
   });
 });
 

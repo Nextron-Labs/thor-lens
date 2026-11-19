@@ -17,10 +17,28 @@ up to four sections, as tabs, and the address keeps the open one
 
 | Section | What it holds |
 |---------|---------------|
-| **Overview** | Case and source size, source records, timed timeline points, observed hosts and scans, MCP binding with active MCP requests and running AI workers, free capacity on the volume containing the case, and the receiver's status and figures. Fits on one screen. |
+| **Overview** | Where to connect, first: the address THOR sends scans to and the MCP endpoint for AI clients, each with its status. Below them the case and source size, source records, timed timeline points, observed hosts and scans, and the free capacity of the volume containing the case. Fits on one screen. |
 | **Received scans** | The scans of the case. Shown when the case holds receiver data. |
 | **Send scans** | The THOR sender command and the receiver's address and settings. Shown when the receiver writes to the open case. |
 | **Connect AI** | How to connect Codex, Claude Code or another MCP client, with the access token; see [Connect AI](#connect-ai). |
+
+Every section shows first what its reader needs to act, and keeps the rest
+one click away. On the overview, the **Network receiver** card shows the
+receiver address with its port, the transmission, who may connect, how much
+arrived and when, and any receiver errors; the **MCP for AI clients** card
+shows the endpoint, the transport, whether an access token is needed and the
+number of tools. Either address can be copied. **Details** on a card opens its
+figures: connections, records, data, last input and errors of the receiver;
+the case binding, active MCP requests and running AI workers of MCP. The
+storage volume shows its free capacity and opens the remaining figures the
+same way.
+
+A receiver that listens on every interface of its system (`0.0.0.0`, as in
+the container image) reports no address for senders unless
+`--ingest-sender-address` names one. The card then shows the port with
+`<THOR_LENS_HOST>` in the host's place and asks for the name or address under
+which the source systems reach the service; THOR Lens does not guess it (see
+[Network ingestion](network-ingestion.md)).
 
 For file imports, the host total comes from THOR log metadata. Audit-trail
 imports, whose envelope has no hostname field, show an inferred total only when
@@ -90,8 +108,10 @@ See
 ### Connect AI
 
 **Connect AI** is a tab of the start page and a section of **Operations**
-while a case is open; the settings dialog shows it too. It leads through the
-setup in numbered steps:
+while a case is open; the settings dialog shows it too. It starts with the MCP
+endpoint, to copy, and one line that says how to reach it: the transport,
+whether an access token is needed, and whether other systems can connect. Then
+it leads through the setup in numbered steps:
 
 1. **Get the access token**, on a THOR Lens that asks for one. **Show access
    token** loads the token into the page, to copy it or the command that sets
@@ -99,14 +119,15 @@ setup in numbered steps:
    or PowerShell); **Hide** takes it out again. The AI workers that run inside
    THOR Lens need none of this: the service hands them the token.
 2. **Add THOR Lens to your client.** The Codex, Claude Code and **Other
-   client** selectors produce a copy-ready setup command or configuration and
-   the MCP endpoint. Any client that speaks Streamable HTTP can connect.
+   client** selectors produce a copy-ready setup command or configuration.
+   Any client that speaks Streamable HTTP can connect.
 3. **Check the connection** by asking the client which case is open.
 
-Below the steps, **Connection details** reports the open case, transport,
-authentication, reachability and the current tool and resource counts. Clients
-discover the current tool definitions after connecting; the operator does not
-need to paste a static tool list into an agent prompt.
+Below the steps, **Connection details and what a client can do** opens the
+open case, case binding, transport, authentication and reachability, what an
+assistant can do with the tools, and the current tool and resource counts.
+Clients discover the current tool definitions after connecting; the operator
+does not need to paste a static tool list into an agent prompt.
 
 For an AI client on another machine, expand **Connect from another system**.
 The panel generates either a one-time SSH tunnel command or a reusable

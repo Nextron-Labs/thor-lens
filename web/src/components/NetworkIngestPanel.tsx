@@ -36,6 +36,7 @@ import {
   sessionHostnames,
 } from '../utils/ingestView';
 import { CollectionSetupCard } from './CollectionSetupCard';
+import { Disclosure } from './Disclosure';
 import { ReceivedCaseCard } from './ReceivedCaseCard';
 import { ReceiverDataPathStatus } from './ReceiverDataPathStatus';
 import { ReceiverHealthAcknowledgement } from './ReceiverHealthAcknowledgement';
@@ -284,12 +285,6 @@ export function NetworkIngestPanel({
                 </Text>
               </Box>
             </Group>
-
-            <ReceiverDataPathStatus
-              destinationCase={destinationCase}
-              activeServiceCaseName={activeServiceCaseName}
-              mcpInfo={mcpInfo}
-            />
           </>
         ) : null}
 
@@ -301,22 +296,35 @@ export function NetworkIngestPanel({
           />
         ) : null}
 
+        {section === 'all' ? (
+          <ReceiverDataPathStatus
+            destinationCase={destinationCase}
+            activeServiceCaseName={activeServiceCaseName}
+            mcpInfo={mcpInfo}
+          />
+        ) : null}
+
         {section === 'setup' ? null : (
           <>
             {automaticSessionResumed && state !== 'published' && state !== 'finalizing' ? (
-              <Alert color="blue" variant="light" icon={<IconInfoCircle size={16} />}>
-                <Text size="sm" fw={700}>Receive case resumed after service restart</Text>
-                <Text size="xs" mt={3}>
-                  THOR Lens found the unfinished automatic receiver case{' '}
-                  <Text component="code" inherit>{destinationCase || 'shown below'}</Text>{' '}
-                  when this service started and continued receiving into it. To start a new dated
-                  receiver case, stop receiving and seal this case, then restart THOR Lens with the
-                  same service command.
+              <Alert color="blue" variant="light" icon={<IconInfoCircle size={16} />} p="xs">
+                <Text size="sm">
+                  <Text span inherit fw={700}>Receive case resumed after service restart.</Text>{' '}
+                  Scans continue to arrive in{' '}
+                  <Text component="code" inherit>{destinationCase || 'the case shown below'}</Text>.
                 </Text>
-                <Text size="xs" c="dimmed" mt={4}>
-                  Advanced: use <Text component="code" inherit>--ingest-case &lt;name&gt;</Text> when you
-                  deliberately want to select the destination case.
-                </Text>
+                <Disclosure label="How to start a new receiver case">
+                  <Text size="xs">
+                    THOR Lens found this unfinished automatic receiver case when the service
+                    started and continued receiving into it. To start a new dated receiver case,
+                    stop receiving and seal this case, then restart THOR Lens with the same
+                    service command.
+                  </Text>
+                  <Text size="xs" c="dimmed" mt={4}>
+                    Advanced: use <Text component="code" inherit>--ingest-case &lt;name&gt;</Text> when you
+                    deliberately want to select the destination case.
+                  </Text>
+                </Disclosure>
               </Alert>
             ) : null}
 

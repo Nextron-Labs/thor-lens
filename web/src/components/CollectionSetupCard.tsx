@@ -126,12 +126,77 @@ export function CollectionSetupCard({
             <Text size="xs" c="dimmed" mt={3}>
               {state === 'published'
                 ? 'This receiver is stopped. These are the collection settings used for the sealed case.'
-                : 'Use these details on each source system. Incoming scans are added to the received case below.'}
+                : 'Use these details on each source system. Incoming scans are added to the destination case.'}
             </Text>
           </Box>
           <Badge color="gray" variant="light" size="sm">Configured at startup</Badge>
         </Group>
 
+        <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="sm">
+          <Box style={{ minWidth: 0 }}>
+            <Text size="xs" c="dimmed">Receiver address</Text>
+            <Group gap={6} wrap="nowrap">
+              <Text
+                size="md"
+                fw={600}
+                ff="monospace"
+                truncate
+                title={displayedEndpoint || 'Not reported'}
+              >
+                {displayedEndpoint || 'Not reported'}
+              </Text>
+              {displayedEndpoint ? (
+                <Tooltip label={senderInstructions?.usesPlaceholder
+                  ? 'Configure a reachable sender address to make this target copy-ready.'
+                  : copyFeedback?.target === 'address' && copyFeedback.status === 'copied'
+                    ? 'Copied'
+                    : 'Copy receiver address'}>
+                  <span>
+                    <ActionIcon
+                      size="sm"
+                      variant="subtle"
+                      color={copyFeedback?.target === 'address' && copyFeedback.status === 'copied'
+                        ? 'green'
+                        : copyFeedback?.target === 'address' && copyFeedback.status === 'failed'
+                          ? 'red'
+                          : 'gray'}
+                      disabled={senderInstructions?.usesPlaceholder}
+                      onClick={() => void handleCopy(displayedEndpoint, 'address')}
+                      aria-label="Copy THOR sender target"
+                    >
+                      {copyFeedback?.target === 'address' && copyFeedback.status === 'copied'
+                        ? <IconCheck size={14} />
+                        : <IconCopy size={14} />}
+                    </ActionIcon>
+                  </span>
+                </Tooltip>
+              ) : null}
+            </Group>
+          </Box>
+          <Box>
+            <Text size="xs" c="dimmed">Transmission</Text>
+            <Text size="sm">{transmissionLabel}</Text>
+          </Box>
+          <Box>
+            <Text size="xs" c="dimmed">Source access</Text>
+            <Text size="sm" c={unrestrictedSourceAccess ? 'orange.3' : undefined}>
+              {sourceAccessSummary}
+            </Text>
+          </Box>
+        </SimpleGrid>
+
+        {senderInstructions?.usesPlaceholder ? (
+          <Group gap={6} wrap="nowrap" align="flex-start" mt={-8}>
+            <IconAlertTriangle size={14} color="var(--mantine-color-orange-4)" style={{ flexShrink: 0, marginTop: 2 }} />
+            <Text size="xs" c="orange.3">
+              Put the name or IP address under which the source systems reach this system in place of{' '}
+              <Text component="code" inherit>&lt;THOR_LENS_HOST&gt;</Text>. The receiver listens on every
+              interface of its system, so THOR Lens cannot name the address; start it with{' '}
+              <Text component="code" inherit>--ingest-sender-address host:port</Text>{' '}
+              to show a complete, copy-ready command.
+            </Text>
+          </Group>
+        ) : null}
         {senderInstructions ? (
           <Box>
             <Text size="xs" fw={700}>THOR sender command</Text>
@@ -201,69 +266,6 @@ export function CollectionSetupCard({
           </Box>
         ) : null}
 
-        <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="sm">
-          <Box style={{ minWidth: 0 }}>
-            <Text size="xs" c="dimmed">Receiver address</Text>
-            <Group gap={6} wrap="nowrap">
-              <Text
-                size="sm"
-                ff="monospace"
-                truncate
-                title={displayedEndpoint || 'Not reported'}
-              >
-                {displayedEndpoint || 'Not reported'}
-              </Text>
-              {displayedEndpoint ? (
-                <Tooltip label={senderInstructions?.usesPlaceholder
-                  ? 'Configure a reachable sender address to make this target copy-ready.'
-                  : copyFeedback?.target === 'address' && copyFeedback.status === 'copied'
-                    ? 'Copied'
-                    : 'Copy receiver address'}>
-                  <span>
-                    <ActionIcon
-                      size="sm"
-                      variant="subtle"
-                      color={copyFeedback?.target === 'address' && copyFeedback.status === 'copied'
-                        ? 'green'
-                        : copyFeedback?.target === 'address' && copyFeedback.status === 'failed'
-                          ? 'red'
-                          : 'gray'}
-                      disabled={senderInstructions?.usesPlaceholder}
-                      onClick={() => void handleCopy(displayedEndpoint, 'address')}
-                      aria-label="Copy THOR sender target"
-                    >
-                      {copyFeedback?.target === 'address' && copyFeedback.status === 'copied'
-                        ? <IconCheck size={14} />
-                        : <IconCopy size={14} />}
-                    </ActionIcon>
-                  </span>
-                </Tooltip>
-              ) : null}
-            </Group>
-          </Box>
-          <Box>
-            <Text size="xs" c="dimmed">Transmission</Text>
-            <Text size="sm">{transmissionLabel}</Text>
-          </Box>
-          <Box>
-            <Text size="xs" c="dimmed">Source access</Text>
-            <Text size="sm" c={unrestrictedSourceAccess ? 'orange.3' : undefined}>
-              {sourceAccessSummary}
-            </Text>
-          </Box>
-        </SimpleGrid>
-
-        {unrestrictedSourceAccess ? (
-          <Alert color="orange" variant="light" icon={<IconAlertTriangle size={16} />} p="xs">
-            <Text size="xs">
-              <Text component="span" inherit fw={700}>Any reachable source can connect.</Text>{' '}
-              Sender identity is not authenticated. Restrict access with{' '}
-              <Text component="code" inherit>--ingest-allow-cidr &lt;CIDR&gt;</Text>, for example{' '}
-              <Text component="code" inherit>--ingest-allow-cidr 192.168.178.0/24</Text>.
-            </Text>
-          </Alert>
-        ) : null}
-
         <Box>
           <Group justify="space-between" align="center" gap="sm" wrap="wrap">
             <Text size="xs" c="dimmed">
@@ -289,66 +291,68 @@ export function CollectionSetupCard({
             </Button>
           </Group>
           <Collapse in={receiverSettingsOpen}>
-            <SimpleGrid
-              id="network-receiver-settings"
-              cols={{ base: 1, sm: 2 }}
-              spacing={{ base: 'xs', sm: 'sm' }}
-              mt="sm"
-            >
-              <Box>
-                <Text size="xs" c="dimmed">Listen address</Text>
-                <Text size="sm" ff="monospace" style={{ overflowWrap: 'anywhere' }}>
-                  {listenerAddress || 'Not reported'}
+            <Box id="network-receiver-settings" mt="sm">
+              {unrestrictedSourceAccess ? (
+                <Alert color="orange" variant="light" icon={<IconAlertTriangle size={16} />} p="xs" mb="sm">
+                  <Text size="xs">
+                    <Text component="span" inherit fw={700}>Any reachable source can connect.</Text>{' '}
+                    Sender identity is not authenticated. Restrict access with{' '}
+                    <Text component="code" inherit>--ingest-allow-cidr &lt;CIDR&gt;</Text>, for example{' '}
+                    <Text component="code" inherit>--ingest-allow-cidr 192.168.178.0/24</Text>.
+                  </Text>
+                </Alert>
+              ) : null}
+              <SimpleGrid
+                cols={{ base: 1, sm: 2 }}
+                spacing={{ base: 'xs', sm: 'sm' }}
+              >
+                <Box>
+                  <Text size="xs" c="dimmed">Listen address</Text>
+                  <Text size="sm" ff="monospace" style={{ overflowWrap: 'anywhere' }}>
+                    {listenerAddress || 'Not reported'}
+                  </Text>
+                </Box>
+                <Box>
+                  <Text size="xs" c="dimmed">THOR sender target</Text>
+                  <Text size="sm" ff="monospace" style={{ overflowWrap: 'anywhere' }}>
+                    {senderInstructions?.endpoint || senderEndpoint || 'Not reported'}
+                  </Text>
+                </Box>
+                <Box>
+                  <Text size="xs" c="dimmed">Allowed source networks</Text>
+                  <Text size="sm" ff="monospace" style={{ overflowWrap: 'anywhere' }}>
+                    {allowedSenderLabel}
+                  </Text>
+                </Box>
+                <Box>
+                  <Text size="xs" c="dimmed">Zone-less log timestamp timezone</Text>
+                  <Text size="sm" ff="monospace">
+                    {ingestResponse.log_timezone || 'Not reported'}
+                  </Text>
+                </Box>
+                <Box>
+                  <Text size="xs" c="dimmed">Concurrent sender limit</Text>
+                  <Text size="sm" ff="monospace">
+                    {ingestResponse.max_connections === undefined
+                      ? 'Not reported'
+                      : formatCount(ingestResponse.max_connections)}
+                  </Text>
+                </Box>
+              </SimpleGrid>
+              {listenerAddress && senderEndpoint && listenerAddress !== senderEndpoint ? (
+                <Text size="xs" c="dimmed" mt="sm">
+                  The receiver listens on <Text component="code" inherit>{listenerAddress}</Text>{' '}
+                  and advertises <Text component="code" inherit>{senderEndpoint}</Text> to source systems.
                 </Text>
-              </Box>
-              <Box>
-                <Text size="xs" c="dimmed">THOR sender target</Text>
-                <Text size="sm" ff="monospace" style={{ overflowWrap: 'anywhere' }}>
-                  {senderInstructions?.endpoint || senderEndpoint || 'Not reported'}
-                </Text>
-              </Box>
-              <Box>
-                <Text size="xs" c="dimmed">Allowed source networks</Text>
-                <Text size="sm" ff="monospace" style={{ overflowWrap: 'anywhere' }}>
-                  {allowedSenderLabel}
-                </Text>
-              </Box>
-              <Box>
-                <Text size="xs" c="dimmed">Zone-less log timestamp timezone</Text>
-                <Text size="sm" ff="monospace">
-                  {ingestResponse.log_timezone || 'Not reported'}
-                </Text>
-              </Box>
-              <Box>
-                <Text size="xs" c="dimmed">Concurrent sender limit</Text>
-                <Text size="sm" ff="monospace">
-                  {ingestResponse.max_connections === undefined
-                    ? 'Not reported'
-                    : formatCount(ingestResponse.max_connections)}
-                </Text>
-              </Box>
-            </SimpleGrid>
-            {listenerAddress && senderEndpoint && listenerAddress !== senderEndpoint ? (
+              ) : null}
               <Text size="xs" c="dimmed" mt="sm">
-                The receiver listens on <Text component="code" inherit>{listenerAddress}</Text>{' '}
-                and advertises <Text component="code" inherit>{senderEndpoint}</Text> to source systems.
+                These settings are read-only while the service is running. Source-network filtering
+                restricts connection addresses; it does not authenticate senders.
               </Text>
-            ) : null}
-            <Text size="xs" c="dimmed" mt="sm">
-              These settings are read-only while the service is running. Source-network filtering
-              restricts connection addresses; it does not authenticate senders.
-            </Text>
+            </Box>
           </Collapse>
         </Box>
 
-        {senderInstructions?.usesPlaceholder ? (
-          <Alert color="orange" variant="light" icon={<IconAlertTriangle size={16} />}>
-            The receiver is bound to all interfaces, which is not a reachable THOR destination.
-            Restart THOR Lens with{' '}
-            <Text component="code" inherit>--ingest-sender-address host:port</Text>{' '}
-            to show a complete, copy-ready command.
-          </Alert>
-        ) : null}
         {copyFeedback?.target === 'address' && copyFeedback.status === 'failed' ? (
           <Text size="xs" c="red.4" role="alert">
             The address could not be copied automatically. Select and copy it manually.

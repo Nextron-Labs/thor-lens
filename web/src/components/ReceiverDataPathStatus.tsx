@@ -18,6 +18,7 @@ import {
 import type { MCPInfo } from '../api/types';
 import { mcpActivity } from '../utils/mcpStatus';
 import { sameCaseName } from '../utils/ingestView';
+import { Disclosure } from './Disclosure';
 import { RoleAlert } from './RoleAlert';
 
 // Where the Receiver panel's incoming records go and whether MCP queries the
@@ -126,7 +127,7 @@ export function ReceiverDataPathStatus({
       aria-labelledby="receiver-data-path-heading"
       style={{ borderTop: `2px solid var(--mantine-color-${presentation.color}-6)` }}
     >
-      <Stack gap="md">
+      <Stack gap="sm">
         <Group justify="space-between" align="flex-start" gap="md" wrap="wrap">
           <Box>
             <Text tt="uppercase" size="xs" fw={700} c="dimmed" lts="0.06em">
@@ -141,42 +142,6 @@ export function ReceiverDataPathStatus({
           </Badge>
         </Group>
 
-        <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="sm">
-          <Box>
-            <Group gap={6} wrap="nowrap">
-              <IconNetwork size={14} color="var(--mantine-color-cyan-4)" />
-              <Text size="xs" c="dimmed">Receiver destination</Text>
-            </Group>
-            <Text size="sm" fw={700} mt={4} ff="monospace" style={{ overflowWrap: 'anywhere' }}>
-              {receiverCase || 'Not reported'}
-            </Text>
-            <Text size="xs" c="dimmed" mt={3}>Incoming records are written here.</Text>
-          </Box>
-          <Box>
-            <Group gap={6} wrap="nowrap">
-              <IconDatabase size={14} color="var(--mantine-color-forensicPurple-4)" />
-              <Text size="xs" c="dimmed">Current case</Text>
-            </Group>
-            <Text size="sm" fw={700} mt={4} ff="monospace" style={{ overflowWrap: 'anywhere' }}>
-              {serviceCase || 'No case open'}
-            </Text>
-            <Text size="xs" c="dimmed" mt={3}>Browser analysis and case APIs use this case.</Text>
-          </Box>
-          <Box>
-            <Group gap={6} wrap="nowrap">
-              <IconRobot size={14} color="var(--mantine-color-green-4)" />
-              <Text size="xs" c="dimmed">MCP data source</Text>
-            </Group>
-            <Text size="sm" fw={700} mt={4} ff="monospace" style={{ overflowWrap: 'anywhere' }}>
-              {mcpInfo?.enabled === false ? 'MCP disabled' : mcpCase || 'Waiting for a case'}
-            </Text>
-            <Text size="xs" c="dimmed" mt={3}>{bindingLabel}</Text>
-            {activityDetails ? (
-              <Text size="xs" c="dimmed" mt={2}>{activityDetails}</Text>
-            ) : null}
-          </Box>
-        </SimpleGrid>
-
         <RoleAlert
           color={presentation.color}
           variant="light"
@@ -186,6 +151,44 @@ export function ReceiverDataPathStatus({
         >
           <Text size="xs">{presentation.message}</Text>
         </RoleAlert>
+
+        <Disclosure label="Which case receives and which case MCP serves">
+          <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="sm">
+            <Box>
+              <Group gap={6} wrap="nowrap">
+                <IconNetwork size={14} color="var(--mantine-color-cyan-4)" />
+                <Text size="xs" c="dimmed">Receiver destination</Text>
+              </Group>
+              <Text size="sm" fw={700} mt={4} ff="monospace" style={{ overflowWrap: 'anywhere' }}>
+                {receiverCase || 'Not reported'}
+              </Text>
+              <Text size="xs" c="dimmed" mt={3}>Incoming records are written here.</Text>
+            </Box>
+            <Box>
+              <Group gap={6} wrap="nowrap">
+                <IconDatabase size={14} color="var(--mantine-color-forensicPurple-4)" />
+                <Text size="xs" c="dimmed">Current case</Text>
+              </Group>
+              <Text size="sm" fw={700} mt={4} ff="monospace" style={{ overflowWrap: 'anywhere' }}>
+                {serviceCase || 'No case open'}
+              </Text>
+              <Text size="xs" c="dimmed" mt={3}>Browser analysis and case APIs use this case.</Text>
+            </Box>
+            <Box>
+              <Group gap={6} wrap="nowrap">
+                <IconRobot size={14} color="var(--mantine-color-green-4)" />
+                <Text size="xs" c="dimmed">MCP data source</Text>
+              </Group>
+              <Text size="sm" fw={700} mt={4} ff="monospace" style={{ overflowWrap: 'anywhere' }}>
+                {mcpInfo?.enabled === false ? 'MCP disabled' : mcpCase || 'Waiting for a case'}
+              </Text>
+              <Text size="xs" c="dimmed" mt={3}>{bindingLabel}</Text>
+              {activityDetails ? (
+                <Text size="xs" c="dimmed" mt={2}>{activityDetails}</Text>
+              ) : null}
+            </Box>
+          </SimpleGrid>
+        </Disclosure>
       </Stack>
     </Paper>
   );

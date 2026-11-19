@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { NetworkIngestResponse, NetworkIngestSnapshot } from '../api/types';
-import { isLoopbackEndpoint, thorSenderInstructions, withoutTransportScheme } from './ingestView';
+import { isLoopbackEndpoint, receiverAccess, thorSenderInstructions, withoutTransportScheme } from './ingestView';
 
 function response(fields: Omit<NetworkIngestResponse, 'enabled'>): NetworkIngestResponse {
   return { enabled: true, ...fields };
@@ -126,5 +126,45 @@ describe('isLoopbackEndpoint', () => {
     [undefined, false],
   ])('%s -> %s', (value, expected) => {
     expect(isLoopbackEndpoint(value)).toBe(expected);
+  });
+});
+
+describe('receiverAccess', () => {
+  it('sums up where and how a sender connects', () => {
+    expect(receiverAccess(response({
+      transport: 'tls',
+      listen_address: '0.0.0.0:9443',
+      sender_address: 'lens.example:9443',
+      allowed_sender_cidrs: ['10.0.0.0/8', '192.168.0.0/16', '172.16.0.0/12'],
+    }))).toMatchObject({
+      address: 'tls://lens.example:9443',
+      port: '9443',
+      listenAddress: '0.0.0.0:9443',
+      transmission: 'TCP with TLS encryption',
+      sourceAccess: '10.0.0.0/8 +2',
+      sourceAccessFull: '10.0.0.0/8, 192.168.0.0/16, 172.16.0.0/12',
+      unrestricted: false,
+    });
+  });
+
+  it('names the port of a receiver whose host it cannot name', () => {
+    expect(receiverAccess(response({ listen_address: '0.0.0.0:9443', allowed_sender_cidrs: ['0.0.0.0/0'] })))
+      .toMatchObject({
+        address: 'tcp://<THOR_LENS_HOST>:9443',
+        port: '9443',
+        transmission: 'TCP without TLS encryption',
+        sourceAccess: 'Any reachable source',
+        unrestricted: true,
+      });
+  });
+
+  it('has no address for a receiver that reports none', () => {
+    expect(receiverAccess(response({}))).toMatchObject({
+      instructions: null,
+      address: undefined,
+      port: undefined,
+      sourceAccess: 'Not reported',
+    });
+    expect(receiverAccess(response({ listen_address: '127.0.0.1:9514' })).sourceAccess).toBe('Local machine only');
   });
 });
