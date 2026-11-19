@@ -165,6 +165,7 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory, progress *progres
 		scanEvidence:     scanEvidence,
 		progress:         progress,
 		sources:          describeInputSources(cfg.LogPaths),
+		sampleScanIDs:    cfg.Ingestion.SampleScanIDSources(),
 		logTimezone:      effectiveLogTimezone,
 		totals:           result,
 		importAggregates: newImportAggregates(),
@@ -372,6 +373,9 @@ type importRun struct {
 	progress      *progressReporter
 	// sources names the records of each input file, by its index.
 	sources []sourceDescriptor
+	// sampleScanIDs holds, by file name, the scan ID of each receiver source
+	// whose records carry it with a sample counter (see foldSampleScanIDs).
+	sampleScanIDs map[string]string
 	// logTimezone is the effective Config.LogTimezone.
 	logTimezone string
 	// legacyEnvelope adds up the files with a moved legacy envelope time.
@@ -574,6 +578,7 @@ func (run *importRun) readLines(file inputFile, reader io.Reader, lineChan chan<
 					line: line, oversize: oversize, sourceFile: file.path,
 					sourceIdentity: file.source.identity, sourceProvenance: file.source.provenance,
 					auditIdentity: auditIdentity,
+					sampleScanID:  run.sampleScanIDs[filepath.Base(file.path)],
 				}
 			}
 		}
@@ -753,6 +758,9 @@ type lineWork struct {
 	sourceIdentity   string
 	sourceProvenance string
 	auditIdentity    auditSourceIdentity
+	// sampleScanID is the scan ID of a receiver source whose records carry it
+	// with a sample counter appended; see foldSampleScanIDs.
+	sampleScanID string
 }
 
 const (
@@ -906,7 +914,26 @@ func parseInputLine(caseName string, format LogFormat, work lineWork, registry *
 			events[index].ScanID = work.auditIdentity.ScanID
 		}
 	}
+	foldSampleScanIDs(events, work.sampleScanID)
 	return parsedLine{work: work, events: events, diagnostic: diagnostic, legacyEnvelope: envelope}
+}
+
+// foldSampleScanIDs gives the events of a Thunderstorm sample the scan ID of
+// their collection. A THOR 11 Thunderstorm service logs each sample under its
+// own scan ID with a counter appended; the receiver keeps the samples of a
+// host as one collection under the service's scan ID, collectionScanID, and
+// the events carry it, so that they are the events of that collection and not
+// each of a scan of its own. The raw record keeps the scan ID it was sent
+// with. An empty collectionScanID folds nothing.
+func foldSampleScanIDs(events []timeline.Event, collectionScanID string) {
+	if collectionScanID == "" {
+		return
+	}
+	for index := range events {
+		if base, _, ok := timeline.SplitSampleScanID(strings.TrimSpace(events[index].ScanID)); ok && base == collectionScanID {
+			events[index].ScanID = base
+		}
+	}
 }
 
 func classifyDiagnostic(err error) string {

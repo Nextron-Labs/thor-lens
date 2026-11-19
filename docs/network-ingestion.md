@@ -21,7 +21,10 @@ at which the already received evidence first becomes visible.
 
 ## Start a receiver
 
-On a workstation, the normal local-network command is intentionally short:
+Turning the receiver on makes THOR Lens a service (see
+[Two modes](../README.md#two-modes)): a workstation works on imported
+files and has no receiver. On a single system, the normal local-network
+command is intentionally short:
 
 ```bash
 ./thorlens serve --ingest-listen 192.168.178.36:9443
@@ -33,7 +36,7 @@ uses these receiver defaults:
 - the web interface remains at `http://127.0.0.1:8080`;
 - cases remain below `./cases/`;
 - the preferred destination is `live-thor-network-YYYY-MM-DD`, using the
-  workstation's local calendar date;
+  local calendar date of the system THOR Lens runs on;
 - zone-less timestamps embedded in received log lines are interpreted as UTC;
 - transmission uses TCP without TLS encryption when no TLS certificate and key were supplied; and
 - any source that can reach the selected address and port may connect unless a
@@ -352,6 +355,76 @@ This follows the v2 logs that THOR 11 writes in its legacy format. It has not
 been tested against a THOR 10 installation; if THOR 10 counts its totals
 differently, its scans show **count mismatch** and need a partial seal.
 
+## THOR Thunderstorm
+
+A THOR Thunderstorm service scans the files that collectors submit to it. It
+can send its log to the receiver like any THOR process: THOR 10 with
+`--thunderstorm --jsonv2 --syslog <lens host>:9443:JSON:TCP`, THOR 11 with
+`--remote-log <lens host>:9443:JSON:TCP` among the THOR options of
+`tools/thunderstorm`. Its stream differs from that of a scan, and the receiver
+treats it differently:
+
+- **The service.** The service's own records (startup, the module that takes
+  samples, its report) carry the service's host name and scan ID. The receiver
+  recognizes a service by that module, `Thunderstorm` in THOR 10 and
+  `HTTPServer` in THOR 11, and lists it as **Thunderstorm service** (`kind`
+  `thunderstorm_service`). It scanned no host.
+- **Collections.** A finding carries the name of the host that submitted the
+  file (the collector's `source`) and the scan ID of the service. The receiver
+  lists the findings of each submitting host as one **Thunderstorm
+  collection** (`kind` `thunderstorm_collection`, with the service's host as
+  `service_hostname`).
+- **Sample counters.** THOR 11 appends a counter per sample to the scan ID
+  (`S-e6Zf4XwENfo-3`). The receiver files such a record under the service's
+  scan ID, so that a host is one collection and not one scan per finding. The
+  record is stored as it was received; its events carry the scan ID of the
+  collection, and the source is marked `sample_scan_ids`. Only the scan ID of
+  a service the session has seen is treated this way.
+
+A collection is not a scan of its host. It covers the files a collector
+submitted, a file without a finding leaves no record, and the stream names
+neither the start nor the end of a collection. Therefore:
+
+- A collection and a service are never eligible for population analysis, and
+  their report totals are not compared with their records (coverage
+  `unknown`).
+- Their completion reads **End not observable** (`completion_not_observable`
+  over MCP) instead of **Completion not observed**. A session that holds a
+  collection is sealed as a partial case.
+- Host coverage leaves out a host that shows nothing but a service, and counts
+  the host of a collection as not covered.
+
+Limits and boundaries:
+
+- A collection counts as a scan of the session, which holds 10,000 by default
+  (`--ingest-max-scans`). The limit per connection does not apply to the
+  connection of a service: it sends the collections of every submitting host
+  over one connection, as its normal load. The receiver takes a connection for
+  one of a service once it carried a record of a service or of a collection.
+- The stream does not separate collection runs. Every run of one host, for as
+  long as the service keeps its scan ID, is the same collection.
+- A host that submits files under the service's own host name shares the
+  service's entry.
+- The receiver learns of a service from the records it logs when it starts. A
+  stream that begins in the middle, because the service connected to a new
+  receive session after its start, is listed as ordinary scans that never
+  complete. Within a session the kinds survive a restart of THOR Lens.
+- THOR 10 opens its log connection once. If the receiver is not reachable when
+  the service starts, THOR logs the failed connection and exports nothing for
+  as long as it runs. If the receiver restarts while the service runs, THOR
+  10.7.30 does not connect again and logs no error: later findings are only in
+  the service's own log files. Start the receiver first, and restart the
+  service after a restart of THOR Lens. Whether THOR 11 connects again has not
+  been tested.
+- A file import of a Thunderstorm log does not form collections: each sample
+  ID of a THOR 11 log is a scan identity of its own there.
+- The host counts of the receiver panels count host names and include the
+  service's.
+
+This was tested with THOR 10.7.30 and THOR 11.0.0-rc.3 on macOS. A
+Thunderstorm service that reports the start and the end of a collection run
+does not exist yet; the receiver has no rule for such records.
+
 ## Session and storage model
 
 One configured receiver represents one future case and can contain many hosts,
@@ -654,12 +727,22 @@ population the receiver's cost tests cover, and one connection carries at most
 1,000 of them (`--ingest-max-scans-per-connection`). A THOR process sends its
 scan over a connection of its own; the per-connection limit leaves room for a
 Syslog relay that forwards many hosts, while one connection cannot fill more
-than a tenth of a session. A record of a scan beyond either limit is refused:
+than a tenth of a session. A [Thunderstorm service](#thor-thunderstorm) sends
+the collections of all submitting hosts over one connection; its connection is
+bound by the session limit alone. The limit per connection guards against a
+sender that invents scans by mistake, not against one that means to: such a
+sender can open several connections, and can send what a service sends. A record of a scan beyond either limit is refused:
 it is kept as a receiver diagnostic whose reason names the limit, counted as a
 rejected frame and in `limits.refused_records` of `GET /api/ingest`, and the
 session becomes degraded. The refusal is not remembered: once there is room,
 for example after a scan was removed, the scan's next record is received.
 Removed scans do not count.
+
+A connection whose first line is an HTTP request, as from a browser that
+opened the receiver port, is not a sender. The receiver answers it with
+`400 Bad Request` and a sentence that names the port's purpose, closes it,
+counts one transport error and logs the peer; none of its lines is kept, so a
+stray browser does not open a receiver case that holds only its header lines.
 
 Rejected frames are kept in `receiver-diagnostics.jsonl` up to 64 MiB
 (`--ingest-max-diagnostics-mib`). Past that, a rejected frame is still counted

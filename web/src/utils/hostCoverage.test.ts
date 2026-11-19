@@ -81,4 +81,20 @@ describe('deriveHostCoverage', () => {
     ]);
     expect(coverage.failedAttemptCount).toBe(2);
   });
+
+  it('leaves out a host that shows nothing but a Thunderstorm service', () => {
+    const service: IngestScanSummary = { hostname: 'storm', kind: 'thunderstorm_service', population_eligible: false };
+    const collection: IngestScanSummary = { hostname: 'web-01', kind: 'thunderstorm_collection', population_eligible: false };
+    const coverage = deriveHostCoverage([service, collection, complete('ws01')], ['STORM', 'web-01']);
+    expect(coverage.hosts.map((host) => host.hostname)).toEqual(['web-01', 'ws01']);
+    expect(coverage.uncoveredHostnames).toEqual(['web-01']);
+    expect(coverage.state).toBe('partial');
+  });
+
+  it('keeps a host that a THOR scan covered and that also runs a Thunderstorm service', () => {
+    const service: IngestScanSummary = { hostname: 'storm', kind: 'thunderstorm_service', population_eligible: false };
+    const coverage = deriveHostCoverage([service, complete('storm')]);
+    expect(coverage.coveredHostnames).toEqual(['storm']);
+    expect(coverage.state).toBe('complete');
+  });
 });

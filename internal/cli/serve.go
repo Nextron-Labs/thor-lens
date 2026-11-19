@@ -82,12 +82,12 @@ MCP:
   - --mcp-stdio serves MCP over stdio for the --case only, without the web
     server
 
-Profiles:
-  - Workstation, the default: the web interface and MCP on 127.0.0.1 without
-    a login, for the analyst on this system
-  - Service: --bind-address and --ingest-listen on a network address, as the
-    container image sets them. Other systems send THOR scans to the receiver
-    and reach MCP and the web interface with the access token
+Modes:
+  - Workstation, the default: imported THOR logs, with the web interface and
+    MCP on 127.0.0.1 without a login, for the analyst on this system
+  - Service: --ingest-listen, --bind-address or both, as the container image
+    sets them. Other systems send THOR scans to the receiver, or reach MCP
+    and the web interface with the access token
 
 Network access:
   - --bind-address 0.0.0.0 makes the web interface and MCP reachable from
@@ -141,7 +141,7 @@ func init() {
 	serveCmd.Flags().IntVar(&serveIngestMaxConnections, "ingest-max-connections", 1024, "Maximum concurrent THOR sender connections (1-65536)")
 	serveCmd.Flags().IntVar(&serveIngestMaxConnectionsPerSource, "ingest-max-connections-per-source", 0, "Maximum concurrent THOR sender connections from one source IP address (1 to --ingest-max-connections; 0, the default, means half of --ingest-max-connections)")
 	serveCmd.Flags().IntVar(&serveIngestMaxScans, "ingest-max-scans", ingest.DefaultMaxScans, "Maximum THOR scans one receive session holds; records of further scans are refused, kept as diagnostics and counted")
-	serveCmd.Flags().IntVar(&serveIngestMaxScansPerConnection, "ingest-max-scans-per-connection", ingest.DefaultMaxScansPerConnection, "Maximum THOR scans one sender connection carries; records of further scans are refused, kept as diagnostics and counted")
+	serveCmd.Flags().IntVar(&serveIngestMaxScansPerConnection, "ingest-max-scans-per-connection", ingest.DefaultMaxScansPerConnection, "Maximum THOR scans one sender connection carries; records of further scans are refused, kept as diagnostics and counted. The connection of a Thunderstorm service is exempt")
 	serveCmd.Flags().Int64Var(&serveIngestMaxDiagnosticsMiB, "ingest-max-diagnostics-mib", ingest.DefaultMaxDiagnosticBytes>>20, "MiB of rejected frames a receive session keeps as diagnostics; later ones are only counted")
 	serveCmd.Flags().Int64Var(&serveIngestMaxSessionMiB, "ingest-max-session-mib", 0, "MiB a receive session may store before receipt pauses until scans are removed (0: no limit)")
 	serveCmd.Flags().Int64Var(&serveIngestMinFreeMiB, "ingest-min-free-mib", 1024, "Free MiB to leave on the disk of the cases directory; below it receipt pauses until there is room again (0: no check)")
@@ -365,7 +365,7 @@ func printServeBanner(stdout, stderr io.Writer, cfg server.Config, receiver *ser
 	fmt.Fprintln(stdout)
 }
 
-// printServeAddress prints where the web interface listens, the profile and
+// printServeAddress prints where the web interface listens, the mode and
 // whether a request needs the access token; printAccessToken explains it.
 func printServeAddress(stdout io.Writer, cfg server.Config) {
 	bind := strings.TrimSpace(cfg.BindAddress)
@@ -384,10 +384,16 @@ func printServeAddress(stdout io.Writer, cfg server.Config) {
 		fmt.Fprintf(stdout, "   URL:  http://%s\n", net.JoinHostPort(bind, port))
 	}
 
-	if cfg.Profile() == server.ProfileService {
-		fmt.Fprintln(stdout, "   Profile: service (the web interface and MCP are reachable from other systems)")
-	} else {
-		fmt.Fprintln(stdout, "   Profile: workstation (the web interface and MCP are reachable on this system only)")
+	switch {
+	case cfg.OperatingMode() != server.ModeService:
+		fmt.Fprintln(stdout, "   Mode: workstation (imported files; the web interface and MCP are reachable on this system only)")
+	case !beyondLoopback:
+		// The receiver alone makes it a service.
+		fmt.Fprintln(stdout, "   Mode: service (receives THOR scans; the web interface and MCP are reachable on this system only)")
+	case cfg.ReceivesScans():
+		fmt.Fprintln(stdout, "   Mode: service (receives THOR scans; the web interface and MCP are reachable from other systems)")
+	default:
+		fmt.Fprintln(stdout, "   Mode: service (the web interface and MCP are reachable from other systems)")
 	}
 
 	switch {

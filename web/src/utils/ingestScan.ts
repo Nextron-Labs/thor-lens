@@ -28,10 +28,40 @@ export function scanState(scan: IngestScanSummary, lifecycle?: string): ScanStat
   return 'unknown';
 }
 
+/**
+ * What a Thunderstorm service sent instead of the scan of a host: its own
+ * records, or the findings of the files one host submitted to it.
+ */
+export function scanKindLabel(scan: IngestScanSummary): string | undefined {
+  if (scan.kind === 'thunderstorm_service') return 'Thunderstorm service';
+  if (scan.kind === 'thunderstorm_collection') return 'Thunderstorm collection';
+  return undefined;
+}
+
+/** What the kind badge of a scan row explains on hover. */
+export function scanKindDescription(scan: IngestScanSummary): string | undefined {
+  if (scan.kind === 'thunderstorm_service') {
+    return 'The records of the Thunderstorm service itself. It scanned no host.';
+  }
+  if (scan.kind === 'thunderstorm_collection') {
+    const service = scan.service_hostname ? ` ${scan.service_hostname}` : '';
+    return `Findings of the files this host submitted to the Thunderstorm service${service}. `
+      + 'Only submitted files were scanned, a file without a finding leaves no record, '
+      + 'and the service does not report when a collection ends.';
+  }
+  return undefined;
+}
+
+export function scanIsThunderstormService(scan: IngestScanSummary): boolean {
+  return scan.kind === 'thunderstorm_service';
+}
+
 /** The completion badge of a scan row. */
 export function scanCompletion(scan: IngestScanSummary): ScanStatusPresentation {
   if (scanIsConnected(scan)) return { color: 'blue', label: 'Receiving' };
   if (scanIsComplete(scan)) return { color: 'green', label: 'Complete' };
+  // A Thunderstorm stream names no end, so "not observed" would promise one.
+  if (scanKindLabel(scan)) return { color: 'gray', label: 'End not observable' };
   return { color: 'gray', label: 'Completion not observed' };
 }
 

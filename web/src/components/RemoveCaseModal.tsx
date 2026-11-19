@@ -2,10 +2,9 @@ import { Alert, Box, Button, Group, Loader, Modal, Stack, Text, TextInput } from
 import { IconAlertCircle, IconAlertTriangle, IconFolderOpen, IconLock, IconTrash } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
 import { getCaseRemovalPreview } from '../api/client';
-import type { CaseRemovalPreview, CaseSummary, CaseWorkCounts } from '../api/types';
-import { caseFacts } from '../utils/caseListing';
+import type { CaseRemovalPreview, CaseSummary } from '../api/types';
+import { caseFacts, savedWorkFacts } from '../utils/caseListing';
 import { formatUtcDateTime } from '../utils/eventTime';
-import { formatCount } from '../utils/format';
 import { readableError } from '../utils/ingestView';
 import { CaseFactLine } from './CaseList';
 import { RoleAlert } from './RoleAlert';
@@ -22,20 +21,6 @@ interface RemoveCaseModalProps {
   returnFocus: boolean;
   onClose: () => void;
   onConfirm: () => void;
-}
-
-function countOf(count: number, singular: string, plural: string): string {
-  return `${formatCount(count)} ${count === 1 ? singular : plural}`;
-}
-
-function savedWorkFacts(work: CaseWorkCounts): string[] {
-  return [
-    countOf(work.tags, 'tag', 'tags'),
-    countOf(work.comments, 'comment', 'comments'),
-    countOf(work.verdicts, 'verdict', 'verdicts'),
-    countOf(work.bookmarks, 'bookmark', 'bookmarks'),
-    countOf(work.agent_runs, 'agent run', 'agent runs'),
-  ];
 }
 
 /**

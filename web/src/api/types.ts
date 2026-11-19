@@ -49,10 +49,18 @@ export type IngestCompletionEvidence = 'partial_unknown' | 'reported_complete';
 export type IngestCoverageStatus = 'unknown' | 'count_consistent' | 'count_mismatch';
 export type IngestHealth = 'healthy' | 'degraded' | 'failed';
 
+// What a Thunderstorm service sent instead of the scan of a host: its own
+// records, or the findings of the files one host submitted to it.
+export type IngestScanKind = 'thunderstorm_service' | 'thunderstorm_collection';
+
 export interface IngestScanSummary {
   scan_ref?: string;
   hostname?: string;
   scan_id?: string;
+  // kind is absent for the scan of a host. service_hostname names, on a
+  // collection, the host of the Thunderstorm service that scanned the files.
+  kind?: IngestScanKind | string;
+  service_hostname?: string;
   connected?: boolean;
   active_connections?: number;
   startup_observed_at?: string;
@@ -125,6 +133,9 @@ export interface IngestSourceSummary {
   bytes?: number;
   diagnostics?: number;
   fallback?: boolean;
+  // Set once the source holds records that carry scan_id with a sample
+  // counter appended, as a THOR 11 Thunderstorm service logs them.
+  sample_scan_ids?: boolean;
 }
 
 export interface CaseIngestionMeta {
@@ -287,6 +298,10 @@ export interface CaseSummary {
   ingestion?: CaseIngestionMeta;
   // When a service last opened the case; only GET /api/cases sends it.
   last_opened?: string;
+  // The tags, comments, verdicts, bookmarks and agent runs in the case; only
+  // GET /api/cases sends it. Missing while a THOR Lens process has the case
+  // open, when the work could not be counted, and from an older server.
+  saved_work?: CaseWorkCounts;
 }
 
 // What the delete-case dialog shows besides the facts of the case card.
@@ -465,9 +480,9 @@ export interface MCPInfo {
 
 export interface ServerAppState {
   mode: 'setup' | 'ready';
-  // 'workstation' or 'service'; see utils/profile.ts. Earlier services
+  // 'workstation' or 'service'; see utils/operatingMode.ts. Earlier services
   // report none.
-  profile?: string;
+  operating_mode?: string;
   // Without hostnames, source_files, ingestion.scans and ingestion.sources,
   // and ingestion below without session.scans and session.sources, unless
   // include on GET /api/app-state asks for them.

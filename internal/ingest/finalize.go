@@ -129,7 +129,9 @@ func summaryFromManifest(state manifest, deniedConnections, transportErrors int6
 			// records that make the scan look complete.
 			scanHealth = maxHealth(scanHealth, HealthDegraded)
 		}
-		scan.PopulationEligible = ScanPopulationEligible(
+		// A Thunderstorm service scanned no host, and a collection covers
+		// only the files submitted (see thunderstorm.go).
+		scan.PopulationEligible = scan.Kind == "" && ScanPopulationEligible(
 			scanHealth, scan.Coverage, scan.FinishObserved, scan.PostFinishRecords, scan.ConflictingFinish,
 		)
 		if scan.PopulationEligible {
@@ -160,6 +162,12 @@ func scanCoverage(scan *manifestScan) CoverageState {
 	if scan == nil || scan.ReportedAssessments == nil || scan.ReportedMessages == nil {
 		return CoverageUnknown
 	}
+	if scan.Kind != "" {
+		// The report of a Thunderstorm service totals the findings of every
+		// sample, which the receiver keeps with the collections of the hosts
+		// that submitted them: the totals of one scan say nothing here.
+		return CoverageUnknown
+	}
 	if mapsEqual(scan.Assessments, scan.ReportedAssessments) && mapsEqual(scan.Messages, scan.ReportedMessages) {
 		return CoverageConsistent
 	}
@@ -179,8 +187,10 @@ func scanCoverage(scan *manifestScan) CoverageState {
 //   - THOR's Report totals match the records received (count-consistent); and
 //   - no record followed the marker and the markers do not conflict.
 //
-// The receiver applies this to every scan it reports, and the file importer to
-// the scans of finite inputs, so both mean the same thing.
+// The receiver applies this to every scan of a host it reports, and the file
+// importer to the scans of finite inputs, so both mean the same thing. What
+// the receiver reports of a Thunderstorm service is never eligible (see
+// thunderstorm.go).
 func ScanPopulationEligible(
 	health HealthState, coverage CoverageState, finishObserved bool, postFinishRecords int64, conflictingFinish bool,
 ) bool {

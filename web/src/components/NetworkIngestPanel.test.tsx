@@ -449,7 +449,7 @@ describe('NetworkIngestPanel collection setup', () => {
     renderReceiverPanel();
 
     await screen.findByText('Send THOR scans to this receiver');
-    expect(textOf('Use these details on each source system. Incoming scans are added to the received case below.')).toBeTruthy();
+    expect(textOf('Use these details on each source system. Incoming scans are added to the destination case.')).toBeTruthy();
     expect(senderCommand()).toBe('sudo ./thor-linux-64 --remote-log lens.example:9443:JSON:TCPTLS');
     expect(textOf('Run with administrative privileges on Linux.')).toBeTruthy();
     fireEvent.click(screen.getByRole('tab', { name: 'Windows' }));
@@ -494,7 +494,7 @@ describe('NetworkIngestPanel collection setup', () => {
     });
     expect(textOf('The receiver listens on 0.0.0.0:9443 and advertises lens.example:9443 to source systems.')).toBeTruthy();
     expect(textOf('These settings are read-only while the service is running. Source-network filtering restricts connection addresses; it does not authenticate senders.')).toBeTruthy();
-    expect(hasText('The receiver is bound to all interfaces, which is not a reachable THOR destination. Restart THOR Lens with --ingest-sender-address host:port to show a complete, copy-ready command.')).toBe(false);
+    expect(screen.queryByText(/in place of <THOR_LENS_HOST>/)).toBeNull();
   });
 
   it.each(['0.0.0.0:9514', '[::]:9514'])(
@@ -517,7 +517,7 @@ describe('NetworkIngestPanel collection setup', () => {
       expect(setting('Transmission')).toBe('TCP without TLS encryption');
       expect(setting('Source access')).toBe('Any reachable source');
       expect(textOf('Any reachable source can connect. Sender identity is not authenticated. Restrict access with --ingest-allow-cidr <CIDR>, for example --ingest-allow-cidr 192.168.178.0/24.')).toBeTruthy();
-      expect(textOf('The receiver is bound to all interfaces, which is not a reachable THOR destination. Restart THOR Lens with --ingest-sender-address host:port to show a complete, copy-ready command.')).toBeTruthy();
+      expect(textOf('Put the name or IP address under which the source systems reach this system in place of <THOR_LENS_HOST>. The receiver listens on every interface of its system, so THOR Lens cannot name the address; start it with --ingest-sender-address host:port to show a complete, copy-ready command.')).toBeTruthy();
       expect(textOf('No receive session yet')).toBeTruthy();
       expect(textOf('A session will appear here after the first THOR record arrives.')).toBeTruthy();
 
@@ -690,9 +690,11 @@ describe('NetworkIngestPanel collection setup', () => {
     renderReceiverPanel();
 
     await screen.findByText('Send THOR scans to this receiver');
-    expect(hasText('Receive case resumed after service restart')).toBe(shown);
+    expect(hasText('Receive case resumed after service restart.')).toBe(shown);
     if (shown) {
-      expect(textOf('THOR Lens found the unfinished automatic receiver case live when this service started and continued receiving into it. To start a new dated receiver case, stop receiving and seal this case, then restart THOR Lens with the same service command.')).toBeTruthy();
+      // What to do about it opens on request.
+      expect(button('How to start a new receiver case').getAttribute('aria-expanded')).toBe('false');
+      expect(textOf('THOR Lens found this unfinished automatic receiver case when the service started and continued receiving into it. To start a new dated receiver case, stop receiving and seal this case, then restart THOR Lens with the same service command.')).toBeTruthy();
     }
   });
 });

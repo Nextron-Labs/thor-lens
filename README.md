@@ -5,40 +5,66 @@ THOR audit logs. It imports or receives THOR evidence, serves a fast web UI for
 timeline and assessment-aware case review, and keeps analyst decisions and AI
 work separate from the immutable evidence.
 
-## Two Profiles
+## Two Modes
 
-THOR Lens is one program that runs in two profiles. They share the importer,
-the receiver, the storage and the MCP tools and differ only in the options of
-`thorlens serve`:
+THOR Lens is one program that runs in two modes. One rule separates them:
+
+- A **workstation** works on THOR logs that an analyst imports from files, and
+  only that analyst's system reaches it.
+- A **service** is THOR Lens with other systems taking part: they send it
+  their THOR scans over the network, or they reach its web interface and MCP,
+  or both.
 
 | | Workstation | Service |
 |---|---|---|
 | For | An analyst who examines THOR logs on their own system | A team or AI agents that work on the scans of many systems |
-| Start | `./thorlens serve` | The [container image](#container-image), or `./thorlens serve --bind-address 0.0.0.0 --ingest-listen 0.0.0.0:9443` |
+| Start | `./thorlens serve` | The [container image](#container-image), or `./thorlens serve --ingest-listen 0.0.0.0:9443 --bind-address 0.0.0.0` |
 | Evidence comes from | Files, imported in the browser or with `thorlens import` | THOR scans that send their log to the [network receiver](#network-ingestion); files as well |
-| Web interface and MCP | On `127.0.0.1`, without a login | On the network, with the [access token](#serving-on-a-network) |
+| Web interface and MCP | On `127.0.0.1`, without a login | On the network, with the [access token](#serving-on-a-network); on `127.0.0.1` when only the receiver is on |
 | Main interface | The web interface | MCP for AI clients; the web interface shows the receiver and the case |
 
-![The two profiles of THOR Lens: a workstation in blue, a service in green, on one shared core](images/profiles.svg)
+![The two modes of THOR Lens: a workstation in blue, a service in green, on one shared core](images/modes.svg)
 
-Nothing else separates them: a workstation can turn the receiver on, and a
-service imports files. The rest of this document describes the options one by
-one.
+### Which mode do I use?
 
-THOR Lens says which profile it runs in, in the color of the diagram: **blue**
+| You want to | Mode | Start |
+|---|---|---|
+| Examine the THOR log of one system, or the logs of a few, that you have as files | Workstation | `./thorlens serve`, then **Import logs** |
+| Reopen a case you imported earlier and continue | Workstation | `./thorlens serve`, then **Open case** |
+| Let a local AI client (Codex, Claude Code) work on a case on your own system | Workstation | `./thorlens serve`, then **Connect AI** |
+| Collect the scans of many systems as THOR runs on them | Service | The container image, or `--ingest-listen` |
+| Give a team or AI agents on other systems access to a case | Service | The container image, or `--bind-address` |
+| Run THOR Lens on a server, in Docker, for longer than one investigation | Service | The container image |
+
+A workstation has no network receiver: its start page offers the importer,
+the saved cases and **Connect AI**, and nothing about receiving. Start THOR
+Lens as a service to receive scans. A service imports files too, so a case can
+hold received scans and imported logs side by side.
+
+The mode is not a setting. It follows from two options of `thorlens serve`:
+THOR Lens is a service when the network receiver is on (`--ingest-listen`) or
+when the web interface and MCP listen beyond loopback (`--bind-address`), and
+a workstation otherwise. Everything else, from the importer to the MCP tools,
+is the same code in both. `GET /api/app-state` reports the mode as
+`operating_mode`. Its `mode` field is something else: whether a case is open
+(`ready`) or not (`setup`).
+
+THOR Lens says which mode it runs in, in the color of the diagram: **blue**
 for a workstation, **green** for a service.
 
-- The start banner of `thorlens serve` prints `Profile: workstation` or
-  `Profile: service`.
+- The start banner of `thorlens serve` prints `Mode: workstation` or
+  `Mode: service`, with what makes it one.
 - The web interface carries the color on the upper edge of its header and
-  names the profile in a badge next to the logo, on every view.
-- The start page opens with the profile, what reaches this service, whether it
-  asks for the access token, and how evidence arrives. A service lists the
-  network receiver and **Connect AI** first, a workstation the importer.
+  names the mode in a badge next to the logo, on every view.
+- The start page opens with the mode, what reaches the web interface and
+  MCP, whether it asks for the access token, and how evidence arrives. A
+  service lists the network receiver and **Connect AI** first, a workstation
+  the importer.
 
-The profile follows from one option: THOR Lens is a service when the web
-interface and MCP listen beyond loopback (`--bind-address`), and a workstation
-otherwise. `GET /api/app-state` reports it as `profile`.
+A service whose receiver is on while its web interface stays on `127.0.0.1`
+(`./thorlens serve --ingest-listen <address>:9443`) asks for no access token:
+only its own system reaches the web interface and MCP. Earlier versions called
+that a workstation.
 
 ## What It Does
 
@@ -194,6 +220,11 @@ a file import and on the [network receiver](#network-ingestion).
 | THOR text log | THOR 10 default output (`.txt`); THOR 11 with `--text` | Not supported | Not supported |
 | Syslog in `DEFAULT`, `CEF` or `SYSLOGKV` format, or over UDP | `--syslog` (THOR 10) or `--remote-log` (THOR 11) with one of these formats | — | Not supported |
 | HTML report, hash list and statistics CSV | written next to the logs by THOR 10 and THOR 11 | Not supported | Not supported |
+
+The network receiver also takes the log of a THOR Thunderstorm service, in
+either JSON version. It lists the findings of each host that submitted files
+as a Thunderstorm collection, which is not a scan of that host; see
+[THOR Thunderstorm](docs/network-ingestion.md#thor-thunderstorm).
 
 JSON log v2 is the format to use with THOR 10. Lens reads its records as scan
 output rather than as a forensic timeline:
@@ -582,7 +613,7 @@ Serve options:
 | `--ingest-max-connections` | Maximum concurrent THOR sender connections. Default: `1024`; accepted range: `1`–`65536`. |
 | `--ingest-max-connections-per-source` | Maximum concurrent THOR sender connections from one source IP address, so that one host or relay cannot take every connection. Default: half of `--ingest-max-connections` (`512`); accepted range: `1` to `--ingest-max-connections`. |
 | `--ingest-max-scans` | Maximum THOR scans one receive session holds. Records of further scans are refused, kept as receiver diagnostics and counted. Default: `10000`; accepted range: `1`–`1000000`. |
-| `--ingest-max-scans-per-connection` | Maximum THOR scans one sender connection carries, as a Syslog relay may. Records of further scans are refused like those past `--ingest-max-scans`. Default: `1000`; at most `--ingest-max-scans`. |
+| `--ingest-max-scans-per-connection` | Maximum THOR scans one sender connection carries, as a Syslog relay may. The connection of a THOR Thunderstorm service, which carries the collections of all submitting hosts, is exempt and bound by `--ingest-max-scans` alone. Records of further scans are refused like those past `--ingest-max-scans`. Default: `1000`; at most `--ingest-max-scans`. |
 | `--ingest-max-diagnostics-mib` | MiB of rejected frames a receive session keeps as diagnostics; later ones are counted but not kept. Default: `64`. |
 | `--ingest-max-session-mib` | MiB a receive session may store before receiving pauses until scans are removed. Default: `0`, no limit. |
 | `--ingest-min-free-mib` | Free MiB to leave on the disk of the cases directory; below it receiving pauses until there is room again. Default: `1024`; `0` turns the check off. |
@@ -637,10 +668,11 @@ shared secret without user accounts:
   stands for the token until it is closed or until **Sign out** in the header
   of the web interface. The cookie is derived from the token and is not the
   token itself.
-- **MCP clients and scripts.** Send `Authorization: Bearer <token>`. The
-  **Connect AI** tab shows the setup command for Codex, Claude Code and other
-  clients; they read the token from `THORLENS_AUTH_TOKEN` in their own
-  environment, so neither the page nor the command holds it:
+- **MCP clients and scripts.** Send `Authorization: Bearer <token>`.
+  **Connect AI**, a tab of the start page and a section of **Operations**,
+  shows the token on request and the setup command for Codex, Claude Code and
+  other clients. They read the token from `THORLENS_AUTH_TOKEN` in their own
+  environment, so the setup command does not hold it:
 
   ```bash
   curl -H "Authorization: Bearer $THORLENS_AUTH_TOKEN" http://lens.example.org:8080/api/app-state
@@ -660,7 +692,7 @@ writes a new token shows it, on a line of its own:
 
 ```text
    URL:  http://<address of this system>:8080 (listening on every interface, 0.0.0.0:8080)
-   Profile: service (the web interface and MCP are reachable from other systems)
+   Mode: service (the web interface and MCP are reachable from other systems)
    Access: the web interface, the API and MCP need the access token (see below)
    …
 
@@ -844,9 +876,10 @@ Use the command-line importer when importing an entire directory into one case.
 
 ### Network ingestion
 
-The optional receiver accepts THOR Syslog JSON/SYSLOGJSON over a separate TCP
-or TLS listener while the browser UI remains available only on loopback. For a
-typical workstation on a private network, one option is enough:
+The receiver accepts THOR Syslog JSON/SYSLOGJSON over a separate TCP or TLS
+listener. Turning it on makes THOR Lens a [service](#two-modes); the
+browser UI remains available only on loopback unless `--bind-address` opens it
+too. On a single system on a private network, one option is enough:
 
 ```bash
 ./thorlens serve --ingest-listen 192.168.178.36:9443
@@ -993,6 +1026,15 @@ Every card states the same facts, whether the case was imported or received:
 its records, its hosts when the metadata lists them, when it was created, and
 when it was last opened if THOR Lens has recorded that, in UTC. Long case names
 are shortened visually without changing the stored name.
+
+A badge on each card says whether the case was worked on. **No annotations**
+marks a case that was imported or received and that nobody has tagged,
+commented, bookmarked or assessed since, and on which no agent has run. A case
+with work shows the number of its annotations (tags, comments, verdicts and
+bookmarks together), and the badge's tooltip lists each count and the agent
+runs. A case on which agents ran without leaving an annotation says so. The
+badge is missing while a THOR Lens process has the case open, because its
+work is then not counted.
 
 | Action | Where | Result |
 |--------|-------|--------|
@@ -1176,8 +1218,11 @@ as the `playwright-report` artifact for 14 days.
   package, has a licence outside the allowlist in
   `.github/third-party-licenses.json`, or when a Go module's licence cannot be
   read from its licence file. The allowlist is MIT, MIT-0, ISC, 0BSD,
-  BSD-2-Clause, BSD-3-Clause, Apache-2.0, MPL-2.0, Zlib, Unlicense, CC0-1.0
-  and SQLite's blessing.
+  BSD-2-Clause, BSD-3-Clause, Apache-2.0, MPL-2.0, Zlib, Unlicense, CC0-1.0,
+  SQLite's blessing, and the SIL Open Font License 1.1 (OFL-1.1) for the two
+  fonts the web interface ships, Inter and JetBrains Mono. The OFL asks that
+  each copy carries the fonts' copyright notice and licence, which the notices
+  file does, and that the fonts are not sold on their own.
 - `go.mod` pins the Go toolchain; `actions/setup-go` installs that version in
   every job. Every action is pinned by commit SHA.
 - Dependabot (`.github/dependabot.yml`) proposes grouped monthly minor and
@@ -1515,7 +1560,7 @@ The local HTTP API has these route groups; the web UI uses most of them:
 
 | Group | Routes |
 |-------|--------|
-| Setup and case lifecycle | `GET /api/app-state`, `GET /api/cases`, `GET /api/cases/{name}/system-info`, `GET /api/cases/{name}/removal-preview`, `POST /api/cases/{name}/activate`, `POST /api/case/close`, `DELETE /api/cases/{name}` |
+| Setup and case lifecycle | `GET /api/app-state`, `GET /api/access-token`, `GET /api/cases`, `GET /api/cases/{name}/system-info`, `GET /api/cases/{name}/removal-preview`, `POST /api/cases/{name}/activate`, `POST /api/case/close`, `DELETE /api/cases/{name}` |
 | Service operations | `GET /api/operations` |
 | Browser imports | `POST /api/imports`, `GET /api/imports/{id}`, `POST /api/imports/{id}/cancel`, `GET /api/imports/{id}/diagnostics` |
 | Network ingestion | `GET /api/ingest`, `POST /api/ingest/finalize`, `POST /api/ingest/stop`, `POST /api/ingest/scans/{scan_ref}/removal-preview`, `DELETE /api/ingest/scans/{scan_ref}` |
@@ -1887,6 +1932,16 @@ It is absent for a case that no service which locks cases has opened. An open
 that fails after taking the lock, and `import --replace` of the case, which locks
 it too, also set it. `GET /api/app-state` does not send it.
 
+Each case's `saved_work` counts what was left on its evidence: `tags`,
+`comments`, `verdicts`, `bookmarks`, and `agent_runs`, as the
+[removal preview](#managing-cases) counts them (deleted comments, and the tag
+and comment that record a verdict, are not counted). A case that was imported
+and never worked on has all five at `0`. The counts are read from the case's
+databases read-only and kept until one of those files changes. `saved_work` is
+absent for a case that this service or another THOR Lens process has open, and
+when the work could not be counted; `GET /api/app-state` does not send it.
+Earlier versions sent no `saved_work`.
+
 Closing a case is guarded against stale clients. Read the current
 `mcp.case_activation_id` from `GET /api/app-state`, then send it quoted in the
 close request as `If-Match: "<case_activation_id>"`. `POST /api/case/close`
@@ -1952,6 +2007,11 @@ points:
   `HttpOnly`, `SameSite=Lax`, without a lifetime, and `Secure` when a reverse
   proxy reports `X-Forwarded-Proto: https`. `POST /sign-out` removes it. Both
   refuse a form on another site.
+- `GET /api/access-token` answers a request that carries the token or the
+  cookie with `{"token": "…", "variable": "THORLENS_AUTH_TOKEN"}`; **Connect
+  AI** asks it for **Show access token**. A browser that is signed in can
+  therefore read the token itself, so sign out on a system you share. A
+  service without a token answers `404`.
 - The `Host` header may name any host, because the service is reached under
   the names of its system; a request without a `Host` still answers `403`. A
   page on another site has no token to send.

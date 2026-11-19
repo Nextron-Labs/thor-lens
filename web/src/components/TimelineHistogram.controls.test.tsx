@@ -154,7 +154,7 @@ function stubContainerBox() {
   return { container, xOf: (index: number) => contentLeft + index * (barWidth + 1) + barWidth / 2 };
 }
 
-const selectedBars = () => bucketCells().map((cell) => cell.style.opacity === '1');
+const selectedBars = () => bucketCells().map((cell) => cell.dataset.selected === 'true');
 
 describe('TimelineHistogram header', () => {
   it.each([

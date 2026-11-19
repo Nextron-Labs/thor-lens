@@ -130,6 +130,8 @@ type findHostsResponse struct {
 type populationScanResponse struct {
 	Hostname                      string     `json:"hostname"`
 	ScanID                        string     `json:"scan_id"`
+	Kind                          string     `json:"kind,omitempty"`
+	ServiceHostname               string     `json:"service_hostname,omitempty"`
 	Tracked                       bool       `json:"tracked"`
 	State                         string     `json:"state"`
 	StateBasis                    string     `json:"state_basis"`
@@ -243,7 +245,7 @@ func (h *Handler) registerPopulationTools() {
 	), h.handleGetHost)
 
 	h.addTool(mcp.NewTool("list_scans",
-		mcp.WithDescription("List observed composite (hostname, scan_id) identities and their defensible Lens state. Receiving means the ingestion lifecycle is open and no completion marker has been observed; it does not prove the THOR process is running."),
+		mcp.WithDescription("List observed composite (hostname, scan_id) identities and their defensible Lens state. Receiving means the ingestion lifecycle is open and no completion marker has been observed; it does not prove the THOR process is running. kind is absent for the scan of a host; thunderstorm_collection is the findings of the files one host submitted to a Thunderstorm service (service_hostname), and thunderstorm_service the service's own records. Neither is a scan of a host or population eligible, and completion_not_observable says that the stream names no end of them."),
 		mcp.WithString("hostname", mcp.Description("Optional exact hostname filter (case-insensitive)")),
 		mcp.WithString("scan_id", mcp.Description("Optional exact scan ID filter; scan IDs are not globally unique")),
 		mcp.WithArray("states", mcp.Description("Optional scan states to list"), mcp.WithStringEnumItems([]string{"receiving", "complete", "partial", "unknown"}), mcp.UniqueItems(true)),
@@ -1614,7 +1616,8 @@ func toPopulationScanResponse(scan storage.PopulationScanSummary) populationScan
 		eligible = &value
 	}
 	return populationScanResponse{
-		Hostname: scan.Hostname, ScanID: scan.ScanID, Tracked: scan.Tracked, State: scan.ScanState,
+		Hostname: scan.Hostname, ScanID: scan.ScanID, Kind: scan.Kind, ServiceHostname: scan.ServiceHostname,
+		Tracked: scan.Tracked, State: scan.ScanState,
 		StateBasis: populationScanStateBasis(scan), CompletionEvidence: scan.CompletionEvidence,
 		Coverage: scan.Coverage, PopulationEligible: eligible, ReceivedRecords: scan.ReceivedRecords,
 		QueryableTimelineRows: scan.QueryableTimelineRows, QueryableSourceRecords: scan.QueryableSourceRecords,
@@ -1626,6 +1629,13 @@ func toPopulationScanResponse(scan storage.PopulationScanSummary) populationScan
 func populationScanStateBasis(scan storage.PopulationScanSummary) string {
 	if !scan.Tracked {
 		return "events_only_untracked"
+	}
+	if scan.CompletionEvidence == storage.ScanCompletionNotObservable {
+		// A Thunderstorm stream names no end of a collection.
+		if scan.ScanState == string(storage.ScanStateReceiving) {
+			return "ingestion_open_completion_not_observable"
+		}
+		return "sealed_completion_not_observable"
 	}
 	switch scan.ScanState {
 	case string(storage.ScanStateComplete):

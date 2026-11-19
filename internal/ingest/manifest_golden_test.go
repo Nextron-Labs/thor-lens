@@ -47,7 +47,7 @@ const goldenManifestFile = `{
 	"unstored_diagnostics": 19,
 	"scan_log": {
 		"file": "manifest-scans-00000000000000aa.jsonl",
-		"bytes": 1573,
+		"bytes": 1657,
 		"base": 17
 	},
 	"diagnostic_source": {
@@ -59,7 +59,8 @@ const goldenManifestFile = `{
 		"records": 14,
 		"bytes": 96,
 		"diagnostics": 15,
-		"fallback": true
+		"fallback": true,
+		"sample_scan_ids": true
 	},
 	"unattributed_frames": 20,
 	"health_causes": {
@@ -89,13 +90,16 @@ const goldenScanLog = `{
 		"records": 10,
 		"bytes": 4000,
 		"diagnostics": 1,
-		"fallback": true
+		"fallback": true,
+		"sample_scan_ids": true
 	},
 	"scan": {
 		"key": "host-a\u0000scan-a",
 		"scan_ref": "scan-00aa",
 		"hostname": "HOST-A",
 		"scan_id": "scan-a",
+		"kind": "thunderstorm_collection",
+		"service_hostname": "HOST-S",
 		"records": 10,
 		"first_received_at": "2026-10-01T08:00:02Z",
 		"last_received_at": "2026-10-01T08:00:50Z",
@@ -264,7 +268,7 @@ const goldenManifestSummary = `{
 	"lifecycle": "finalization_failed",
 	"health": "degraded",
 	"completeness": "partial_unknown",
-	"coverage": "count_mismatch",
+	"coverage": "unknown",
 	"records": 11,
 	"bytes": 4096,
 	"rejected": 6,
@@ -285,7 +289,8 @@ const goldenManifestSummary = `{
 			"records": 10,
 			"bytes": 4000,
 			"diagnostics": 1,
-			"fallback": true
+			"fallback": true,
+			"sample_scan_ids": true
 		},
 		{
 			"name": "receiver-diagnostics.jsonl",
@@ -294,7 +299,8 @@ const goldenManifestSummary = `{
 			"records": 14,
 			"bytes": 96,
 			"diagnostics": 15,
-			"fallback": true
+			"fallback": true,
+			"sample_scan_ids": true
 		}
 	],
 	"scans": [
@@ -302,6 +308,8 @@ const goldenManifestSummary = `{
 			"scan_ref": "scan-00aa",
 			"hostname": "HOST-A",
 			"scan_id": "scan-a",
+			"kind": "thunderstorm_collection",
+			"service_hostname": "HOST-S",
 			"records": 10,
 			"first_received_at": "2026-10-01T08:00:02Z",
 			"last_received_at": "2026-10-01T08:00:50Z",
@@ -336,7 +344,7 @@ const goldenManifestSummary = `{
 			"last_peer": "198.51.100.7",
 			"several_peers": true,
 			"rejected_frames": 23,
-			"coverage": "count_mismatch",
+			"coverage": "unknown",
 			"population_eligible": false
 		}
 	],
@@ -473,17 +481,18 @@ func goldenManifestFixture() manifest {
 		FirstReceivedAt: goldenTime(1), LastReceivedAt: goldenTime(59), FinalizedAt: goldenTime(58),
 		AllowPartial: true, Error: "finalization did not complete and must be retried",
 		RefusedRecords: 18, UnstoredDiagnostics: 19,
-		ScanLog: &manifestScanLog{File: goldenScanLogFile, Bytes: 1573, Base: 17},
+		ScanLog: &manifestScanLog{File: goldenScanLogFile, Bytes: 1657, Base: 17},
 		Sources: map[string]*manifestSource{key: {
 			Key: key, RelativePath: "sources/HOST-A_scan-a_00aa.jsonl", SourceEvidence: timeline.SourceEvidence{
 				Name: "HOST-A_scan-a_00aa.jsonl", Hostname: "HOST-A", ScanID: "scan-a",
-				Records: 10, Bytes: 4000, Diagnostics: 1, Fallback: true,
+				Records: 10, Bytes: 4000, Diagnostics: 1, Fallback: true, SampleScanIDs: true,
 			},
 		}},
 		Scans: map[string]*manifestScan{key: {
 			Key: key, ScanRef: "scan-00aa",
 			ScanEvidence: timeline.ScanEvidence{
 				Hostname: "HOST-A", ScanID: "scan-a", Records: 10,
+				Kind: timeline.ScanKindThunderstormCollection, ServiceHostname: "HOST-S",
 				FirstReceivedAt: goldenTime(2), LastReceivedAt: goldenTime(50),
 				StartupObservedAt: goldenTime(3), StartupTimeBasis: ScanTimeBasisTHORStartupRecord,
 				LastErrorMessage: "lock failed", LastErrorAt: goldenTime(40), LastErrorTimeBasis: ScanTimeBasisTHORRecord,
@@ -504,7 +513,7 @@ func goldenManifestFixture() manifest {
 		Diagnostic: &manifestSource{
 			Key: "diagnostic", RelativePath: diagnosticFileName, SourceEvidence: timeline.SourceEvidence{
 				Name: diagnosticFileName, Hostname: "HOST-C", ScanID: "scan-c",
-				Records: 14, Bytes: 96, Diagnostics: 15, Fallback: true,
+				Records: 14, Bytes: 96, Diagnostics: 15, Fallback: true, SampleScanIDs: true,
 			},
 		},
 		UnattributedFrames: 20, HealthCauses: map[string]int64{"refused_records": 21},
@@ -543,7 +552,8 @@ func goldenMinimalManifestFixture() manifest {
 // singleFileFixture returns what reading state from a version-1 manifest
 // yields: the receiver names no scan log for it until Open upgrades it, and
 // the counters of the receiver limits came later, as did the senders, the
-// rejected frames and the health causes.
+// rejected frames, the health causes and what the receiver keeps of a
+// Thunderstorm service.
 func singleFileFixture(state manifest) manifest {
 	state.Version, state.ScanLog = manifestVersionSingleFile, &manifestScanLog{}
 	state.RefusedRecords, state.UnstoredDiagnostics = 0, 0
@@ -552,27 +562,48 @@ func singleFileFixture(state manifest) manifest {
 	for key, scan := range state.Scans {
 		earlier := cloneManifestScan(scan)
 		earlier.FirstPeer, earlier.LastPeer, earlier.SeveralPeers, earlier.RejectedFrames = "", "", false, 0
+		earlier.Kind, earlier.ServiceHostname = "", ""
 		scans[key] = &earlier
 	}
 	state.Scans = scans
+	sources := make(map[string]*manifestSource, len(state.Sources))
+	for key, source := range state.Sources {
+		earlier := *source
+		earlier.SampleScanIDs = false
+		sources[key] = &earlier
+	}
+	state.Sources = sources
+	if state.Diagnostic != nil {
+		earlier := *state.Diagnostic
+		earlier.SampleScanIDs = false
+		state.Diagnostic = &earlier
+	}
 	return state
 }
 
 // singleFileSummary is the summary of a version-1 manifest: summary without
-// the keys that came later.
+// the keys that came later. Its scan has no kind, so it is the scan of a
+// host, whose report totals are compared with its records.
 func singleFileSummary(t *testing.T, summary string) string {
 	t.Helper()
 	var value map[string]any
 	if err := json.Unmarshal([]byte(summary), &value); err != nil {
 		t.Fatal(err)
 	}
+	value["coverage"] = string(CoverageMismatch)
+	for _, scan := range value["scans"].([]any) {
+		scan.(map[string]any)["coverage"] = string(CoverageMismatch)
+	}
 	for _, key := range []string{"unattributed_frames", "health_causes", "health_acknowledgements"} {
 		delete(value, key)
 	}
 	for _, scan := range value["scans"].([]any) {
-		for _, key := range []string{"first_peer", "last_peer", "several_peers", "rejected_frames"} {
+		for _, key := range []string{"first_peer", "last_peer", "several_peers", "rejected_frames", "kind", "service_hostname"} {
 			delete(scan.(map[string]any), key)
 		}
+	}
+	for _, source := range value["sources"].([]any) {
+		delete(source.(map[string]any), "sample_scan_ids")
 	}
 	data, err := json.Marshal(value)
 	if err != nil {

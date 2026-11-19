@@ -70,6 +70,7 @@ export const HistogramBar = memo(function HistogramBar({
       <Box
         ref={(node) => registerBucket(index, node)}
         data-timeline-bucket={index}
+        data-selected={selected ? 'true' : undefined}
         role="button"
         tabIndex={tabbable ? 0 : -1}
         aria-label={model.ariaLabel}
@@ -80,7 +81,9 @@ export const HistogramBar = memo(function HistogramBar({
           flexShrink: 0,
           height: '100%',
           position: 'relative',
-          opacity: selected ? 1 : dimmed ? 0.3 : 0.8,
+          // A bar has its score colour in full; only the bars outside a
+          // selection are dimmed.
+          opacity: dimmed ? 0.3 : 1,
           transition: dragging ? 'none' : 'opacity 0.15s',
         }}
       >
