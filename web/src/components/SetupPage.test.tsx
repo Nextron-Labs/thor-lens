@@ -1585,7 +1585,10 @@ describe('SetupPage with an open case', () => {
     route('GET /api/app-state', () => json({ mode: 'ready', active_case: activeCase, mcp: activeMCP }));
     const { onReady } = renderSetupPage({ initialActiveCase: activeCase, initialMCP: activeMCP });
     await settle();
-    // The launcher reports the active case once.
+    // The page was shown beside the open case and does not leave for it:
+    // the analyst opens the case from here.
+    expect(onReady).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Return to active analysis' }));
     expect(onReady).toHaveBeenCalledTimes(1);
     expect(onReady).toHaveBeenCalledWith('alpha', 'timeline');
     expect(screen.getByText(/Import is paused while case/)).toBeTruthy();

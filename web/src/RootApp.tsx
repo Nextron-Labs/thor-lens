@@ -88,6 +88,20 @@ export default function RootApp() {
     }
     if (appState.mode === 'ready' && activeCaseName) {
       const addressFits = !address.caseName || address.caseName === activeCaseName;
+      // A service greets with its start page, like a workstation, and names
+      // the open case there. An address that names a case, a view or a
+      // filter is a reload or a link, and opens what it names.
+      if (
+        pageLoad && !notice && window.location.search === ''
+        && resolveOperatingMode(appState.operating_mode, appState.mcp) === 'service'
+      ) {
+        setSetupInitialTab(
+          requestedSetupTab
+          ?? (appState.mcp?.binding_mode === 'receiver' ? 'receiver' : 'cases'),
+        );
+        setBootstrap({ status: 'setup', appState });
+        return;
+      }
       setBootstrap({
         status: 'ready',
         caseKey: activeCaseName,

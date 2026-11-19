@@ -25,6 +25,9 @@ interface LauncherStateOptions {
  * receiver and the MCP status. It is read from /api/app-state every five
  * seconds, on focus and when the page becomes visible. A case that becomes
  * active is reported through onReady once, unless the page shows an import.
+ * The case that was open when the page was shown (initialActiveCase) is not
+ * one that became active: a service shows its start page beside it, and the
+ * page stays until the analyst opens the case.
  */
 export function useLauncherState({
   initialActiveCase,
@@ -34,6 +37,7 @@ export function useLauncherState({
   onReady,
 }: LauncherStateOptions) {
   const readyTransitionReportedRef = useRef(false);
+  const shownBesideCaseRef = useRef(initialActiveCase?.name ?? null);
   const jobStatusRef = useRef(importStatus);
   const [activeServiceCase, setActiveServiceCase] = useState<CaseSummary | null>(
     initialActiveCase ?? null,
@@ -90,12 +94,15 @@ export function useLauncherState({
           // while its summary is on screen. Do not navigate away from an import
           // this page owns; "Open Timeline" and "Back to import" are its exits.
           if (jobStatusRef.current) return;
+          if (activeCaseName === shownBesideCaseRef.current) return;
           reportReady(
             activeCaseName,
             appState.mcp?.binding_mode === 'receiver' ? 'operations' : 'timeline',
           );
         } else {
           readyTransitionReportedRef.current = false;
+          // Once that case is closed, the next one to open is a new one.
+          shownBesideCaseRef.current = null;
         }
       } catch (error: unknown) {
         if (!stopped && !(error instanceof DOMException && error.name === 'AbortError')) {

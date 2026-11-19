@@ -567,3 +567,76 @@ describe('App when another tab moves the case', () => {
     )).toBeTruthy();
   });
 });
+
+// A service greets with its start page, as a workstation does, also while its
+// receiver case is open. The page names the open case and stays until the
+// analyst opens it; an address that names something is a reload or a link.
+describe('A service with an open case', () => {
+  const serviceState = (caseName: string): ServerAppState => ({
+    ...readyState(caseName),
+    operating_mode: 'service',
+    mcp: { ...mcpInfo(caseName), binding_mode: 'receiver' },
+  });
+  // The start page's headline beside an open case, and without one.
+  const BESIDE_CASE = 'Monitor this THOR Lens service';
+  const startHeading = () => screen.queryByRole('heading', { name: BESIDE_CASE });
+  const refocus = async () => {
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    await settle();
+  };
+
+  beforeEach(() => {
+    appState = serviceState(CASE_NAME);
+  });
+
+  it('opens on the start page, names the case and stays there', async () => {
+    openPage('/');
+
+    expect(await screen.findByRole('heading', { name: BESIDE_CASE })).toBeTruthy();
+    expect(screen.getByText('Current case')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Return to active analysis' })).toBeTruthy();
+    // The page reads the service state when it is shown and on focus.
+    await refocus();
+    expect(startHeading()).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Operations' })).toBeNull();
+    expect(window.location.search).toBe('');
+  });
+
+  it('opens the case in Operations from the start page', async () => {
+    openPage('/');
+    fireEvent.click(await screen.findByRole('button', { name: 'Return to active analysis' }));
+
+    expect(await screen.findByRole('heading', { name: 'Operations' })).toBeTruthy();
+    expect(currentView()).toBe('Operations');
+    await waitFor(() => expect(address().get('case')).toBe(CASE_NAME));
+  });
+
+  it('opens what an address names instead of the start page', async () => {
+    openPage(`/?case=${CASE_NAME}&view=operations`);
+
+    expect(await screen.findByRole('heading', { name: 'Operations' })).toBeTruthy();
+    expect(startHeading()).toBeNull();
+  });
+
+  it('follows a case that opens after the shown one was closed', async () => {
+    openPage('/');
+    await screen.findByRole('heading', { name: BESIDE_CASE });
+
+    appState = { mode: 'setup', operating_mode: 'service', mcp: { ...mcpInfo(''), available: false, case_activation_id: undefined } };
+    await refocus();
+    expect(await screen.findByRole('heading', { name: /Collect THOR scans/ })).toBeTruthy();
+    appState = serviceState(OTHER_CASE);
+    await refocus();
+
+    expect(await screen.findByRole('heading', { name: 'Operations' })).toBeTruthy();
+    await waitFor(() => expect(address().get('case')).toBe(OTHER_CASE));
+  });
+
+  it('a workstation opens its case at once', async () => {
+    appState = readyState(CASE_NAME);
+    await openTimeline('/');
+
+    expect(currentView()).toBe('Timeline');
+    expect(startHeading()).toBeNull();
+  });
+});
