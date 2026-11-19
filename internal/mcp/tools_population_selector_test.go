@@ -285,17 +285,17 @@ func TestMCPPopulationConditionRefusals(t *testing.T) {
 		"exact string":           {map[string]any{"condition": map[string]any{"exact": "object_type=file"}}, "condition.exact must be a JSON object", nil},
 		"exact array":            {map[string]any{"condition": map[string]any{"exact": []any{"object_type"}}}, "condition.exact must be a JSON object", nil},
 		"five exact predicates":  {exact(map[string]any{"object_type": "file", "title": "t", "entity": "e", "module": "m", "level": "l"}), "condition.exact accepts at most 4 predicates", nil},
-		"non-string exact value": {exact(map[string]any{"object_type": 42}), "condition.exact values must be non-empty strings", map[string]any{"field": "object_type"}},
-		"object exact value":     {exact(map[string]any{"object.hashes": map[string]any{"sha256": "x"}}), "condition.exact values must be non-empty strings", map[string]any{"field": "object.hashes"}},
-		"null exact value":       {exact(map[string]any{"module": nil}), "condition.exact values must be non-empty strings", map[string]any{"field": "module"}},
-		"blank exact value":      {exact(map[string]any{"module": "  "}), "condition.exact values must be non-empty strings", map[string]any{"field": "module"}},
+		"non-string exact value": {exact(map[string]any{"object_type": 42}), "condition.exact values must be non-empty strings or lists of them", map[string]any{"field": "object_type"}},
+		"object exact value":     {exact(map[string]any{"object.hashes": map[string]any{"sha256": "x"}}), "condition.exact values must be non-empty strings or lists of them", map[string]any{"field": "object.hashes"}},
+		"null exact value":       {exact(map[string]any{"module": nil}), "condition.exact values must be non-empty strings or lists of them", map[string]any{"field": "module"}},
+		"blank exact value":      {exact(map[string]any{"module": "  "}), "condition.exact values must be non-empty strings or lists of them", map[string]any{"field": "module"}},
 		"long exact value": {
 			exact(map[string]any{"entity": strings.Repeat("x", maxPopulationExactValueBytes+1)}),
 			"condition.exact value is too long", map[string]any{"field": "entity", "max_bytes": float64(maxPopulationExactValueBytes)},
 		},
-		"score only":                {map[string]any{"condition": map[string]any{"min_score": 70}}, "condition requires query or at least one exact predicate", map[string]any{"hint": "Score bounds alone do not define a finding or characteristic."}},
-		"blank query only":          {map[string]any{"condition": map[string]any{"query": "   "}}, "condition requires query or at least one exact predicate", nil},
-		"empty exact only":          {exact(map[string]any{}), "condition requires query or at least one exact predicate", nil},
+		"score only":                {map[string]any{"condition": map[string]any{"min_score": 70}}, "condition requires query or at least one predicate", map[string]any{"hint": "Give query or a predicate under exact, contains, starts_with or ends_with. Score bounds and exclude alone do not define a finding or characteristic."}},
+		"blank query only":          {map[string]any{"condition": map[string]any{"query": "   "}}, "condition requires query or at least one predicate", nil},
+		"empty exact only":          {exact(map[string]any{}), "condition requires query or at least one predicate", nil},
 		"string min score":          {withQuery("min_score", "70"), "condition.min_score must be a number", nil},
 		"boolean max score":         {withQuery("max_score", true), "condition.max_score must be a number", nil},
 		"negative min score":        {withQuery("min_score", -1), "condition.min_score must be between 0 and 100", nil},
@@ -342,6 +342,10 @@ func TestMCPGetSchemaDescribesThePopulationSelector(t *testing.T) {
 	}
 	decodeToolResult(t, callPopulationTool(t, handler, "get_schema", nil), &schema)
 	want := `{"default_distribution_fields":["object_type","module","entity","title","score_band","path","sha256","sha1","md5"],` +
+		`"further_distribution_fields":["level","record_kind","object_id"],` +
+		`"condition_predicate_groups":["exact","contains","starts_with","ends_with"],` +
+		`"condition_exclude":"condition.exclude takes query and the same predicate groups; an event that matches any part of it is left out",` +
+		`"statistics_include_parts":["counts","distributions","samples","present_fields"],` +
 		`"identity_units":["source_records","hosts","composite_hostname_scan_id"],` +
 		`"pivot_default_match_fields":["object_type","entity"],` +
 		`"relationship_note":"Shared characteristics and prevalence are population observations, not forensic evidence relationships.",` +

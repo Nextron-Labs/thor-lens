@@ -30,6 +30,7 @@ const (
 // which claim a destructive, open-world tool, and TestToolAnnotationsByClass
 // fails.
 var toolClassByName = map[string]toolClass{
+	"count_conditions":          readClass,
 	"find_hosts":                readClass,
 	"find_related_events":       readClass,
 	"get_bookmarked_events":     readClass,

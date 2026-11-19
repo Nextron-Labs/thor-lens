@@ -7,6 +7,7 @@ import (
 	"math"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"testing"
 
@@ -82,6 +83,7 @@ var toolClasses = map[string]string{
 	"bulk_add_tag":                  "annotate",
 	"bulk_add_to_selection":         "annotate",
 	"create_selection":              "annotate",
+	"count_conditions":              "read",
 	"find_hosts":                    "read",
 	"find_related_events":           "read",
 	"get_bookmarked_events":         "read",
@@ -463,9 +465,12 @@ var argumentGateKeywords = map[string]bool{"type": true, "description": true, "e
 // handlers are lenient where that is harmless: an empty match_fields selects
 // the default fields, and repeated fields or states are dropped.
 var argumentsWithHandlerRules = map[string]string{
+	"count_conditions.conditions":       "item count, and each item as a condition: TestToolsListHandlerEnforcedKeywords, TestCountConditionsRefusals",
 	"find_hosts.condition":              "fields, bounds and predicate count: TestToolsListHandlerEnforcedKeywords",
 	"find_hosts.match_fields":           "item count and length: TestToolsListHandlerEnforcedKeywords",
 	"get_event_statistics.condition":    "fields, bounds and predicate count: TestToolsListHandlerEnforcedKeywords",
+	"get_event_statistics.fields":       "item count and length: TestToolsListHandlerEnforcedKeywords; a repeated field is distributed once",
+	"get_event_statistics.include":      "uniqueItems: a repeated part is included once",
 	"get_event_statistics.match_fields": "item count and length: TestToolsListHandlerEnforcedKeywords",
 	"list_scans.states":                 "uniqueItems: repeated states select the same scans",
 }
@@ -593,6 +598,25 @@ func forbiddenArgumentValues(name string, schema map[string]any) []forbiddenArgu
 func TestToolsListHandlerEnforcedKeywords(t *testing.T) {
 	handler := newPopulationContractHandler(t)
 	pivot := "aaaaaaaaaaaaaaaa"
+	tooManyValues := make([]any, storage.MaxPopulationPredicateValues+1)
+	for index := range tooManyValues {
+		tooManyValues[index] = fmt.Sprintf("value-%d", index)
+	}
+	query := map[string]any{"query": "Temp"}
+	for _, test := range []struct {
+		breaks, tool string
+		args         map[string]any
+		want         []string
+	}{
+		{"fields maxItems", "get_event_statistics", map[string]any{"condition": query, "fields": []any{"module", "title", "entity", "level", "path", "sha256", "sha1", "md5", "object_id"}}, []string{"fields", "8"}},
+		{"fields items minLength", "get_event_statistics", map[string]any{"condition": query, "fields": []any{""}}, []string{"Invalid distribution field"}},
+		{"conditions maxItems", "count_conditions", map[string]any{"conditions": slices.Repeat([]any{query}, maxCountedConditions+1)}, []string{"conditions", "12"}},
+		{"conditions minItems", "count_conditions", map[string]any{"conditions": []any{}}, []string{"conditions is required"}},
+		{"conditions items additionalProperties", "count_conditions", map[string]any{"conditions": []any{query, map[string]any{"query": "Temp", "not_a_field": true}}}, []string{"conditions[1]", "not_a_field"}},
+	} {
+		result := dispatchTool(t, handler, test.tool, test.args)
+		assertToolErrorMentions(t, test.tool+" "+test.breaks, result, test.want...)
+	}
 	for _, tool := range []string{"get_event_statistics", "find_hosts"} {
 		tests := []struct {
 			breaks string
@@ -604,6 +628,8 @@ func TestToolsListHandlerEnforcedKeywords(t *testing.T) {
 			{"condition additionalProperties", map[string]any{"condition": map[string]any{"query": "Temp", "not_a_field": true}}, []string{"not_a_field"}},
 			{"condition.min_score maximum", map[string]any{"condition": map[string]any{"query": "Temp", "min_score": 101}}, []string{"condition.min_score"}},
 			{"condition.exact maxProperties", map[string]any{"condition": map[string]any{"exact": map[string]any{"title": "a", "entity": "b", "module": "c", "level": "d", "object_id": "e"}}}, []string{"condition.exact", "4"}},
+			{"condition.contains value maxItems", map[string]any{"condition": map[string]any{"contains": map[string]any{"title": tooManyValues}}}, []string{"condition.contains", "20"}},
+			{"condition.exclude additionalProperties", map[string]any{"condition": map[string]any{"query": "Temp", "exclude": map[string]any{"not_a_field": true}}}, []string{"condition.exclude", "not_a_field"}},
 		}
 		for _, test := range tests {
 			result := dispatchTool(t, handler, tool, test.args)

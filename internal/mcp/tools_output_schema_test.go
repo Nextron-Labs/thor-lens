@@ -53,6 +53,20 @@ func TestPopulationToolResultsConformToTheirOutputSchema(t *testing.T) {
 		{"receiver case, pivot page", received, "find_hosts", map[string]any{"event_id": "aaaaaaaaaaaaaaaa", "limit": 1}},
 		{"receiver case", received, "find_hosts", map[string]any{"condition": map[string]any{"query": "Temp"}}},
 		{"receiver case, no match", received, "find_hosts", map[string]any{"condition": noMatch}},
+		{"receiver case, every predicate group", received, "get_event_statistics", map[string]any{"condition": map[string]any{
+			"query": "TeamViewer", "exact": map[string]any{"object_type": []any{"file", "process"}}, "contains": map[string]any{"entity": "teamviewer"},
+			"starts_with": map[string]any{"entity": "c:"}, "ends_with": map[string]any{"title": ".exe"},
+			"exclude": map[string]any{"query": "Temp", "exact": map[string]any{"module": "Nothing"}},
+		}}},
+		{"receiver case, chosen fields and present fields", received, "get_event_statistics", map[string]any{
+			"condition": map[string]any{"query": "TeamViewer"}, "include": []any{"present_fields", "samples"}, "fields": []any{"object.path", "level", "object.missing"},
+		}},
+		{"receiver case, counts alone", received, "get_event_statistics", map[string]any{"condition": map[string]any{"query": "TeamViewer"}, "include": []any{"counts"}}},
+		{"receiver case, smallest budget", received, "get_event_statistics", map[string]any{"condition": map[string]any{"query": "TeamViewer"}, "include": []any{"counts"}, "max_bytes": minResponseBudgetBytes}},
+		{"imported case", imported, "count_conditions", map[string]any{"conditions": []any{map[string]any{"query": "Temp"}, noMatch}}},
+		{"receiver case", received, "count_conditions", map[string]any{"conditions": []any{
+			map[string]any{"query": "TeamViewer"}, noMatch, map[string]any{"exact": map[string]any{"object_type": "file"}, "exclude": map[string]any{"query": "Temp"}},
+		}}},
 	}
 	for _, call := range calls {
 		t.Run(call.label+"/"+call.tool, func(t *testing.T) {

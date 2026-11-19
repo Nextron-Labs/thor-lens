@@ -499,7 +499,8 @@ changing the result:
   `selection_id`, `id`) reject fractions.
 - Enumerated values match case-insensitively and run as their documented
   spelling: `sort_by`, `scan_state_mode`, `logic`, `category`, `filter_type`,
-  `bucket`, and the values of `scan_states` and `states`.
+  `bucket`, `on_overflow`, `detail`, and the values of `scan_states`,
+  `states` and `include`.
 - Conversions that lose nothing are accepted: a numeric string such as `"50"`
   for a number, `"true"` or `"false"` for a boolean, and a number for a string
   argument (for example `data_version`, which results report as a number).
@@ -690,8 +691,8 @@ cut carries `response_budget`:
 `cut` names each list or field that was shortened, in `entries` or `bytes`:
 `returned` of the `available` entries the reply would hold without the budget,
 or bytes of the complete field. A reply without `response_budget` is complete
-for its arguments. Counts, denominators, cohorts, warnings and paging fields
-are never cut; when they alone exceed the budget, the call is refused.
+for its arguments. Counts, denominators, warnings and paging fields are never
+cut; when they alone exceed the budget, the call is refused.
 
 A refusal, for `on_overflow: reject`, for a tool that cannot return less, or
 when the smallest partial reply is still too large, is a tool error:
@@ -714,8 +715,10 @@ How each read tool answers within `max_bytes`:
 | `get_events_around_time`, `find_related_events`, `get_log_line_neighborhood` | The tool's own reply to a lower `limit`, because a neighborhood is selected for its limit. `cut` names `limit` and the value used; `has_more` says that entries were left out. |
 | `get_event` | Every field stays; the `raw_*` fields are cut below `max_raw_bytes`, each still ending with the marker of its complete length and SHA-256. |
 | `get_events_by_ids` | The first events, with the IDs of the others under `not_returned` for another call; if one event alone is too large, its `raw_*` fields are cut as for `get_event`. |
-| `get_event_statistics`, `get_host` | Fewer values per distribution and fewer samples or important findings; at the smallest step one dominant value, no rare values and no samples. |
-| `get_case_info` | Shorter lists of hostnames, source files, scans and sources; `list_bounds` keeps every total. |
+| `get_event_statistics`, `get_host` | Fewer values per distribution, fewer samples or important findings and fewer present fields, down to one dominant value, no rare values, no samples and five present fields. Then the texts every reply repeats (`count_bases`, `output_bounds` when no value was cut, and the selector's `comparison`, `semantic_claim` and `warning`) and the cohorts that hold neither scans nor matches are left out; the completed eligible cohort always stays. Under about 6 KB, ask for `include: ["counts"]` or name `fields`. |
+| `find_hosts` | As a paged list above; when not even one host fits, the repeated texts and empty cohorts are left out as for `get_event_statistics`. |
+| `count_conditions` | Every count stays; the echo of each condition is left out, and `index` names its position. |
+| `get_case_info` | Shorter lists, the largest entries first: the ingestion scans and sources, then the source and skipped files, down to none; `list_bounds` keeps every total. Then `source_object_type_counts`, `time_basis_counts` and `record_kind_counts` are left out and `object_type_counts` keeps its ten most frequent types. The hostnames are cut last. |
 | `get_top_entities` | The first entities by count. |
 | Every other read tool | None: the reply is refused. The hint names the arguments that make it smaller, or for `get_hostname_counts` the paged `list_scans`. |
 
@@ -915,12 +918,21 @@ counted them in `before_min_date_rows`, and had no maximum.
 
 | Tool | Parameters | Result |
 |---|---|---|
-| `get_event_statistics` | Exactly one of `event_id` or `condition`; `{match_fields[], respect_exclusions, distribution_limit, sample_limit}` | Distinct timeline-row, source-record, composite-scan and host numerators; completed eligible prevalence; positive-evidence-only live/partial/ineligible cohorts; dominant and rare attribute values; bounded representative source records. |
+| `get_event_statistics` | Exactly one of `event_id` or `condition`; `{match_fields[], include[], fields[], respect_exclusions, distribution_limit, sample_limit}` | Distinct timeline-row, source-record, composite-scan and host numerators; completed eligible prevalence; positive-evidence-only live/partial/ineligible cohorts; and the parts `include` selects: dominant and rare values per distribution with their denominators, bounded representative source records, and the object fields the matches carry. |
+| `count_conditions` | `conditions[]`, `{respect_exclusions}` | The counts of 1 to 12 conditions in one call, in the order given, against one completed eligible denominator: a sweep of keywords or patterns without their distributions. |
 | `find_hosts` | Exactly one of `event_id` or `condition`; `{match_fields[], respect_exclusions, limit, offset}` | Paginated compact summaries of affected hosts, ordered by maximum score and matching source-record count. |
 | `get_host` | `hostname`, `{scan_id, min_score, finding_limit, respect_exclusions}` | Compact host- or host-and-scan summary with separate row/source-record counts, scan states, object-type/module/score-band distributions (maximum eight values per list), and bounded important findings. |
 | `list_scans` | `{hostname, scan_id, states[], population_eligible, limit, offset}` | Composite `(hostname, scan_id)` identities, defensible scan state and state basis, received versus queryable record counts, coverage and eligibility. |
 
-`get_event_statistics` and `find_hosts` share one selector contract:
+These tools answer the first question of a triage in a case with many hosts:
+how common is this finding here? A finding on 28 of 30 hosts and one on 28 of
+8,000 mean opposite things, so every count comes with the denominator it is
+read against, and a list that was cut says how much it left out. The intended
+order is statistics first, then the hosts and values that deviate from the
+dominant pattern, and only then the events themselves.
+
+`get_event_statistics` and `find_hosts` share one selector contract, and
+`count_conditions` takes the same `condition` objects:
 
 - With `event_id`, the default fingerprint is the pivot's exact normalized
   `object_type` plus the stored normalized `entity` used by population queries.
@@ -929,34 +941,106 @@ counted them in `before_min_date_rows`, and had no maximum.
   one to four of `object_type`, `title`, `entity`, `module`, `level`,
   `record_kind`, `object_id`, or a safe scalar subject path such as
   `object.path` or `object.hashes.sha256`.
-- `condition` is an explicit JSON object. It accepts `query`, an `exact`
-  object containing up to four exact predicates, `min_score`, `max_score`, and
-  `detection_bearing`. It must contain `query` or at least one exact predicate;
-  score bounds alone are rejected. The exact predicates must all match, so two
-  keys that name the same field (`title` and `Title`, say) must give the same
-  value; different values are rejected.
-- Exact strings are compared case-insensitively after trimming. `query` is a
-  case-insensitive substring search. A text hit is never described as an
-  equivalent finding. JSON keys in an `object.<path>` field retain their
-  original spelling and are case-sensitive; predicate values remain
-  case-insensitive. Exact values are limited to 4,096 bytes.
+- `condition` is an explicit JSON object of the keys in the table below. It
+  must contain `query` or at least one predicate under `exact`, `contains`,
+  `starts_with` or `ends_with`; score bounds or `exclude` alone are rejected.
+  Everything it gives must match.
+- Values are compared case-insensitively; an `exact` value also without the
+  blanks around it. `query` is a case-insensitive substring search over the
+  whole event. A text hit is never described as an equivalent finding. JSON
+  keys in an `object.<path>` field retain their original spelling and are
+  case-sensitive. Values are limited to 4,096 bytes.
 
-For example:
+| Key of `condition` | Value | Matches |
+|---|---|---|
+| `query` | Text, at most 512 characters | Events that contain the text anywhere, as `search_events` searches. |
+| `exact` | Object of field to value, at most four fields | Events whose field equals the value. |
+| `contains`, `starts_with`, `ends_with` | Object of field to text, at most four fields each | Events whose field contains, starts with or ends with the text. |
+| `exclude` | Object with `query` and the four groups above | Leaves out every event that matches the query or any one of its predicates. This is how the outliers of a pattern are taken out of it, or selected on their own. |
+| `min_score`, `max_score` | 0 to 100 | Events within the score bounds. |
+| `detection_bearing` | Boolean | `true` keeps only records that carry a detection, which leaves out scanner messages that merely mention a term. |
+
+A field is one of `object_type`, `title`, `entity`, `module`, `level`,
+`record_kind`, `object_id`, or a scalar `object.<path>` of one to four keys.
+In every group a value may be a list of up to 20 alternatives, of which one
+must match: `{"module": ["Filescan", "ProcessCheck"]}`. One field may be given
+once per group; two keys that name the same field (`title` and `Title`) are
+rejected unless they give the same single value. An `object.<path>` predicate
+matches a scalar value only, never an array or object, and `exclude` keeps the
+events that do not have the field. The reply echoes the condition as applied:
+single exact values under `condition.exact_predicates`, everything else under
+`condition.predicates` (`field`, `operator`, `values`, and `exclude` for an
+excluded one) and `condition.exclude_search`.
+
+For example, the dominant pattern of a remote-access tool and, by moving the
+two prefixes from `starts_with` to `exclude`, the hosts that deviate from it:
 
 ```json
 {
   "condition": {
-    "query": "TeamViewer",
-    "exact": {
-      "object_type": "file",
-      "module": "Filescan"
-    },
+    "query": "TeamViewer_Service.exe",
+    "exact": {"module": ["Filescan", "ProcessCheck"]},
+    "starts_with": {"entity": ["C:\\Program Files\\", "C:\\Program Files (x86)\\"]},
     "min_score": 40
   },
+  "fields": ["object.parent.image.path", "object.user", "path"],
   "distribution_limit": 10,
   "sample_limit": 5
 }
 ```
+
+```json
+{
+  "condition": {
+    "query": "TeamViewer_Service.exe",
+    "exclude": {"starts_with": {"entity": ["C:\\Program Files\\", "C:\\Program Files (x86)\\"]}}
+  }
+}
+```
+
+`include` selects the parts of a `get_event_statistics` reply besides the
+counts and cohorts, and the reply repeats it:
+
+| Part | Content |
+|---|---|
+| `distributions` (default) | Per dimension the dominant and the rare values. |
+| `samples` (default) | Representative source records. |
+| `present_fields` | The object fields the matching records carry. |
+| `counts` | Nothing more: the counts and cohorts alone, the smallest reply. |
+
+Each distribution reports `distinct_values`, the number of values the matching
+records have in that dimension, listed or not, and
+`source_records_with_value`, the number of records that have one. Five listed
+paths out of 2,000 distinct ones are not the whole picture, and a field that
+11 of 22 records carry says nothing about the other 11. Each listed value
+carries its own `source_records` and `affected_hosts`, which tells four
+records on one host from four records on four.
+
+Without `fields` the distributions are the default dimensions `object_type`,
+`module`, `entity`, `title`, `score_band`, `path`, `sha256`, `sha1` and `md5`.
+`fields` names one to eight dimensions instead: any of the defaults, `level`,
+`record_kind`, `object_id`, or a scalar `object.<path>` such as
+`object.parent.image.path`. A value of an `object.<path>` dimension is listed
+per object type, and an array or object at the path is not counted. A field
+that no record carries is answered with an empty distribution.
+
+`present_fields` is how a caller finds the field that holds the answer instead
+of guessing its name: `fields` lists `field` (the `object.<path>` name that
+`fields` and a predicate take), `type` (`string`, `number`, `boolean`,
+`array`, `object` or `mixed`) and the `source_records` that carry it, the most
+widely carried first. `total` counts every field found; at most 60 are listed.
+`source_records` is the number of records examined, and `complete` is false
+when the records have more than 2,000 distinct shapes, so the counts are lower
+bounds. No value leaves the database for it, only keys and types.
+
+`count_conditions` is for several questions about the same population, such as
+an opening sweep of a dozen keywords. Each entry of `conditions` carries its
+`index` in the argument, the `condition` as it was given, `matches` over the
+whole case, and under `completed_eligible` the `matching_scans` and
+`matching_hosts` of the denominator; `denominator` gives the completed eligible
+scans and hosts once. Every condition is one scan of the case's events, so a
+sweep of broad text searches over a large case takes that many times as long
+as one.
 
 Population responses keep these units separate:
 
@@ -989,7 +1073,7 @@ projected. While a network receiver reports global `materialized_records` below
 its non-matches are not negative evidence until the queryable projection catches
 up.
 
-All four population tools advertise typed output schemas and return the same
+All five population tools advertise typed output schemas and return the same
 payload as both MCP `structuredContent` and a JSON text fallback. Like every
 read tool, they are annotated read-only and closed-world; see
 [Tool annotations](#tool-annotations). A response
@@ -1327,7 +1411,7 @@ the evidence and the numbers the analyst sees:
 | `get_events_around_time` | Applied to the neighbors unless `respect_exclusions` is false. The `event_id` pivot is always returned. |
 | `find_related_events` | Applied to the entity and temporal matches unless `respect_exclusions` is false, never to the reference matches. Entity matches ignore a filter that hides the pivot and name it in `exclusions_hiding_pivot`; see [Investigation helpers](#investigation-helpers). |
 | `get_object_type_counts`, `get_time_kind_counts`, `get_hostname_counts`, `get_top_entities`, `get_filtered_counts`, `get_time_buckets`, `get_buckets_by_type`, `get_buckets_by_score`, `summarize_time_range` | Applied unless `respect_exclusions` is false. |
-| `get_event_statistics`, `find_hosts`, `get_host` | Applied unless `respect_exclusions` is false. |
+| `get_event_statistics`, `count_conditions`, `find_hosts`, `get_host` | Applied unless `respect_exclusions` is false. |
 | `get_event`, `get_events_by_ids` | Not applied: an exact lookup returns the event its ID names. |
 | `get_log_line_neighborhood` | Not applied: it reconstructs the exact source-file context. |
 
@@ -1533,9 +1617,12 @@ A rejected argument adds `argument` and, where they apply, `minimum`,
 1. Call `get_case_info` and the count tools to establish scope.
 2. Use `get_high_score_events`, `search_events`, or an activity helper to find
    bounded pivots.
-3. In a multi-host case, call `get_event_statistics` to measure a pivot's
-   commonness, inspect dominant/rare attributes, and use `find_hosts` for the
-   affected population.
+3. In a multi-host case, ask how common a pivot is before reading its
+   events: `count_conditions` for a sweep of terms, `get_event_statistics` for
+   the dominant and rare values of one condition (`include: ["present_fields"]`
+   names the fields worth distributing), and `find_hosts` for the affected
+   population. Select what deviates from the dominant pattern with
+   `condition.exclude`.
 4. Pivot into an unusual endpoint with `get_host`, then read exact evidence
    with `get_event` or `get_events_by_ids`.
 5. Correlate within the investigation using `find_related_events`,

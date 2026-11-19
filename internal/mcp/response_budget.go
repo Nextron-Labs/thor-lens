@@ -90,7 +90,6 @@ var budgetPlans = map[string]budgetPlan{
 	"list_selections":      {page: "selections"},
 	"get_selection_events": {page: "event_ids"},
 	"list_bookmarks":       {page: "event_ids"},
-	"find_hosts":           {page: "hosts"},
 	"list_scans":           {page: "scans"},
 
 	"get_top_entities": {ranked: "entities"},
@@ -103,7 +102,9 @@ var budgetPlans = map[string]budgetPlan{
 	"get_event":            {fits: true},
 	"get_events_by_ids":    {fits: true},
 	"get_event_statistics": {fits: true},
+	"count_conditions":     {fits: true},
 	"get_host":             {fits: true},
+	"find_hosts":           {fits: true},
 }
 
 // responseBudget is the budget of one call. maxBytes is zero when the call

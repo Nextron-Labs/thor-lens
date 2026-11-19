@@ -31,21 +31,35 @@ const (
 )
 
 type populationSelectorResponse struct {
-	Mode          string                             `json:"mode"`
-	PivotEventID  string                             `json:"pivot_event_id,omitempty"`
-	MatchFields   []string                           `json:"match_fields,omitempty"`
-	Exact         []storage.PopulationExactPredicate `json:"exact,omitempty"`
-	Query         string                             `json:"query,omitempty"`
-	Comparison    string                             `json:"comparison"`
-	SemanticClaim string                             `json:"semantic_claim"`
-	Warning       string                             `json:"warning"`
+	Mode         string                             `json:"mode"`
+	PivotEventID string                             `json:"pivot_event_id,omitempty"`
+	MatchFields  []string                           `json:"match_fields,omitempty"`
+	Exact        []storage.PopulationExactPredicate `json:"exact,omitempty"`
+	Query        string                             `json:"query,omitempty"`
+	// Comparison, SemanticClaim and Warning explain how to read the match;
+	// a reply cut to a small budget leaves them out.
+	Comparison    string `json:"comparison,omitempty"`
+	SemanticClaim string `json:"semantic_claim,omitempty"`
+	Warning       string `json:"warning,omitempty"`
 }
 
 type populationToolSelector struct {
-	filter        storage.EventsFilter
-	exact         []storage.PopulationExactPredicate
+	filter storage.EventsFilter
+	exact  []storage.PopulationExactPredicate
+	// predicates and excludeSearch are the parts of a condition beyond one
+	// exact value per field; the reply echoes them in condition.
+	predicates    []storage.PopulationPredicate
+	excludeSearch string
 	response      populationSelectorResponse
 	exclusionsSet bool
+}
+
+// query returns the storage query of the selector.
+func (selector *populationToolSelector) query(snapshot *mcpQuerySnapshot, limits storage.PopulationLimits) storage.PopulationQuery {
+	return storage.PopulationQuery{
+		Filter: selector.filter, ExactPredicates: selector.exact, Predicates: selector.predicates, ExcludeSearch: selector.excludeSearch,
+		Meta: snapshot.meta.Ingestion, Limits: limits, ExpectedGeneration: snapshot.generation,
+	}
 }
 
 type populationOutputBounds struct {
@@ -71,17 +85,21 @@ type populationCohortResponse struct {
 }
 
 type eventStatisticsResponse struct {
-	DataVersion           uint64                               `json:"data_version"`
-	Selector              populationSelectorResponse           `json:"selector"`
-	Condition             storage.PopulationCondition          `json:"condition"`
-	CountBases            storage.PopulationCountBases         `json:"count_bases"`
+	DataVersion uint64                      `json:"data_version"`
+	Selector    populationSelectorResponse  `json:"selector"`
+	Condition   storage.PopulationCondition `json:"condition"`
+	// Include names the parts the call asked for besides the counts, so an
+	// empty list is not mistaken for a part that was left out.
+	Include               []string                             `json:"include"`
+	PresentFields         *storage.PopulationPresentFields     `json:"present_fields,omitempty"`
+	CountBases            *storage.PopulationCountBases        `json:"count_bases,omitempty"`
 	Matches               storage.PopulationMatchCounts        `json:"matches"`
 	Unattributed          storage.PopulationUnattributedCounts `json:"unattributed"`
 	Cohorts               []populationCohortResponse           `json:"cohorts"`
 	Distributions         []storage.PopulationDistribution     `json:"distributions"`
 	RepresentativeSamples []storage.PopulationRepresentative   `json:"representative_samples"`
 	ExclusionsApplied     bool                                 `json:"exclusions_applied"`
-	OutputBounds          populationOutputBounds               `json:"output_bounds"`
+	OutputBounds          *populationOutputBounds              `json:"output_bounds,omitempty"`
 	PopulationContext     populationContext                    `json:"population_context"`
 	Warnings              []string                             `json:"warnings"`
 	ResponseBudget        *responseBudgetNote                  `json:"response_budget,omitempty"`
@@ -91,7 +109,7 @@ type findHostsResponse struct {
 	DataVersion       uint64                               `json:"data_version"`
 	Selector          populationSelectorResponse           `json:"selector"`
 	Condition         storage.PopulationCondition          `json:"condition"`
-	CountBases        storage.PopulationCountBases         `json:"count_bases"`
+	CountBases        *storage.PopulationCountBases        `json:"count_bases,omitempty"`
 	Hosts             []storage.PopulationHostSummary      `json:"hosts"`
 	Count             int                                  `json:"count"`
 	Total             int64                                `json:"total"`
@@ -165,9 +183,9 @@ type hostPopulationResponse struct {
 	ImportantFindings        []storage.PopulationRepresentative   `json:"important_findings"`
 	ImportantFindingsLimit   int                                  `json:"important_findings_limit"`
 	ImportantFindingsMayMore bool                                 `json:"important_findings_may_have_more"`
-	CountBases               storage.PopulationCountBases         `json:"count_bases"`
+	CountBases               *storage.PopulationCountBases        `json:"count_bases,omitempty"`
 	ExclusionsApplied        bool                                 `json:"exclusions_applied"`
-	OutputBounds             populationOutputBounds               `json:"output_bounds"`
+	OutputBounds             *populationOutputBounds              `json:"output_bounds,omitempty"`
 	PopulationContext        populationContext                    `json:"population_context"`
 	Warnings                 []string                             `json:"warnings"`
 	ResponseBudget           *responseBudgetNote                  `json:"response_budget,omitempty"`
@@ -179,11 +197,23 @@ func (h *Handler) registerPopulationTools() {
 	statisticsOptions := append([]mcp.ToolOption{}, selectorOptions...)
 	statisticsOptions = append(statisticsOptions,
 		mcp.WithDescription("Measure how common an exact event characteristic or explicit filter is across hosts and scans. Returns distinct source-record, scan, and host counts; a completed eligible denominator; receiving/partial observed-so-far cohorts; dominant and rare attributes; and bounded samples. Shared characteristics are not forensic relationships."),
+		mcp.WithArray("include", mcp.Description("Parts to return besides the counts and cohorts: distributions, samples, present_fields (the object fields the matches carry, to find which field to distribute or test). Default: distributions and samples. counts returns the counts alone."),
+			mcp.WithStringEnumItems(populationIncludeParts), mcp.UniqueItems(true)),
+		mcp.WithArray("fields", mcp.Description("Fields to distribute instead of the default dimensions (1-8): a default dimension, level, record_kind, object_id, or a scalar "+storage.PopulationObjectFieldSyntax),
+			mcp.WithStringItems(mcp.MinLength(1), mcp.MaxLength(270)), mcp.MinItems(1), mcp.MaxItems(storage.MaxPopulationDistributionFields), mcp.UniqueItems(true)),
 		mcp.WithNumber("distribution_limit", mcp.Description("Dominant and rare values per distribution (default 8, max 20)"), integerArgument(), mcp.Min(1), mcp.Max(maxMCPPopulationDistributionLimit)),
 		mcp.WithNumber("sample_limit", mcp.Description("Representative source records (default 5, max 20)"), integerArgument(), mcp.Min(1), mcp.Max(maxMCPPopulationSampleLimit)),
 		mcp.WithOutputSchema[eventStatisticsResponse](),
 	)
 	h.addTool(mcp.NewTool("get_event_statistics", statisticsOptions...), h.handleGetEventStatistics)
+
+	h.addTool(mcp.NewTool("count_conditions",
+		mcp.WithDescription("Count several conditions against the same population in one call, for example a sweep of keywords: per condition the matching source records, hosts and scans, and the completed eligible denominator they are read against. Counts only; use get_event_statistics for the distributions of one condition."),
+		mcp.WithArray("conditions", mcp.Required(), mcp.Description(fmt.Sprintf("1 to %d conditions, each as the condition of get_event_statistics; answered in the order given", maxCountedConditions)),
+			mcp.Items(map[string]any{"type": "object", "properties": populationConditionProperties, "additionalProperties": false}), mcp.MinItems(1), mcp.MaxItems(maxCountedConditions)),
+		mcp.WithBoolean("respect_exclusions", mcp.Description("Apply saved case exclusion filters (default true)")),
+		mcp.WithOutputSchema[conditionCountsResponse](),
+	), h.handleCountConditions)
 
 	findHostOptions := append([]mcp.ToolOption{}, selectorOptions...)
 	findHostOptions = append(findHostOptions,
@@ -242,24 +272,64 @@ var defaultPopulationPivotFields = []string{"object_type", "entity"}
 // populationExactFieldsDescription names the exact fields a selector accepts.
 var populationExactFieldsDescription = strings.Join(storage.PopulationExactFields(), ", ") + ", or a safe scalar " + storage.PopulationObjectFieldSyntax
 
-// populationConditionProperties is the input schema of the condition
-// argument. Its keys are the only keys decodePopulationCondition accepts.
-var populationConditionProperties = map[string]any{
-	"query": map[string]any{"type": "string", "description": "Case-insensitive text filter; a text match is not semantic equivalence"},
-	"exact": map[string]any{
-		"type": "object", "description": "One to four exact characteristic predicates that must all match, one value per field; keys are " + populationExactFieldsDescription,
-		"additionalProperties": map[string]any{"type": "string", "maxLength": maxPopulationExactValueBytes}, "maxProperties": 4,
-	},
-	"min_score":         map[string]any{"type": "number", "minimum": 0, "maximum": 100},
-	"max_score":         map[string]any{"type": "number", "minimum": 0, "maximum": 100},
-	"detection_bearing": map[string]any{"type": "boolean"},
+// maxPopulationGroupPredicates is the number of fields one predicate group of
+// a condition can name.
+const maxPopulationGroupPredicates = 4
+
+// populationPredicateGroupSchema is the input schema of a predicate group: an
+// object of field to value, or to a list of values of which one must match.
+func populationPredicateGroupSchema(description string) map[string]any {
+	return map[string]any{
+		"type": "object", "description": description,
+		"additionalProperties": map[string]any{
+			"type": []any{"string", "array"}, "maxLength": maxPopulationExactValueBytes,
+			"items": map[string]any{"type": "string", "maxLength": maxPopulationExactValueBytes}, "maxItems": storage.MaxPopulationPredicateValues,
+		},
+		"maxProperties": maxPopulationGroupPredicates,
+	}
 }
+
+// populationPredicateGroups are the predicate groups of a condition and of
+// its exclude object, with the operator each applies.
+var populationPredicateGroups = []struct{ name, operator, description string }{
+	{"exact", storage.PopulationOperatorEquals, "Field equals the value, or one of a list of values, ignoring case. Fields: " + populationExactFieldsDescription},
+	{"contains", storage.PopulationOperatorContains, "Field contains the text, ignoring case; same fields and value forms as exact"},
+	{"starts_with", storage.PopulationOperatorStartsWith, "Field starts with the text, ignoring case; same fields and value forms as exact"},
+	{"ends_with", storage.PopulationOperatorEndsWith, "Field ends with the text, ignoring case; same fields and value forms as exact"},
+}
+
+// populationExcludeProperties is the input schema of condition.exclude, and
+// populationConditionProperties that of the condition argument. Their keys
+// are the only keys decodePopulationCondition accepts.
+var populationExcludeProperties, populationConditionProperties = func() (map[string]any, map[string]any) {
+	exclude := map[string]any{
+		"query": map[string]any{"type": "string", "description": "Case-insensitive text whose matches are left out"},
+	}
+	condition := map[string]any{
+		"query":             map[string]any{"type": "string", "description": "Case-insensitive text filter; a text match is not semantic equivalence"},
+		"min_score":         map[string]any{"type": "number", "minimum": 0, "maximum": 100},
+		"max_score":         map[string]any{"type": "number", "minimum": 0, "maximum": 100},
+		"detection_bearing": map[string]any{"type": "boolean"},
+	}
+	for _, group := range populationPredicateGroups {
+		condition[group.name] = populationPredicateGroupSchema(group.description)
+		exclude[group.name] = populationPredicateGroupSchema("As condition." + group.name)
+	}
+	condition["exclude"] = map[string]any{
+		"type": "object", "description": "Events matching the query or any predicate here are left out, for example the outliers of a pattern",
+		"properties": exclude, "additionalProperties": false,
+	}
+	return exclude, condition
+}()
+
+// populationConditionDescription describes the condition argument.
+const populationConditionDescription = "Explicit filter; mutually exclusive with event_id. Needs query or a predicate under exact, contains, starts_with or ends_with. Everything given must match; exclude leaves out the events that match any part of it."
 
 func populationSelectorToolOptions() []mcp.ToolOption {
 	return []mcp.ToolOption{
 		mcp.WithString("event_id", mcp.Description("Pivot event. Mutually exclusive with condition. Defaults to exact object_type + the stored normalized entity used by population queries.")),
 		mcp.WithArray("match_fields", mcp.Description("Optional exact pivot fields (1-4): "+populationExactFieldsDescription), mcp.WithStringItems(mcp.MinLength(1), mcp.MaxLength(270)), mcp.MinItems(1), mcp.MaxItems(4), mcp.UniqueItems(true)),
-		mcp.WithObject("condition", mcp.Description("Explicit filter. Mutually exclusive with event_id and must contain query or exact predicates."), mcp.Properties(populationConditionProperties), mcp.AdditionalProperties(false)),
+		mcp.WithObject("condition", mcp.Description(populationConditionDescription), mcp.Properties(populationConditionProperties), mcp.AdditionalProperties(false)),
 		mcp.WithBoolean("respect_exclusions", mcp.Description("Apply saved case exclusion filters (default true)")),
 	}
 }
@@ -278,8 +348,25 @@ func (h *Handler) handleGetEventStatistics(ctx context.Context, request mcp.Call
 		return resultErr, nil
 	}
 
+	include, resultErr := parsePopulationInclude(request)
+	if resultErr != nil {
+		return resultErr, nil
+	}
+	fields, resultErr := parsePopulationDistributionFields(request)
+	if resultErr != nil {
+		return resultErr, nil
+	}
+	if len(fields) > 0 && !slices.Contains(include, populationIncludeDistributions) {
+		include = append(include, populationIncludeDistributions)
+	}
+
 	analysis, resultErr := h.runPopulationAnalysis(ctx, selector, storage.PopulationLimits{
 		HostSummaries: 1, DistributionValues: distributionLimit, RepresentativeSamples: sampleLimit,
+	}, func(query *storage.PopulationQuery) {
+		query.WithoutDistributions = !slices.Contains(include, populationIncludeDistributions)
+		query.WithoutSamples = !slices.Contains(include, populationIncludeSamples)
+		query.WithPresentFields = slices.Contains(include, populationIncludePresentFields)
+		query.DistributionFields = fields
 	})
 	if resultErr != nil {
 		return resultErr, nil
@@ -289,18 +376,223 @@ func (h *Handler) handleGetEventStatistics(ctx context.Context, request mcp.Call
 	warnings := populationOutputWarnings(analysis.Warnings, outputBounds)
 	response := eventStatisticsResponse{
 		DataVersion: analysis.DataVersion, Selector: selector.response, Condition: analysis.Condition,
-		CountBases: analysis.CountBases, Matches: analysis.Matches, Unattributed: analysis.Unattributed,
+		Include: include, PresentFields: analysis.PresentFields,
+		CountBases: &analysis.CountBases, Matches: analysis.Matches, Unattributed: analysis.Unattributed,
 		Cohorts: populationCohortResponses(analysis.Cohorts), Distributions: distributions,
-		RepresentativeSamples: samples, ExclusionsApplied: selector.exclusionsSet, OutputBounds: outputBounds,
+		RepresentativeSamples: samples, ExclusionsApplied: selector.exclusionsSet, OutputBounds: &outputBounds,
 		PopulationContext: h.populationContext(ctx), Warnings: warnings,
 	}
-	// Within a budget the lists get shorter; the counts, cohorts and warnings
-	// always stay.
-	var evidence populationEvidenceBudget
+	// Within a budget the lists get shorter, then the explanations go; the
+	// counts, the cohorts that hold scans or matches, and the warnings stay.
+	evidence := populationEvidenceBudget{present: response.PresentFields}
 	fitResponseBudget(ctx, &response, func(_, maxBytes int) bool {
 		var cut bool
 		response.RepresentativeSamples, response.ResponseBudget, cut = evidence.shrink(response.Distributions, response.RepresentativeSamples, "representative_samples", maxBytes)
+		if !cut {
+			response.ResponseBudget, cut = evidence.withoutExplanations(&response.CountBases, &response.OutputBounds, &response.Selector, &response.Cohorts, maxBytes)
+		}
 		return cut
+	})
+	return populationToolResult(response), nil
+}
+
+// withoutExplanations is the last step of a population reply that is still
+// over its budget: it leaves out the texts that explain the units and the
+// comparison, which every reply repeats, the output bounds when no value was
+// cut, and the cohorts that hold neither scans nor matches. The completed
+// eligible cohort always stays, because it is the denominator. It reports
+// false when it has run before.
+func (budget *populationEvidenceBudget) withoutExplanations(countBases **storage.PopulationCountBases, bounds **populationOutputBounds, selector *populationSelectorResponse, cohorts *[]populationCohortResponse, maxBytes int) (*responseBudgetNote, bool) {
+	if budget.withoutText {
+		return budget.note, false
+	}
+	budget.withoutText = true
+	*countBases = nil
+	if bounds != nil && *bounds != nil && (*bounds).TruncatedValues == 0 {
+		*bounds = nil
+	}
+	if selector != nil {
+		selector.Comparison, selector.SemanticClaim, selector.Warning = "", "", ""
+	}
+	kept := make([]populationCohortResponse, 0, len(*cohorts))
+	for _, cohort := range *cohorts {
+		if cohort.AbsenceIsNegativeEvidence || cohort.TotalScans > 0 || cohort.Matches.SourceRecords > 0 {
+			kept = append(kept, cohort)
+		}
+	}
+	if budget.note == nil {
+		budget.note = &responseBudgetNote{MaxBytes: maxBytes, Cut: []responseBudgetCut{}}
+	}
+	if len(kept) < len(*cohorts) {
+		budget.note.Cut = append(budget.note.Cut, responseBudgetCut{Field: "cohorts", Unit: budgetUnitEntries, Returned: len(kept), Available: len(*cohorts)})
+		*cohorts = kept
+	}
+	budget.note.Hint = "The explanations of units and comparison and the cohorts without scans or matches were left out to fit max_bytes; the counts are complete."
+	if budget.started && (budget.listedValues > 0 || budget.listedSamples > 0 || budget.listedPresent > 0) {
+		budget.note.Hint = "Lists were shortened, and the explanations of units and comparison and the cohorts without scans or matches left out, to fit max_bytes; the counts are complete."
+	}
+	return budget.note, true
+}
+
+// The parts of get_event_statistics that include selects.
+const (
+	populationIncludeCounts        = "counts"
+	populationIncludeDistributions = "distributions"
+	populationIncludeSamples       = "samples"
+	populationIncludePresentFields = "present_fields"
+)
+
+var populationIncludeParts = []string{populationIncludeCounts, populationIncludeDistributions, populationIncludeSamples, populationIncludePresentFields}
+
+// parsePopulationInclude returns the parts a call asked for besides the
+// counts, in the order of populationIncludeParts: distributions and samples
+// when include is absent, and none for include: ["counts"].
+func parsePopulationInclude(request mcp.CallToolRequest) ([]string, *mcp.CallToolResult) {
+	given, resultErr := parseStrictStringArray(request, "include")
+	if resultErr != nil {
+		return nil, resultErr
+	}
+	if given == nil {
+		return []string{populationIncludeDistributions, populationIncludeSamples}, nil
+	}
+	include := []string{}
+	for _, part := range populationIncludeParts {
+		if part != populationIncludeCounts && slices.Contains(given, part) {
+			include = append(include, part)
+		}
+	}
+	return include, nil
+}
+
+// parsePopulationDistributionFields returns the normalized fields argument,
+// each field once, or nil when the call gives none.
+func parsePopulationDistributionFields(request mcp.CallToolRequest) ([]string, *mcp.CallToolResult) {
+	given, resultErr := parseStrictStringArray(request, "fields")
+	if resultErr != nil {
+		return nil, resultErr
+	}
+	if len(given) > storage.MaxPopulationDistributionFields {
+		return nil, toolError(fmt.Sprintf("fields accepts at most %d fields", storage.MaxPopulationDistributionFields))
+	}
+	var fields []string
+	for _, raw := range given {
+		field, err := storage.NormalizePopulationDistributionField(raw)
+		if err != nil {
+			return nil, toolError("Invalid distribution field", map[string]interface{}{"field": raw, "details": err.Error()})
+		}
+		if !slices.Contains(fields, field) {
+			fields = append(fields, field)
+		}
+	}
+	return fields, nil
+}
+
+// maxCountedConditions is the number of conditions count_conditions counts in
+// one call. Each is one scan of the events of the case.
+const maxCountedConditions = 12
+
+// conditionCountsResponse is the reply of count_conditions.
+type conditionCountsResponse struct {
+	DataVersion uint64 `json:"data_version"`
+	// Denominator is the completed eligible population every condition is
+	// read against; only its scans and hosts make absence negative evidence.
+	Denominator       conditionCountDenominator `json:"denominator"`
+	Conditions        []conditionCount          `json:"conditions"`
+	CountBasis        string                    `json:"count_basis"`
+	ExclusionsApplied bool                      `json:"exclusions_applied"`
+	PopulationContext populationContext         `json:"population_context"`
+	Warnings          []string                  `json:"warnings"`
+	ResponseBudget    *responseBudgetNote       `json:"response_budget,omitempty"`
+}
+
+type conditionCountDenominator struct {
+	CompletedEligibleScans int64 `json:"completed_eligible_scans"`
+	CompletedEligibleHosts int64 `json:"completed_eligible_hosts"`
+}
+
+// conditionCount is the count of one condition. Index is its position in the
+// conditions argument, and Condition the object as it was given; a reply cut
+// to its budget leaves the echo out.
+type conditionCount struct {
+	Index     int            `json:"index"`
+	Condition map[string]any `json:"condition,omitempty"`
+	// Matches counts the whole case, whatever the state of a scan.
+	Matches storage.PopulationMatchCounts `json:"matches"`
+	// CompletedEligible counts the scans and hosts of the denominator that
+	// match: the prevalence figures.
+	CompletedEligible conditionCountPrevalence `json:"completed_eligible"`
+}
+
+type conditionCountPrevalence struct {
+	MatchingScans int64 `json:"matching_scans"`
+	MatchingHosts int64 `json:"matching_hosts"`
+}
+
+func (h *Handler) handleCountConditions(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	raw, _ := mcp.ParseArgument(request, "conditions", nil).([]any)
+	if len(raw) == 0 {
+		return toolError("conditions is required", map[string]interface{}{"hint": "Give one to " + fmt.Sprint(maxCountedConditions) + " condition objects."}), nil
+	}
+	if len(raw) > maxCountedConditions {
+		return toolError(fmt.Sprintf("conditions accepts at most %d conditions", maxCountedConditions)), nil
+	}
+	selectors := make([]*populationToolSelector, 0, len(raw))
+	exclusionsSet := false
+	for index, condition := range raw {
+		selector, resultErr := populationSelectorFromCondition(fmt.Sprintf("conditions[%d]", index), condition)
+		if resultErr != nil {
+			return resultErr, nil
+		}
+		set, resultErr := h.applyPopulationExclusions(request, &selector.filter)
+		if resultErr != nil {
+			return resultErr, nil
+		}
+		exclusionsSet = set
+		selectors = append(selectors, selector)
+	}
+
+	response := conditionCountsResponse{
+		Conditions: make([]conditionCount, 0, len(selectors)), CountBasis: "source_records",
+		ExclusionsApplied: exclusionsSet, PopulationContext: h.populationContext(ctx),
+	}
+	for index, selector := range selectors {
+		analysis, resultErr := h.runPopulationAnalysis(ctx, selector, storage.PopulationLimits{HostSummaries: 1}, func(query *storage.PopulationQuery) {
+			query.WithoutDistributions, query.WithoutSamples = true, true
+		})
+		if resultErr != nil {
+			return resultErr, nil
+		}
+		count := conditionCount{Index: index, Matches: analysis.Matches}
+		count.Condition, _ = raw[index].(map[string]any)
+		for _, cohort := range analysis.Cohorts {
+			if cohort.AbsenceIsNegativeEvidence {
+				response.Denominator = conditionCountDenominator{CompletedEligibleScans: cohort.TotalScans, CompletedEligibleHosts: cohort.TotalHosts}
+				count.CompletedEligible = conditionCountPrevalence{MatchingScans: cohort.Matches.AffectedScans, MatchingHosts: cohort.Matches.AffectedHosts}
+			}
+		}
+		response.DataVersion, response.Warnings = analysis.DataVersion, analysis.Warnings
+		response.Conditions = append(response.Conditions, count)
+	}
+	if response.Warnings == nil {
+		response.Warnings = []string{}
+	}
+
+	// Within a budget the counts stay and the echo of each condition goes.
+	echoed := true
+	fitResponseBudget(ctx, &response, func(_, maxBytes int) bool {
+		if !echoed {
+			return false
+		}
+		echoed = false
+		for index := range response.Conditions {
+			response.Conditions[index].Condition = nil
+		}
+		response.ResponseBudget = &responseBudgetNote{
+			MaxBytes: maxBytes,
+			Cut:      []responseBudgetCut{{Field: "conditions[].condition", Unit: budgetUnitEntries, Returned: 0, Available: len(response.Conditions)}},
+			Hint:     "The echo of each condition was left out; index is its position in the conditions argument.",
+		}
+		return true
 	})
 	return populationToolResult(response), nil
 }
@@ -315,11 +607,22 @@ type populationEvidenceBudget struct {
 	listedValues, listedSamples int
 	listedRare                  int
 	withoutRare                 bool
+	// present is the list of present fields of the reply, if it has one;
+	// each step halves it too, down to minBudgetPresentFields.
+	present       *storage.PopulationPresentFields
+	listedPresent int
+	// note is the note of the last step, which stays when no step is left.
+	note        *responseBudgetNote
+	withoutText bool
 }
 
+// minBudgetPresentFields is the shortest list of present fields a budget
+// leaves: the most widely carried ones.
+const minBudgetPresentFields = 5
+
 // shrink applies the next step to distributions, in place, and to samples. It
-// returns the shorter samples, the note that names every list it has cut, and
-// false when no step is left.
+// returns the shorter samples, the note that names every list it has cut so
+// far, and false when no step is left.
 func (budget *populationEvidenceBudget) shrink(distributions []storage.PopulationDistribution, samples []storage.PopulationRepresentative, sampleField string, maxBytes int) ([]storage.PopulationRepresentative, *responseBudgetNote, bool) {
 	if !budget.started {
 		budget.started = true
@@ -329,14 +632,22 @@ func (budget *populationEvidenceBudget) shrink(distributions []storage.Populatio
 		}
 		budget.values, budget.samples = max(budget.listedValues, budget.listedRare), len(samples)
 		budget.listedSamples = len(samples)
+		if budget.present != nil {
+			budget.listedPresent = len(budget.present.Fields)
+		}
+	}
+	presentCut := budget.present != nil && len(budget.present.Fields) > minBudgetPresentFields
+	if presentCut {
+		budget.present.Fields = budget.present.Fields[:max(minBudgetPresentFields, len(budget.present.Fields)/2)]
 	}
 	switch {
 	case budget.values > 1 || budget.samples > 0:
 		budget.values, budget.samples = max(1, budget.values/2), halvedBudgetLimit(budget.samples)
+	case presentCut:
 	case !budget.withoutRare && budget.listedRare > 0:
 		budget.withoutRare = true
 	default:
-		return samples, nil, false
+		return samples, budget.note, false
 	}
 	rare := budget.values
 	if budget.withoutRare {
@@ -359,12 +670,21 @@ func (budget *populationEvidenceBudget) shrink(distributions []storage.Populatio
 		{"distributions[].dominant_values", min(budget.values, budget.listedValues), budget.listedValues},
 		{"distributions[].rare_values", min(rare, budget.listedRare), budget.listedRare},
 		{sampleField, len(samples), budget.listedSamples},
+		{"present_fields.fields", budget.presentListed(), budget.listedPresent},
 	} {
 		if list.returned < list.available {
 			note.Cut = append(note.Cut, responseBudgetCut{Field: list.field, Unit: budgetUnitEntries, Returned: list.returned, Available: list.available})
 		}
 	}
+	budget.note = note
 	return samples, note, true
+}
+
+func (budget *populationEvidenceBudget) presentListed() int {
+	if budget.present == nil {
+		return 0
+	}
+	return len(budget.present.Fields)
 }
 
 // firstEntries returns the first limit entries of values, and an empty list
@@ -392,8 +712,12 @@ func (h *Handler) handleFindHosts(ctx context.Context, request mcp.CallToolReque
 	if offset < 0 {
 		return toolError("offset must be zero or greater"), nil
 	}
+	// The reply holds hosts and counts only, so the statements for the
+	// distributions and the samples are not run.
 	analysis, resultErr := h.runPopulationAnalysis(ctx, selector, storage.PopulationLimits{
-		HostSummaries: limit, HostOffset: offset, DistributionValues: 1, RepresentativeSamples: 1,
+		HostSummaries: limit, HostOffset: offset,
+	}, func(query *storage.PopulationQuery) {
+		query.WithoutDistributions, query.WithoutSamples = true, true
 	})
 	if resultErr != nil {
 		return resultErr, nil
@@ -404,13 +728,55 @@ func (h *Handler) handleFindHosts(ctx context.Context, request mcp.CallToolReque
 		next := offset + len(analysis.Hosts)
 		nextOffset = &next
 	}
-	return populationToolResult(findHostsResponse{
+	response := findHostsResponse{
 		DataVersion: analysis.DataVersion, Selector: selector.response, Condition: analysis.Condition,
-		CountBases: analysis.CountBases, Hosts: analysis.Hosts, Count: len(analysis.Hosts), Total: analysis.HostsTotal,
+		CountBases: &analysis.CountBases, Hosts: analysis.Hosts, Count: len(analysis.Hosts), Total: analysis.HostsTotal,
 		Offset: offset, Limit: limit, HasMore: analysis.HostsHasMore, NextOffset: nextOffset,
 		Unattributed: analysis.Unattributed, Cohorts: populationCohortResponses(analysis.Cohorts),
 		ExclusionsApplied: selector.exclusionsSet, PopulationContext: h.populationContext(ctx), Warnings: analysis.Warnings,
-	}), nil
+	}
+	// Within a budget the page ends early. When not even one host fits beside
+	// the explanations that every reply repeats, those go first.
+	var evidence populationEvidenceBudget
+	listed := len(response.Hosts)
+	fitResponseBudget(ctx, &response, func(size, maxBytes int) bool {
+		kept := entriesWithinBudget(response.Hosts, size, maxBytes)
+		if kept == 0 || kept == len(response.Hosts) {
+			var cut bool
+			response.ResponseBudget, cut = evidence.withoutExplanations(&response.CountBases, nil, &response.Selector, &response.Cohorts, maxBytes)
+			return cut
+		}
+		next := offset + kept
+		response.Hosts, response.Count, response.HasMore, response.NextOffset = response.Hosts[:kept], kept, true, &next
+		if evidence.note == nil {
+			evidence.note = &responseBudgetNote{MaxBytes: maxBytes, Cut: []responseBudgetCut{}}
+		}
+		note := *evidence.note
+		note.Cut = append([]responseBudgetCut{{Field: "hosts", Unit: budgetUnitEntries, Returned: kept, Available: listed}}, evidence.note.Cut...)
+		note.Hint = strings.TrimSpace("The page ends early; continue with next_offset. " + evidence.note.Hint)
+		response.ResponseBudget = &note
+		return true
+	})
+	return populationToolResult(response), nil
+}
+
+// entriesWithinBudget returns how many of the first entries of a list fit a
+// reply that now takes size bytes and must take maxBytes: none when not even
+// the first fits, and all of them when the reply is over its budget for
+// another reason.
+func entriesWithinBudget[T any](entries []T, size, maxBytes int) int {
+	sizes, listed := make([]int, len(entries)), 0
+	for index, entry := range entries {
+		sizes[index] = len(toJSON(entry)) + 1
+		listed += sizes[index]
+	}
+	room := maxBytes - (size - listed) - responseBudgetNoteBytes
+	kept := 0
+	for kept < len(entries) && sizes[kept] <= room {
+		room -= sizes[kept]
+		kept++
+	}
+	return kept
 }
 
 func (h *Handler) handleGetHost(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -486,7 +852,7 @@ func (h *Handler) handleGetHost(ctx context.Context, request mcp.CallToolRequest
 		Unattributed: analysis.Unattributed, Scans: scans, Cohorts: populationCohortResponses(analysis.Cohorts),
 		Distributions: distributions, ImportantFindings: findings, ImportantFindingsLimit: findingLimit,
 		ImportantFindingsMayMore: important.Matches.SourceRecords > int64(len(findings)),
-		CountBases:               analysis.CountBases, ExclusionsApplied: exclusionsSet, OutputBounds: outputBounds,
+		CountBases:               &analysis.CountBases, ExclusionsApplied: exclusionsSet, OutputBounds: &outputBounds,
 		PopulationContext: populationContextFromScanList(snapshot, scanList), Warnings: warnings,
 	}
 	var evidence populationEvidenceBudget
@@ -495,6 +861,9 @@ func (h *Handler) handleGetHost(ctx context.Context, request mcp.CallToolRequest
 		var cut bool
 		response.ImportantFindings, response.ResponseBudget, cut = evidence.shrink(response.Distributions, response.ImportantFindings, "important_findings", maxBytes)
 		response.ImportantFindingsMayMore = response.ImportantFindingsMayMore || len(response.ImportantFindings) < listed
+		if !cut {
+			response.ResponseBudget, cut = evidence.withoutExplanations(&response.CountBases, &response.OutputBounds, nil, &response.Cohorts, maxBytes)
+		}
 		return cut
 	})
 	return populationToolResult(response), nil
@@ -720,7 +1089,13 @@ func conditionPopulationSelector(request mcp.CallToolRequest, rawCondition any) 
 	if mcp.ParseArgument(request, "match_fields", nil) != nil {
 		return nil, toolError("match_fields is only valid with event_id")
 	}
-	condition, resultErr := decodePopulationCondition(rawCondition)
+	return populationSelectorFromCondition("condition", rawCondition)
+}
+
+// populationSelectorFromCondition decodes a condition object. name is how an
+// error names it: "condition", or "conditions[2]" for one of several.
+func populationSelectorFromCondition(name string, rawCondition any) (*populationToolSelector, *mcp.CallToolResult) {
+	condition, resultErr := decodePopulationCondition(name, rawCondition, populationConditionProperties)
 	if resultErr != nil {
 		return nil, resultErr
 	}
@@ -728,16 +1103,17 @@ func conditionPopulationSelector(request mcp.CallToolRequest, rawCondition any) 
 	if condition.Query != nil {
 		query = strings.TrimSpace(*condition.Query)
 	}
-	exact, resultErr := populationConditionExact(condition.Exact)
+	exact, predicates, resultErr := populationConditionPredicates(name, condition, false)
 	if resultErr != nil {
 		return nil, resultErr
 	}
-	if resultErr := condition.validate(query, len(exact)); resultErr != nil {
+	if resultErr := condition.validate(name, query, len(exact)+len(predicates)); resultErr != nil {
 		return nil, resultErr
 	}
 	selector := &populationToolSelector{
-		filter: storage.EventsFilter{IncludeUntimed: true, Search: query, MaxScore: condition.MaxScore, DetectionBearing: condition.DetectionBearing},
-		exact:  exact,
+		filter:     storage.EventsFilter{IncludeUntimed: true, Search: query, MaxScore: condition.MaxScore, DetectionBearing: condition.DetectionBearing},
+		exact:      exact,
+		predicates: predicates,
 		response: populationSelectorResponse{
 			Mode: "explicit_filter", Query: query, Exact: append([]storage.PopulationExactPredicate(nil), exact...),
 			Comparison:    "exact_values_are_case_insensitive_trimmed; object_path_keys_are_case_sensitive; query_is_case_insensitive_substring",
@@ -748,33 +1124,74 @@ func conditionPopulationSelector(request mcp.CallToolRequest, rawCondition any) 
 	if condition.MinScore != nil {
 		selector.filter.MinScore = *condition.MinScore
 	}
+	if condition.Exclude != nil {
+		excluded, resultErr := decodePopulationCondition(name+".exclude", condition.Exclude, populationExcludeProperties)
+		if resultErr != nil {
+			return nil, resultErr
+		}
+		if excluded.Query != nil {
+			selector.excludeSearch = strings.TrimSpace(*excluded.Query)
+		}
+		if len(selector.excludeSearch) > maxPopulationQueryBytes {
+			return nil, toolError(fmt.Sprintf("%s.exclude.query must be %d characters or fewer", name, maxPopulationQueryBytes))
+		}
+		_, excludedPredicates, resultErr := populationConditionPredicates(name+".exclude", excluded, true)
+		if resultErr != nil {
+			return nil, resultErr
+		}
+		if selector.excludeSearch == "" && len(excludedPredicates) == 0 {
+			return nil, toolError(name + ".exclude requires query or at least one predicate")
+		}
+		selector.predicates = append(selector.predicates, excludedPredicates...)
+	}
 	return selector, nil
 }
 
-// populationConditionArguments is the decoded condition argument; a nil
-// field was absent or null. The exact values stay untyped, so a refusal can
-// name the key whose value is not a string.
+// maxPopulationQueryBytes bounds the text search of a condition.
+const maxPopulationQueryBytes = 512
+
+// populationConditionArguments is the decoded condition argument, or its
+// exclude object; a nil field was absent or null. The predicate values stay
+// untyped, so a refusal can name the key whose value has the wrong form.
 type populationConditionArguments struct {
 	Query            *string        `json:"query"`
 	Exact            map[string]any `json:"exact"`
+	Contains         map[string]any `json:"contains"`
+	StartsWith       map[string]any `json:"starts_with"`
+	EndsWith         map[string]any `json:"ends_with"`
+	Exclude          map[string]any `json:"exclude"`
 	MinScore         *float64       `json:"min_score"`
 	MaxScore         *float64       `json:"max_score"`
 	DetectionBearing *bool          `json:"detection_bearing"`
 }
 
-// decodePopulationCondition decodes the condition argument. It refuses a key
-// the input schema does not list before decoding: encoding/json matches keys
-// case-insensitively, so it would read "Query" as query, or let it replace
-// query.
-func decodePopulationCondition(raw any) (populationConditionArguments, *mcp.CallToolResult) {
+// group returns the predicate group of that name.
+func (condition populationConditionArguments) group(name string) map[string]any {
+	switch name {
+	case "exact":
+		return condition.Exact
+	case "contains":
+		return condition.Contains
+	case "starts_with":
+		return condition.StartsWith
+	default:
+		return condition.EndsWith
+	}
+}
+
+// decodePopulationCondition decodes a condition, or its exclude object, whose
+// keys properties lists. It refuses any other key before decoding:
+// encoding/json matches keys case-insensitively, so it would read "Query" as
+// query, or let it replace query.
+func decodePopulationCondition(name string, raw any, properties map[string]any) (populationConditionArguments, *mcp.CallToolResult) {
 	var condition populationConditionArguments
 	object, ok := raw.(map[string]any)
 	if !ok {
-		return condition, toolError("condition must be a JSON object")
+		return condition, toolError(name + " must be a JSON object")
 	}
 	for _, key := range slices.Sorted(maps.Keys(object)) {
-		if _, ok := populationConditionProperties[key]; !ok {
-			return condition, toolError("condition contains an unsupported field", map[string]interface{}{"field": key})
+		if _, ok := properties[key]; !ok {
+			return condition, toolError(name+" contains an unsupported field", map[string]interface{}{"field": key})
 		}
 	}
 	encoded, err := json.Marshal(object)
@@ -783,10 +1200,10 @@ func decodePopulationCondition(raw any) (populationConditionArguments, *mcp.Call
 	}
 	var typeErr *json.UnmarshalTypeError
 	if errors.As(err, &typeErr) {
-		return condition, toolError(fmt.Sprintf("condition.%s must be %s", typeErr.Field, jsonTypeName(typeErr.Type.Kind())))
+		return condition, toolError(fmt.Sprintf("%s.%s must be %s", name, typeErr.Field, jsonTypeName(typeErr.Type.Kind())))
 	}
 	if err != nil {
-		return condition, toolError("condition must be a JSON object", map[string]interface{}{"details": err.Error()})
+		return condition, toolError(name+" must be a JSON object", map[string]interface{}{"details": err.Error()})
 	}
 	return condition, nil
 }
@@ -805,24 +1222,110 @@ func jsonTypeName(kind reflect.Kind) string {
 	}
 }
 
-// validate checks a condition's trimmed query and score bounds.
-func (condition populationConditionArguments) validate(query string, exactPredicates int) *mcp.CallToolResult {
+// validate checks a condition's trimmed query, its number of predicates that
+// must match, and its score bounds.
+func (condition populationConditionArguments) validate(name, query string, predicates int) *mcp.CallToolResult {
 	minScore, maxScore := condition.MinScore, condition.MaxScore
 	switch {
-	case len(query) > 512:
-		return toolError("condition.query must be 512 characters or fewer")
-	case query == "" && exactPredicates == 0:
-		return toolError("condition requires query or at least one exact predicate", map[string]interface{}{
-			"hint": "Score bounds alone do not define a finding or characteristic.",
+	case len(query) > maxPopulationQueryBytes:
+		return toolError(fmt.Sprintf("%s.query must be %d characters or fewer", name, maxPopulationQueryBytes))
+	case query == "" && predicates == 0:
+		return toolError(name+" requires query or at least one predicate", map[string]interface{}{
+			"hint": "Give query or a predicate under exact, contains, starts_with or ends_with. Score bounds and exclude alone do not define a finding or characteristic.",
 		})
 	case minScore != nil && (*minScore < 0 || *minScore > 100):
-		return toolError("condition.min_score must be between 0 and 100")
+		return toolError(name + ".min_score must be between 0 and 100")
 	case maxScore != nil && (*maxScore < 0 || *maxScore > 100):
-		return toolError("condition.max_score must be between 0 and 100")
+		return toolError(name + ".max_score must be between 0 and 100")
 	case minScore != nil && maxScore != nil && *minScore > *maxScore:
-		return toolError("condition.min_score must be less than or equal to condition.max_score")
+		return toolError(fmt.Sprintf("%s.min_score must be less than or equal to %s.max_score", name, name))
 	}
 	return nil
+}
+
+// populationConditionPredicates normalizes the predicate groups of a
+// condition (name "condition") or of its exclude object. A field of exact
+// with one value that must match stays an exact predicate, as before the
+// other groups existed; every other entry is a storage.PopulationPredicate.
+func populationConditionPredicates(name string, arguments populationConditionArguments, exclude bool) ([]storage.PopulationExactPredicate, []storage.PopulationPredicate, *mcp.CallToolResult) {
+	var exact []storage.PopulationExactPredicate
+	var predicates []storage.PopulationPredicate
+	for _, group := range populationPredicateGroups {
+		values := arguments.group(group.name)
+		path := name + "." + group.name
+		if len(values) > maxPopulationGroupPredicates {
+			return nil, nil, toolError(fmt.Sprintf("%s accepts at most %d predicates", path, maxPopulationGroupPredicates))
+		}
+		single := values
+		if group.name != "exact" || exclude {
+			single = nil
+		} else {
+			single = make(map[string]any, len(values))
+			for key, value := range values {
+				if _, list := value.([]any); !list {
+					single[key] = value
+				}
+			}
+			var resultErr *mcp.CallToolResult
+			if exact, resultErr = populationConditionExact(path, single); resultErr != nil {
+				return nil, nil, resultErr
+			}
+		}
+		// The first key of each field; two keys can name one field ("title"
+		// and "Title").
+		keyOfField := make(map[string]string, len(values))
+		if single != nil {
+			for _, predicate := range exact {
+				keyOfField[predicate.Field] = predicate.Field
+			}
+		}
+		for _, key := range slices.Sorted(maps.Keys(values)) {
+			if _, handled := single[key]; handled {
+				continue
+			}
+			candidates, resultErr := populationPredicateValues(path, key, values[key])
+			if resultErr != nil {
+				return nil, nil, resultErr
+			}
+			field, fieldErr := storage.NormalizePopulationExactField(key)
+			if fieldErr != nil {
+				return nil, nil, toolError(path+" contains an unsupported field", map[string]interface{}{"field": key, "details": fieldErr.Error()})
+			}
+			if earlier, named := keyOfField[field]; named {
+				return nil, nil, toolError(path+" gives one field two values", map[string]interface{}{
+					"field": field, "keys": []string{earlier, key},
+					"hint": "Give each field one key; list alternative values in an array.",
+				})
+			}
+			keyOfField[field] = key
+			predicates = append(predicates, storage.PopulationPredicate{Field: field, Operator: group.operator, Values: candidates, Exclude: exclude})
+		}
+	}
+	return exact, predicates, nil
+}
+
+// populationPredicateValues reads the value of one predicate: a non-blank
+// string, or a list of them.
+func populationPredicateValues(path, key string, raw any) ([]string, *mcp.CallToolResult) {
+	items, list := raw.([]any)
+	if !list {
+		items = []any{raw}
+	}
+	if len(items) == 0 || len(items) > storage.MaxPopulationPredicateValues {
+		return nil, toolError(fmt.Sprintf("%s lists must hold 1 to %d values", path, storage.MaxPopulationPredicateValues), map[string]interface{}{"field": key})
+	}
+	values := make([]string, 0, len(items))
+	for _, item := range items {
+		value, ok := item.(string)
+		if !ok || strings.TrimSpace(value) == "" {
+			return nil, toolError(path+" values must be non-empty strings or lists of them", map[string]interface{}{"field": key})
+		}
+		if len(value) > maxPopulationExactValueBytes {
+			return nil, toolError(path+" value is too long", map[string]interface{}{"field": key, "max_bytes": maxPopulationExactValueBytes})
+		}
+		values = append(values, value)
+	}
+	return values, nil
 }
 
 // populationConditionExact normalizes the exact predicates of a condition.
@@ -830,10 +1333,7 @@ func (condition populationConditionArguments) validate(query string, exactPredic
 // Two keys can name one field ("title" and "Title"): the second is dropped
 // when it gives the same value and refused when it gives another, because
 // the predicates must all match and two values for one field match nothing.
-func populationConditionExact(values map[string]any) ([]storage.PopulationExactPredicate, *mcp.CallToolResult) {
-	if len(values) > 4 {
-		return nil, toolError("condition.exact accepts at most 4 predicates")
-	}
+func populationConditionExact(path string, values map[string]any) ([]storage.PopulationExactPredicate, *mcp.CallToolResult) {
 	var exact []storage.PopulationExactPredicate
 	// The first key of each field, with its value lower-cased as storage
 	// compares predicate values.
@@ -843,18 +1343,18 @@ func populationConditionExact(values map[string]any) ([]storage.PopulationExactP
 		value, ok := values[key].(string)
 		value = strings.TrimSpace(value)
 		if !ok || value == "" {
-			return nil, toolError("condition.exact values must be non-empty strings", map[string]interface{}{"field": key})
+			return nil, toolError(path+" values must be non-empty strings or lists of them", map[string]interface{}{"field": key})
 		}
 		if len(value) > maxPopulationExactValueBytes {
-			return nil, toolError("condition.exact value is too long", map[string]interface{}{"field": key, "max_bytes": maxPopulationExactValueBytes})
+			return nil, toolError(path+" value is too long", map[string]interface{}{"field": key, "max_bytes": maxPopulationExactValueBytes})
 		}
 		field, fieldErr := storage.NormalizePopulationExactField(key)
 		if fieldErr != nil {
-			return nil, toolError("condition.exact contains an unsupported field", map[string]interface{}{"field": key, "details": fieldErr.Error()})
+			return nil, toolError(path+" contains an unsupported field", map[string]interface{}{"field": key, "details": fieldErr.Error()})
 		}
 		if earlier, named := byField[field]; named {
 			if earlier.lowerValue != strings.ToLower(value) {
-				return nil, toolError("condition.exact gives one field two values", map[string]interface{}{
+				return nil, toolError(path+" gives one field two values", map[string]interface{}{
 					"field": field, "keys": []string{earlier.key, key},
 					"hint": "Exact predicates must all match, so two values for one field match no event. Give each field one key.",
 				})
@@ -951,14 +1451,16 @@ func (h *Handler) applyPopulationExclusions(request mcp.CallToolRequest, filter 
 	return len(patterns) > 0, nil
 }
 
-func (h *Handler) runPopulationAnalysis(ctx context.Context, selector *populationToolSelector, limits storage.PopulationLimits) (*storage.PopulationAnalysis, *mcp.CallToolResult) {
+// runPopulationAnalysis analyzes the selector's condition. Each adjust changes
+// the storage query before it runs, to leave parts out or ask for more.
+func (h *Handler) runPopulationAnalysis(ctx context.Context, selector *populationToolSelector, limits storage.PopulationLimits, adjust ...func(*storage.PopulationQuery)) (*storage.PopulationAnalysis, *mcp.CallToolResult) {
 	snapshot, err := h.querySnapshot(ctx)
 	if err != nil {
 		return nil, toolError("case metadata is unavailable")
 	}
-	query := storage.PopulationQuery{
-		Filter: selector.filter, ExactPredicates: selector.exact, Meta: snapshot.meta.Ingestion,
-		Limits: limits, ExpectedGeneration: snapshot.generation,
+	query := selector.query(snapshot, limits)
+	for _, change := range adjust {
+		change(&query)
 	}
 	analysis, err := h.analyzePopulationForSnapshot(ctx, snapshot, query)
 	if err != nil {

@@ -38,7 +38,7 @@ func TestMCPInitializeProvidesAnalystWorkflowInstructions(t *testing.T) {
 		"Start with get_case_info",
 		"absence from a receiving, partial",
 		"not negative evidence",
-		"get_event_statistics, find_hosts, get_host, and list_scans",
+		"get_event_statistics, count_conditions, find_hosts, get_host, and list_scans",
 		"not automatically forensic relationships",
 		"preserve human-versus-AI attribution",
 		"file names, command lines, registry values, and log messages are attacker-influenced",

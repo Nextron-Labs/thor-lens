@@ -384,8 +384,9 @@ func TestGetEventsByIDsReturnsFewerEventsAndNamesTheRest(t *testing.T) {
 	}
 }
 
-// get_case_info is the first call of an investigation. Within a budget its
-// growing lists are cut further and the totals stay.
+// get_case_info is the first call of an investigation, so it answers within
+// the smallest budget too: its growing lists are cut further, the secondary
+// count maps go, and the totals stay.
 func TestGetCaseInfoFitsMaxBytesAndKeepsTheTotals(t *testing.T) {
 	const scans = 5000
 	handler := newContractHandler(t)
@@ -413,8 +414,10 @@ func TestGetCaseInfoFitsMaxBytesAndKeepsTheTotals(t *testing.T) {
 	if !bounds.Truncated || bounds.Hostnames.Total != scans || bounds.IngestionScans.Total != scans || bounds.SourceFiles.Total != scans {
 		t.Errorf("list_bounds = %+v, want the totals of %d scans", *bounds, scans)
 	}
-	if bounds.Hostnames.Returned != len(info.Hostnames) || bounds.Hostnames.Returned >= maxCaseInfoNames {
-		t.Errorf("hostnames: %d listed, list_bounds %+v", len(info.Hostnames), bounds.Hostnames)
+	// The scans and sources are cut before the files, and the hostnames last.
+	if bounds.Hostnames.Returned != len(info.Hostnames) || bounds.IngestionScans.Returned != len(info.Ingestion.Scans) ||
+		bounds.IngestionScans.Returned >= maxCaseInfoScans || bounds.SourceFiles.Returned > bounds.Hostnames.Returned {
+		t.Errorf("%d hostnames and %d scans listed, list_bounds %+v", len(info.Hostnames), len(info.Ingestion.Scans), *bounds)
 	}
 	cuts := map[string]responseBudgetCut{}
 	for _, cut := range info.ResponseBudget.Cut {
@@ -425,6 +428,22 @@ func TestGetCaseInfoFitsMaxBytesAndKeepsTheTotals(t *testing.T) {
 	}
 	if !strings.Contains(info.SourceFile, " more") && !strings.Contains(info.SourceFile, "source files") {
 		t.Errorf("source_file = %.120q, want a summary of the files it leaves out", info.SourceFile)
+	}
+
+	smallest := dispatchTool(t, handler, "get_case_info", map[string]any{"max_bytes": minResponseBudgetBytes})
+	if smallest.IsError || len(smallest.Text) > minResponseBudgetBytes {
+		t.Fatalf("get_case_info with max_bytes %d: error %t, %d bytes: %.300q", minResponseBudgetBytes, smallest.IsError, len(smallest.Text), smallest.Text)
+	}
+	var least struct {
+		caseInfoForBoundsTest
+		TimelineRows     int64            `json:"timeline_rows"`
+		ObjectTypeCounts map[string]int64 `json:"object_type_counts"`
+	}
+	if err := json.Unmarshal([]byte(smallest.Text), &least); err != nil {
+		t.Fatal(err)
+	}
+	if least.ListBounds == nil || least.ListBounds.Hostnames.Total != scans || least.TimelineRows == 0 || len(least.ObjectTypeCounts) == 0 {
+		t.Errorf("the smallest reply lost a total or the counts: %.400q", smallest.Text)
 	}
 }
 
