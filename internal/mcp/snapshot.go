@@ -194,7 +194,8 @@ func (h *Handler) addAnnotationTool(tool mcpgo.Tool, handler mcpserver.ToolHandl
 // It publishes the hints of the tool's class (applyToolClass).
 func (h *Handler) registerTool(tool mcpgo.Tool, handler mcpserver.ToolHandlerFunc, pinGeneration bool) {
 	applyToolClass(&tool)
-	handler = boundToolResult(tool, handler)
+	declareBudgetArguments(&tool)
+	handler = boundToolResult(tool, budgetToolResult(tool, handler))
 	arguments := compileToolArguments(tool.InputSchema)
 	h.server.AddTool(tool, func(ctx context.Context, request mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 		timeout := h.toolCallTimeout()

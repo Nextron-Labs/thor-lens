@@ -231,6 +231,7 @@ func (h *Handler) handleGetSchema(ctx context.Context, request mcp.CallToolReque
 	if err != nil {
 		return toolError("Failed to get schema", map[string]interface{}{"details": err.Error()}), nil
 	}
+	defaultDistributionFields, furtherDistributionFields := storage.PopulationDistributionFields()
 	return toolResult(map[string]interface{}{
 		"columns": columns,
 		"count":   len(columns),
@@ -239,7 +240,11 @@ func (h *Handler) handleGetSchema(ctx context.Context, request mcp.CallToolReque
 			"pivot_default_match_fields":  defaultPopulationPivotFields,
 			"supported_exact_fields":      storage.PopulationExactFields(),
 			"scalar_object_field_syntax":  storage.PopulationObjectFieldSyntax,
-			"default_distribution_fields": []string{"object_type", "module", "entity", "title", "score_band", "path", "sha256", "sha1", "md5"},
+			"default_distribution_fields": defaultDistributionFields,
+			"further_distribution_fields": furtherDistributionFields,
+			"condition_predicate_groups":  []string{"exact", "contains", "starts_with", "ends_with"},
+			"condition_exclude":           "condition.exclude takes query and the same predicate groups; an event that matches any part of it is left out",
+			"statistics_include_parts":    populationIncludeParts,
 			"identity_units":              []string{"source_records", "hosts", "composite_hostname_scan_id"},
 			"relationship_note":           "Shared characteristics and prevalence are population observations, not forensic evidence relationships.",
 		},

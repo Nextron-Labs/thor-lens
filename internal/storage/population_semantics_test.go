@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -266,5 +267,98 @@ func populationSemanticMatch(hostname, scanID string) populationScanMatch {
 		counts: PopulationMatchCounts{
 			TimelineRows: 1, SourceRecords: 1, AffectedHosts: 1, AffectedScans: 1,
 		},
+	}
+}
+
+func TestNormalizePopulationPredicates(t *testing.T) {
+	got, err := normalizePopulationPredicates([]PopulationPredicate{
+		{Field: "object.path", Operator: PopulationOperatorStartsWith, Values: []string{`C:\Windows\Temp\`}, Exclude: true},
+		{Field: " Module ", Operator: PopulationOperatorEquals, Values: []string{" ProcessCheck ", "Filescan", "filescan"}},
+		{Field: "ENTITY", Operator: PopulationOperatorContains, Values: []string{" temp "}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []PopulationPredicate{
+		{Field: "entity", Operator: PopulationOperatorContains, Values: []string{" temp "}},
+		{Field: "module", Operator: PopulationOperatorEquals, Values: []string{"Filescan", "ProcessCheck"}},
+		{Field: "object.path", Operator: PopulationOperatorStartsWith, Values: []string{`C:\Windows\Temp\`}, Exclude: true},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("normalized predicates = %+v, want %+v", got, want)
+	}
+
+	tooMany := make([]string, MaxPopulationPredicateValues+1)
+	for index := range tooMany {
+		tooMany[index] = fmt.Sprintf("value-%d", index)
+	}
+	for name, predicate := range map[string]PopulationPredicate{
+		"unknown field":    {Field: "hostname", Operator: PopulationOperatorEquals, Values: []string{"a"}},
+		"unknown operator": {Field: "title", Operator: "matches", Values: []string{"a"}},
+		"no values":        {Field: "title", Operator: PopulationOperatorContains},
+		"empty value":      {Field: "title", Operator: PopulationOperatorContains, Values: []string{""}},
+		"blank exact":      {Field: "title", Operator: PopulationOperatorEquals, Values: []string{"  "}},
+		"too many values":  {Field: "title", Operator: PopulationOperatorEquals, Values: tooMany},
+	} {
+		if _, err := normalizePopulationPredicates([]PopulationPredicate{predicate}); err == nil {
+			t.Errorf("%s: normalizePopulationPredicates accepted %+v", name, predicate)
+		}
+	}
+}
+
+func TestPopulationDimensionsForFields(t *testing.T) {
+	defaults, err := populationDimensionsFor(nil)
+	if err != nil || len(defaults) != len(populationDistributionDimensions) {
+		t.Fatalf("default dimensions = %d (%v)", len(defaults), err)
+	}
+	dimensions, err := populationDimensionsFor([]string{" SHA256 ", "Level", "object.parent.image.path", "sha256", "object.Path"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(dimensions))
+	for _, dimension := range dimensions {
+		names = append(names, dimension.name)
+	}
+	if want := []string{"sha256", "level", "object.parent.image.path", "object.Path"}; !reflect.DeepEqual(names, want) {
+		t.Fatalf("dimensions = %v, want %v", names, want)
+	}
+	if custom := dimensions[2]; !custom.scalarOnly || custom.artifact || !reflect.DeepEqual(custom.paths, []string{"parent.image.path"}) {
+		t.Errorf("an object path dimension = %+v, want one scalar path", custom)
+	}
+	for _, fields := range [][]string{
+		{"hostname"}, {"object."}, {"object.a-b"}, {"object.a.b.c.d.e"}, {"object.a'] --"},
+		{"module", "title", "entity", "level", "path", "sha256", "sha1", "md5", "object_id"},
+	} {
+		if _, err := populationDimensionsFor(fields); err == nil {
+			t.Errorf("populationDimensionsFor accepted %v", fields)
+		}
+	}
+}
+
+func TestPopulationTimeUnit(t *testing.T) {
+	day := 24 * time.Hour
+	for _, test := range []struct {
+		requested string
+		span      time.Duration
+		want      string
+	}{
+		{"", 0, "hour"},
+		{"", 59 * time.Hour, "hour"},
+		{"", 60 * time.Hour, "day"},
+		{"", 100 * day, "week"},
+		{"", 3 * 365 * day, "month"},
+		{"", 56 * 365 * day, "year"},
+		{"hour", 199 * time.Hour, "hour"},
+		{"hour", 200 * time.Hour, "day"},
+		{"day", 3 * 365 * day, "week"},
+		{"year", 500 * 365 * day, "year"},
+	} {
+		got, err := populationTimeUnit(test.requested, test.span)
+		if err != nil || got != test.want {
+			t.Errorf("populationTimeUnit(%q, %v) = %q, %v; want %q", test.requested, test.span, got, err, test.want)
+		}
+	}
+	if _, err := populationTimeUnit("minute", time.Hour); err == nil {
+		t.Error("populationTimeUnit accepted minute")
 	}
 }

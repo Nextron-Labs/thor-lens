@@ -220,7 +220,72 @@ func (h *Handler) handleGetEvent(ctx context.Context, request mcp.CallToolReques
 		return toolError("Failed to load event annotations", map[string]interface{}{"details": err.Error()}), nil
 	}
 
-	return toolResult(toEventDetailResponse(event, maxRawBytes(request))), nil
+	maxRaw := maxRawBytes(request)
+	reply := eventDetailReply{EventDetailResponse: toEventDetailResponse(event, maxRaw)}
+	rows := []*storage.EventRow{event}
+	fitResponseBudget(ctx, &reply, func(size, maxBytes int) bool {
+		details := []EventDetailResponse{reply.EventDetailResponse}
+		next, lowered := lowerEventRawCap(details, size, maxBytes)
+		if !lowered {
+			return false
+		}
+		reply.EventDetailResponse = toEventDetailResponse(event, next)
+		reply.ResponseBudget = &responseBudgetNote{
+			MaxBytes: maxBytes,
+			Cut:      rawBudgetCuts(rows, []EventDetailResponse{reply.EventDetailResponse}, maxRaw),
+			Hint:     "Raw fields were cut to fit max_bytes; each ends with its complete length and SHA-256. Raise max_bytes for more.",
+		}
+		return true
+	})
+	return toolResult(reply), nil
+}
+
+// eventDetailReply is the reply of get_event: the event and, when its raw
+// fields were cut to fit max_bytes, the note that says so.
+type eventDetailReply struct {
+	EventDetailResponse
+	ResponseBudget *responseBudgetNote `json:"response_budget,omitempty"`
+}
+
+// eventRawFields returns the raw_* fields of a detail in a fixed order.
+func eventRawFields(detail EventDetailResponse) [4]string {
+	return [4]string{detail.RawObject, detail.RawReasons, detail.RawReferences, detail.RawRecord}
+}
+
+var eventRawFieldNames = [4]string{"raw_object", "raw_reasons", "raw_references", "raw_record"}
+
+// lowerEventRawCap returns the next max_raw_bytes for details whose reply
+// takes size bytes and must take maxBytes (lowerRawBudgetCap).
+func lowerEventRawCap(details []EventDetailResponse, size, maxBytes int) (int, bool) {
+	longest, rawBytes := 0, 0
+	for _, detail := range details {
+		for _, field := range eventRawFields(detail) {
+			longest = max(longest, len(field))
+			rawBytes += jsonStringBytes(field)
+		}
+	}
+	return lowerRawBudgetCap(longest, rawBytes, size, maxBytes)
+}
+
+// rawBudgetCuts lists the raw fields of details that the budget cut shorter
+// than max_raw_bytes left them. rows holds the complete fields in the same
+// order. With several events a field is named events[<index>].<field>.
+func rawBudgetCuts(rows []*storage.EventRow, details []EventDetailResponse, maxRaw int) []responseBudgetCut {
+	cuts := []responseBudgetCut{}
+	for index, row := range rows {
+		complete := [4]string{row.RawObject, row.RawReasons, row.RawReferences, row.RawRecord}
+		for field, returned := range eventRawFields(details[index]) {
+			if len(returned) >= len(boundRawField(complete[field], maxRaw)) {
+				continue
+			}
+			name := eventRawFieldNames[field]
+			if len(rows) > 1 {
+				name = fmt.Sprintf("events[%d].%s", index, name)
+			}
+			cuts = append(cuts, responseBudgetCut{Field: name, Unit: budgetUnitBytes, Returned: len(returned), Available: len(complete[field])})
+		}
+	}
+	return cuts
 }
 
 // handleGetEventsByIDs handles the get_events_by_ids tool
@@ -246,6 +311,7 @@ func (h *Handler) handleGetEventsByIDs(ctx context.Context, request mcp.CallTool
 
 	// Answer in request order, each event and each missing ID once.
 	events := make([]EventDetailResponse, 0, len(details))
+	rows := make([]*storage.EventRow, 0, len(details))
 	notFound := make([]string, 0)
 	listed := make(map[string]bool, len(eventIDs))
 	for _, id := range eventIDs {
@@ -264,6 +330,7 @@ func (h *Handler) handleGetEventsByIDs(ctx context.Context, request mcp.CallTool
 				"details":  err.Error(),
 			}), nil
 		}
+		rows = append(rows, event)
 		events = append(events, toEventDetailResponse(event, maxRaw))
 	}
 
@@ -275,7 +342,71 @@ func (h *Handler) handleGetEventsByIDs(ctx context.Context, request mcp.CallTool
 		response["not_found"] = notFound
 	}
 
+	// Within a budget the reply first holds fewer events, named under
+	// not_returned so the caller can ask for them again, and then shorter raw
+	// fields.
+	requested, dropped := len(events), false
+	fitResponseBudget(ctx, response, func(size, maxBytes int) bool {
+		note := &responseBudgetNote{MaxBytes: maxBytes, Cut: []responseBudgetCut{}}
+		if !dropped {
+			dropped = true
+			if kept := eventDetailsWithin(events, size, maxBytes); kept < len(events) {
+				events, rows = events[:kept], rows[:kept]
+			}
+		} else {
+			next, lowered := lowerEventRawCap(events, size, maxBytes)
+			if !lowered {
+				return false
+			}
+			for index, row := range rows {
+				events[index] = toEventDetailResponse(row, next)
+			}
+		}
+		response["events"], response["count"] = events, len(events)
+		if len(events) < requested {
+			notReturned := make([]string, 0, requested-len(events))
+			returned := make(map[string]bool, len(events))
+			for _, event := range events {
+				returned[event.EventID] = true
+			}
+			for _, id := range eventIDs {
+				if _, found := details[id]; found && !returned[id] {
+					returned[id] = true
+					notReturned = append(notReturned, id)
+				}
+			}
+			response["not_returned"] = notReturned
+			note.Cut = append(note.Cut, responseBudgetCut{Field: "events", Unit: budgetUnitEntries, Returned: len(events), Available: requested})
+			note.Hint = "Ask for the event IDs under not_returned in another call."
+		}
+		if cuts := rawBudgetCuts(rows, events, maxRaw); len(cuts) > 0 {
+			note.Cut = append(note.Cut, cuts...)
+			note.Hint = strings.TrimSpace(note.Hint + " Raw fields were cut to fit max_bytes; each ends with its complete length and SHA-256.")
+		}
+		response["response_budget"] = note
+		return true
+	})
+
 	return toolResult(response), nil
+}
+
+// eventDetailsWithin returns how many of the first events fit a reply that now
+// takes size bytes and must take maxBytes, at least one.
+func eventDetailsWithin(events []EventDetailResponse, size, maxBytes int) int {
+	sizes, listed := make([]int, len(events)), 0
+	for index, event := range events {
+		sizes[index] = len(toJSON(event)) + 1
+		listed += sizes[index]
+	}
+	// An event that is not returned costs its ID under not_returned instead.
+	const notReturnedBytes = 20
+	room := maxBytes - (size - listed) - responseBudgetNoteBytes - notReturnedBytes*len(events)
+	kept := 0
+	for kept < len(events) && sizes[kept]-notReturnedBytes <= room {
+		room -= sizes[kept] - notReturnedBytes
+		kept++
+	}
+	return max(kept, 1)
 }
 
 // handleGetEventsAroundTime handles the get_events_around_time tool

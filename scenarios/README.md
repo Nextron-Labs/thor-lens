@@ -58,6 +58,7 @@ mission: |
 | `mission` | yes | Non-empty multi-line investigation instructions |
 | `deterministic_discovery` | no | Optional bounded, scenario-owned literal discovery policy |
 | `score_shadow` | no | Optional deterministic score-shadow policy |
+| `population_triage` | no | Optional prevalence-first policy for a case with several hosts |
 | `tagging` | no | Optional verdict-to-annotation mapping retained for compatibility |
 | `steps` | do not use for new scenarios | Legacy pipeline schema; validated beside a `mission` but not executed |
 
@@ -259,7 +260,8 @@ it.
 
 This policy changes scenario orchestration, not the ordinary MCP contract:
 interactive and model-issued `search_events` queries remain literal substring
-searches. `deterministic_discovery` and `score_shadow` are mutually exclusive.
+searches. `deterministic_discovery`, `score_shadow` and `population_triage`
+are mutually exclusive.
 Use `modules` only when that metadata is guaranteed by every supported input
 format. Legacy Audit Trail records may omit it; the built-in persistence sweep
 therefore relies on exact object types and literal artifact paths instead.
@@ -320,6 +322,83 @@ candidates are hydrated in batches, and harvest searches and details are kept
 for the run as in deterministic discovery: the retried seed query searches
 again only the harvest queries that failed and reads again only the details
 that could not be read.
+
+## Population-triage policy
+
+`population_triage` is for a case that holds the scans of several hosts, such
+as a network receiver's. A finding on one of 40 hosts and the same finding on
+all 40 are different findings to a reviewer, and a score alone does not tell
+them apart. The policy makes the engine count that before the model assesses
+anything.
+
+```yaml
+population_triage:
+  seed_min_score: 60
+  max_findings: 40
+  rare_max_hosts: 2
+  common_min_share: 0.5
+  max_events_per_finding: 2
+  max_common_findings: 10
+```
+
+Before any model call the engine:
+
+1. reads the events with a score of `seed_min_score` or more, at most 1,000
+   rows, in the order that lets the hosts take turns with their best rows;
+2. treats events with the same object type and entity on different hosts as
+   one finding. The entity is what the import normalized as the artifact's
+   identity: the path of a file, the rule of a log-line match, the key of a
+   registry value. An event without an entity, or whose entity only repeats
+   its title, has no such identity and is not counted;
+3. asks the case with `count_conditions` on how many hosts each finding
+   occurs, at any score: three times `max_findings` findings and at most 240,
+   the hosts taking turns with their highest-scoring ones; and
+4. queues the findings by class, the hosts taking turns within a class: rare
+   ones first, then those neither rare nor common, then those it could not
+   count, and the common ones last.
+
+A finding is **common** from `common_min_share` of the comparable hosts on,
+and **rare** when it is not common and on at most `rare_max_hosts` hosts of
+the case. The comparable hosts are those with a completed, eligible scan when
+the case has at least three of them, because only a completed scan makes a
+missing finding mean that the host does not have it. Otherwise every observed
+host counts, as in a case of imported files without scan lifecycle, and a low
+count is then low so far. With fewer than three hosts either way, prevalence
+is unknown: the findings are assessed in order of score, and the trace says
+so.
+
+A rare, partial or uncounted finding is assessed on up to
+`max_events_per_finding` hosts; a common one with one representative, and only
+`max_common_findings` of them. `max_findings` bounds the findings of a run.
+
+Every event the run assesses, a seed or an event the investigation reached
+later, is sent to the model with the prevalence of its finding: the class, the
+matching and the comparable hosts, and what the comparable hosts count. The
+prompt tells the model how to read it; the mission should say what to do with
+it. A finding that the seed stage did not count is counted when it is
+assessed, once per finding. A count that fails is reported to the model as an
+evidence gap, not as an unknown population.
+
+A finding the model judges benign ends its branch, at any score: neither its
+context events nor the model's follow-up requests are queued, and the trace
+says so. The neighbours of such a finding are mostly more of the same, such as
+the other files of a signature repository, and would run between the findings
+still waiting. Any other verdict expands the branch as in other scenarios.
+
+| Field | Accepted value |
+|---|---|
+| `seed_min_score` | Integer `1..100` |
+| `max_findings` | Integer `0..500`; `0` uses the engine default of `40` |
+| `rare_max_hosts` | Integer `0..50`; `0` uses the engine default of `2` |
+| `common_min_share` | Number `0..1`; `0` uses the engine default of `0.5` |
+| `max_events_per_finding` | Integer `0..10`; `0` uses the engine default of `2` |
+| `max_common_findings` | Integer `0..100`; `0` uses the engine default of `10` |
+
+Prevalence is context for the model, not authority: the policy does not gate
+annotations as deterministic discovery does, and the mission decides what
+justifies one. The seed stage needs the `count_conditions` MCP tool, so a
+`thorlens-agents` run against a THOR Lens server without it fails at that
+stage with an error that names the tool.
 
 ## Compatibility-only fields
 

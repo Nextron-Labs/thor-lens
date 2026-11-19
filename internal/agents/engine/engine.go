@@ -169,8 +169,11 @@ type runState struct {
 	shadowFollowUps     map[string]int
 	discoveryAdmissions map[string]discoveryAdmission
 	discoveryReads      discoveryReads
-	pseudonyms          *pseudonyms // created by the first redaction
-	caseTags            caseTagVocabulary
+	// populationContexts holds the prevalence of the findings a
+	// population_triage run counted, by fingerprint key.
+	populationContexts map[string]*llm.PopulationContext
+	pseudonyms         *pseudonyms // created by the first redaction
+	caseTags           caseTagVocabulary
 
 	completionReason string
 	limitReached     bool
@@ -188,6 +191,7 @@ func newRunState() runState {
 		shadowFollowUps:     make(map[string]int),
 		discoveryAdmissions: make(map[string]discoveryAdmission),
 		discoveryReads:      newDiscoveryReads(),
+		populationContexts:  make(map[string]*llm.PopulationContext),
 	}
 }
 
@@ -476,6 +480,17 @@ func (e *Engine) parseMission(ctx context.Context) error {
 			fmt.Sprintf("%d independently budgeted evidence families; mission planning is not delegated to the LLM", len(policy.Families)))
 		return nil
 	}
+	if policy := e.populationTriagePolicy(); policy != nil {
+		e.addTodo(TodoItem{
+			Type:        "population_triage",
+			Description: fmt.Sprintf("Order the findings with score >= %d by their prevalence across hosts", policy.SeedMinScore),
+			Priority:    0,
+			Source:      "scenario:population_triage",
+		})
+		e.thinkingLog.Add(PhasePlanning, "Prepared population triage",
+			"Findings are counted across hosts before any is assessed; mission planning is not delegated to the LLM")
+		return nil
+	}
 	if e.scenario.Mission == "" {
 		e.debugLog("No mission defined, using scenario defaults")
 		e.thinkingLog.Add(PhasePlanning, "No mission defined", "Using scenario defaults")
@@ -733,6 +748,8 @@ func (e *Engine) processTodo(ctx context.Context, todo *TodoItem) error {
 	switch todo.Type {
 	case "deterministic_discovery":
 		return e.executeDeterministicDiscovery(ctx, todo)
+	case "population_triage":
+		return e.executePopulationTriage(ctx, todo)
 	case "query", "initial_query":
 		return e.executeQuery(ctx, todo)
 	case "investigate", "event":
@@ -1331,6 +1348,11 @@ func (e *Engine) analyze(ctx context.Context, todo *TodoItem, event *mcpclient.E
 		}
 	}
 	lineage.applyTo(investigation)
+	if population, gap := e.populationContextFor(ctx, event); population != nil {
+		investigation.Population = population
+	} else if gap != "" {
+		investigation.EvidenceGaps = append(investigation.EvidenceGaps, gap)
+	}
 	if policy := e.scoreShadowPolicy(); policy != nil {
 		investigation.ScoreShadow = true
 		investigation.SeedMinScore = float64(policy.SeedMinScore)
@@ -1655,7 +1677,8 @@ func (e *Engine) applyMutations(ctx context.Context, todo *TodoItem, event *mcpc
 }
 
 // expandBranch queues the context events and model follow-ups that continue
-// the event's branch, unless a score-shadow analysis cleared the event.
+// the event's branch, unless a score-shadow or population-triage analysis
+// cleared the event.
 func (e *Engine) expandBranch(todo *TodoItem, event *mcpclient.Event, analyzed *eventAnalysis) {
 	eventID := todo.EventID
 	contextEvents, contextData := analyzed.contextEvents, analyzed.contextData
@@ -1664,6 +1687,10 @@ func (e *Engine) expandBranch(todo *TodoItem, event *mcpclient.Event, analyzed *
 	if e.scoreShadowBenignEndsBranch(event, analysis) {
 		e.thinkingLog.AddWithContext(PhaseSkipping, "Score-shadow branch expansion stopped",
 			fmt.Sprintf("The analysis concluded with a benign verdict on an event scored below %d.", timeline.WarningScore),
+			eventID, todo.ID)
+	} else if e.populationBenignEndsBranch(analysis) {
+		e.thinkingLog.AddWithContext(PhaseSkipping, "Branch expansion stopped",
+			"The analysis concluded with a benign verdict; a population-triage run does not follow up a finding it judged benign.",
 			eventID, todo.ID)
 	} else {
 		// Context remains read-only evidence until its exact event ID becomes a
@@ -1755,7 +1782,7 @@ func (e *Engine) queueModelFollowUps(todo *TodoItem, event *mcpclient.Event, ana
 			return
 		}
 	}
-	if e.scoreShadowBenignEndsBranch(event, analysis) {
+	if e.scoreShadowBenignEndsBranch(event, analysis) || e.populationBenignEndsBranch(analysis) {
 		return
 	}
 	rootSeed := e.isScoreShadowRootSeed(todo, event)
@@ -2224,7 +2251,7 @@ func (e *Engine) promoteContextEvents(todo *TodoItem, primary *mcpclient.Event, 
 	if todo == nil || primary == nil || todo.Depth >= e.limits.maxDepth || len(contextData) == 0 {
 		return
 	}
-	if e.scoreShadowBenignEndsBranch(primary, analysis) {
+	if e.scoreShadowBenignEndsBranch(primary, analysis) || e.populationBenignEndsBranch(analysis) {
 		return
 	}
 

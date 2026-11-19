@@ -271,12 +271,53 @@ func (h *Handler) enrichWithAnnotations(ctx context.Context, event *storage.Even
 }
 
 // eventResponse enriches row (enrichWithAnnotations) and returns its list
-// summary.
+// summary, compact when the call asked for detail: compact.
 func (h *Handler) eventResponse(ctx context.Context, row *storage.EventRow) (EventResponse, error) {
 	if err := h.enrichWithAnnotations(ctx, row); err != nil {
 		return EventResponse{}, err
 	}
-	return toEventResponse(row), nil
+	return listedEventResponse(ctx, row), nil
+}
+
+// listedEventResponse is the summary of an enriched row in a list.
+func listedEventResponse(ctx context.Context, row *storage.EventRow) EventResponse {
+	response := toEventResponse(row)
+	if compactEvents(ctx) {
+		return compactEventResponse(response)
+	}
+	return response
+}
+
+// compactEventResponse is the detail: compact form of a list summary. It keeps
+// what identifies and assesses the event (ID, time, type, title, entity,
+// score, host, level, module) and the analyst's work on it, cuts a long title
+// or entity to maxPopulationDisplayStringBytes, and leaves out the scan and
+// source metadata, which get_event returns. object_id and ts_precision stay
+// because the summary always carries them.
+func compactEventResponse(response EventResponse) EventResponse {
+	response.Title, _ = truncateWithMarker(response.Title, maxPopulationDisplayStringBytes)
+	response.Entity, _ = truncateWithMarker(response.Entity, maxPopulationDisplayStringBytes)
+	response.ObservedAt = nil
+	response.TimeBasis = ""
+	response.ScanID = ""
+	response.RecordKind = ""
+	response.SourceFile = ""
+	response.SourceLine = 0
+	response.ScanState = ""
+	response.ScanCompletionEvidence = ""
+	response.ScanCoverage = ""
+	response.ScanPopulationEligible = nil
+	response.ScanFirstReceivedAt = nil
+	response.ScanLastReceivedAt = nil
+	response.BookmarkCategories = nil
+	if len(response.Tags) > 0 {
+		tags := make([]storage.Tag, len(response.Tags))
+		for index, tag := range response.Tags {
+			tags[index] = storage.Tag{Name: tag.Name, Category: tag.Category}
+		}
+		response.Tags = tags
+	}
+	return response
 }
 
 // eventResponses returns the list summaries of rows, in order, enriched as
@@ -311,7 +352,7 @@ func (h *Handler) eventResponses(ctx context.Context, rows []storage.EventRow) (
 		}
 		applyEventAnnotations(row, eventAnnotations)
 		row.CaseDisposition = dispositions[row.EventID]
-		events = append(events, toEventResponse(row))
+		events = append(events, listedEventResponse(ctx, row))
 	}
 	return events, nil
 }

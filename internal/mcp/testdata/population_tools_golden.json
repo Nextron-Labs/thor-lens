@@ -25,6 +25,10 @@
         "record_kind_mode": "include",
         "search": "tool"
       },
+      "include": [
+        "distributions",
+        "samples"
+      ],
       "count_bases": {
         "timeline_rows": "normalized timeline rows matching the condition; one source record may contribute multiple timestamp rows",
         "source_records": "distinct imported source records, keyed by source provenance plus host, scan and raw-record identity when available; legacy rows without provenance use a host+scan+object+raw-record fallback",
@@ -152,6 +156,8 @@
         {
           "dimension": "object_type",
           "count_basis": "source_records",
+          "distinct_values": 3,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "file",
@@ -179,6 +185,8 @@
         {
           "dimension": "module",
           "count_basis": "source_records",
+          "distinct_values": 4,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "Files",
@@ -213,6 +221,8 @@
         {
           "dimension": "entity",
           "count_basis": "source_records",
+          "distinct_values": 13,
+          "source_records_with_value": 32,
           "dominant_values": [
             {
               "value": "C:\\Tools\\tool01.exe",
@@ -312,6 +322,8 @@
         {
           "dimension": "title",
           "count_basis": "source_records",
+          "distinct_values": 13,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "Tool 0 finding",
@@ -411,6 +423,8 @@
         {
           "dimension": "score_band",
           "count_basis": "source_records",
+          "distinct_values": 6,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "01-19",
@@ -459,6 +473,8 @@
         {
           "dimension": "path",
           "count_basis": "source_records",
+          "distinct_values": 22,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "C:\\Tools\\tool07.exe",
@@ -594,6 +610,8 @@
         {
           "dimension": "sha256",
           "count_basis": "source_records",
+          "distinct_values": 22,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "0000000000000000000000000000000000000000000000000000000000000007",
@@ -729,6 +747,8 @@
         {
           "dimension": "sha1",
           "count_basis": "source_records",
+          "distinct_values": 4,
+          "source_records_with_value": 9,
           "dominant_values": [
             {
               "value": "0000000000000000000000000000000000000000",
@@ -767,6 +787,8 @@
         {
           "dimension": "md5",
           "count_basis": "source_records",
+          "distinct_values": 8,
+          "source_records_with_value": 9,
           "dominant_values": [
             {
               "value": "00000000000000000000000000000000",
@@ -980,6 +1002,10 @@
         "record_kind_mode": "include",
         "search": "tool"
       },
+      "include": [
+        "distributions",
+        "samples"
+      ],
       "count_bases": {
         "timeline_rows": "normalized timeline rows matching the condition; one source record may contribute multiple timestamp rows",
         "source_records": "distinct imported source records, keyed by source provenance plus host, scan and raw-record identity when available; legacy rows without provenance use a host+scan+object+raw-record fallback",
@@ -1107,6 +1133,8 @@
         {
           "dimension": "object_type",
           "count_basis": "source_records",
+          "distinct_values": 3,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "file",
@@ -1129,6 +1157,8 @@
         {
           "dimension": "module",
           "count_basis": "source_records",
+          "distinct_values": 4,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "Files",
@@ -1151,6 +1181,8 @@
         {
           "dimension": "entity",
           "count_basis": "source_records",
+          "distinct_values": 13,
+          "source_records_with_value": 32,
           "dominant_values": [
             {
               "value": "C:\\Tools\\tool01.exe",
@@ -1173,6 +1205,8 @@
         {
           "dimension": "title",
           "count_basis": "source_records",
+          "distinct_values": 13,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "Tool 0 finding",
@@ -1195,6 +1229,8 @@
         {
           "dimension": "score_band",
           "count_basis": "source_records",
+          "distinct_values": 6,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "01-19",
@@ -1208,6 +1244,8 @@
         {
           "dimension": "path",
           "count_basis": "source_records",
+          "distinct_values": 22,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "C:\\Tools\\tool07.exe",
@@ -1231,6 +1269,8 @@
         {
           "dimension": "sha256",
           "count_basis": "source_records",
+          "distinct_values": 22,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "0000000000000000000000000000000000000000000000000000000000000007",
@@ -1254,6 +1294,8 @@
         {
           "dimension": "sha1",
           "count_basis": "source_records",
+          "distinct_values": 4,
+          "source_records_with_value": 9,
           "dominant_values": [
             {
               "value": "0000000000000000000000000000000000000000",
@@ -1278,6 +1320,8 @@
         {
           "dimension": "md5",
           "count_basis": "source_records",
+          "distinct_values": 8,
+          "source_records_with_value": 9,
           "dominant_values": [
             {
               "value": "00000000000000000000000000000000",
@@ -1385,6 +1429,10 @@
         "record_kind_mode": "include",
         "search": "tool"
       },
+      "include": [
+        "distributions",
+        "samples"
+      ],
       "count_bases": {
         "timeline_rows": "normalized timeline rows matching the condition; one source record may contribute multiple timestamp rows",
         "source_records": "distinct imported source records, keyed by source provenance plus host, scan and raw-record identity when available; legacy rows without provenance use a host+scan+object+raw-record fallback",
@@ -1512,6 +1560,8 @@
         {
           "dimension": "object_type",
           "count_basis": "source_records",
+          "distinct_values": 3,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "file",
@@ -1541,6 +1591,8 @@
         {
           "dimension": "module",
           "count_basis": "source_records",
+          "distinct_values": 4,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "Files",
@@ -1577,6 +1629,8 @@
         {
           "dimension": "entity",
           "count_basis": "source_records",
+          "distinct_values": 13,
+          "source_records_with_value": 32,
           "dominant_values": [
             {
               "value": "C:\\Tools\\tool01.exe",
@@ -1613,6 +1667,8 @@
         {
           "dimension": "title",
           "count_basis": "source_records",
+          "distinct_values": 13,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "Tool 0 finding",
@@ -1649,6 +1705,8 @@
         {
           "dimension": "score_band",
           "count_basis": "source_records",
+          "distinct_values": 6,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "01-19",
@@ -1669,6 +1727,8 @@
         {
           "dimension": "path",
           "count_basis": "source_records",
+          "distinct_values": 22,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "C:\\Tools\\tool07.exe",
@@ -1708,6 +1768,8 @@
         {
           "dimension": "sha256",
           "count_basis": "source_records",
+          "distinct_values": 22,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "0000000000000000000000000000000000000000000000000000000000000007",
@@ -1747,6 +1809,8 @@
         {
           "dimension": "sha1",
           "count_basis": "source_records",
+          "distinct_values": 4,
+          "source_records_with_value": 9,
           "dominant_values": [
             {
               "value": "0000000000000000000000000000000000000000",
@@ -1787,6 +1851,8 @@
         {
           "dimension": "md5",
           "count_basis": "source_records",
+          "distinct_values": 8,
+          "source_records_with_value": 9,
           "dominant_values": [
             {
               "value": "00000000000000000000000000000000",
@@ -1938,6 +2004,10 @@
         "record_kind_mode": "include",
         "search": "tool"
       },
+      "include": [
+        "distributions",
+        "samples"
+      ],
       "count_bases": {
         "timeline_rows": "normalized timeline rows matching the condition; one source record may contribute multiple timestamp rows",
         "source_records": "distinct imported source records, keyed by source provenance plus host, scan and raw-record identity when available; legacy rows without provenance use a host+scan+object+raw-record fallback",
@@ -2065,6 +2135,8 @@
         {
           "dimension": "object_type",
           "count_basis": "source_records",
+          "distinct_values": 3,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "file",
@@ -2092,6 +2164,8 @@
         {
           "dimension": "module",
           "count_basis": "source_records",
+          "distinct_values": 4,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "Files",
@@ -2128,6 +2202,8 @@
         {
           "dimension": "entity",
           "count_basis": "source_records",
+          "distinct_values": 13,
+          "source_records_with_value": 32,
           "dominant_values": [
             {
               "value": "C:\\Tools\\tool01.exe",
@@ -2178,6 +2254,8 @@
         {
           "dimension": "title",
           "count_basis": "source_records",
+          "distinct_values": 13,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "Tool 0 finding",
@@ -2228,6 +2306,8 @@
         {
           "dimension": "score_band",
           "count_basis": "source_records",
+          "distinct_values": 6,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "01-19",
@@ -2255,6 +2335,8 @@
         {
           "dimension": "path",
           "count_basis": "source_records",
+          "distinct_values": 22,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "C:\\Tools\\tool07.exe",
@@ -2310,6 +2392,8 @@
         {
           "dimension": "sha256",
           "count_basis": "source_records",
+          "distinct_values": 22,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "0000000000000000000000000000000000000000000000000000000000000007",
@@ -2365,6 +2449,8 @@
         {
           "dimension": "sha1",
           "count_basis": "source_records",
+          "distinct_values": 4,
+          "source_records_with_value": 9,
           "dominant_values": [
             {
               "value": "0000000000000000000000000000000000000000",
@@ -2405,6 +2491,8 @@
         {
           "dimension": "md5",
           "count_basis": "source_records",
+          "distinct_values": 8,
+          "source_records_with_value": 9,
           "dominant_values": [
             {
               "value": "00000000000000000000000000000000",
@@ -2604,6 +2692,10 @@
         "record_kind_mode": "include",
         "search": "tool"
       },
+      "include": [
+        "distributions",
+        "samples"
+      ],
       "count_bases": {
         "timeline_rows": "normalized timeline rows matching the condition; one source record may contribute multiple timestamp rows",
         "source_records": "distinct imported source records, keyed by source provenance plus host, scan and raw-record identity when available; legacy rows without provenance use a host+scan+object+raw-record fallback",
@@ -2731,6 +2823,8 @@
         {
           "dimension": "object_type",
           "count_basis": "source_records",
+          "distinct_values": 3,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "file",
@@ -2758,6 +2852,8 @@
         {
           "dimension": "module",
           "count_basis": "source_records",
+          "distinct_values": 4,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "Files",
@@ -2792,6 +2888,8 @@
         {
           "dimension": "entity",
           "count_basis": "source_records",
+          "distinct_values": 13,
+          "source_records_with_value": 32,
           "dominant_values": [
             {
               "value": "C:\\Tools\\tool01.exe",
@@ -2889,6 +2987,8 @@
         {
           "dimension": "title",
           "count_basis": "source_records",
+          "distinct_values": 13,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "Tool 0 finding",
@@ -2986,6 +3086,8 @@
         {
           "dimension": "score_band",
           "count_basis": "source_records",
+          "distinct_values": 6,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "01-19",
@@ -3034,6 +3136,8 @@
         {
           "dimension": "path",
           "count_basis": "source_records",
+          "distinct_values": 22,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "C:\\Tools\\tool07.exe",
@@ -3217,6 +3321,8 @@
         {
           "dimension": "sha256",
           "count_basis": "source_records",
+          "distinct_values": 22,
+          "source_records_with_value": 36,
           "dominant_values": [
             {
               "value": "0000000000000000000000000000000000000000000000000000000000000007",
@@ -3400,6 +3506,8 @@
         {
           "dimension": "sha1",
           "count_basis": "source_records",
+          "distinct_values": 4,
+          "source_records_with_value": 9,
           "dominant_values": [
             {
               "value": "0000000000000000000000000000000000000000",
@@ -3438,6 +3546,8 @@
         {
           "dimension": "md5",
           "count_basis": "source_records",
+          "distinct_values": 8,
+          "source_records_with_value": 9,
           "dominant_values": [
             {
               "value": "00000000000000000000000000000000",
@@ -3886,6 +3996,10 @@
           }
         ]
       },
+      "include": [
+        "distributions",
+        "samples"
+      ],
       "count_bases": {
         "timeline_rows": "normalized timeline rows matching the condition; one source record may contribute multiple timestamp rows",
         "source_records": "distinct imported source records, keyed by source provenance plus host, scan and raw-record identity when available; legacy rows without provenance use a host+scan+object+raw-record fallback",
@@ -4013,6 +4127,8 @@
         {
           "dimension": "object_type",
           "count_basis": "source_records",
+          "distinct_values": 3,
+          "source_records_with_value": 47,
           "dominant_values": [
             {
               "value": "file",
@@ -4040,6 +4156,8 @@
         {
           "dimension": "module",
           "count_basis": "source_records",
+          "distinct_values": 5,
+          "source_records_with_value": 47,
           "dominant_values": [
             {
               "value": "Files",
@@ -4083,6 +4201,8 @@
         {
           "dimension": "entity",
           "count_basis": "source_records",
+          "distinct_values": 23,
+          "source_records_with_value": 42,
           "dominant_values": [
             {
               "value": "C:\\Tools\\tool01.exe",
@@ -4147,6 +4267,8 @@
         {
           "dimension": "title",
           "count_basis": "source_records",
+          "distinct_values": 20,
+          "source_records_with_value": 46,
           "dominant_values": [
             {
               "value": "Tool 1 finding",
@@ -4211,6 +4333,8 @@
         {
           "dimension": "score_band",
           "count_basis": "source_records",
+          "distinct_values": 7,
+          "source_records_with_value": 47,
           "dominant_values": [
             {
               "value": "unscored",
@@ -4245,6 +4369,8 @@
         {
           "dimension": "path",
           "count_basis": "source_records",
+          "distinct_values": 32,
+          "source_records_with_value": 46,
           "dominant_values": [
             {
               "value": "C:\\Tools\\tool07.exe",
@@ -4316,6 +4442,8 @@
         {
           "dimension": "sha256",
           "count_basis": "source_records",
+          "distinct_values": 24,
+          "source_records_with_value": 37,
           "dominant_values": [
             {
               "value": "0000000000000000000000000000000000000000000000000000000000000007",
@@ -4387,6 +4515,8 @@
         {
           "dimension": "sha1",
           "count_basis": "source_records",
+          "distinct_values": 4,
+          "source_records_with_value": 9,
           "dominant_values": [
             {
               "value": "0000000000000000000000000000000000000000",
@@ -4425,6 +4555,8 @@
         {
           "dimension": "md5",
           "count_basis": "source_records",
+          "distinct_values": 10,
+          "source_records_with_value": 11,
           "dominant_values": [
             {
               "value": "00000000000000000000000000000000",
@@ -4885,6 +5017,10 @@
           }
         ]
       },
+      "include": [
+        "distributions",
+        "samples"
+      ],
       "count_bases": {
         "timeline_rows": "normalized timeline rows matching the condition; one source record may contribute multiple timestamp rows",
         "source_records": "distinct imported source records, keyed by source provenance plus host, scan and raw-record identity when available; legacy rows without provenance use a host+scan+object+raw-record fallback",
@@ -5012,6 +5148,8 @@
         {
           "dimension": "object_type",
           "count_basis": "source_records",
+          "distinct_values": 1,
+          "source_records_with_value": 39,
           "dominant_values": [
             {
               "value": "file",
@@ -5025,6 +5163,8 @@
         {
           "dimension": "module",
           "count_basis": "source_records",
+          "distinct_values": 5,
+          "source_records_with_value": 39,
           "dominant_values": [
             {
               "value": "Edge",
@@ -5066,6 +5206,8 @@
         {
           "dimension": "entity",
           "count_basis": "source_records",
+          "distinct_values": 22,
+          "source_records_with_value": 34,
           "dominant_values": [
             {
               "value": "C:\\Tools\\tool07.exe",
@@ -5186,6 +5328,8 @@
         {
           "dimension": "title",
           "count_basis": "source_records",
+          "distinct_values": 18,
+          "source_records_with_value": 38,
           "dominant_values": [
             {
               "value": "Tie finding",
@@ -5306,6 +5450,8 @@
         {
           "dimension": "score_band",
           "count_basis": "source_records",
+          "distinct_values": 7,
+          "source_records_with_value": 39,
           "dominant_values": [
             {
               "value": "unscored",
@@ -5361,6 +5507,8 @@
         {
           "dimension": "path",
           "count_basis": "source_records",
+          "distinct_values": 23,
+          "source_records_with_value": 38,
           "dominant_values": [
             {
               "value": "C:\\Tools\\tool07.exe",
@@ -5497,6 +5645,8 @@
         {
           "dimension": "sha256",
           "count_basis": "source_records",
+          "distinct_values": 15,
+          "source_records_with_value": 29,
           "dominant_values": [
             {
               "value": "0000000000000000000000000000000000000000000000000000000000000007",
@@ -5625,6 +5775,8 @@
         {
           "dimension": "sha1",
           "count_basis": "source_records",
+          "distinct_values": 3,
+          "source_records_with_value": 7,
           "dominant_values": [
             {
               "value": "0000000000000000000000000000000000000000",
@@ -5655,6 +5807,8 @@
         {
           "dimension": "md5",
           "count_basis": "source_records",
+          "distinct_values": 7,
+          "source_records_with_value": 8,
           "dominant_values": [
             {
               "value": "00000000000000000000000000000000",
@@ -5872,6 +6026,10 @@
           }
         ]
       },
+      "include": [
+        "distributions",
+        "samples"
+      ],
       "count_bases": {
         "timeline_rows": "normalized timeline rows matching the condition; one source record may contribute multiple timestamp rows",
         "source_records": "distinct imported source records, keyed by source provenance plus host, scan and raw-record identity when available; legacy rows without provenance use a host+scan+object+raw-record fallback",
@@ -5999,6 +6157,8 @@
         {
           "dimension": "object_type",
           "count_basis": "source_records",
+          "distinct_values": 1,
+          "source_records_with_value": 7,
           "dominant_values": [
             {
               "value": "file",
@@ -6012,6 +6172,8 @@
         {
           "dimension": "module",
           "count_basis": "source_records",
+          "distinct_values": 1,
+          "source_records_with_value": 7,
           "dominant_values": [
             {
               "value": "ProcessCheck",
@@ -6025,6 +6187,8 @@
         {
           "dimension": "entity",
           "count_basis": "source_records",
+          "distinct_values": 6,
+          "source_records_with_value": 6,
           "dominant_values": [
             {
               "value": "C:\\Tools\\tool00.exe",
@@ -6075,6 +6239,8 @@
         {
           "dimension": "title",
           "count_basis": "source_records",
+          "distinct_values": 7,
+          "source_records_with_value": 7,
           "dominant_values": [
             {
               "value": "Tool 5 finding",
@@ -6125,6 +6291,8 @@
         {
           "dimension": "score_band",
           "count_basis": "source_records",
+          "distinct_values": 4,
+          "source_records_with_value": 7,
           "dominant_values": [
             {
               "value": "01-19",
@@ -6152,6 +6320,8 @@
         {
           "dimension": "path",
           "count_basis": "source_records",
+          "distinct_values": 7,
+          "source_records_with_value": 7,
           "dominant_values": [
             {
               "value": "C:\\Tools\\tool00.exe",
@@ -6208,6 +6378,8 @@
         {
           "dimension": "sha256",
           "count_basis": "source_records",
+          "distinct_values": 7,
+          "source_records_with_value": 7,
           "dominant_values": [
             {
               "value": "0000000000000000000000000000000000000000000000000000000000000000",
@@ -6264,6 +6436,8 @@
         {
           "dimension": "sha1",
           "count_basis": "source_records",
+          "distinct_values": 1,
+          "source_records_with_value": 2,
           "dominant_values": [
             {
               "value": "0000000000000000000000000000000000000000",
@@ -6278,6 +6452,8 @@
         {
           "dimension": "md5",
           "count_basis": "source_records",
+          "distinct_values": 2,
+          "source_records_with_value": 2,
           "dominant_values": [
             {
               "value": "00000000000000000000000000000004",
@@ -6455,6 +6631,10 @@
           }
         ]
       },
+      "include": [
+        "distributions",
+        "samples"
+      ],
       "count_bases": {
         "timeline_rows": "normalized timeline rows matching the condition; one source record may contribute multiple timestamp rows",
         "source_records": "distinct imported source records, keyed by source provenance plus host, scan and raw-record identity when available; legacy rows without provenance use a host+scan+object+raw-record fallback",
@@ -6582,6 +6762,8 @@
         {
           "dimension": "object_type",
           "count_basis": "source_records",
+          "distinct_values": 1,
+          "source_records_with_value": 3,
           "dominant_values": [
             {
               "value": "file",
@@ -6595,6 +6777,8 @@
         {
           "dimension": "module",
           "count_basis": "source_records",
+          "distinct_values": 3,
+          "source_records_with_value": 3,
           "dominant_values": [
             {
               "value": "ProcessCheck",
@@ -6622,6 +6806,8 @@
         {
           "dimension": "entity",
           "count_basis": "source_records",
+          "distinct_values": 1,
+          "source_records_with_value": 3,
           "dominant_values": [
             {
               "value": "C:\\Tools\\tool03.exe",
@@ -6635,6 +6821,8 @@
         {
           "dimension": "title",
           "count_basis": "source_records",
+          "distinct_values": 3,
+          "source_records_with_value": 3,
           "dominant_values": [
             {
               "value": "Tool 6 finding (created)",
@@ -6662,6 +6850,8 @@
         {
           "dimension": "score_band",
           "count_basis": "source_records",
+          "distinct_values": 3,
+          "source_records_with_value": 3,
           "dominant_values": [
             {
               "value": "01-19",
@@ -6689,6 +6879,8 @@
         {
           "dimension": "path",
           "count_basis": "source_records",
+          "distinct_values": 1,
+          "source_records_with_value": 3,
           "dominant_values": [
             {
               "value": "C:\\Tools\\tool03.exe",
@@ -6703,6 +6895,8 @@
         {
           "dimension": "sha256",
           "count_basis": "source_records",
+          "distinct_values": 1,
+          "source_records_with_value": 3,
           "dominant_values": [
             {
               "value": "0000000000000000000000000000000000000000000000000000000000000003",
@@ -6717,6 +6911,8 @@
         {
           "dimension": "sha1",
           "count_basis": "source_records",
+          "distinct_values": 1,
+          "source_records_with_value": 1,
           "dominant_values": [
             {
               "value": "0000000000000000000000000000000000000000",
@@ -6731,6 +6927,8 @@
         {
           "dimension": "md5",
           "count_basis": "source_records",
+          "distinct_values": 0,
+          "source_records_with_value": 0,
           "dominant_values": []
         }
       ],
@@ -6850,6 +7048,10 @@
         "search": "finding",
         "min_score": 40
       },
+      "include": [
+        "distributions",
+        "samples"
+      ],
       "count_bases": {
         "timeline_rows": "normalized timeline rows matching the condition; one source record may contribute multiple timestamp rows",
         "source_records": "distinct imported source records, keyed by source provenance plus host, scan and raw-record identity when available; legacy rows without provenance use a host+scan+object+raw-record fallback",
@@ -6977,6 +7179,8 @@
         {
           "dimension": "object_type",
           "count_basis": "source_records",
+          "distinct_values": 3,
+          "source_records_with_value": 31,
           "dominant_values": [
             {
               "value": "file",
@@ -7004,6 +7208,8 @@
         {
           "dimension": "module",
           "count_basis": "source_records",
+          "distinct_values": 5,
+          "source_records_with_value": 31,
           "dominant_values": [
             {
               "value": "Files",
@@ -7045,6 +7251,8 @@
         {
           "dimension": "entity",
           "count_basis": "source_records",
+          "distinct_values": 17,
+          "source_records_with_value": 27,
           "dominant_values": [
             {
               "value": "C:\\Tools\\tool01.exe",
@@ -7165,6 +7373,8 @@
         {
           "dimension": "title",
           "count_basis": "source_records",
+          "distinct_values": 12,
+          "source_records_with_value": 31,
           "dominant_values": [
             {
               "value": "Tie finding",
@@ -7257,6 +7467,8 @@
         {
           "dimension": "score_band",
           "count_basis": "source_records",
+          "distinct_values": 4,
+          "source_records_with_value": 31,
           "dominant_values": [
             {
               "value": "40-59",
@@ -7291,6 +7503,8 @@
         {
           "dimension": "path",
           "count_basis": "source_records",
+          "distinct_values": 22,
+          "source_records_with_value": 31,
           "dominant_values": [
             {
               "value": "C:\\Tools\\tool11.exe",
@@ -7426,6 +7640,8 @@
         {
           "dimension": "sha256",
           "count_basis": "source_records",
+          "distinct_values": 18,
+          "source_records_with_value": 26,
           "dominant_values": [
             {
               "value": "000000000000000000000000000000000000000000000000000000000000000b",
@@ -7561,6 +7777,8 @@
         {
           "dimension": "sha1",
           "count_basis": "source_records",
+          "distinct_values": 3,
+          "source_records_with_value": 6,
           "dominant_values": [
             {
               "value": "0000000000000000000000000000000000000000",
@@ -7591,6 +7809,8 @@
         {
           "dimension": "md5",
           "count_basis": "source_records",
+          "distinct_values": 5,
+          "source_records_with_value": 6,
           "dominant_values": [
             {
               "value": "00000000000000000000000000000000",
@@ -7782,6 +8002,10 @@
         "max_score": 50,
         "detection_bearing": true
       },
+      "include": [
+        "distributions",
+        "samples"
+      ],
       "count_bases": {
         "timeline_rows": "normalized timeline rows matching the condition; one source record may contribute multiple timestamp rows",
         "source_records": "distinct imported source records, keyed by source provenance plus host, scan and raw-record identity when available; legacy rows without provenance use a host+scan+object+raw-record fallback",
@@ -7909,6 +8133,8 @@
         {
           "dimension": "object_type",
           "count_basis": "source_records",
+          "distinct_values": 2,
+          "source_records_with_value": 5,
           "dominant_values": [
             {
               "value": "file",
@@ -7929,6 +8155,8 @@
         {
           "dimension": "module",
           "count_basis": "source_records",
+          "distinct_values": 4,
+          "source_records_with_value": 5,
           "dominant_values": [
             {
               "value": "ProcessCheck",
@@ -7963,6 +8191,8 @@
         {
           "dimension": "entity",
           "count_basis": "source_records",
+          "distinct_values": 4,
+          "source_records_with_value": 4,
           "dominant_values": [
             {
               "value": "C:\\Tools\\tool01.exe",
@@ -7997,6 +8227,8 @@
         {
           "dimension": "title",
           "count_basis": "source_records",
+          "distinct_values": 5,
+          "source_records_with_value": 5,
           "dominant_values": [
             {
               "value": "Tool 3 finding",
@@ -8038,6 +8270,8 @@
         {
           "dimension": "score_band",
           "count_basis": "source_records",
+          "distinct_values": 3,
+          "source_records_with_value": 5,
           "dominant_values": [
             {
               "value": "01-19",
@@ -8065,6 +8299,8 @@
         {
           "dimension": "path",
           "count_basis": "source_records",
+          "distinct_values": 5,
+          "source_records_with_value": 5,
           "dominant_values": [
             {
               "value": "C:\\Tools\\tool09.exe",
@@ -8111,6 +8347,8 @@
         {
           "dimension": "sha256",
           "count_basis": "source_records",
+          "distinct_values": 5,
+          "source_records_with_value": 5,
           "dominant_values": [
             {
               "value": "0000000000000000000000000000000000000000000000000000000000000009",
@@ -8157,6 +8395,8 @@
         {
           "dimension": "sha1",
           "count_basis": "source_records",
+          "distinct_values": 1,
+          "source_records_with_value": 1,
           "dominant_values": [
             {
               "value": "0000000000000000000000000000000000000001",
@@ -8171,6 +8411,8 @@
         {
           "dimension": "md5",
           "count_basis": "source_records",
+          "distinct_values": 1,
+          "source_records_with_value": 1,
           "dominant_values": [
             {
               "value": "00000000000000000000000000000002",
@@ -8332,6 +8574,10 @@
         "search": "tool",
         "detection_bearing": false
       },
+      "include": [
+        "distributions",
+        "samples"
+      ],
       "count_bases": {
         "timeline_rows": "normalized timeline rows matching the condition; one source record may contribute multiple timestamp rows",
         "source_records": "distinct imported source records, keyed by source provenance plus host, scan and raw-record identity when available; legacy rows without provenance use a host+scan+object+raw-record fallback",
@@ -8459,6 +8705,8 @@
         {
           "dimension": "object_type",
           "count_basis": "source_records",
+          "distinct_values": 3,
+          "source_records_with_value": 25,
           "dominant_values": [
             {
               "value": "file",
@@ -8488,6 +8736,8 @@
         {
           "dimension": "module",
           "count_basis": "source_records",
+          "distinct_values": 4,
+          "source_records_with_value": 25,
           "dominant_values": [
             {
               "value": "Files",
@@ -8524,6 +8774,8 @@
         {
           "dimension": "entity",
           "count_basis": "source_records",
+          "distinct_values": 13,
+          "source_records_with_value": 23,
           "dominant_values": [
             {
               "value": "C:\\Tools\\tool08.exe",
@@ -8560,6 +8812,8 @@
         {
           "dimension": "title",
           "count_basis": "source_records",
+          "distinct_values": 13,
+          "source_records_with_value": 25,
           "dominant_values": [
             {
               "value": "Tool 0 finding",
@@ -8596,6 +8850,8 @@
         {
           "dimension": "score_band",
           "count_basis": "source_records",
+          "distinct_values": 6,
+          "source_records_with_value": 25,
           "dominant_values": [
             {
               "value": "01-19",
@@ -8616,6 +8872,8 @@
         {
           "dimension": "path",
           "count_basis": "source_records",
+          "distinct_values": 19,
+          "source_records_with_value": 25,
           "dominant_values": [
             {
               "value": "C:\\Tools\\tool08.exe",
@@ -8656,6 +8914,8 @@
         {
           "dimension": "sha256",
           "count_basis": "source_records",
+          "distinct_values": 19,
+          "source_records_with_value": 25,
           "dominant_values": [
             {
               "value": "0000000000000000000000000000000000000000000000000000000000000008",
@@ -8696,6 +8956,8 @@
         {
           "dimension": "sha1",
           "count_basis": "source_records",
+          "distinct_values": 4,
+          "source_records_with_value": 6,
           "dominant_values": [
             {
               "value": "0000000000000000000000000000000000000000",
@@ -8736,6 +8998,8 @@
         {
           "dimension": "md5",
           "count_basis": "source_records",
+          "distinct_values": 6,
+          "source_records_with_value": 6,
           "dominant_values": [
             {
               "value": "00000000000000000000000000000001",
@@ -8919,6 +9183,10 @@
         "record_kind_mode": "include",
         "search": "edge"
       },
+      "include": [
+        "distributions",
+        "samples"
+      ],
       "count_bases": {
         "timeline_rows": "normalized timeline rows matching the condition; one source record may contribute multiple timestamp rows",
         "source_records": "distinct imported source records, keyed by source provenance plus host, scan and raw-record identity when available; legacy rows without provenance use a host+scan+object+raw-record fallback",
@@ -9046,6 +9314,8 @@
         {
           "dimension": "object_type",
           "count_basis": "source_records",
+          "distinct_values": 1,
+          "source_records_with_value": 12,
           "dominant_values": [
             {
               "value": "file",
@@ -9059,6 +9329,8 @@
         {
           "dimension": "module",
           "count_basis": "source_records",
+          "distinct_values": 1,
+          "source_records_with_value": 12,
           "dominant_values": [
             {
               "value": "Edge",
@@ -9072,6 +9344,8 @@
         {
           "dimension": "entity",
           "count_basis": "source_records",
+          "distinct_values": 10,
+          "source_records_with_value": 11,
           "dominant_values": [
             {
               "value": "tie-a",
@@ -9148,6 +9422,8 @@
         {
           "dimension": "title",
           "count_basis": "source_records",
+          "distinct_values": 7,
+          "source_records_with_value": 11,
           "dominant_values": [
             {
               "value": "Tie finding",
@@ -9203,6 +9479,8 @@
         {
           "dimension": "score_band",
           "count_basis": "source_records",
+          "distinct_values": 6,
+          "source_records_with_value": 12,
           "dominant_values": [
             {
               "value": "unscored",
@@ -9251,6 +9529,8 @@
         {
           "dimension": "path",
           "count_basis": "source_records",
+          "distinct_values": 10,
+          "source_records_with_value": 11,
           "dominant_values": [
             {
               "value": "C:\\Tie\\a.exe",
@@ -9337,6 +9617,8 @@
         {
           "dimension": "sha256",
           "count_basis": "source_records",
+          "distinct_values": 2,
+          "source_records_with_value": 2,
           "dominant_values": [
             {
               "value": "{\"nested\":true}",
@@ -9359,11 +9641,15 @@
         {
           "dimension": "sha1",
           "count_basis": "source_records",
+          "distinct_values": 0,
+          "source_records_with_value": 0,
           "dominant_values": []
         },
         {
           "dimension": "md5",
           "count_basis": "source_records",
+          "distinct_values": 2,
+          "source_records_with_value": 2,
           "dominant_values": [
             {
               "value": "abcdef0123456789abcdef0123456789",
@@ -9664,6 +9950,10 @@
           }
         ]
       },
+      "include": [
+        "distributions",
+        "samples"
+      ],
       "count_bases": {
         "timeline_rows": "normalized timeline rows matching the condition; one source record may contribute multiple timestamp rows",
         "source_records": "distinct imported source records, keyed by source provenance plus host, scan and raw-record identity when available; legacy rows without provenance use a host+scan+object+raw-record fallback",
@@ -9791,6 +10081,8 @@
         {
           "dimension": "object_type",
           "count_basis": "source_records",
+          "distinct_values": 1,
+          "source_records_with_value": 2,
           "dominant_values": [
             {
               "value": "file",
@@ -9804,6 +10096,8 @@
         {
           "dimension": "module",
           "count_basis": "source_records",
+          "distinct_values": 2,
+          "source_records_with_value": 2,
           "dominant_values": [
             {
               "value": "Files",
@@ -9824,6 +10118,8 @@
         {
           "dimension": "entity",
           "count_basis": "source_records",
+          "distinct_values": 1,
+          "source_records_with_value": 2,
           "dominant_values": [
             {
               "value": "C:\\Tools\\tool01.exe",
@@ -9837,6 +10133,8 @@
         {
           "dimension": "title",
           "count_basis": "source_records",
+          "distinct_values": 2,
+          "source_records_with_value": 2,
           "dominant_values": [
             {
               "value": "Tool 0 finding",
@@ -9857,6 +10155,8 @@
         {
           "dimension": "score_band",
           "count_basis": "source_records",
+          "distinct_values": 2,
+          "source_records_with_value": 2,
           "dominant_values": [
             {
               "value": "20-39",
@@ -9877,6 +10177,8 @@
         {
           "dimension": "path",
           "count_basis": "source_records",
+          "distinct_values": 1,
+          "source_records_with_value": 2,
           "dominant_values": [
             {
               "value": "C:\\Tools\\tool01.exe",
@@ -9891,6 +10193,8 @@
         {
           "dimension": "sha256",
           "count_basis": "source_records",
+          "distinct_values": 1,
+          "source_records_with_value": 2,
           "dominant_values": [
             {
               "value": "0000000000000000000000000000000000000000000000000000000000000001",
@@ -9905,6 +10209,8 @@
         {
           "dimension": "sha1",
           "count_basis": "source_records",
+          "distinct_values": 1,
+          "source_records_with_value": 1,
           "dominant_values": [
             {
               "value": "0000000000000000000000000000000000000001",
@@ -9919,6 +10225,8 @@
         {
           "dimension": "md5",
           "count_basis": "source_records",
+          "distinct_values": 0,
+          "source_records_with_value": 0,
           "dominant_values": []
         }
       ],
@@ -10048,6 +10356,10 @@
           }
         ]
       },
+      "include": [
+        "distributions",
+        "samples"
+      ],
       "count_bases": {
         "timeline_rows": "normalized timeline rows matching the condition; one source record may contribute multiple timestamp rows",
         "source_records": "distinct imported source records, keyed by source provenance plus host, scan and raw-record identity when available; legacy rows without provenance use a host+scan+object+raw-record fallback",
@@ -10175,6 +10487,8 @@
         {
           "dimension": "object_type",
           "count_basis": "source_records",
+          "distinct_values": 1,
+          "source_records_with_value": 7,
           "dominant_values": [
             {
               "value": "file",
@@ -10188,6 +10502,8 @@
         {
           "dimension": "module",
           "count_basis": "source_records",
+          "distinct_values": 1,
+          "source_records_with_value": 7,
           "dominant_values": [
             {
               "value": "Files",
@@ -10201,6 +10517,8 @@
         {
           "dimension": "entity",
           "count_basis": "source_records",
+          "distinct_values": 6,
+          "source_records_with_value": 6,
           "dominant_values": [
             {
               "value": "C:\\Tools\\tool01.exe",
@@ -10249,6 +10567,8 @@
         {
           "dimension": "title",
           "count_basis": "source_records",
+          "distinct_values": 7,
+          "source_records_with_value": 7,
           "dominant_values": [
             {
               "value": "Tool 0 finding",
@@ -10304,6 +10624,8 @@
         {
           "dimension": "score_band",
           "count_basis": "source_records",
+          "distinct_values": 4,
+          "source_records_with_value": 7,
           "dominant_values": [
             {
               "value": "40-59",
@@ -10338,6 +10660,8 @@
         {
           "dimension": "path",
           "count_basis": "source_records",
+          "distinct_values": 7,
+          "source_records_with_value": 7,
           "dominant_values": [
             {
               "value": "C:\\Tools\\tool01.exe",
@@ -10400,6 +10724,8 @@
         {
           "dimension": "sha256",
           "count_basis": "source_records",
+          "distinct_values": 7,
+          "source_records_with_value": 7,
           "dominant_values": [
             {
               "value": "0000000000000000000000000000000000000000000000000000000000000001",
@@ -10462,6 +10788,8 @@
         {
           "dimension": "sha1",
           "count_basis": "source_records",
+          "distinct_values": 1,
+          "source_records_with_value": 1,
           "dominant_values": [
             {
               "value": "0000000000000000000000000000000000000000",
@@ -10476,6 +10804,8 @@
         {
           "dimension": "md5",
           "count_basis": "source_records",
+          "distinct_values": 1,
+          "source_records_with_value": 2,
           "dominant_values": [
             {
               "value": "00000000000000000000000000000000",
@@ -10634,6 +10964,10 @@
         "record_kind_mode": "include",
         "search": "no-such-evidence"
       },
+      "include": [
+        "distributions",
+        "samples"
+      ],
       "count_bases": {
         "timeline_rows": "normalized timeline rows matching the condition; one source record may contribute multiple timestamp rows",
         "source_records": "distinct imported source records, keyed by source provenance plus host, scan and raw-record identity when available; legacy rows without provenance use a host+scan+object+raw-record fallback",
@@ -10761,46 +11095,64 @@
         {
           "dimension": "object_type",
           "count_basis": "source_records",
+          "distinct_values": 0,
+          "source_records_with_value": 0,
           "dominant_values": []
         },
         {
           "dimension": "module",
           "count_basis": "source_records",
+          "distinct_values": 0,
+          "source_records_with_value": 0,
           "dominant_values": []
         },
         {
           "dimension": "entity",
           "count_basis": "source_records",
+          "distinct_values": 0,
+          "source_records_with_value": 0,
           "dominant_values": []
         },
         {
           "dimension": "title",
           "count_basis": "source_records",
+          "distinct_values": 0,
+          "source_records_with_value": 0,
           "dominant_values": []
         },
         {
           "dimension": "score_band",
           "count_basis": "source_records",
+          "distinct_values": 0,
+          "source_records_with_value": 0,
           "dominant_values": []
         },
         {
           "dimension": "path",
           "count_basis": "source_records",
+          "distinct_values": 0,
+          "source_records_with_value": 0,
           "dominant_values": []
         },
         {
           "dimension": "sha256",
           "count_basis": "source_records",
+          "distinct_values": 0,
+          "source_records_with_value": 0,
           "dominant_values": []
         },
         {
           "dimension": "sha1",
           "count_basis": "source_records",
+          "distinct_values": 0,
+          "source_records_with_value": 0,
           "dominant_values": []
         },
         {
           "dimension": "md5",
           "count_basis": "source_records",
+          "distinct_values": 0,
+          "source_records_with_value": 0,
           "dominant_values": []
         }
       ],
@@ -12983,6 +13335,10 @@
         "record_kind_mode": "include",
         "search": "tie"
       },
+      "include": [
+        "distributions",
+        "samples"
+      ],
       "count_bases": {
         "timeline_rows": "normalized timeline rows matching the condition; one source record may contribute multiple timestamp rows",
         "source_records": "distinct imported source records, keyed by source provenance plus host, scan and raw-record identity when available; legacy rows without provenance use a host+scan+object+raw-record fallback",
@@ -13110,6 +13466,8 @@
         {
           "dimension": "object_type",
           "count_basis": "source_records",
+          "distinct_values": 1,
+          "source_records_with_value": 5,
           "dominant_values": [
             {
               "value": "file",
@@ -13123,6 +13481,8 @@
         {
           "dimension": "module",
           "count_basis": "source_records",
+          "distinct_values": 1,
+          "source_records_with_value": 5,
           "dominant_values": [
             {
               "value": "Edge",
@@ -13136,6 +13496,8 @@
         {
           "dimension": "entity",
           "count_basis": "source_records",
+          "distinct_values": 4,
+          "source_records_with_value": 5,
           "dominant_values": [
             {
               "value": "tie-a",
@@ -13158,6 +13520,8 @@
         {
           "dimension": "title",
           "count_basis": "source_records",
+          "distinct_values": 1,
+          "source_records_with_value": 5,
           "dominant_values": [
             {
               "value": "Tie finding",
@@ -13171,6 +13535,8 @@
         {
           "dimension": "score_band",
           "count_basis": "source_records",
+          "distinct_values": 1,
+          "source_records_with_value": 5,
           "dominant_values": [
             {
               "value": "40-59",
@@ -13184,6 +13550,8 @@
         {
           "dimension": "path",
           "count_basis": "source_records",
+          "distinct_values": 4,
+          "source_records_with_value": 5,
           "dominant_values": [
             {
               "value": "C:\\Tie\\a.exe",
@@ -13208,16 +13576,22 @@
         {
           "dimension": "sha256",
           "count_basis": "source_records",
+          "distinct_values": 0,
+          "source_records_with_value": 0,
           "dominant_values": []
         },
         {
           "dimension": "sha1",
           "count_basis": "source_records",
+          "distinct_values": 0,
+          "source_records_with_value": 0,
           "dominant_values": []
         },
         {
           "dimension": "md5",
           "count_basis": "source_records",
+          "distinct_values": 0,
+          "source_records_with_value": 0,
           "dominant_values": []
         }
       ],
@@ -13461,6 +13835,8 @@
         {
           "dimension": "object_type",
           "count_basis": "source_records",
+          "distinct_values": 2,
+          "source_records_with_value": 11,
           "dominant_values": [
             {
               "value": "file",
@@ -13481,6 +13857,8 @@
         {
           "dimension": "module",
           "count_basis": "source_records",
+          "distinct_values": 5,
+          "source_records_with_value": 11,
           "dominant_values": [
             {
               "value": "Files",
@@ -13522,6 +13900,8 @@
         {
           "dimension": "score_band",
           "count_basis": "source_records",
+          "distinct_values": 4,
+          "source_records_with_value": 11,
           "dominant_values": [
             {
               "value": "01-19",
@@ -13893,6 +14273,8 @@
         {
           "dimension": "object_type",
           "count_basis": "source_records",
+          "distinct_values": 1,
+          "source_records_with_value": 5,
           "dominant_values": [
             {
               "value": "file",
@@ -13906,6 +14288,8 @@
         {
           "dimension": "module",
           "count_basis": "source_records",
+          "distinct_values": 5,
+          "source_records_with_value": 5,
           "dominant_values": [
             {
               "value": "Autoruns",
@@ -13947,6 +14331,8 @@
         {
           "dimension": "score_band",
           "count_basis": "source_records",
+          "distinct_values": 2,
+          "source_records_with_value": 5,
           "dominant_values": [
             {
               "value": "40-59",
@@ -14241,6 +14627,8 @@
         {
           "dimension": "object_type",
           "count_basis": "source_records",
+          "distinct_values": 2,
+          "source_records_with_value": 10,
           "dominant_values": [
             {
               "value": "file",
@@ -14261,6 +14649,8 @@
         {
           "dimension": "module",
           "count_basis": "source_records",
+          "distinct_values": 5,
+          "source_records_with_value": 10,
           "dominant_values": [
             {
               "value": "Files",
@@ -14302,6 +14692,8 @@
         {
           "dimension": "score_band",
           "count_basis": "source_records",
+          "distinct_values": 6,
+          "source_records_with_value": 10,
           "dominant_values": [
             {
               "value": "unscored",
@@ -14705,6 +15097,8 @@
         {
           "dimension": "object_type",
           "count_basis": "source_records",
+          "distinct_values": 2,
+          "source_records_with_value": 10,
           "dominant_values": [
             {
               "value": "file",
@@ -14725,6 +15119,8 @@
         {
           "dimension": "module",
           "count_basis": "source_records",
+          "distinct_values": 5,
+          "source_records_with_value": 10,
           "dominant_values": [
             {
               "value": "Files",
@@ -14766,6 +15162,8 @@
         {
           "dimension": "score_band",
           "count_basis": "source_records",
+          "distinct_values": 5,
+          "source_records_with_value": 10,
           "dominant_values": [
             {
               "value": "01-19",
@@ -15026,6 +15424,8 @@
         {
           "dimension": "object_type",
           "count_basis": "source_records",
+          "distinct_values": 2,
+          "source_records_with_value": 8,
           "dominant_values": [
             {
               "value": "file",
@@ -15046,6 +15446,8 @@
         {
           "dimension": "module",
           "count_basis": "source_records",
+          "distinct_values": 4,
+          "source_records_with_value": 8,
           "dominant_values": [
             {
               "value": "Edge",
@@ -15080,6 +15482,8 @@
         {
           "dimension": "score_band",
           "count_basis": "source_records",
+          "distinct_values": 3,
+          "source_records_with_value": 8,
           "dominant_values": [
             {
               "value": "20-39",
@@ -15333,16 +15737,22 @@
         {
           "dimension": "object_type",
           "count_basis": "source_records",
+          "distinct_values": 0,
+          "source_records_with_value": 0,
           "dominant_values": []
         },
         {
           "dimension": "module",
           "count_basis": "source_records",
+          "distinct_values": 0,
+          "source_records_with_value": 0,
           "dominant_values": []
         },
         {
           "dimension": "score_band",
           "count_basis": "source_records",
+          "distinct_values": 0,
+          "source_records_with_value": 0,
           "dominant_values": []
         }
       ],

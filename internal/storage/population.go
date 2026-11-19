@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -50,15 +51,36 @@ type PopulationLimits struct {
 // which it should be measured. Meta must be the metadata snapshot pinned to
 // the same query generation as the events view.
 type PopulationQuery struct {
-	Filter             EventsFilter
-	ExactPredicates    []PopulationExactPredicate
+	Filter          EventsFilter
+	ExactPredicates []PopulationExactPredicate
+	// Predicates are the field tests beyond one exact value per field, and
+	// ExcludeSearch is a text search whose matches are left out.
+	Predicates         []PopulationPredicate
+	ExcludeSearch      string
 	Meta               *timeline.IngestionMeta
 	Limits             PopulationLimits
 	ExpectedGeneration uint64
 	// WithoutDistributions skips the statement that computes the
 	// distributions, for a caller that reads only the counts and samples;
-	// the analysis then has none.
+	// the analysis then has none. WithoutSamples skips the samples likewise.
 	WithoutDistributions bool
+	WithoutSamples       bool
+	// DistributionFields names the fields to distribute instead of the
+	// default dimensions (NormalizePopulationDistributionField).
+	DistributionFields []string
+	// WithPresentFields also reports which fields the matching source
+	// records carry (PopulationPresentFields).
+	WithPresentFields bool
+	// SampleBy names a field, as DistributionFields does, whose dominant and
+	// rare values each get SamplesPerGroup representative source records
+	// (PopulationSampleGroups).
+	SampleBy        string
+	SamplesPerGroup int
+	// WithTimeHistogram also reports when the matching rows are dated
+	// (PopulationTimeHistogram), in buckets of TimeBucket or, when that is
+	// empty, of the finest unit that keeps the histogram short.
+	WithTimeHistogram bool
+	TimeBucket        string
 }
 
 // PopulationExactPredicate adds an exact, case-insensitive characteristic to
@@ -69,6 +91,30 @@ type PopulationQuery struct {
 type PopulationExactPredicate struct {
 	Field string `json:"field"`
 	Value string `json:"value"`
+}
+
+// The operators of a PopulationPredicate. Values are compared without regard
+// to case.
+const (
+	PopulationOperatorEquals     = "equals"
+	PopulationOperatorContains   = "contains"
+	PopulationOperatorStartsWith = "starts_with"
+	PopulationOperatorEndsWith   = "ends_with"
+)
+
+// MaxPopulationPredicateValues is the number of alternative values one
+// predicate can list.
+const MaxPopulationPredicateValues = 20
+
+// PopulationPredicate tests one field of an event against one or more values:
+// the event matches when the field equals, contains, starts with or ends with
+// any of them. Field is named as in a PopulationExactPredicate. With Exclude,
+// an event that matches is left out of the condition instead.
+type PopulationPredicate struct {
+	Field    string   `json:"field"`
+	Operator string   `json:"operator"`
+	Values   []string `json:"values"`
+	Exclude  bool     `json:"exclude,omitempty"`
 }
 
 // PopulationScanCondition is the exact effective composite-identity predicate
@@ -109,6 +155,8 @@ type PopulationCondition struct {
 	Hostnames             []string                   `json:"hostnames,omitempty"`
 	Scan                  *PopulationScanCondition   `json:"scan,omitempty"`
 	ExactPredicates       []PopulationExactPredicate `json:"exact_predicates,omitempty"`
+	Predicates            []PopulationPredicate      `json:"predicates,omitempty"`
+	ExcludeSearch         string                     `json:"exclude_search,omitempty"`
 }
 
 // PopulationMatchCounts reports each numerator in its own unit.
@@ -169,11 +217,50 @@ type PopulationDistributionValue struct {
 // PopulationDistribution returns bounded dominant and rare values for one
 // dimension. Both lists use the declared CountBasis.
 type PopulationDistribution struct {
-	Dimension  string                        `json:"dimension"`
-	CountBasis string                        `json:"count_basis"`
-	Values     []PopulationDistributionValue `json:"dominant_values"`
-	RareValues []PopulationDistributionValue `json:"rare_values,omitempty"`
+	Dimension  string `json:"dimension"`
+	CountBasis string `json:"count_basis"`
+	// DistinctValues is the number of values the matching source records
+	// have in this dimension, the listed and the unlisted ones, and
+	// SourceRecordsWithValue the number of records that have one. A list of
+	// five dominant values out of 2,000 distinct ones is not the whole
+	// picture, and a field that few records carry does not describe the rest.
+	DistinctValues         int64                         `json:"distinct_values"`
+	SourceRecordsWithValue int64                         `json:"source_records_with_value"`
+	Values                 []PopulationDistributionValue `json:"dominant_values"`
+	RareValues             []PopulationDistributionValue `json:"rare_values,omitempty"`
 }
+
+// PopulationPresentField is one field that matching source records carry in
+// their object. Field is the object.<path> name a predicate or a distribution
+// takes, Type the kind of value (string, number, boolean, array, object or
+// mixed), and SourceRecords the number of matching records that carry it.
+type PopulationPresentField struct {
+	Field         string `json:"field"`
+	Type          string `json:"type"`
+	SourceRecords int64  `json:"source_records"`
+}
+
+// PopulationPresentFields lists the object fields of the matching source
+// records, the most widely carried first. Total counts every field found;
+// Fields holds at most MaxPopulationPresentFields of them. Complete is false
+// when the records have more distinct shapes than were read, so the counts
+// are lower bounds.
+type PopulationPresentFields struct {
+	SourceRecords int64                    `json:"source_records"`
+	Total         int                      `json:"total"`
+	Complete      bool                     `json:"complete"`
+	Fields        []PopulationPresentField `json:"fields"`
+}
+
+// MaxPopulationPresentFields bounds the listed present fields, and
+// MaxPopulationDistributionFields the fields one query distributes.
+const (
+	MaxPopulationPresentFields      = 60
+	MaxPopulationDistributionFields = 8
+	// maxPopulationObjectShapes bounds the distinct object shapes that the
+	// present fields are read from.
+	maxPopulationObjectShapes = 2000
+)
 
 // PopulationRepresentative is one bounded sample per distinct source record.
 // TimelineRowsForSource explains how many normalized rows the record expanded
@@ -253,6 +340,9 @@ type PopulationAnalysis struct {
 	HostsTruncated        bool                         `json:"hosts_truncated"`
 	Distributions         []PopulationDistribution     `json:"distributions"`
 	RepresentativeSamples []PopulationRepresentative   `json:"representative_samples"`
+	PresentFields         *PopulationPresentFields     `json:"present_fields,omitempty"`
+	SampleGroups          *PopulationSampleGroups      `json:"sample_groups,omitempty"`
+	TimeHistogram         *PopulationTimeHistogram     `json:"time_histogram,omitempty"`
 	Warnings              []string                     `json:"warnings"`
 }
 
@@ -282,28 +372,28 @@ func (e *DuckDBEngine) AnalyzePopulationWithLeaseContext(ctx context.Context, le
 			ScanStateRestricted: query.Filter.Scan != nil && query.Filter.Scan.Active,
 			Denominator:         "completed, population-eligible scans in the effective host/scan scope",
 		},
-		Warnings: []string{
-			"Receiving and partial scans are observed-so-far populations. Absence of a match in those scans is not negative evidence.",
-			"Timeline-row and source-record counts are different units and must not be used interchangeably.",
-		},
-	}
-	if liveProjectionHasMaterializationGap(query.Meta) {
-		result.Warnings = append(result.Warnings,
-			"The live receiver has committed more source records than are currently queryable. Completed scans are temporarily population-ineligible until materialization catches up; non-matches are not negative evidence.")
+		Warnings: populationAnalysisWarnings(query.Meta),
 	}
 	normalizedPredicates, err := normalizePopulationExactPredicates(query.ExactPredicates)
 	if err != nil {
 		return nil, err
 	}
 	result.Condition.ExactPredicates = normalizedPredicates
+	predicates, err := normalizePopulationPredicates(query.Predicates)
+	if err != nil {
+		return nil, err
+	}
+	result.Condition.Predicates = predicates
+	result.Condition.ExcludeSearch = strings.TrimSpace(query.ExcludeSearch)
+	selection := populationSelection{exact: normalizedPredicates, predicates: predicates, excludeSearch: result.Condition.ExcludeSearch}
 
 	// Three statements, each scanning the events view once, answer the whole
 	// analysis: the per-scan groups, which also yield the totals and the host
 	// summaries, the distributions, and the samples. One host's scan groups
 	// come from the cached scan evidence instead, and a query without
 	// distributions skips their statement.
-	cte, args, argNum := populationFilteredCTE(query.Filter, normalizedPredicates)
-	matchedScans, err := e.populationAnalysisScanMatches(ctx, lease, query.Filter, normalizedPredicates, cte, args)
+	cte, args, argNum := populationFilteredCTE(query.Filter, selection)
+	matchedScans, err := e.populationAnalysisScanMatches(ctx, lease, query.Filter, selection, cte, args)
 	if err != nil {
 		return nil, err
 	}
@@ -318,7 +408,7 @@ func (e *DuckDBEngine) AnalyzePopulationWithLeaseContext(ctx context.Context, le
 	}
 	result.Scope.TrackedHosts = int64(len(trackedHosts))
 	if len(scans) == 0 {
-		result.Warnings = append(result.Warnings, "No reliable scan population metadata is available in this scope; matching evidence remains queryable, but prevalence has no completed eligible denominator.")
+		result.Warnings = append(result.Warnings, noPopulationMetadataWarning)
 	}
 
 	result.Cohorts = buildPopulationCohorts(scans, matchedScans)
@@ -331,20 +421,65 @@ func (e *DuckDBEngine) AnalyzePopulationWithLeaseContext(ctx context.Context, le
 	result.HostsTruncated = limits.HostOffset > 0 || hasMore
 
 	if !query.WithoutDistributions {
-		distributions, err := e.loadPopulationDistributions(ctx, cte, args, argNum, limits.DistributionValues)
+		dimensions, err := populationDimensionsFor(query.DistributionFields)
+		if err != nil {
+			return nil, err
+		}
+		distributions, err := e.loadPopulationDistributions(ctx, cte, args, argNum, limits.DistributionValues, dimensions)
 		if err != nil {
 			return nil, err
 		}
 		result.Distributions = distributions
 	}
 
-	samples, err := e.loadPopulationSamples(ctx, cte, args, argNum, limits.RepresentativeSamples, NewScanStateResolver(query.Meta))
-	if err != nil {
-		return nil, err
+	if !query.WithoutSamples {
+		samples, err := e.loadPopulationSamples(ctx, cte, args, argNum, limits.RepresentativeSamples, NewScanStateResolver(query.Meta))
+		if err != nil {
+			return nil, err
+		}
+		result.RepresentativeSamples = samples
 	}
-	result.RepresentativeSamples = samples
+	if query.WithPresentFields {
+		present, err := e.loadPopulationPresentFields(ctx, cte, args)
+		if err != nil {
+			return nil, err
+		}
+		result.PresentFields = present
+	}
+	if strings.TrimSpace(query.SampleBy) != "" {
+		groups, err := e.loadPopulationSampleGroups(ctx, cte, args, argNum, query.SampleBy, limits.DistributionValues, query.SamplesPerGroup, NewScanStateResolver(query.Meta))
+		if err != nil {
+			return nil, err
+		}
+		result.SampleGroups = groups
+	}
+	if query.WithTimeHistogram {
+		histogram, err := e.loadPopulationTimeHistogram(ctx, cte, args, argNum, query.TimeBucket)
+		if err != nil {
+			return nil, err
+		}
+		result.TimeHistogram = histogram
+	}
 	return result, nil
 }
+
+// populationAnalysisWarnings are the warnings every analysis of a condition
+// carries.
+func populationAnalysisWarnings(meta *timeline.IngestionMeta) []string {
+	warnings := []string{
+		"Receiving and partial scans are observed-so-far populations. Absence of a match in those scans is not negative evidence.",
+		"Timeline-row and source-record counts are different units and must not be used interchangeably.",
+	}
+	if liveProjectionHasMaterializationGap(meta) {
+		warnings = append(warnings,
+			"The live receiver has committed more source records than are currently queryable. Completed scans are temporarily population-ineligible until materialization catches up; non-matches are not negative evidence.")
+	}
+	return warnings
+}
+
+// noPopulationMetadataWarning says that a scope has no scan a prevalence
+// could be read against.
+const noPopulationMetadataWarning = "No reliable scan population metadata is available in this scope; matching evidence remains queryable, but prevalence has no completed eligible denominator."
 
 func populationCountBases() PopulationCountBases {
 	return PopulationCountBases{
@@ -461,7 +596,7 @@ func (e *DuckDBEngine) populationScanEvidence(ctx context.Context, lease *QueryG
 }
 
 func (e *DuckDBEngine) loadPopulationScanEvidence(ctx context.Context) (*populationScanEvidence, error) {
-	cte, args, _ := populationFilteredCTE(EventsFilter{IncludeUntimed: true}, nil)
+	cte, args, _ := populationFilteredCTE(EventsFilter{IncludeUntimed: true}, populationSelection{})
 	evidence := &populationScanEvidence{}
 	var totals PopulationMatchCounts
 	if err := e.loadPopulationTotals(ctx, cte, args, &totals, &evidence.unattributed); err != nil {
@@ -604,31 +739,27 @@ const populationSourceRecordKeyExpression = `(CASE
 	)
 END)`
 
-func populationFilteredCTE(filter EventsFilter, exactPredicates []PopulationExactPredicate) (string, []interface{}, int) {
+// populationSelection is the part of a population condition that the event
+// filter does not carry: the normalized field predicates and the excluded
+// text search.
+type populationSelection struct {
+	exact         []PopulationExactPredicate
+	predicates    []PopulationPredicate
+	excludeSearch string
+}
+
+func (selection populationSelection) empty() bool {
+	return len(selection.exact) == 0 && len(selection.predicates) == 0 && selection.excludeSearch == ""
+}
+
+func populationFilteredCTE(filter EventsFilter, selection populationSelection) (string, []interface{}, int) {
 	query := `SELECT events.*,
 		` + scanIdentityHostnameSQL + ` AS population_hostname_key,
 		` + scanIdentityScanIDSQL + ` AS population_scan_key,
 		` + populationSourceRecordKeyExpression + ` AS population_source_record_key,
 		` + detectionBearingPredicate + ` AS population_detection_bearing
 		FROM events WHERE 1=1`
-	args := []interface{}{}
-	argNum := 1
-	query, args, argNum = appendConfiguredTimeBounds(query, args, argNum, filter.MinDate, filter.MaxDate, filter.IncludeUntimed)
-	query, args, argNum = appendExplicitTimeBounds(query, args, argNum, filter.From, filter.To, filter.IncludeUntimedInRange)
-	if filter.PartitionMonth != "" {
-		query += fmt.Sprintf(" AND event_month = CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE)", argNum)
-		args = append(args, filter.PartitionMonth)
-		argNum++
-	}
-	// Population host identity is explicitly case-insensitive and trimmed. The
-	// ordinary event filter preserves stored display values, so apply every
-	// non-host dimension through it and add the normalized host predicate here.
-	nonHostFilter := filter
-	nonHostFilter.Hostname = ""
-	nonHostFilter.Hostnames = nil
-	query, args, argNum = appendNonTemporalEventFilters(query, args, argNum, nonHostFilter)
-	query, args, argNum = appendPopulationHostnameFilter(query, args, argNum, filter)
-	query, args, argNum = appendPopulationExactPredicates(query, args, argNum, exactPredicates)
+	query, args, argNum := appendPopulationConditionClauses(query, []interface{}{}, 1, filter, selection)
 	cte := `WITH filtered_rows AS (` + query + `),
 		source_records AS (
 			SELECT * EXCLUDE (population_source_rank)
@@ -644,6 +775,29 @@ func populationFilteredCTE(filter EventsFilter, exactPredicates []PopulationExac
 			WHERE population_source_rank = 1
 		)`
 	return cte, args, argNum
+}
+
+// appendPopulationConditionClauses appends the " AND ..." clauses of one
+// population condition, its event filter and its selection, to query.
+func appendPopulationConditionClauses(query string, args []interface{}, argNum int, filter EventsFilter, selection populationSelection) (string, []interface{}, int) {
+	query, args, argNum = appendConfiguredTimeBounds(query, args, argNum, filter.MinDate, filter.MaxDate, filter.IncludeUntimed)
+	query, args, argNum = appendExplicitTimeBounds(query, args, argNum, filter.From, filter.To, filter.IncludeUntimedInRange)
+	if filter.PartitionMonth != "" {
+		query += fmt.Sprintf(" AND event_month = CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE)", argNum)
+		args = append(args, filter.PartitionMonth)
+		argNum++
+	}
+	// Population host identity is explicitly case-insensitive and trimmed. The
+	// ordinary event filter preserves stored display values, so apply every
+	// non-host dimension through it and add the normalized host predicate here.
+	nonHostFilter := filter
+	nonHostFilter.Hostname = ""
+	nonHostFilter.Hostnames = nil
+	query, args, argNum = appendNonTemporalEventFilters(query, args, argNum, nonHostFilter)
+	query, args, argNum = appendPopulationHostnameFilter(query, args, argNum, filter)
+	query, args, argNum = appendPopulationExactPredicates(query, args, argNum, selection.exact)
+	query, args, argNum = appendPopulationPredicates(query, args, argNum, selection.predicates)
+	return appendExcludedSearchFilter(query, args, argNum, selection.excludeSearch)
 }
 
 func appendPopulationHostnameFilter(query string, args []interface{}, argNum int, filter EventsFilter) (string, []interface{}, int) {
@@ -763,6 +917,116 @@ func appendPopulationExactPredicates(query string, args []interface{}, argNum in
 	return query, args, argNum
 }
 
+// normalizePopulationPredicates returns the predicates with normalized field
+// names, their values without duplicates, in a stable order.
+func normalizePopulationPredicates(values []PopulationPredicate) ([]PopulationPredicate, error) {
+	result := make([]PopulationPredicate, 0, len(values))
+	for _, predicate := range values {
+		field, err := NormalizePopulationExactField(predicate.Field)
+		if err != nil {
+			return nil, fmt.Errorf("unsupported population predicate field %q: %w", predicate.Field, err)
+		}
+		switch predicate.Operator {
+		case PopulationOperatorEquals, PopulationOperatorContains, PopulationOperatorStartsWith, PopulationOperatorEndsWith:
+		default:
+			return nil, fmt.Errorf("unsupported population predicate operator %q", predicate.Operator)
+		}
+		normalized := PopulationPredicate{Field: field, Operator: predicate.Operator, Exclude: predicate.Exclude}
+		seen := make(map[string]struct{}, len(predicate.Values))
+		for _, value := range predicate.Values {
+			// An exact value is compared without the blanks around it, as a
+			// PopulationExactPredicate is; a part of a value keeps them.
+			if predicate.Operator == PopulationOperatorEquals {
+				value = strings.TrimSpace(value)
+			}
+			if value == "" {
+				return nil, errors.New("population predicates require non-empty values")
+			}
+			key := strings.ToLower(value)
+			if _, duplicate := seen[key]; duplicate {
+				continue
+			}
+			seen[key] = struct{}{}
+			normalized.Values = append(normalized.Values, value)
+		}
+		if len(normalized.Values) == 0 {
+			return nil, errors.New("population predicates require at least one value")
+		}
+		if len(normalized.Values) > MaxPopulationPredicateValues {
+			return nil, fmt.Errorf("a population predicate accepts at most %d values", MaxPopulationPredicateValues)
+		}
+		sort.Slice(normalized.Values, func(i, j int) bool {
+			return strings.ToLower(normalized.Values[i]) < strings.ToLower(normalized.Values[j])
+		})
+		result = append(result, normalized)
+	}
+	sort.SliceStable(result, func(i, j int) bool {
+		left, right := result[i], result[j]
+		if left.Exclude != right.Exclude {
+			return !left.Exclude
+		}
+		if left.Field != right.Field {
+			return left.Field < right.Field
+		}
+		return left.Operator < right.Operator
+	})
+	return result, nil
+}
+
+// populationPredicateFunctions are the DuckDB string functions of the
+// operators that test a part of a value.
+var populationPredicateFunctions = map[string]string{
+	PopulationOperatorContains:   "contains",
+	PopulationOperatorStartsWith: "starts_with",
+	PopulationOperatorEndsWith:   "ends_with",
+}
+
+// appendPopulationPredicates adds one test per predicate. Each test is TRUE
+// or FALSE, never NULL, so an excluded predicate keeps the events without the
+// field. An object path matches only a scalar value, as an exact predicate
+// does.
+func appendPopulationPredicates(query string, args []interface{}, argNum int, predicates []PopulationPredicate) (string, []interface{}, int) {
+	for _, predicate := range predicates {
+		var value, guard string
+		if column, ok := populationExactColumn(predicate.Field); ok {
+			value = fmt.Sprintf("LOWER(TRIM(COALESCE(%s, '')))", column)
+		} else {
+			safeObject := "CASE WHEN json_valid(COALESCE(raw_object, '')) THEN raw_object ELSE '{}' END"
+			guard = fmt.Sprintf("COALESCE(json_type(json_extract(%s, $%d)) NOT IN ('ARRAY', 'OBJECT'), FALSE) AND ", safeObject, argNum)
+			value = fmt.Sprintf("LOWER(TRIM(COALESCE(json_extract_string(%s, $%d), '')))", safeObject, argNum)
+			args = append(args, "$."+strings.TrimPrefix(predicate.Field, "object."))
+			argNum++
+		}
+		tests := make([]string, 0, len(predicate.Values))
+		for _, candidate := range predicate.Values {
+			if function, partial := populationPredicateFunctions[predicate.Operator]; partial {
+				tests = append(tests, fmt.Sprintf("%s(%s, LOWER($%d))", function, value, argNum))
+			} else {
+				tests = append(tests, fmt.Sprintf("%s = LOWER(TRIM($%d))", value, argNum))
+			}
+			args = append(args, candidate)
+			argNum++
+		}
+		test := "(" + guard + "(" + strings.Join(tests, " OR ") + "))"
+		if predicate.Exclude {
+			test = "NOT " + test
+		}
+		query += " AND " + test
+	}
+	return query, args, argNum
+}
+
+// appendExcludedSearchFilter leaves out the events that the text search of
+// appendSearchFilter finds for search. A column without a value does not
+// match, so its events stay.
+func appendExcludedSearchFilter(query string, args []interface{}, argNum int, search string) (string, []interface{}, int) {
+	if search == "" {
+		return query, args, argNum
+	}
+	match, args, argNum := appendSearchFilter("", args, argNum, search)
+	return query + " AND NOT COALESCE(" + strings.TrimPrefix(match, " AND ") + ", FALSE)", args, argNum
+}
+
 func (e *DuckDBEngine) loadPopulationTotals(ctx context.Context, cte string, args []interface{}, matches *PopulationMatchCounts, unattributed *PopulationUnattributedCounts) error {
 	query := cte + `
 		SELECT
@@ -838,8 +1102,8 @@ func (e *DuckDBEngine) loadPopulationScanMatches(ctx context.Context, cte string
 // condition that selects one host and nothing else, as get_host's does without
 // a scan or saved exclusions, takes that host's groups from the generation's
 // cached scan evidence, which groups the whole case the same way.
-func (e *DuckDBEngine) populationAnalysisScanMatches(ctx context.Context, lease *QueryGenerationLease, filter EventsFilter, predicates []PopulationExactPredicate, cte string, args []interface{}) ([]populationScanMatch, error) {
-	hostnameKey, ok := populationSingleHostKey(filter, predicates)
+func (e *DuckDBEngine) populationAnalysisScanMatches(ctx context.Context, lease *QueryGenerationLease, filter EventsFilter, selection populationSelection, cte string, args []interface{}) ([]populationScanMatch, error) {
+	hostnameKey, ok := populationSingleHostKey(filter, selection)
 	if !ok {
 		return e.loadPopulationScanMatches(ctx, cte, args)
 	}
@@ -859,8 +1123,8 @@ func (e *DuckDBEngine) populationAnalysisScanMatches(ctx context.Context, lease 
 // populationSingleHostKey returns the hostname key that
 // appendPopulationHostnameFilter compares when the filter selects one host
 // and nothing else: without dates every other zero field adds no predicate.
-func populationSingleHostKey(filter EventsFilter, predicates []PopulationExactPredicate) (string, bool) {
-	if filter.Hostname == "" || len(predicates) > 0 {
+func populationSingleHostKey(filter EventsFilter, selection populationSelection) (string, bool) {
+	if filter.Hostname == "" || !selection.empty() {
 		return "", false
 	}
 	rest := filter
@@ -1094,21 +1358,24 @@ func nonOverlappingPopulationValues(dominant, rare []PopulationDistributionValue
 }
 
 // populationDistributionDimension is one distribution, in output order. The
-// value is computed per source record; NULL leaves the record out. Artifact
-// dimensions count a value per object type and read population_artifacts.
+// value is computed per source record; NULL leaves the record out. A column
+// dimension gives its SQL expression. A path dimension reads the first
+// non-empty value of its JSON paths in the object, parsed once per record for
+// all dimensions, and counts a value per object type.
 type populationDistributionDimension struct {
 	name       string
 	expression string
-	artifact   bool
+	paths      []string
+	// lower compares the values of a path dimension without regard to case,
+	// as hashes are written in either.
+	lower bool
+	// scalarOnly leaves out an array or object at the path: a value a
+	// predicate could not select.
+	scalarOnly bool
+	// artifact marks the four built-in path dimensions, which list their rare
+	// values in dominant order.
+	artifact bool
 }
-
-// populationArtifactPaths are the raw_object paths behind the artifact
-// dimensions, extracted with one JSON parse per source record. Each dimension
-// prefers the top-level value to the image's.
-const populationArtifactPaths = `['$.path', '$.image.path',
-	'$.hashes.sha256', '$.image.hashes.sha256',
-	'$.hashes.sha1', '$.image.hashes.sha1',
-	'$.hashes.md5', '$.image.hashes.md5']`
 
 var populationDistributionDimensions = []populationDistributionDimension{
 	{name: "object_type", expression: "COALESCE(NULLIF(TRIM(object_type), ''), '(unknown)')"},
@@ -1123,32 +1390,170 @@ var populationDistributionDimensions = []populationDistributionDimension{
 		WHEN score < 80 THEN '60-79'
 		WHEN score <= 100 THEN '80-100'
 		ELSE 'over-100' END`},
-	{name: "path", expression: "COALESCE(NULLIF(TRIM(population_artifacts[1]), ''), NULLIF(TRIM(population_artifacts[2]), ''))", artifact: true},
-	{name: "sha256", expression: "LOWER(COALESCE(NULLIF(TRIM(population_artifacts[3]), ''), NULLIF(TRIM(population_artifacts[4]), '')))", artifact: true},
-	{name: "sha1", expression: "LOWER(COALESCE(NULLIF(TRIM(population_artifacts[5]), ''), NULLIF(TRIM(population_artifacts[6]), '')))", artifact: true},
-	{name: "md5", expression: "LOWER(COALESCE(NULLIF(TRIM(population_artifacts[7]), ''), NULLIF(TRIM(population_artifacts[8]), '')))", artifact: true},
+	{name: "path", paths: []string{"path", "image.path"}, artifact: true},
+	{name: "sha256", paths: []string{"hashes.sha256", "image.hashes.sha256"}, lower: true, artifact: true},
+	{name: "sha1", paths: []string{"hashes.sha1", "image.hashes.sha1"}, lower: true, artifact: true},
+	{name: "md5", paths: []string{"hashes.md5", "image.hashes.md5"}, lower: true, artifact: true},
+}
+
+// populationColumnDimensions are the event columns that can be distributed
+// besides the default dimensions.
+var populationColumnDimensions = []populationDistributionDimension{
+	{name: "level", expression: "NULLIF(TRIM(level), '')"},
+	{name: "record_kind", expression: "NULLIF(TRIM(record_kind), '')"},
+	{name: "object_id", expression: "NULLIF(TRIM(object_id), '')"},
+}
+
+// PopulationDistributionFields returns the names of the default dimensions
+// and of the further columns a query can distribute, besides object.<path>
+// fields.
+func PopulationDistributionFields() (defaults, columns []string) {
+	for _, dimension := range populationDistributionDimensions {
+		defaults = append(defaults, dimension.name)
+	}
+	for _, dimension := range populationColumnDimensions {
+		columns = append(columns, dimension.name)
+	}
+	return defaults, columns
+}
+
+// NormalizePopulationDistributionField returns the one spelling of a field to
+// distribute: the name of a default dimension or of a further column in lower
+// case, or an object.<path> field as NormalizePopulationExactField spells it.
+func NormalizePopulationDistributionField(raw string) (string, error) {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	for _, dimension := range slices.Concat(populationDistributionDimensions, populationColumnDimensions) {
+		if dimension.name == lower {
+			return lower, nil
+		}
+	}
+	if !strings.HasPrefix(lower, "object.") {
+		return "", errors.New("supported fields are the default dimensions, level, record_kind, object_id, or object.<key>[.<key>...]")
+	}
+	return NormalizePopulationExactField(raw)
+}
+
+// populationDimensionsFor returns the dimensions of fields in the order
+// given, each once, or the default dimensions for none.
+func populationDimensionsFor(fields []string) ([]populationDistributionDimension, error) {
+	if len(fields) == 0 {
+		return populationDistributionDimensions, nil
+	}
+	if len(fields) > MaxPopulationDistributionFields {
+		return nil, fmt.Errorf("a population query distributes at most %d fields", MaxPopulationDistributionFields)
+	}
+	known := slices.Concat(populationDistributionDimensions, populationColumnDimensions)
+	dimensions := make([]populationDistributionDimension, 0, len(fields))
+	seen := make(map[string]struct{}, len(fields))
+	for _, raw := range fields {
+		name, err := NormalizePopulationDistributionField(raw)
+		if err != nil {
+			return nil, fmt.Errorf("unsupported population distribution field %q: %w", raw, err)
+		}
+		if _, duplicate := seen[name]; duplicate {
+			continue
+		}
+		seen[name] = struct{}{}
+		if index := slices.IndexFunc(known, func(dimension populationDistributionDimension) bool { return dimension.name == name }); index >= 0 {
+			dimensions = append(dimensions, known[index])
+			continue
+		}
+		dimensions = append(dimensions, populationDistributionDimension{name: name, paths: []string{strings.TrimPrefix(name, "object.")}, scalarOnly: true})
+	}
+	return dimensions, nil
 }
 
 // populationScoreBands is the output order of the score_band distribution,
 // which has no rare values.
 var populationScoreBands = []string{"unscored", "01-19", "20-39", "40-59", "60-79", "80-100", "over-100"}
 
+// populationDimensionExpressions returns what a statement needs to compute
+// dimensions per source record: the SQL expression of each dimension's value,
+// the expression of the object type its values are counted under (” for a
+// column dimension), and the select-list entry that extracts the JSON paths of
+// all path dimensions with one parse of the object. The expressions read that
+// entry, so they apply to a row of
+//
+//	SELECT *, <artifacts> FROM source_records
+//
+// A path is written into the statement, so it must be one that
+// populationObjectPathPattern accepts.
+func populationDimensionExpressions(dimensions []populationDistributionDimension) (expressions, objectTypes []string, artifacts string, err error) {
+	var paths []string
+	pathIndex := func(path string) (int, error) {
+		if !populationObjectPathPattern.MatchString(path) {
+			return 0, fmt.Errorf("unsupported population distribution path %q", path)
+		}
+		index := slices.Index(paths, path)
+		if index < 0 {
+			paths = append(paths, path)
+			index = len(paths) - 1
+		}
+		return index + 1, nil // DuckDB lists start at 1
+	}
+	for _, dimension := range dimensions {
+		expression, objectType := dimension.expression, "''"
+		if len(dimension.paths) > 0 {
+			objectType = "object_type"
+			candidates := make([]string, 0, len(dimension.paths))
+			for _, path := range dimension.paths {
+				position, err := pathIndex(path)
+				if err != nil {
+					return nil, nil, "", err
+				}
+				candidate := fmt.Sprintf("NULLIF(TRIM(population_artifacts[%d]), '')", position)
+				if dimension.scalarOnly {
+					candidate = fmt.Sprintf("CASE WHEN population_artifact_types[%d] NOT IN ('ARRAY', 'OBJECT') THEN %s END", position, candidate)
+				}
+				candidates = append(candidates, candidate)
+			}
+			expression = "COALESCE(" + strings.Join(candidates, ", ") + ")"
+			if len(candidates) == 1 {
+				expression = candidates[0]
+			}
+			if dimension.lower {
+				expression = "LOWER(" + expression + ")"
+			}
+		}
+		expressions = append(expressions, expression)
+		objectTypes = append(objectTypes, objectType)
+	}
+	artifacts = "NULL AS population_artifacts"
+	if len(paths) > 0 {
+		literals := make([]string, 0, len(paths))
+		for _, path := range paths {
+			literals = append(literals, "'$."+path+"'")
+		}
+		list := "[" + strings.Join(literals, ", ") + "]"
+		artifacts = `CASE WHEN json_valid(raw_object) THEN json_extract_string(raw_object, ` + list + `) END AS population_artifacts`
+		// Only a field the caller named needs the types: the built-in path
+		// dimensions read paths that hold scalars.
+		if slices.ContainsFunc(dimensions, func(dimension populationDistributionDimension) bool { return dimension.scalarOnly }) {
+			artifacts += `,
+					CASE WHEN json_valid(raw_object) THEN json_type(raw_object, ` + list + `) END AS population_artifact_types`
+		}
+	}
+	return expressions, objectTypes, artifacts, nil
+}
+
 // loadPopulationDistributions computes every distribution in one statement:
 // each source record contributes one value per dimension, and two rankings
 // per dimension select the dominant values (most source records first) and
-// the rare candidates (fewest source records and hosts first).
-func (e *DuckDBEngine) loadPopulationDistributions(ctx context.Context, cte string, args []interface{}, argNum, limit int) ([]PopulationDistribution, error) {
-	columns := make([]string, 0, len(populationDistributionDimensions))
-	branches := make([]string, 0, len(populationDistributionDimensions))
-	for index, dimension := range populationDistributionDimensions {
-		objectType := "''"
-		if dimension.artifact {
-			objectType = "object_type"
-		}
-		columns = append(columns, fmt.Sprintf("%s AS value_%d", dimension.expression, index))
-		branches = append(branches, fmt.Sprintf(`SELECT '%s' AS dimension, value_%d AS value, %s AS object_type,
+// the rare candidates (fewest source records and hosts first). Each
+// distribution also reports how many distinct values the records have and how
+// many records have one.
+func (e *DuckDBEngine) loadPopulationDistributions(ctx context.Context, cte string, args []interface{}, argNum, limit int, dimensions []populationDistributionDimension) ([]PopulationDistribution, error) {
+	expressions, objectTypes, artifacts, err := populationDimensionExpressions(dimensions)
+	if err != nil {
+		return nil, err
+	}
+	columns := make([]string, 0, len(dimensions))
+	branches := make([]string, 0, len(dimensions))
+	for index := range dimensions {
+		columns = append(columns, fmt.Sprintf("%s AS value_%d", expressions[index], index))
+		branches = append(branches, fmt.Sprintf(`SELECT %d AS dimension, value_%d AS value, %s AS object_type,
 				population_hostname_key, population_detection_bearing, score
-			FROM dimension_records`, dimension.name, index, objectType))
+			FROM dimension_records`, index, index, objectTypes[index]))
 	}
 	// DuckDB inlines a CTE at every reference unless it is MATERIALIZED: the
 	// dimensions share one scan of the events view and one JSON parse.
@@ -1157,7 +1562,7 @@ func (e *DuckDBEngine) loadPopulationDistributions(ctx context.Context, cte stri
 			SELECT object_type, population_hostname_key, population_detection_bearing, score,
 				` + strings.Join(columns, ",\n\t\t\t\t") + `
 			FROM (
-				SELECT *, CASE WHEN json_valid(raw_object) THEN json_extract_string(raw_object, ` + populationArtifactPaths + `) END AS population_artifacts
+				SELECT *, ` + artifacts + `
 				FROM source_records
 			)
 		), dimension_values AS (
@@ -1173,15 +1578,18 @@ func (e *DuckDBEngine) loadPopulationDistributions(ctx context.Context, cte stri
 		), ranked AS (
 			SELECT *,
 				ROW_NUMBER() OVER (PARTITION BY dimension ORDER BY source_records DESC, max_score DESC, value, object_type) AS dominant_rank,
-				ROW_NUMBER() OVER (PARTITION BY dimension ORDER BY source_records ASC, affected_hosts ASC, max_score DESC, value, object_type) AS rare_rank
+				ROW_NUMBER() OVER (PARTITION BY dimension ORDER BY source_records ASC, affected_hosts ASC, max_score DESC, value, object_type) AS rare_rank,
+				COUNT(*) OVER (PARTITION BY dimension) AS distinct_values,
+				SUM(source_records) OVER (PARTITION BY dimension) AS records_with_value
 			FROM dimension_counts
 		)
 		SELECT dimension, value, object_type, source_records, affected_hosts, detection_records, max_score,
-			dominant_rank, rare_rank
+			dominant_rank, rare_rank, distinct_values, records_with_value
 		FROM ranked
-		WHERE dimension = 'score_band' OR dominant_rank <= $` + fmt.Sprintf("%d", argNum) + ` OR rare_rank <= ($` + fmt.Sprintf("%d", argNum) + ` * 2)
+		WHERE dominant_rank <= $` + fmt.Sprintf("%d", argNum) + ` OR rare_rank <= ($` + fmt.Sprintf("%d", argNum) + ` * 2) OR dimension = $` + fmt.Sprintf("%d", argNum+1) + `
 		ORDER BY dimension, dominant_rank`
-	queryArgs := append(append([]interface{}{}, args...), limit)
+	scoreBand := slices.IndexFunc(dimensions, func(dimension populationDistributionDimension) bool { return dimension.name == "score_band" })
+	queryArgs := append(append([]interface{}{}, args...), limit, scoreBand)
 	rows, err := e.db.QueryContext(ctx, query, queryArgs...)
 	if err != nil {
 		return nil, err
@@ -1191,30 +1599,44 @@ func (e *DuckDBEngine) loadPopulationDistributions(ctx context.Context, cte stri
 		rank  int64
 		value PopulationDistributionValue
 	}
-	dominantByDimension := make(map[string][]PopulationDistributionValue)
-	rareByDimension := make(map[string][]rareCandidate)
+	type dimensionRows struct {
+		dominant               []PopulationDistributionValue
+		rare                   []rareCandidate
+		distinct, recordsValue int64
+	}
+	byDimension := make([]dimensionRows, len(dimensions))
 	for rows.Next() {
-		var dimension string
+		var dimension int
 		var value PopulationDistributionValue
-		var dominantRank, rareRank int64
+		var dominantRank, rareRank, distinct, recordsValue int64
 		if err := rows.Scan(&dimension, &value.Value, &value.ObjectType, &value.SourceRecords,
-			&value.AffectedHosts, &value.DetectionBearingSourceRecords, &value.MaxScore, &dominantRank, &rareRank); err != nil {
+			&value.AffectedHosts, &value.DetectionBearingSourceRecords, &value.MaxScore, &dominantRank, &rareRank, &distinct, &recordsValue); err != nil {
 			return nil, err
 		}
-		if dimension == "score_band" || dominantRank <= int64(limit) {
-			dominantByDimension[dimension] = append(dominantByDimension[dimension], value)
+		if dimension < 0 || dimension >= len(dimensions) {
+			continue
+		}
+		collected := &byDimension[dimension]
+		collected.distinct, collected.recordsValue = distinct, recordsValue
+		if dimension == scoreBand || dominantRank <= int64(limit) {
+			collected.dominant = append(collected.dominant, value)
 		}
 		if rareRank <= int64(limit)*2 {
-			rareByDimension[dimension] = append(rareByDimension[dimension], rareCandidate{rank: rareRank, value: value})
+			collected.rare = append(collected.rare, rareCandidate{rank: rareRank, value: value})
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 
-	result := make([]PopulationDistribution, 0, len(populationDistributionDimensions))
-	for _, dimension := range populationDistributionDimensions {
-		values := dominantByDimension[dimension.name]
+	result := make([]PopulationDistribution, 0, len(dimensions))
+	for index, dimension := range dimensions {
+		collected := byDimension[index]
+		values := collected.dominant
+		distribution := PopulationDistribution{
+			Dimension: dimension.name, CountBasis: "source_records",
+			DistinctValues: collected.distinct, SourceRecordsWithValue: collected.recordsValue,
+		}
 		if dimension.name == "score_band" {
 			sort.SliceStable(values, func(i, j int) bool {
 				return slices.Index(populationScoreBands, values[i].Value) < slices.Index(populationScoreBands, values[j].Value)
@@ -1222,26 +1644,143 @@ func (e *DuckDBEngine) loadPopulationDistributions(ctx context.Context, cte stri
 			if len(values) > limit {
 				values = values[:limit]
 			}
-			result = append(result, PopulationDistribution{Dimension: dimension.name, CountBasis: "source_records", Values: values})
+			distribution.Values = values
+			result = append(result, distribution)
 			continue
 		}
-		candidates := rareByDimension[dimension.name]
+		candidates := collected.rare
 		if !dimension.artifact {
-			// Simple dimensions list rare values by their rare rank. Artifact
-			// dimensions have always listed their rare candidates in dominant
-			// order, the order the rows arrive in.
+			// Dimensions list rare values by their rare rank. The four built-in
+			// path dimensions have always listed their rare candidates in
+			// dominant order, the order the rows arrive in.
 			sort.SliceStable(candidates, func(i, j int) bool { return candidates[i].rank < candidates[j].rank })
 		}
 		rare := make([]PopulationDistributionValue, 0, len(candidates))
 		for _, candidate := range candidates {
 			rare = append(rare, candidate.value)
 		}
-		result = append(result, PopulationDistribution{
-			Dimension: dimension.name, CountBasis: "source_records", Values: values,
-			RareValues: nonOverlappingPopulationValues(values, rare, limit),
-		})
+		distribution.Values = values
+		distribution.RareValues = nonOverlappingPopulationValues(values, rare, limit)
+		result = append(result, distribution)
 	}
 	return result, nil
+}
+
+// loadPopulationPresentFields reports which object fields the matching source
+// records carry. It groups the records by the shape of their object, which
+// json_structure gives as keys and value types without the values, and counts
+// each field over the shapes: far fewer rows than records, and no value
+// leaves the database.
+func (e *DuckDBEngine) loadPopulationPresentFields(ctx context.Context, cte string, args []interface{}) (*PopulationPresentFields, error) {
+	query := cte + fmt.Sprintf(`
+		SELECT CAST(json_structure(raw_object) AS VARCHAR) AS shape, COUNT(*) AS source_records
+		FROM source_records
+		WHERE json_valid(COALESCE(raw_object, ''))
+		GROUP BY shape
+		ORDER BY source_records DESC, shape
+		LIMIT %d`, maxPopulationObjectShapes+1)
+	rows, err := e.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type presence struct {
+		records int64
+		kinds   map[string]struct{}
+	}
+	fields := make(map[string]*presence)
+	result := &PopulationPresentFields{Complete: true, Fields: []PopulationPresentField{}}
+	shapes := 0
+	for rows.Next() {
+		var shape string
+		var records int64
+		if err := rows.Scan(&shape, &records); err != nil {
+			return nil, err
+		}
+		if shapes++; shapes > maxPopulationObjectShapes {
+			result.Complete = false
+			break
+		}
+		result.SourceRecords += records
+		var structure any
+		if err := json.Unmarshal([]byte(shape), &structure); err != nil {
+			continue
+		}
+		object, ok := structure.(map[string]any)
+		if !ok {
+			continue
+		}
+		collectPopulationObjectFields(object, "", 1, func(path, kind string) {
+			field := fields[path]
+			if field == nil {
+				field = &presence{kinds: make(map[string]struct{}, 1)}
+				fields[path] = field
+			}
+			field.records += records
+			field.kinds[kind] = struct{}{}
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for path, field := range fields {
+		kind := "mixed"
+		if len(field.kinds) == 1 {
+			for only := range field.kinds {
+				kind = only
+			}
+		}
+		result.Fields = append(result.Fields, PopulationPresentField{Field: "object." + path, Type: kind, SourceRecords: field.records})
+	}
+	sort.Slice(result.Fields, func(i, j int) bool {
+		if result.Fields[i].SourceRecords != result.Fields[j].SourceRecords {
+			return result.Fields[i].SourceRecords > result.Fields[j].SourceRecords
+		}
+		return result.Fields[i].Field < result.Fields[j].Field
+	})
+	result.Total = len(result.Fields)
+	if len(result.Fields) > MaxPopulationPresentFields {
+		result.Fields = result.Fields[:MaxPopulationPresentFields]
+	}
+	return result, nil
+}
+
+// populationSimpleKeyPattern is one key of an object.<path> field.
+var populationSimpleKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
+
+// collectPopulationObjectFields reports every field of a json_structure
+// object that an object.<path> field can name: keys of the simple form, down
+// to maxPopulationObjectPathKeys keys. A nested object at the deepest level is
+// reported as "object"; a key with a null value is not reported.
+func collectPopulationObjectFields(object map[string]any, prefix string, depth int, report func(path, kind string)) {
+	for key, value := range object {
+		if !populationSimpleKeyPattern.MatchString(key) {
+			continue
+		}
+		path := prefix + key
+		switch typed := value.(type) {
+		case map[string]any:
+			if depth < maxPopulationObjectPathKeys {
+				collectPopulationObjectFields(typed, path+".", depth+1, report)
+			} else {
+				report(path, "object")
+			}
+		case []any:
+			report(path, "array")
+		case string:
+			switch upper := strings.ToUpper(typed); {
+			case upper == "NULL":
+			case upper == "VARCHAR" || upper == "UUID" || strings.HasPrefix(upper, "DATE") || strings.HasPrefix(upper, "TIME"):
+				report(path, "string")
+			case upper == "BOOLEAN":
+				report(path, "boolean")
+			case upper == "JSON":
+				report(path, "mixed")
+			default:
+				report(path, "number")
+			}
+		}
+	}
 }
 
 func (e *DuckDBEngine) loadPopulationSamples(ctx context.Context, cte string, args []interface{}, argNum, limit int, resolver *ScanStateResolver) ([]PopulationRepresentative, error) {

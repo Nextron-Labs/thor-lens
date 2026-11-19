@@ -1,0 +1,81 @@
+version: 1
+id: multi-host-outlier-triage
+name: Multi-host outlier triage
+description: >
+  For a case that holds the scans of several hosts. Counts on how many hosts each finding occurs,
+  assesses the findings that few hosts show before the ones most hosts share, and judges every
+  finding against that prevalence.
+annotation_context: all
+
+# The seed stage is scenario-owned and runs before the model sees any event:
+# THOR Lens reads the findings at or above seed_min_score, treats events with
+# the same object type and entity on different hosts as one finding, and counts
+# the hosts that show each one. Findings on at most rare_max_hosts hosts come
+# first; findings on at least common_min_share of the comparable hosts come
+# last, with one representative each.
+population_triage:
+  seed_min_score: 60
+  max_findings: 40
+  rare_max_hosts: 2
+  common_min_share: 0.5
+  max_events_per_finding: 2
+  max_common_findings: 10
+
+goals:
+  - id: assess-rare-findings
+    description: "Assess the findings that only one or a few hosts show"
+    success_criteria: "Each rare finding has a verdict that says what sets its host apart, or why it is harmless after all"
+  - id: recognize-common-findings
+    description: "Recognize findings that most hosts share as part of the environment"
+    success_criteria: "No common finding is called suspicious on its score alone; an instance that deviates from what the hosts share is named"
+  - id: annotate-findings
+    description: "Tag and comment only when there is a defensible reason"
+    success_criteria: "Tagged events have short factual comments that state the prevalence; a run without tags is accepted"
+
+limits:
+  max_runtime: 240m
+  max_steps: 600
+  max_llm_calls: 400
+  max_llm_tokens: 3000000
+  max_total_actions: 1000
+  max_depth: 3
+  skip_pattern_threshold: 5
+
+mission: |
+  Goal:
+    Pre-triage a case that holds the scans of several hosts, so a human reviews the findings that
+    stand out in this environment first instead of working through every high score.
+
+  How to read a finding:
+    - Every event comes with a population context: on how many of the comparable hosts the same
+      finding occurs. Read the score against it. A high score says the detection logic is strong;
+      it does not say that this event is malicious in this environment.
+    - A finding that most hosts share is usually part of the environment: standard software, a
+      shared configuration, or a security product whose own files or memory trigger a rule. Use the
+      benign verdict when the evidence fits that reading, and say that the finding is common here.
+    - A finding that one or very few hosts show deserves the attention. Say what sets this host
+      apart: a path outside the usual install location, another hash or signer, an unusual parent
+      process or user, a tool that no other host has.
+    - Common does not mean harmless and rare does not mean malicious. A widely deployed tool can be
+      an attacker's tool, and a single host can simply have a legitimate special role. Decide on the
+      evidence of the event and its context; prevalence weighs in, it does not decide.
+    - When the population context is missing or its class is unknown, assess the event on its own
+      evidence and do not guess how common it is.
+
+  Following up:
+    - For a rare finding, look at what else happened on the same host around it and at what it
+      references: related processes, files, services, tasks and log lines.
+    - Do not expand a common finding unless this instance deviates from what the hosts share.
+    - Prefer relationships that show linkage (shared entities, references, parent and child, the
+      same user or path) over events that are merely close in time.
+
+  Annotations:
+    - Tag and comment the events that are suspicious or malicious in this environment. State the
+      prevalence in the comment in plain words, for example "found on 1 of 40 hosts".
+    - Do not tag a finding only because it is rare, and do not tag every host of a common finding.
+    - If nothing stands out, tag nothing. That is an acceptable result.
+
+  Notes:
+    - Be conservative, and do not invent facts; use only what the case data shows.
+    - Absence of a finding on a host whose scan is still running or was cut short is not evidence
+      that the host does not have it.

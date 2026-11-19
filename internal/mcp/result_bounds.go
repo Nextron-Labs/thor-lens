@@ -35,8 +35,9 @@ var unboundedResultTools = map[string]bool{
 // narrowingArguments are the arguments that make a result smaller, in the
 // order an oversized-result hint names them.
 var narrowingArguments = []string{
-	"limit", "event_ids", "max_raw_bytes", "tags", "from", "to", "window_minutes", "time_window_minutes", "radius", "bucket",
-	"object_type", "min_score", "hostname", "query",
+	"limit", "event_ids", "max_raw_bytes", "detail", "distribution_limit", "sample_limit", "finding_limit", "reference_limit",
+	"tags", "from", "to", "window_minutes", "time_window_minutes", "radius", "bucket",
+	"object_type", "min_score", "hostname", "scan_id", "query", "condition",
 }
 
 // defaultMaxRawBytes bounds each raw_* field of get_event, get_events_by_ids
@@ -114,6 +115,13 @@ func boundToolResult(tool mcpgo.Tool, handler mcpserver.ToolHandlerFunc) mcpserv
 	}
 }
 
+// pagedAlternatives names, for a tool whose result grows with the case and
+// that has no argument to return less of it, the tool that pages through the
+// same information.
+var pagedAlternatives = map[string]string{
+	"get_hostname_counts": "list_scans pages through every host and its scans (limit, offset).",
+}
+
 func resultTooLargeHint(tool mcpgo.Tool) string {
 	var names []string
 	for _, name := range narrowingArguments {
@@ -122,7 +130,11 @@ func resultTooLargeHint(tool mcpgo.Tool) string {
 		}
 	}
 	if len(names) == 0 {
-		return "No argument of this tool makes its result smaller."
+		hint := "No argument of this tool makes its result smaller."
+		if alternative := pagedAlternatives[tool.Name]; alternative != "" {
+			hint += " " + alternative
+		}
+		return hint
 	}
 	hint := "Ask for less with " + strings.Join(names, ", ") + "."
 	if _, ok := tool.InputSchema.Properties["event_ids"]; ok {
