@@ -466,9 +466,14 @@ export function SetupPage({
   const mcpTabStatus = mcpStatus(mcpInfo, activeServiceCase?.name);
   // A service leads with what it is for, the receiver and AI access; a
   // workstation with the importer.
+  // A workstation works on imported files and has no receiver to show. Only
+  // an earlier version of the service reports a receiver on a workstation.
   const tabOrder: SetupTab[] = profile === 'service'
     ? ['receiver', 'mcp', 'cases', 'import']
-    : ['import', 'cases', 'receiver', 'mcp'];
+    : ingestionInfo?.enabled
+      ? ['import', 'cases', 'receiver', 'mcp']
+      : ['import', 'cases', 'mcp'];
+  const shownTab = tabOrder.includes(activeTab) ? activeTab : tabOrder[0];
   const tabs: Record<SetupTab, React.ReactNode> = {
     import: (
       <Tabs.Tab key="import" value="import" leftSection={<IconFileImport size={16} />}>
@@ -565,7 +570,7 @@ export function SetupPage({
                 ? 'Monitor receiver operations and AI access without closing the case.'
                 : profile === 'service'
                   ? 'Point THOR scans at the network receiver and connect an AI client over MCP. Logs can also be imported from files, and saved cases reopened.'
-                  : 'Import THOR logs, reopen a saved case, or receive scans over the network. Connect an AI assistant after opening a case.'}
+                  : 'Import THOR logs or reopen a saved case. Connect an AI assistant after opening a case.'}
             </Text>
           </Box>
           <Paper
@@ -588,8 +593,8 @@ export function SetupPage({
                 </Group>
                 <Text size="xs" c="dimmed" mt={6}>
                   {profile === 'service'
-                    ? 'Started for other systems, as the container image starts it. A workstation is the same program started with thorlens serve alone.'
-                    : 'Started for the analyst on this system. For a service that other systems reach, start the container image, or thorlens serve with --bind-address and --ingest-listen.'}
+                    ? 'Started for other systems, which send it THOR scans or reach its web interface and MCP, as the container image starts it. A workstation is the same program started with thorlens serve alone.'
+                    : 'Started for the analyst on this system, to work on imported THOR logs. To receive scans over the network or to serve other systems, start THOR Lens as a service: the container image, or thorlens serve with --ingest-listen or --bind-address.'}
                 </Text>
               </Box>
               <SimpleGrid cols={{ base: 1, xs: 3 }} spacing="lg" verticalSpacing="xs" style={{ flex: '1 1 420px' }}>
@@ -670,7 +675,7 @@ export function SetupPage({
           ) : null}
           <Tabs
             className="setup-task-tabs"
-            value={activeTab}
+            value={shownTab}
             onChange={(value) => {
               if (value) setActiveTab(value as SetupTab);
             }}
@@ -693,16 +698,18 @@ export function SetupPage({
             <Tabs.Panel value="cases" pt="lg">
               {casesContent}
             </Tabs.Panel>
-            <Tabs.Panel value="receiver" pt="lg">
-              <NetworkIngestPanel
-                active={activeTab === 'receiver'}
-                initialState={ingestionInfo}
-                activeServiceCaseName={activeServiceCase?.name}
-                mcpInfo={mcpInfo}
-                onCasesChanged={refreshCasesAfterIngest}
-                onOpenCase={activateCaseByName}
-              />
-            </Tabs.Panel>
+            {tabOrder.includes('receiver') ? (
+              <Tabs.Panel value="receiver" pt="lg">
+                <NetworkIngestPanel
+                  active={shownTab === 'receiver'}
+                  initialState={ingestionInfo}
+                  activeServiceCaseName={activeServiceCase?.name}
+                  mcpInfo={mcpInfo}
+                  onCasesChanged={refreshCasesAfterIngest}
+                  onOpenCase={activateCaseByName}
+                />
+              </Tabs.Panel>
+            ) : null}
             <Tabs.Panel value="mcp" pt="lg">
               <ConnectAIPanel info={mcpInfo} activeCaseName={activeServiceCase?.name} />
             </Tabs.Panel>

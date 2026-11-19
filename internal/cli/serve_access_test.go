@@ -36,8 +36,22 @@ func TestPrintServeBannerDescribesAddressAndAccess(t *testing.T) {
 		{
 			name:    "loopback without a token",
 			cfg:     server.Config{Port: 8080, MCPPort: -1},
-			want:    []string{"URL:  http://127.0.0.1:8080\n", "Profile: workstation (the web interface and MCP are reachable on this system only)"},
+			want:    []string{"URL:  http://127.0.0.1:8080\n", "Profile: workstation (imported files; the web interface and MCP are reachable on this system only)"},
 			wantNot: []string{"Access", "Profile: service"},
+		},
+		{
+			// The receiver alone makes it a service, whoever reaches the web interface.
+			name:    "loopback with the receiver",
+			cfg:     server.Config{Port: 8080, MCPPort: -1, IngestListen: "0.0.0.0:9443"},
+			want:    []string{"URL:  http://127.0.0.1:8080\n", "Profile: service (receives THOR scans; the web interface and MCP are reachable on this system only)"},
+			wantNot: []string{"Access", "Profile: workstation"},
+		},
+		{
+			name: "every interface with the receiver",
+			cfg: server.Config{Port: 8080, MCPPort: -1, BindAddress: "0.0.0.0", IngestListen: "0.0.0.0:9443", AuthToken: token,
+				Access: server.AccessSetup{Resolved: true, Required: true, TokenFile: "/data/config/auth-token"}},
+			want:    []string{"Profile: service (receives THOR scans; the web interface and MCP are reachable from other systems)"},
+			wantNot: []string{"Profile: workstation"},
 		},
 		{
 			name: "every interface with a new token",

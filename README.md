@@ -7,38 +7,63 @@ work separate from the immutable evidence.
 
 ## Two Profiles
 
-THOR Lens is one program that runs in two profiles. They share the importer,
-the receiver, the storage and the MCP tools and differ only in the options of
-`thorlens serve`:
+THOR Lens is one program that runs in two profiles. One rule separates them:
+
+- A **workstation** works on THOR logs that an analyst imports from files, and
+  only that analyst's system reaches it.
+- A **service** is THOR Lens with other systems taking part: they send it
+  their THOR scans over the network, or they reach its web interface and MCP,
+  or both.
 
 | | Workstation | Service |
 |---|---|---|
 | For | An analyst who examines THOR logs on their own system | A team or AI agents that work on the scans of many systems |
-| Start | `./thorlens serve` | The [container image](#container-image), or `./thorlens serve --bind-address 0.0.0.0 --ingest-listen 0.0.0.0:9443` |
+| Start | `./thorlens serve` | The [container image](#container-image), or `./thorlens serve --ingest-listen 0.0.0.0:9443 --bind-address 0.0.0.0` |
 | Evidence comes from | Files, imported in the browser or with `thorlens import` | THOR scans that send their log to the [network receiver](#network-ingestion); files as well |
-| Web interface and MCP | On `127.0.0.1`, without a login | On the network, with the [access token](#serving-on-a-network) |
+| Web interface and MCP | On `127.0.0.1`, without a login | On the network, with the [access token](#serving-on-a-network); on `127.0.0.1` when only the receiver is on |
 | Main interface | The web interface | MCP for AI clients; the web interface shows the receiver and the case |
 
 ![The two profiles of THOR Lens: a workstation in blue, a service in green, on one shared core](images/profiles.svg)
 
-Nothing else separates them: a workstation can turn the receiver on, and a
-service imports files. The rest of this document describes the options one by
-one.
+### Which profile do I use?
+
+| You want to | Profile | Start |
+|---|---|---|
+| Examine the THOR log of one system, or the logs of a few, that you have as files | Workstation | `./thorlens serve`, then **Import logs** |
+| Reopen a case you imported earlier and continue | Workstation | `./thorlens serve`, then **Open case** |
+| Let a local AI client (Codex, Claude Code) work on a case on your own system | Workstation | `./thorlens serve`, then **Connect AI** |
+| Collect the scans of many systems as THOR runs on them | Service | The container image, or `--ingest-listen` |
+| Give a team or AI agents on other systems access to a case | Service | The container image, or `--bind-address` |
+| Run THOR Lens on a server, in Docker, for longer than one investigation | Service | The container image |
+
+A workstation has no network receiver: its start page offers the importer,
+the saved cases and **Connect AI**, and nothing about receiving. Start THOR
+Lens as a service to receive scans. A service imports files too, so a case can
+hold received scans and imported logs side by side.
+
+The profile is not a setting. It follows from two options of `thorlens serve`:
+THOR Lens is a service when the network receiver is on (`--ingest-listen`) or
+when the web interface and MCP listen beyond loopback (`--bind-address`), and
+a workstation otherwise. Everything else, from the importer to the MCP tools,
+is the same code in both. `GET /api/app-state` reports the profile as
+`profile`.
 
 THOR Lens says which profile it runs in, in the color of the diagram: **blue**
 for a workstation, **green** for a service.
 
 - The start banner of `thorlens serve` prints `Profile: workstation` or
-  `Profile: service`.
+  `Profile: service`, with what makes it one.
 - The web interface carries the color on the upper edge of its header and
   names the profile in a badge next to the logo, on every view.
-- The start page opens with the profile, what reaches this service, whether it
-  asks for the access token, and how evidence arrives. A service lists the
-  network receiver and **Connect AI** first, a workstation the importer.
+- The start page opens with the profile, what reaches the web interface and
+  MCP, whether it asks for the access token, and how evidence arrives. A
+  service lists the network receiver and **Connect AI** first, a workstation
+  the importer.
 
-The profile follows from one option: THOR Lens is a service when the web
-interface and MCP listen beyond loopback (`--bind-address`), and a workstation
-otherwise. `GET /api/app-state` reports it as `profile`.
+A service whose receiver is on while its web interface stays on `127.0.0.1`
+(`./thorlens serve --ingest-listen <address>:9443`) asks for no access token:
+only its own system reaches the web interface and MCP. Earlier versions called
+that a workstation.
 
 ## What It Does
 
@@ -845,9 +870,10 @@ Use the command-line importer when importing an entire directory into one case.
 
 ### Network ingestion
 
-The optional receiver accepts THOR Syslog JSON/SYSLOGJSON over a separate TCP
-or TLS listener while the browser UI remains available only on loopback. For a
-typical workstation on a private network, one option is enough:
+The receiver accepts THOR Syslog JSON/SYSLOGJSON over a separate TCP or TLS
+listener. Turning it on makes THOR Lens a [service](#two-profiles); the
+browser UI remains available only on loopback unless `--bind-address` opens it
+too. On a single system on a private network, one option is enough:
 
 ```bash
 ./thorlens serve --ingest-listen 192.168.178.36:9443

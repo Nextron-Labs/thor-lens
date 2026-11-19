@@ -28,7 +28,6 @@ import { useNetworkIngest } from '../hooks/useNetworkIngest';
 import { useScanRemoval } from '../hooks/useScanRemoval';
 import { useSealReview } from '../hooks/useSealReview';
 import { formatAbsoluteTime } from '../utils/format';
-import { useProfile } from '../utils/profileContext';
 import { deriveHostCoverage } from '../utils/hostCoverage';
 import {
   deriveReceiverView,
@@ -92,10 +91,6 @@ export function NetworkIngestPanel({
   onCasesChanged,
   onOpenCase,
 }: NetworkIngestPanelProps) {
-  // A service is started to receive scans; on a workstation the receiver is
-  // one more way to get evidence.
-  const serviceProfile = useProfile() === 'service';
-  const receiverRole = serviceProfile ? 'Main input method' : 'Additional input method';
   const [actionError, setActionError] = useState<string | null>(null);
   const [openingCase, setOpeningCase] = useState(false);
   const [announcement, setAnnouncement] = useState('');
@@ -165,7 +160,7 @@ export function NetworkIngestPanel({
             </ThemeIcon>
             <Box>
               <Text tt="uppercase" size="xs" fw={700} c="dimmed" lts="0.06em">
-                {receiverRole}
+                Optional input method
               </Text>
               <Title order={2} size="h3" mt={2}>Network receiving</Title>
               <Text size="xs" c="dimmed" mt={2}>
@@ -275,13 +270,11 @@ export function NetworkIngestPanel({
               </ThemeIcon>
               <Box>
                 <Text tt="uppercase" size="xs" fw={700} c="dimmed" lts="0.06em">
-                  {receiverRole}
+                  Main input method
                 </Text>
                 <Title order={2} size="h3" mt={2}>Network receiving</Title>
                 <Text size="xs" c="dimmed" mt={2}>
-                  {serviceProfile
-                    ? 'Receive THOR evidence directly over TCP or TCP-TLS.'
-                    : 'Receive additional THOR evidence directly over TCP or TCP-TLS.'}
+                  Receive THOR evidence directly over TCP or TCP-TLS.
                 </Text>
               </Box>
             </Group>

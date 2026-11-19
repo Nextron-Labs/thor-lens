@@ -52,6 +52,7 @@ import { receiverAccess } from '../utils/ingestView';
 import { displayTransport, mcpConnection } from '../utils/mcpEndpoint';
 import { mcpBindingLabel, mcpStatus } from '../utils/mcpStatus';
 import { DEFAULT_OPERATIONS_TAB, type OperationsTab } from '../utils/operationsTabs';
+import { useProfile } from '../utils/profileContext';
 import { ConnectAIPanel } from './ConnectAIPanel';
 import { ConnectionCard } from './ConnectionCard';
 import { Disclosure } from './Disclosure';
@@ -231,6 +232,7 @@ export function ServiceOperationsView({
   tab,
   onTabChange,
 }: ServiceOperationsViewProps) {
+  const profile = useProfile();
   const [ownTab, setOwnTab] = useState<OperationsTab>(DEFAULT_OPERATIONS_TAB);
   const requestedTab = tab ?? ownTab;
   const selectTab = useCallback((next: OperationsTab) => {
@@ -413,6 +415,9 @@ export function ServiceOperationsView({
       : '',
   ];
   const mcp = mcpConnection(mcpInfo);
+  // A workstation works on imported files: it has no receiver to connect to.
+  // A case that was received earlier still shows what the receiver recorded.
+  const showReceiverCard = profile === 'service' || ingestResponse?.enabled === true || receiverHasCaseData;
   const storageGrowth = currentOperations && currentOperations.input_bytes > 0
     ? currentOperations.case_storage_bytes / currentOperations.input_bytes
     : undefined;
@@ -532,42 +537,43 @@ export function ServiceOperationsView({
 
             <Tabs.Panel value="overview">
               <Stack gap="md">
-                <SimpleGrid cols={{ base: 1, lg: 2 }} spacing="md" aria-label="Where to connect">
-                  <ConnectionCard
-                    icon={<IconNetwork size={18} />}
-                    title="Network receiver"
-                    headingId="receiver-operations-heading"
-                    status={receiverStatus}
-                    addressLabel="THOR sends scans to"
-                    address={receiverAddress}
-                    copyLabel="receiver address"
-                    copyDisabledReason={access?.instructions?.usesPlaceholder
-                      ? 'Put the name or IP address under which the source systems reach this system in place of <THOR_LENS_HOST>.'
-                      : undefined}
-                    unavailable={receiverUnavailable}
-                    facts={receiverAddress && access
-                      ? [
-                        access.port ? `Port ${access.port}` : '',
-                        access.transmission,
-                        access.sourceAccess,
-                      ].filter(Boolean)
-                      : []}
-                    notes={receiverNotes}
-                    warning={receiverErrors > 0
-                      ? `${formatCount(receiverErrors)} receiver ${receiverErrors === 1 ? 'error' : 'errors'}: ${receiverErrorDetail}`
-                      : snapshot?.error}
-                    actions={showScansTab || receiverMatchesActiveCase ? (
-                      <Group gap="xs" wrap="wrap">
-                        {receiverMatchesActiveCase ? (
-                          <Button
-                            size="xs"
-                            variant="light"
-                            color="forensicBlue"
-                            leftSection={<IconSend size={14} />}
-                            onClick={() => selectTab('senders')}
-                          >
-                            THOR sender command
-                          </Button>
+                <SimpleGrid cols={{ base: 1, lg: showReceiverCard ? 2 : 1 }} spacing="md" aria-label="Where to connect">
+                  {showReceiverCard ? (
+                    <ConnectionCard
+                      icon={<IconNetwork size={18} />}
+                      title="Network receiver"
+                      headingId="receiver-operations-heading"
+                      status={receiverStatus}
+                      addressLabel="THOR sends scans to"
+                      address={receiverAddress}
+                      copyLabel="receiver address"
+                      copyDisabledReason={access?.instructions?.usesPlaceholder
+                        ? 'Put the name or IP address under which the source systems reach this system in place of <THOR_LENS_HOST>.'
+                        : undefined}
+                      unavailable={receiverUnavailable}
+                      facts={receiverAddress && access
+                        ? [
+                          access.port ? `Port ${access.port}` : '',
+                          access.transmission,
+                          access.sourceAccess,
+                        ].filter(Boolean)
+                        : []}
+                      notes={receiverNotes}
+                      warning={receiverErrors > 0
+                        ? `${formatCount(receiverErrors)} receiver ${receiverErrors === 1 ? 'error' : 'errors'}: ${receiverErrorDetail}`
+                        : snapshot?.error}
+                      actions={showScansTab || receiverMatchesActiveCase ? (
+                        <Group gap="xs" wrap="wrap">
+                          {receiverMatchesActiveCase ? (
+                            <Button
+                              size="xs"
+                              variant="light"
+                              color="forensicBlue"
+                              leftSection={<IconSend size={14} />}
+                              onClick={() => selectTab('senders')}
+                            >
+                              THOR sender command
+                            </Button>
                         ) : null}
                         {showScansTab ? (
                           <Button
@@ -609,6 +615,7 @@ export function ServiceOperationsView({
                       </Stack>
                     )}
                   />
+                  ) : null}
 
                   <ConnectionCard
                     icon={<IconRobot size={18} />}

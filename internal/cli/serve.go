@@ -384,10 +384,16 @@ func printServeAddress(stdout io.Writer, cfg server.Config) {
 		fmt.Fprintf(stdout, "   URL:  http://%s\n", net.JoinHostPort(bind, port))
 	}
 
-	if cfg.Profile() == server.ProfileService {
+	switch {
+	case cfg.Profile() != server.ProfileService:
+		fmt.Fprintln(stdout, "   Profile: workstation (imported files; the web interface and MCP are reachable on this system only)")
+	case !beyondLoopback:
+		// The receiver alone makes it a service.
+		fmt.Fprintln(stdout, "   Profile: service (receives THOR scans; the web interface and MCP are reachable on this system only)")
+	case cfg.ReceivesScans():
+		fmt.Fprintln(stdout, "   Profile: service (receives THOR scans; the web interface and MCP are reachable from other systems)")
+	default:
 		fmt.Fprintln(stdout, "   Profile: service (the web interface and MCP are reachable from other systems)")
-	} else {
-		fmt.Fprintln(stdout, "   Profile: workstation (the web interface and MCP are reachable on this system only)")
 	}
 
 	switch {

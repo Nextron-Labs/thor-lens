@@ -20,13 +20,13 @@ export const PROFILES: Record<ServiceProfile, ProfilePresentation> = {
     profile: 'workstation',
     label: 'Workstation',
     color: 'forensicBlue',
-    description: 'Workstation profile: only this system reaches the web interface and MCP.',
+    description: 'Workstation profile: works on imported THOR logs; only this system reaches the web interface and MCP.',
   },
   service: {
     profile: 'service',
     label: 'Service',
     color: 'forensicGreen',
-    description: 'Service profile: other systems reach the web interface and MCP over the network.',
+    description: 'Service profile: receives THOR scans over the network, or other systems reach the web interface and MCP.',
   },
 };
 
@@ -58,24 +58,29 @@ export function profileFacts(
 ): ProfileFact[] {
   const token = mcp?.authentication?.toLowerCase() === 'token';
   const receiver = ingestion?.enabled === true;
+  // A service that only receives scans keeps its web interface and MCP on
+  // its own system.
+  const reachedFromNetwork = profile === 'service' && mcp?.local_only !== true;
   return [
     {
-      label: 'Reached from',
-      value: profile === 'service' ? 'Other systems on the network' : 'This system only',
+      label: 'Web interface and MCP reached from',
+      value: reachedFromNetwork ? 'Other systems on the network' : 'This system only',
     },
     {
       label: 'Sign-in',
       value: token
         ? 'Access token'
-        : profile === 'service'
+        : reachedFromNetwork
           ? 'None; answers local requests only'
           : 'None',
     },
     {
       label: 'Evidence arrives by',
-      value: receiver
-        ? profile === 'service' ? 'Network receiver and file import' : 'File import and network receiver'
-        : 'File import; the receiver is off',
+      value: profile === 'service'
+        ? receiver ? 'Network receiver and file import' : 'File import; the receiver is off'
+        // A workstation imports files. Only an earlier version, which called
+        // every local service a workstation, can report a receiver here.
+        : receiver ? 'File import and network receiver' : 'File import',
     },
   ];
 }

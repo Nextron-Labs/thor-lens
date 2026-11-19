@@ -137,6 +137,12 @@ func TestBindAddressDecidesTheLocalEndpointAndReachability(t *testing.T) {
 		if cfg.Profile() != wantProfile {
 			t.Errorf("--bind-address %q: Profile() = %q, want %q", test.bind, cfg.Profile(), wantProfile)
 		}
+		// The receiver makes it a service, wherever the web interface listens.
+		receiving := cfg
+		receiving.IngestListen = "127.0.0.1:9514"
+		if receiving.Profile() != ProfileService {
+			t.Errorf("--bind-address %q with --ingest-listen: Profile() = %q, want %q", test.bind, receiving.Profile(), ProfileService)
+		}
 		state := mcpSetupState(cfg)
 		if state.LocalOnly == test.wantBeyond || state.Authentication != "none" {
 			t.Errorf("--bind-address %q: setup local_only/authentication = %v/%q", test.bind, state.LocalOnly, state.Authentication)

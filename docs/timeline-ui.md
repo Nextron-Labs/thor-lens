@@ -1,8 +1,10 @@
 # Web interface
 
 THOR Lens separates the case launcher from the four views of an open case.
-Without an open case, the launcher offers **Import logs**, **Open case**,
-**Network receiver**, and **Connect AI**. Once a case is open, the persistent
+Without an open case, the launcher offers **Import logs**, **Open case** and
+**Connect AI**, and in a service **Network receiver** as well: a workstation
+works on imported files and has no receiver (see
+[Two profiles](../README.md#two-profiles)). Once a case is open, the persistent
 case header names the **Current case** and switches between **Timeline**,
 **Case**, **Agents**, and **Operations** without leaving or closing that case.
 Its case-name menu has **Switch case…**, which lists the other stored cases,
@@ -32,6 +34,11 @@ figures: connections, records, data, last input and errors of the receiver;
 the case binding, active MCP requests and running AI workers of MCP. The
 storage volume shows its free capacity and opens the remaining figures the
 same way.
+
+A workstation's overview has the MCP card alone, because nothing sends a
+workstation scans. The receiver card is there in a service, and for a case
+that a service received and a workstation opens: it then shows what the
+receiver recorded.
 
 A receiver that listens on every interface of its system (`0.0.0.0`, as in
 the container image) reports no address for senders unless

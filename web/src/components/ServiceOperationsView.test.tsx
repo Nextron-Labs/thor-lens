@@ -12,6 +12,8 @@ import type {
 } from '../api/types';
 import { getHostnameColor, theme } from '../theme';
 import { formatAbsoluteTime } from '../utils/format';
+import type { ServiceProfile } from '../utils/profile';
+import { ProfileContext } from '../utils/profileContext';
 import { ServiceOperationsView } from './ServiceOperationsView';
 
 // Each scan row paints the color swatch of its host once per render, so the
@@ -123,10 +125,12 @@ function serverError(): Response {
   return json({ error: 'service unavailable' }, 503, 'Service Unavailable');
 }
 
-function renderView(mcpInfo?: MCPInfo) {
+function renderView(mcpInfo?: MCPInfo, profile: ServiceProfile = 'workstation') {
   render(
     <MantineProvider theme={theme} env="test">
-      <ServiceOperationsView meta={meta} mcpInfo={mcpInfo} />
+      <ProfileContext.Provider value={profile}>
+        <ServiceOperationsView meta={meta} mcpInfo={mcpInfo} />
+      </ProfileContext.Provider>
     </MantineProvider>,
   );
 }
@@ -865,7 +869,8 @@ describe('ServiceOperationsView connection points', () => {
   });
 
   it('says how to start a receiver that is off, and that MCP is disabled', async () => {
-    renderView({ ...mcp, enabled: false, available: false });
+    // A service that only serves imported cases to other systems.
+    renderView({ ...mcp, enabled: false, available: false }, 'service');
     await settle();
 
     const receiverSection = screen.getByRole('region', { name: 'Network receiver' });
@@ -881,6 +886,23 @@ describe('ServiceOperationsView connection points', () => {
       mcp: null,
       disabled: 'P',
     });
+  });
+
+  // A workstation works on imported files: nothing sends it scans, so its
+  // overview has one place to connect to.
+  it('shows a workstation no receiver, unless the case was received', async () => {
+    renderView(mcp, 'workstation');
+    await settle();
+    const where = screen.getByLabelText('Where to connect');
+    expect(within(where).queryByRole('region', { name: 'Network receiver' })).toBeNull();
+    expect(within(where).getByRole('region', { name: 'MCP for AI clients' })).toBeTruthy();
+    cleanup();
+
+    // A case that a service received keeps what the receiver recorded.
+    renderCase(receivedCase([{ scan_ref: 'scan-a', hostname: 'HOST-A', scan_id: 'scan-a', records: 4 }]));
+    await settle();
+    expect(screen.getByRole('region', { name: 'Network receiver' }).textContent)
+      .toContain('Historical receiver data for this case');
   });
 
   it('shows receiver errors without opening the figures', async () => {
@@ -978,6 +1000,6 @@ describe('ServiceOperationsView sections', () => {
     await settle();
 
     expect(screen.getByRole('tab', { name: 'Overview' }).getAttribute('aria-selected')).toBe('true');
-    expect(screen.getByRole('region', { name: 'Network receiver' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'MCP for AI clients' })).toBeTruthy();
   });
 });

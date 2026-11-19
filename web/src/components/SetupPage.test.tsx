@@ -235,11 +235,16 @@ function evidence(name: string, bytes = 1000): File {
   return new File(['x'.repeat(bytes)], name);
 }
 
-function renderSetupPage(props: Partial<ComponentProps<typeof SetupPage>> = {}) {
+function renderSetupPage(
+  props: Partial<ComponentProps<typeof SetupPage>> = {},
+  profile: ServiceProfile = 'workstation',
+) {
   const onReady = vi.fn();
   render(
     <MantineProvider theme={theme} env="test">
-      <SetupPage onReady={onReady} {...props} />
+      <ProfileContext.Provider value={profile}>
+        <SetupPage onReady={onReady} {...props} />
+      </ProfileContext.Provider>
     </MantineProvider>,
   );
   return { onReady };
@@ -955,9 +960,9 @@ describe('SetupPage import flow', () => {
 });
 
 describe('SetupPage case list', () => {
-  async function renderCaseList(cases: CaseSummary[] = [alpha, bravo]) {
+  async function renderCaseList(cases: CaseSummary[] = [alpha, bravo], profile: ServiceProfile = 'workstation') {
     route('GET /api/cases', () => json(cases));
-    const rendered = renderSetupPage({ initialTab: 'cases' });
+    const rendered = renderSetupPage({ initialTab: 'cases' }, profile);
     await screen.findByRole('list', { name: 'Available cases' });
     return rendered;
   }
@@ -1233,7 +1238,8 @@ describe('SetupPage case list', () => {
   it('keeps the listed cases on screen while receiver data reloads them', async () => {
     const host: CaseSummary = { name: 'host', removal_token: 'token-host', hostnames: ['ws01'] };
     route('GET /api/cases/host/system-info', () => json({ hostname: 'ws01', system: { hostname: 'ws01', domain: 'corp' } }));
-    await renderCaseList([host, bravo]);
+    // A receiver takes records only in a service.
+    await renderCaseList([host, bravo], 'service');
     const openButton = screen.getByRole('button', { name: 'Open case host' });
     openButton.focus();
     fireEvent.click(screen.getByRole('button', { name: 'System and scan details for host' }));
@@ -1265,7 +1271,7 @@ describe('SetupPage case list', () => {
   });
 
   it('shows the newest case list when two reloads answer out of order', async () => {
-    await renderCaseList([alpha, bravo]);
+    await renderCaseList([alpha, bravo], 'service');
     const older = heldReply();
     const newer = heldReply();
     routeSequence('GET /api/cases', () => older.promise, () => newer.promise);
@@ -1500,10 +1506,38 @@ describe('SetupPage profile', () => {
     expect(within(card).getByText('This system only')).toBeTruthy();
     expect(card.getAttribute('style')).toContain('forensicBlue');
 
-    expect(screen.getAllByRole('tab')[0].textContent).toContain('Import logs');
+    expect(within(card).getByText('File import')).toBeTruthy();
+
+    // A workstation works on imported files: it offers no receiver.
     const order = screen.getAllByRole('tab').map((tab) => tab.textContent ?? '');
-    expect(order.findIndex((text) => text.includes('Import logs')))
-      .toBeLessThan(order.findIndex((text) => text.includes('Network receiver')));
+    expect(order.map((text) => text.replace(/\d+|Waiting.*|Status.*|…/g, '').trim()))
+      .toEqual(['Import logs', 'Open case', 'Connect AI']);
+    expect(screen.getByText('Import THOR logs or reopen a saved case. Connect an AI assistant after opening a case.')).toBeTruthy();
+    expect(screen.queryByText(/receive scans over the network\. Connect/)).toBeNull();
+    expect(screen.queryByText('Network receiving')).toBeNull();
+    expect(within(card).getByText(/To receive scans over the network or to serve other systems, start THOR Lens as a service/))
+      .toBeTruthy();
+  });
+
+  it('opens a workstation on its importer when the address asks for the receiver', async () => {
+    renderWithProfile('workstation', { initialTab: 'receiver' });
+    await settle();
+    expect(screen.getByRole('tab', { name: /Import logs/ }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.queryByRole('tab', { name: /Network receiver/ })).toBeNull();
+  });
+
+  it('calls a system that only receives scans a service, reached on this system only', async () => {
+    const localMCP = mcpInfo({ local_only: true, authentication: 'none' });
+    route('GET /api/app-state', () => json({ mode: 'setup', profile: 'service', mcp: localMCP, ingestion: { enabled: true } }));
+    route('GET /api/ingest', () => json({ enabled: true }));
+    renderWithProfile('service', { initialTab: 'receiver', initialMCP: localMCP, initialIngestion: { enabled: true } });
+    await settle();
+
+    const card = screen.getByRole('region', { name: 'Service profile' });
+    expect(within(card).getByText('This system only')).toBeTruthy();
+    expect(within(card).getByText('None')).toBeTruthy();
+    expect(within(card).getByText('Network receiver and file import')).toBeTruthy();
+    expect(screen.getAllByRole('tab')[0].textContent).toContain('Network receiver');
   });
 
   it('shows a service in its color, with the receiver and AI access first', async () => {
@@ -1577,7 +1611,7 @@ describe('SetupPage with an open case', () => {
     expect(screen.queryByText(/Import is paused while case/)).toBeNull();
     expect(screen.getByRole('heading', { name: 'Start or continue an investigation' })).toBeTruthy();
     expect(screen.getByText(
-      'Import THOR logs, reopen a saved case, or receive scans over the network. Connect an AI assistant after opening a case.',
+      'Import THOR logs or reopen a saved case. Connect an AI assistant after opening a case.',
     )).toBeTruthy();
   });
 

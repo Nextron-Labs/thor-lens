@@ -47,9 +47,18 @@ describe('profileFacts', () => {
     expect(values('workstation', mcp({}), receiver(false))).toEqual([
       'This system only',
       'None',
-      'File import; the receiver is off',
+      'File import',
     ]);
+    // Only an earlier version reports a receiver on a workstation.
     expect(values('workstation', mcp({}), receiver(true))[2]).toBe('File import and network receiver');
+  });
+
+  it('describes a service that only receives scans', () => {
+    expect(values('service', mcp({ local_only: true }), receiver(true))).toEqual([
+      'This system only',
+      'None',
+      'Network receiver and file import',
+    ]);
   });
 
   it('describes a service with its access token and receiver', () => {

@@ -21,7 +21,10 @@ at which the already received evidence first becomes visible.
 
 ## Start a receiver
 
-On a workstation, the normal local-network command is intentionally short:
+Turning the receiver on makes THOR Lens a service (see
+[Two profiles](../README.md#two-profiles)): a workstation works on imported
+files and has no receiver. On a single system, the normal local-network
+command is intentionally short:
 
 ```bash
 ./thorlens serve --ingest-listen 192.168.178.36:9443
@@ -33,7 +36,7 @@ uses these receiver defaults:
 - the web interface remains at `http://127.0.0.1:8080`;
 - cases remain below `./cases/`;
 - the preferred destination is `live-thor-network-YYYY-MM-DD`, using the
-  workstation's local calendar date;
+  local calendar date of the system THOR Lens runs on;
 - zone-less timestamps embedded in received log lines are interpreted as UTC;
 - transmission uses TCP without TLS encryption when no TLS certificate and key were supplied; and
 - any source that can reach the selected address and port may connect unless a
