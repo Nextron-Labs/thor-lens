@@ -113,15 +113,23 @@ endpoint, to copy, and one line that says how to reach it: the transport,
 whether an access token is needed, and whether other systems can connect. Then
 it leads through the setup in numbered steps:
 
-1. **Get the access token**, on a THOR Lens that asks for one. **Show access
-   token** loads the token into the page, to copy it or the command that sets
-   `THORLENS_AUTH_TOKEN` in the shell that starts the client (macOS and Linux,
-   or PowerShell); **Hide** takes it out again. The AI workers that run inside
-   THOR Lens need none of this: the service hands them the token.
+1. **Put the access token into your terminal**, on a THOR Lens that asks for
+   one. The setup command of step 2 names only the environment variable
+   `THORLENS_AUTH_TOKEN`, from which the client reads the token each time it
+   starts. The step shows the command that sets the variable, for macOS and
+   Linux or for PowerShell, with `<access token>` in the token's place.
+   **Show access token** loads the token into the command, which can then be
+   copied, and shows the token alone for a client that takes it directly;
+   **Hide access token** takes it out of the page again. The variable lasts as
+   long as the terminal window, so the client starts in the same window; the
+   step says how to keep it in the shell profile. The AI workers that run
+   inside THOR Lens need none of this: the service hands them the token.
 2. **Add THOR Lens to your client.** The Codex, Claude Code and **Other
    client** selectors produce a copy-ready setup command or configuration.
    Any client that speaks Streamable HTTP can connect.
-3. **Check the connection** by asking the client which case is open.
+3. **Check the connection** by asking the client which case is open. The
+   step says what to do when the client reports that the variable is not set
+   or THOR Lens refuses the request.
 
 Below the steps, **Connection details and what a client can do** opens the
 open case, case binding, transport, authentication and reachability, what an

@@ -328,12 +328,12 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
         {needsToken ? (
           <SetupStep
             number={1}
-            title="Get the access token"
+            title="Put the access token into your terminal"
             description={(
               <>
-                The client reads it from the environment variable{' '}
-                <Text span ff="monospace">{ACCESS_TOKEN_VARIABLE}</Text>, so the setup command does not
-                hold the token itself.
+                The setup command of the next step names only the environment variable{' '}
+                <Text span ff="monospace">{ACCESS_TOKEN_VARIABLE}</Text>; the client reads the token from
+                it each time it starts. This command sets the variable.
               </>
             )}
           >
@@ -380,8 +380,16 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
           title="Check the connection"
           description={(
             <>
-              Start the client and ask it, for example: <Text span fs="italic">“Use the THOR Lens tools and tell
-              me which case is open.”</Text> The client discovers the tools itself.
+              Start the client{needsToken ? ' in the same terminal' : ''} and ask it, for example:{' '}
+              <Text span fs="italic">“Use the THOR Lens tools and tell me which case is open.”</Text>{' '}
+              The client discovers the tools itself.
+              {needsToken ? (
+                <>
+                  {' '}If it reports that <Text span ff="monospace">{ACCESS_TOKEN_VARIABLE}</Text> is not
+                  set, or that THOR Lens refused the request (401), the variable is missing in that
+                  terminal: run the command of step 1 there and start the client again.
+                </>
+              ) : null}
             </>
           )}
         />

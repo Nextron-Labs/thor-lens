@@ -930,7 +930,7 @@ describe('ServiceOperationsView sections', () => {
     expect(screen.getByRole('tab', { name: /^Connect AI/ }).getAttribute('aria-selected')).toBe('true');
     expect(screen.getByRole('heading', { name: 'Connect an AI assistant' })).toBeTruthy();
     expect(screen.getAllByRole('region', { name: /^Step \d/ }).map((step) => step.getAttribute('aria-label'))).toEqual([
-      'Step 1: Get the access token',
+      'Step 1: Put the access token into your terminal',
       'Step 2: Add THOR Lens to your client',
       'Step 3: Check the connection',
     ]);
@@ -943,7 +943,7 @@ describe('ServiceOperationsView sections', () => {
     expect(screen.getAllByText('test-access-token-0001').length).toBe(1);
     expect(screen.getByText("export THORLENS_AUTH_TOKEN='test-access-token-0001'")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Hide' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Hide access token' }));
     await settle();
     expect(document.body.textContent).not.toContain('test-access-token-0001');
   });

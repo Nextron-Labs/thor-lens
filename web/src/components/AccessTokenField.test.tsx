@@ -59,17 +59,27 @@ describe('AccessTokenField', () => {
     vi.stubGlobal('fetch', send);
     renderField();
     expect(send).not.toHaveBeenCalled();
+    // The command is there before the token is: it shows what the token is for.
+    const copy = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Copy command that sets the token' });
+    expect(screen.getByText("export THORLENS_AUTH_TOKEN='<access token>'")).toBeTruthy();
+    expect(copy().disabled).toBe(true);
+    expect(screen.getByText('Choose Show access token to put the token in place of <access token>.')).toBeTruthy();
+    expect(screen.getByText(/add the line to your shell profile \(~\/\.zshrc or ~\/\.bashrc\)/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Show access token' }));
     expect(await screen.findByText('test-access-token-0001')).toBeTruthy();
     expect(send.mock.calls[0][0]).toBe('/api/access-token');
     expect(screen.getByText("export THORLENS_AUTH_TOKEN='test-access-token-0001'")).toBeTruthy();
+    expect(copy().disabled).toBe(false);
 
     fireEvent.click(screen.getByRole('radio', { name: 'PowerShell' }));
     expect(screen.getByText("$env:THORLENS_AUTH_TOKEN = 'test-access-token-0001'")).toBeTruthy();
+    expect(screen.getByText(/add the line to your PowerShell profile \(\$PROFILE\)/)).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Hide' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Hide access token' }));
     expect(screen.queryByText('test-access-token-0001')).toBeNull();
+    expect(screen.getByText("$env:THORLENS_AUTH_TOKEN = '<access token>'")).toBeTruthy();
+    expect(copy().disabled).toBe(true);
   });
 
   it('says why the token could not be shown', async () => {

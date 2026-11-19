@@ -11,9 +11,19 @@ interface AccessTokenFieldProps {
   variable: string;
 }
 
-// AccessTokenField shows the access token of the service on request, to copy
-// it or the command that sets it where an AI client runs. The token stays out
-// of the page until it is asked for, and leaves it again with Hide.
+// Stands for the token in the command until the token is asked for.
+const TOKEN_PLACEHOLDER = '<access token>';
+
+const SHELL_PROFILE: Record<Shell, string> = {
+  posix: 'your shell profile (~/.zshrc or ~/.bashrc)',
+  powershell: 'your PowerShell profile ($PROFILE)',
+};
+
+// AccessTokenField shows the command that puts the access token of the
+// service into the terminal an AI client starts from. The command is there
+// from the start, so that a reader sees what to do with the token; the token
+// itself stays out of the page until it is asked for, and leaves it again
+// with Hide.
 export function AccessTokenField({ variable }: AccessTokenFieldProps) {
   const [token, setToken] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -32,56 +42,11 @@ export function AccessTokenField({ variable }: AccessTokenFieldProps) {
     }
   };
 
-  if (token === null) {
-    return (
-      <Stack gap="xs">
-        <Group gap="sm" wrap="wrap">
-          <Button
-            type="button"
-            size="xs"
-            variant="light"
-            color="forensicPurple"
-            leftSection={<IconEye size={14} />}
-            loading={loading}
-            onClick={() => void show()}
-          >
-            Show access token
-          </Button>
-          <Text size="xs" c="dimmed">
-            <IconKey size={12} style={{ verticalAlign: '-2px', marginRight: 4 }} aria-hidden="true" />
-            The same token you signed in with. It is not loaded into this page until you ask for it.
-          </Text>
-        </Group>
-        {error ? (
-          <RoleAlert color="red" variant="light" role="alert">
-            {error}
-          </RoleAlert>
-        ) : null}
-      </Stack>
-    );
-  }
-
   return (
     <Stack gap="sm">
       <Box>
-        <Group justify="space-between" align="center" gap="sm" mb={5}>
-          <Text size="xs" fw={700}>Access token</Text>
-          <Button
-            type="button"
-            size="compact-xs"
-            variant="subtle"
-            color="gray"
-            leftSection={<IconEyeOff size={13} />}
-            onClick={() => setToken(null)}
-          >
-            Hide
-          </Button>
-        </Group>
-        <CopyField value={token} label="access token" p="xs" />
-      </Box>
-      <Box>
         <Group justify="space-between" align="center" gap="sm" mb={5} wrap="wrap">
-          <Text size="xs" fw={700}>Set it in the shell that starts the AI client</Text>
+          <Text size="xs" fw={700}>Command for the terminal that starts the AI client</Text>
           <SegmentedControl
             size="xs"
             value={shell}
@@ -93,8 +58,66 @@ export function AccessTokenField({ variable }: AccessTokenFieldProps) {
             aria-label="Shell"
           />
         </Group>
-        <CopyField value={tokenAssignment(shell, variable, token)} label="command that sets the token" block />
+        <CopyField
+          value={tokenAssignment(shell, variable, token ?? TOKEN_PLACEHOLDER)}
+          label="command that sets the token"
+          block
+          disabledReason={token === null
+            ? `Choose Show access token to put the token in place of ${TOKEN_PLACEHOLDER}.`
+            : undefined}
+        />
       </Box>
+
+      <Group gap="sm" wrap="wrap">
+        {token === null ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="light"
+            color="forensicPurple"
+            leftSection={<IconEye size={14} />}
+            loading={loading}
+            onClick={() => void show()}
+          >
+            Show access token
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            size="xs"
+            variant="light"
+            color="gray"
+            leftSection={<IconEyeOff size={14} />}
+            onClick={() => setToken(null)}
+          >
+            Hide access token
+          </Button>
+        )}
+        <Text size="xs" c="dimmed">
+          <IconKey size={12} style={{ verticalAlign: '-2px', marginRight: 4 }} aria-hidden="true" />
+          {token === null
+            ? 'The same token you signed in with. It is not loaded into this page until you ask for it.'
+            : 'The token is on this page now. Hide it when the command is copied.'}
+        </Text>
+      </Group>
+      {error ? (
+        <RoleAlert color="red" variant="light" role="alert">
+          {error}
+        </RoleAlert>
+      ) : null}
+
+      <Text size="xs" c="dimmed">
+        The variable lasts as long as that terminal window: run the setup command of the next step
+        and start the client in the same window, and run this command again in a new one. To keep
+        it, add the line to {SHELL_PROFILE[shell]}; the token is then stored in that file.
+      </Text>
+
+      {token !== null ? (
+        <Box>
+          <Text size="xs" fw={700} mb={5}>The access token alone, for a client that takes it directly</Text>
+          <CopyField value={token} label="access token" p="xs" />
+        </Box>
+      ) : null}
     </Stack>
   );
 }
