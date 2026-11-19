@@ -1177,8 +1177,11 @@ as the `playwright-report` artifact for 14 days.
   package, has a licence outside the allowlist in
   `.github/third-party-licenses.json`, or when a Go module's licence cannot be
   read from its licence file. The allowlist is MIT, MIT-0, ISC, 0BSD,
-  BSD-2-Clause, BSD-3-Clause, Apache-2.0, MPL-2.0, Zlib, Unlicense, CC0-1.0
-  and SQLite's blessing.
+  BSD-2-Clause, BSD-3-Clause, Apache-2.0, MPL-2.0, Zlib, Unlicense, CC0-1.0,
+  SQLite's blessing, and the SIL Open Font License 1.1 (OFL-1.1) for the two
+  fonts the web interface ships, Inter and JetBrains Mono. The OFL asks that
+  each copy carries the fonts' copyright notice and licence, which the notices
+  file does, and that the fonts are not sold on their own.
 - `go.mod` pins the Go toolchain; `actions/setup-go` installs that version in
   every job. Every action is pinned by commit SHA.
 - Dependabot (`.github/dependabot.yml`) proposes grouped monthly minor and

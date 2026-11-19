@@ -89,16 +89,16 @@ export const theme = createTheme({
       '#090c0e',
     ],
   },
-  // The interface uses the fonts of the system it runs on: San Francisco on
-  // macOS, Segoe UI on Windows, the desktop's font on Linux. THOR Lens ships no
-  // font files, so naming a web font here would show it only to the analysts
-  // who happen to have it installed, and another font to everyone else.
+  // THOR Lens ships its two fonts (main.tsx loads them), so the interface
+  // looks the same on every system. Inter is for the interface. JetBrains
+  // Mono is for what is read character by character: paths, hashes,
+  // identifiers, commands and raw records; figures and labels are not. The
+  // names after them are the system's fonts, which show until a font file
+  // has loaded and on the sign-in page, which loads no file.
   fontFamily:
-    'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans", sans-serif',
-  // Monospace is for what is read character by character: paths, hashes,
-  // identifiers, commands and raw records. Figures and labels are not.
+    '"Inter Variable", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans", sans-serif',
   fontFamilyMonospace:
-    'ui-monospace, "SF Mono", SFMono-Regular, "Cascadia Mono", "Segoe UI Mono", Menlo, Consolas, "Liberation Mono", monospace',
+    '"JetBrains Mono Variable", ui-monospace, "SF Mono", SFMono-Regular, "Cascadia Mono", Menlo, Consolas, "Liberation Mono", monospace',
   headings: {
     fontWeight: '650',
   },
