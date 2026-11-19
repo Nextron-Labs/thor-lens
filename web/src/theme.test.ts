@@ -13,20 +13,24 @@ const PANELS = [6, 7, 8].map((shade) => mergedTheme.colors.dark[shade]);
 // Below this OKLCH chroma a colour reads as grey, such as the blue grey of
 // log lines at 0.031, and has no hue to compare.
 const CHROMATIC = 0.04;
-// The score bands run from pale yellow through yellow and orange to red.
-// A colour with a hue at least this far from every band's hue is not one of
-// them, and not the pink next to red either.
-const BAND_HUE_MARGIN = 45;
+// The score bands are THOR's green, blue, amber and red, which leave four
+// gaps of hue between them. A colour with a hue at least this far from a
+// band's hue sits in a gap: it is not that band's colour, and not the pink
+// next to red either.
+const BAND_HUE_MARGIN = 30;
+// The bands of a high score. An object type may be green or blue, as Info and
+// Notice are, but never looks like a Warning or an Alert.
+const HIGH_BANDS = ['warning', 'alert'];
 
 function pairs<T>(items: readonly T[]): Array<[T, T]> {
   return items.flatMap((first, index) => items.slice(index + 1).map((second): [T, T] => [first, second]));
 }
 
-function expectOffBandHues(label: string, hex: string) {
+function expectOffBandHues(label: string, hex: string, bands: readonly string[] = BANDS.map(({ band }) => band)) {
   const { chroma, hue } = oklch(hex);
   expect(chroma, `${label} ${hex} has a hue`).toBeGreaterThan(CHROMATIC);
   for (const band of BANDS) {
-    if (oklch(band.hex).chroma <= CHROMATIC) continue;
+    if (!bands.includes(band.band) || oklch(band.hex).chroma <= CHROMATIC) continue;
     expect(hueDistance(hue, oklch(band.hex).hue), `${label} ${hex} and ${band.band}`)
       .toBeGreaterThanOrEqual(BAND_HUE_MARGIN);
   }
@@ -79,7 +83,7 @@ describe('host swatch colours', () => {
     expect(getHostnameColor('  ')).toBe('#8da2b0');
     // Two hosts of the review's network case and two that hash to comparison colours.
     expect(['colossus', 'rune', 'ws-042', 'gamma'].map(getHostnameColor))
-      .toEqual(['#21a594', '#28afd3', '#66caa6', '#4f82fb']);
+      .toEqual(['#f2c8ef', '#ab88c1', '#c54ebe', '#83cfbd']);
   });
 
   it('gives a host the colour it prefers in the timeline, or a shade of that colour', () => {
@@ -128,9 +132,9 @@ describe('object type colours', () => {
     expect(oklch('#8da2b0').chroma).toBeLessThanOrEqual(CHROMATIC);
   });
 
-  it('gives every other type a colour off the score band hues', () => {
+  it('gives every other type a colour off the hues of Warning and Alert', () => {
     for (const [type, color] of typeColors) {
-      if (type !== 'log line') expectOffBandHues(type, color);
+      if (type !== 'log line') expectOffBandHues(type, color, HIGH_BANDS);
     }
   });
 

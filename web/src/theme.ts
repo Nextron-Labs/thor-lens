@@ -127,12 +127,17 @@ export const theme = createTheme({
         },
       },
     },
+    // A filled badge in a score colour glows in that colour: the score is the
+    // signal of these pages, and the only thing on them that glows.
     Badge: {
-      styles: {
+      styles: (_theme: unknown, props: { color?: string; variant?: string }) => ({
         root: {
           letterSpacing: '0.02em',
+          boxShadow: (props.variant ?? 'filled') === 'filled' && isScoreBandColor(props.color)
+            ? '0 0 12px color-mix(in srgb, var(--badge-bg) 55%, transparent)'
+            : undefined,
         },
-      },
+      }),
     },
     SegmentedControl: {
       defaultProps: {
@@ -246,8 +251,8 @@ export const theme = createTheme({
 });
 
 // One colour per object type, from green through blue to violet. None is the
-// yellow, orange or red of a score band or the pink next to red, and black
-// badge text reads on each. Execution evidence (process, AmCache, shim cache)
+// amber of a Warning or the red of an Alert, or the pink next to red: a type
+// never looks like a high score. Black badge text reads on each. Execution evidence (process, AmCache, shim cache)
 // is green, the registry blue and persistence violet.
 const objectTypeColors: Record<string, string> = {
   file: '#35dcff',
@@ -298,32 +303,34 @@ export function getObjectTypeColor(type: string): string {
   return '#8da2b0';
 }
 
-// The colours of the (at most four) hosts the timeline compares: teal, aqua,
-// blue and lavender. They share no hue family with the grey-yellow-red score
-// colours, which the strip sits on, and stay apart from them and from each
-// other under protanopia, deuteranopia and tritanopia. Hosts outside the
+// The colours of the (at most four) hosts the timeline compares: magenta,
+// lavender, mint and pale yellow. The score colours, which the strip sits on,
+// are THOR's green, blue, amber and red, so each host colour takes a hue
+// between two of those, at least 30 degrees from both. They stay apart from
+// the score colours and from each other under protanopia, deuteranopia and
+// tritanopia, by lightness where the hues fall together. Hosts outside the
 // comparison are grouped as Other in a lighter grey than the unscored band.
 const hostnameComparisonColors = [
-  '#66caa6',
-  '#7fe6ff',
-  '#4f82fb',
-  '#c59ef4',
+  '#c54ebe',
+  '#bca8fd',
+  '#83cfbd',
+  '#e9e9ab',
 ] as const;
 
 // The host swatches outside the timeline: the four comparison colours, then
-// a deeper or lighter shade of each (deep teal, cerulean, pale periwinkle and
-// plum), so a host's swatch is the colour its name prefers in the timeline or
-// a shade of it. The four shades keep the comparison colours' distance from
-// the score colours and stay apart from each other under each dichromacy.
+// a paler or deeper shade of each (pale pink, mauve, pale aqua and khaki), so
+// a host's swatch is the colour its name prefers in the timeline or a shade
+// of it. The four shades keep the comparison colours' distance from the
+// score colours and stay apart from each other under each dichromacy.
 const hostnameColors = [
   ...hostnameComparisonColors,
-  '#21a594',
-  '#28afd3',
-  '#acc3f9',
-  '#9f64ba',
+  '#f2c8ef',
+  '#ab88c1',
+  '#b4fbfa',
+  '#b4ab88',
 ] as const;
 
-export const NEUTRAL_HOST_COLOR = '#909496';
+export const NEUTRAL_HOST_COLOR = '#949698';
 
 function hostnameHash(normalized: string): number {
   let hash = 2166136261;

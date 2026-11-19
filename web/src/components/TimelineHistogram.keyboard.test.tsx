@@ -295,8 +295,9 @@ describe('TimelineHistogram keys', () => {
   });
 });
 
-// The bars a range marks: a marked bar is fully opaque, the others are dimmed.
-const markedBars = () => bucketBars().map((bar) => bar.style.opacity === '1');
+// The bars a range marks. A marked bar is outlined and the others are dimmed;
+// without a range every bar has its full colour.
+const markedBars = () => bucketBars().map((bar) => bar.dataset.selected === 'true');
 const shiftKeyDown = (element: Element, key: string) => fireEvent.keyDown(element, { key, shiftKey: true });
 
 describe('TimelineHistogram keyboard ranges', () => {

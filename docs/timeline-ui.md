@@ -324,8 +324,12 @@ the remainder instead of relying on color alone.
 
 Scores have the same color in every view, in the bands of the histogram
 legend: up to 20 no score (gray), then Info 21–39, Notice 40–59, Warning
-60–80, and Alert 81 or more, from pale yellow to red with falling lightness,
-so the bands stay apart for color-blind readers too. Notice, Warning, and
+60–80, and Alert 81 or more, in the colors of THOR's levels: green for Info,
+blue for Notice, amber for Warning, and red for Alert. Their shades are chosen
+so that the bands stay apart for color-blind readers too; the green and the
+amber, which fall together without red-green vision, differ in lightness. A
+filled score badge glows in its color, and a bar of the histogram has its
+color in full unless a selection dims it. Notice, Warning, and
 Alert start where THOR's levels of the same name start; THOR writes Info for
 every score below 40, including 1 to 20. Score badges have black text. The score card of
 the **Overview** tab names the band, and the **Level** column of a standard
@@ -333,15 +337,17 @@ log shows THOR's level in the color of its band. THOR writes an Alert only when
 one reason scores at least 80, so a record that weaker reasons score above 80
 is a Warning in the Level column and in the Alert band. The **Min score**
 shortcuts are the band starts; the slider moves one point at a time, and any
-other minimum works as before. The host strip and its legend use teal, aqua,
-blue, and lavender, with a light gray for **Other**, which no score color comes
-near. A host keeps its color when another host joins the breakdown.
+other minimum works as before. The host strip and its legend use magenta,
+lavender, mint, and pale yellow, with a light gray for **Other**: each sits
+between two score colors and none comes near one. A host keeps its color when
+another host joins the breakdown.
 
-Hosts and object types use no yellow, orange, red, or pink, so neither looks
-like a score. Outside the timeline, in **Operations**, the receiver panels, the
+Object types use no amber, red, or pink, so none looks like a high score; a
+type may be green or blue, as Info and Notice are, in its own column. Outside
+the timeline, in **Operations**, the receiver panels, the
 seal and scan deletion dialogs, and the case summary, a host's swatch comes from
 its name: the comparison color the host prefers in the timeline, or a deeper or
-lighter shade of it (deep teal, cerulean, pale periwinkle, or plum), so the host
+lighter shade of it (pale pink, mauve, pale aqua, or khaki), so the host
 has the same swatch in each of these views. The **Type** column, the bucket
 tooltip, and the Case view's item icons give each object type its own color from
 green through blue to violet, with black text on the Type badge: green for
