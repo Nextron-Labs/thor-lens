@@ -214,6 +214,11 @@ address does not hold the table's order (the browser keeps it per case), the
 histogram's mode and bar size, column widths, references opened from the
 details, the Case view's type, author and run filters, or unsent text. A
 parameter THOR Lens does not know, or a value it cannot use, keeps its default.
+The address without any of these (`/`) shows the open case on a workstation.
+On a service it shows the start page, which names the open case and opens it
+with **Return to active analysis**; the page does not leave for that case by
+itself, while a case that opens later, such as the receiver's after its first
+records, still opens in the tab.
 A link never opens its case by itself, since that would close the open case for
 every tab, MCP client and AI worker: the open case, or the start page when none
 is open, says which case the link is for, and the link's view appears once

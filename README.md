@@ -60,6 +60,11 @@ for a workstation, **green** for a service.
   MCP, whether it asks for the access token, and how evidence arrives. A
   service lists the network receiver and **Connect AI** first, a workstation
   the importer.
+- The address of a service (`http://<host>:8080/`) shows the start page, also
+  while a case is open, such as the receiver's: the page names the open case,
+  and **Return to active analysis** opens it. A workstation with an open case
+  shows the case. A reload or a link inside a case stays in the case in both
+  modes, because its address names the case and the view.
 
 A service whose receiver is on while its web interface stays on `127.0.0.1`
 (`./thorlens serve --ingest-listen <address>:9443`) asks for no access token:
