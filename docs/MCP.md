@@ -737,6 +737,25 @@ event pages of the first row above, `get_events_around_time` and
 The built-in agents pass no `max_bytes`, so their calls are answered as
 before.
 
+### Catalogue size
+
+A client holds the whole `tools/list` response in every prompt of its model,
+before the first reply arrives. The response is about 98 KB for the 50 tools:
+14 KB of tool descriptions, 47 KB of input schemas, of which the three budget
+arguments above take 10 KB, and 29 KB of output schemas, all of them of the
+five population tools. The 15 tools that write take 20 KB of it.
+
+Descriptions therefore do not repeat what the schema beside them says, and a
+text is not repeated per tool. `max_bytes` leaves its range, and an enumerated
+argument its values, to the schema. Only `condition` describes its predicate
+groups: `condition.exclude` takes the same groups, and each condition of
+`count_conditions` is written as the `condition` of `get_event_statistics`.
+`bulk_add_tag` and `apply_agent_annotation_bundle` point to `add_tag` for the
+[canonical form](#canonical-tags). The schemas themselves are complete for
+every tool, because a tool checks its arguments against the schema it
+publishes. A test bounds the response at 100,000 bytes, so the catalogue does
+not grow unnoticed.
+
 ### Case and schema
 
 | Tool | Parameters | Result |

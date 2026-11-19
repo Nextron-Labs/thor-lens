@@ -165,6 +165,48 @@ func TestToolsListPublishesTheRegisteredCatalogue(t *testing.T) {
 	}
 }
 
+// maxToolsListBytes bounds the tools/list response. A client holds the whole
+// catalogue in every prompt of its model, and a self-hosted model with a small
+// context window has little room beside it, so a tool, an argument or a
+// sentence that grows the catalogue past this bound must be a deliberate
+// change. The response is 98,296 bytes; -v prints its size per tool.
+const maxToolsListBytes = 100_000
+
+func TestToolsListStaysWithinItsSize(t *testing.T) {
+	handler := newContractHandler(t)
+	payload, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(handler.server.HandleMessage(context.Background(), payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var response struct {
+		Result struct {
+			Tools []map[string]json.RawMessage `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(encoded, &response); err != nil {
+		t.Fatalf("decode tools/list response: %v", err)
+	}
+	t.Logf("%-30s %7s %7s %7s %7s", "tool", "bytes", "descr.", "input", "output")
+	for _, tool := range response.Result.Tools {
+		whole, err := json.Marshal(tool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var name string
+		if err := json.Unmarshal(tool["name"], &name); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%-30s %7d %7d %7d %7d", name, len(whole), len(tool["description"]), len(tool["inputSchema"]), len(tool["outputSchema"]))
+	}
+	if len(encoded) > maxToolsListBytes {
+		t.Errorf("tools/list is %d bytes, more than maxToolsListBytes = %d", len(encoded), maxToolsListBytes)
+	}
+}
+
 // MCP clients read a tool's annotations to decide which calls need the user's
 // approval. Every tool publishes all four hints, a tool that writes never
 // claims to be read-only, and a tool that claims to be read-only never claims

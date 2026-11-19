@@ -390,7 +390,7 @@ const bucketExclusionsDescription = "excluded counts the untimed rows, which no 
 // timeBucketArgument declares the bucket sizes the web API accepts as well.
 // Any other value would reach DuckDB's date_trunc, which knows more units.
 func timeBucketArgument() mcp.ToolOption {
-	return mcp.WithString("bucket", mcp.Description("Bucket size: minute, hour, day, week, month, year (default: hour)"),
+	return mcp.WithString("bucket", mcp.Description("Bucket size (default hour)"),
 		mcp.Enum("minute", "hour", "day", "week", "month", "year"))
 }
 

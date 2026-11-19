@@ -204,7 +204,7 @@ func (h *Handler) registerPopulationTools() {
 		mcp.WithString("sample_by", mcp.Description("Also return samples per value of this field, for its dominant and its rare values (distribution_limit of each): a field as in fields, except score_band")),
 		mcp.WithNumber("samples_per_group", mcp.Description("Samples per sample_by value, from different hosts where possible (default 1, max 5)"), integerArgument(), mcp.Min(1), mcp.Max(storage.MaxPopulationSamplesPerGroup)),
 		mcp.WithString("time_bucket", mcp.Description("Bucket of the time part: hour, day, week, month or year. Default: the finest that keeps the histogram short"), mcp.Enum(storage.PopulationTimeBucketUnits()...)),
-		mcp.WithArray("fields", mcp.Description("Fields to distribute instead of the default dimensions (1-8): a default dimension, level, record_kind, object_id, or a scalar "+storage.PopulationObjectFieldSyntax),
+		mcp.WithArray("fields", mcp.Description("Fields to distribute instead of the default dimensions: a default dimension, level, record_kind, object_id, or a scalar object path as in condition.exact"),
 			mcp.WithStringItems(mcp.MinLength(1), mcp.MaxLength(270)), mcp.MinItems(1), mcp.MaxItems(storage.MaxPopulationDistributionFields), mcp.UniqueItems(true)),
 		mcp.WithNumber("distribution_limit", mcp.Description("Dominant and rare values per distribution (default 8, max 20)"), integerArgument(), mcp.Min(1), mcp.Max(maxMCPPopulationDistributionLimit)),
 		mcp.WithNumber("sample_limit", mcp.Description("Representative source records (default 5, max 20)"), integerArgument(), mcp.Min(1), mcp.Max(maxMCPPopulationSampleLimit)),
@@ -215,7 +215,7 @@ func (h *Handler) registerPopulationTools() {
 	h.addTool(mcp.NewTool("count_conditions",
 		mcp.WithDescription("Count several conditions against the same population in one call, for example a sweep of keywords: per condition the matching source records, hosts and scans, and the completed eligible denominator they are read against. Counts only; use get_event_statistics for the distributions of one condition."),
 		mcp.WithArray("conditions", mcp.Required(), mcp.Description(fmt.Sprintf("1 to %d conditions, each as the condition of get_event_statistics; answered in the order given", maxCountedConditions)),
-			mcp.Items(map[string]any{"type": "object", "properties": populationConditionProperties, "additionalProperties": false}), mcp.MinItems(1), mcp.MaxItems(maxCountedConditions)),
+			mcp.Items(map[string]any{"type": "object", "properties": populationCountedConditionProperties, "additionalProperties": false}), mcp.MinItems(1), mcp.MaxItems(maxCountedConditions)),
 		mcp.WithBoolean("respect_exclusions", mcp.Description("Apply saved case exclusion filters (default true)")),
 		mcp.WithOutputSchema[conditionCountsResponse](),
 	), h.handleCountConditions)
@@ -246,7 +246,7 @@ func (h *Handler) registerPopulationTools() {
 		mcp.WithDescription("List observed composite (hostname, scan_id) identities and their defensible Lens state. Receiving means the ingestion lifecycle is open and no completion marker has been observed; it does not prove the THOR process is running."),
 		mcp.WithString("hostname", mcp.Description("Optional exact hostname filter (case-insensitive)")),
 		mcp.WithString("scan_id", mcp.Description("Optional exact scan ID filter; scan IDs are not globally unique")),
-		mcp.WithArray("states", mcp.Description("Optional states: receiving, complete, partial, unknown"), mcp.WithStringEnumItems([]string{"receiving", "complete", "partial", "unknown"}), mcp.UniqueItems(true)),
+		mcp.WithArray("states", mcp.Description("Optional scan states to list"), mcp.WithStringEnumItems([]string{"receiving", "complete", "partial", "unknown"}), mcp.UniqueItems(true)),
 		mcp.WithBoolean("population_eligible", mcp.Description("Optional exact eligibility filter; event-only unknown scans have no eligibility value")),
 		mcp.WithNumber("limit", mcp.Description("Maximum scans per page (default 100, max 500)"), integerArgument(), mcp.Min(1), mcp.Max(MaxLimit)),
 		mcp.WithNumber("offset", mcp.Description("Pagination offset (default 0)"), integerArgument(), mcp.Min(0)),
@@ -285,49 +285,72 @@ const maxPopulationGroupPredicates = 4
 
 // populationPredicateGroupSchema is the input schema of a predicate group: an
 // object of field to value, or to a list of values of which one must match.
+// A group without a description is described where it is first published.
 func populationPredicateGroupSchema(description string) map[string]any {
-	return map[string]any{
-		"type": "object", "description": description,
+	schema := map[string]any{
+		"type": "object",
 		"additionalProperties": map[string]any{
 			"type": []any{"string", "array"}, "maxLength": maxPopulationExactValueBytes,
 			"items": map[string]any{"type": "string", "maxLength": maxPopulationExactValueBytes}, "maxItems": storage.MaxPopulationPredicateValues,
 		},
 		"maxProperties": maxPopulationGroupPredicates,
 	}
+	if description != "" {
+		schema["description"] = description
+	}
+	return schema
 }
 
 // populationPredicateGroups are the predicate groups of a condition and of
 // its exclude object, with the operator each applies.
 var populationPredicateGroups = []struct{ name, operator, description string }{
 	{"exact", storage.PopulationOperatorEquals, "Field equals the value, or one of a list of values, ignoring case. Fields: " + populationExactFieldsDescription},
-	{"contains", storage.PopulationOperatorContains, "Field contains the text, ignoring case; same fields and value forms as exact"},
-	{"starts_with", storage.PopulationOperatorStartsWith, "Field starts with the text, ignoring case; same fields and value forms as exact"},
-	{"ends_with", storage.PopulationOperatorEndsWith, "Field ends with the text, ignoring case; same fields and value forms as exact"},
+	{"contains", storage.PopulationOperatorContains, "As exact, but the field contains the text"},
+	{"starts_with", storage.PopulationOperatorStartsWith, "As exact, but the field starts with the text"},
+	{"ends_with", storage.PopulationOperatorEndsWith, "As exact, but the field ends with the text"},
 }
 
-// populationExcludeProperties is the input schema of condition.exclude, and
-// populationConditionProperties that of the condition argument. Their keys
-// are the only keys decodePopulationCondition accepts.
-var populationExcludeProperties, populationConditionProperties = func() (map[string]any, map[string]any) {
-	exclude := map[string]any{
-		"query": map[string]any{"type": "string", "description": "Case-insensitive text whose matches are left out"},
+// populationConditionSchema returns the input schema of a condition and of
+// its exclude object. Their keys are the only keys decodePopulationCondition
+// accepts. tools/list publishes the schema once per tool that takes a
+// condition, so prose is not repeated: the predicate groups of exclude are
+// described by the exclude object, and without describe nothing is, for a tool
+// whose argument points to the condition of another tool.
+func populationConditionSchema(describe bool) (exclude, condition map[string]any) {
+	described := func(schema map[string]any, description string) map[string]any {
+		if describe {
+			schema["description"] = description
+		}
+		return schema
 	}
-	condition := map[string]any{
-		"query":             map[string]any{"type": "string", "description": "Case-insensitive text filter; a text match is not semantic equivalence"},
+	exclude = map[string]any{"query": map[string]any{"type": "string"}}
+	condition = map[string]any{
+		"query":             described(map[string]any{"type": "string"}, "Case-insensitive text filter; a text match is not semantic equivalence"),
 		"min_score":         map[string]any{"type": "number", "minimum": 0, "maximum": 100},
 		"max_score":         map[string]any{"type": "number", "minimum": 0, "maximum": 100},
 		"detection_bearing": map[string]any{"type": "boolean"},
 	}
 	for _, group := range populationPredicateGroups {
-		condition[group.name] = populationPredicateGroupSchema(group.description)
-		exclude[group.name] = populationPredicateGroupSchema("As condition." + group.name)
+		description := ""
+		if describe {
+			description = group.description
+		}
+		condition[group.name] = populationPredicateGroupSchema(description)
+		exclude[group.name] = populationPredicateGroupSchema("")
 	}
-	condition["exclude"] = map[string]any{
-		"type": "object", "description": "Events matching the query or any predicate here are left out, for example the outliers of a pattern",
-		"properties": exclude, "additionalProperties": false,
-	}
+	condition["exclude"] = described(map[string]any{"type": "object", "properties": exclude, "additionalProperties": false},
+		"Leaves out the events that match its query or any of its predicates, written as those of the condition; for example the outliers of a pattern")
 	return exclude, condition
-}()
+}
+
+// populationExcludeProperties is the input schema of condition.exclude, and
+// populationConditionProperties that of the condition argument.
+var populationExcludeProperties, populationConditionProperties = populationConditionSchema(true)
+
+// populationCountedConditionProperties is the schema of one condition of
+// count_conditions, whose argument says that each is written as the condition
+// of get_event_statistics.
+var _, populationCountedConditionProperties = populationConditionSchema(false)
 
 // populationConditionDescription describes the condition argument.
 const populationConditionDescription = "Explicit filter; mutually exclusive with event_id. Needs query or a predicate under exact, contains, starts_with or ends_with. Everything given must match; exclude leaves out the events that match any part of it."
@@ -335,7 +358,7 @@ const populationConditionDescription = "Explicit filter; mutually exclusive with
 func populationSelectorToolOptions() []mcp.ToolOption {
 	return []mcp.ToolOption{
 		mcp.WithString("event_id", mcp.Description("Pivot event. Mutually exclusive with condition. Defaults to exact object_type + the stored normalized entity used by population queries.")),
-		mcp.WithArray("match_fields", mcp.Description("Optional exact pivot fields (1-4): "+populationExactFieldsDescription), mcp.WithStringItems(mcp.MinLength(1), mcp.MaxLength(270)), mcp.MinItems(1), mcp.MaxItems(4), mcp.UniqueItems(true)),
+		mcp.WithArray("match_fields", mcp.Description("Optional exact pivot fields, named as in condition.exact"), mcp.WithStringItems(mcp.MinLength(1), mcp.MaxLength(270)), mcp.MinItems(1), mcp.MaxItems(4), mcp.UniqueItems(true)),
 		mcp.WithObject("condition", mcp.Description(populationConditionDescription), mcp.Properties(populationConditionProperties), mcp.AdditionalProperties(false)),
 		mcp.WithBoolean("respect_exclusions", mcp.Description("Apply saved case exclusion filters (default true)")),
 	}

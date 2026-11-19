@@ -75,12 +75,19 @@ var tagSynonyms = map[string]string{
 	"winlogon-context":            "winlogon",
 }
 
-// canonicalTagHint tells agents, in the descriptions of the tools that add
-// tags, how to keep the vocabulary small and what the stored tag is.
-const canonicalTagHint = "Call list_tags first and reuse a listed tag for the same finding rather than a new spelling. " +
+// reuseTagHint tells agents, in the descriptions of the tools that add tags,
+// how to keep the vocabulary small.
+const reuseTagHint = "Call list_tags first and reuse a listed tag for the same finding rather than a new spelling. "
+
+// canonicalTagHint also says what the stored tag is. add_tag spells the rules
+// out; the other tools that add tags point to it (canonicalTagReference),
+// because tools/list would repeat the rules for each of them.
+const canonicalTagHint = reuseTagHint +
 	"Tags are stored in canonical form: lower case, words joined by single hyphens, one spelling for a word written several ways " +
 	"(CobaltStrike and cobaltstrike become cobalt-strike), no trailing -related, -linked or -indicator, " +
 	"and one tag for synonyms (host-compromised becomes compromised-host)."
+
+const canonicalTagReference = reuseTagHint + "Tags are stored in canonical form (see add_tag)."
 
 // normalizeTagArgument checks the value of a tag argument as
 // normalizeTextArgument does with storage.NormalizeTag. It returns the tag to
