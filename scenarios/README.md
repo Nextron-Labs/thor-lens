@@ -379,6 +379,12 @@ it. A finding that the seed stage did not count is counted when it is
 assessed, once per finding. A count that fails is reported to the model as an
 evidence gap, not as an unknown population.
 
+A finding the model judges benign ends its branch, at any score: neither its
+context events nor the model's follow-up requests are queued, and the trace
+says so. The neighbours of such a finding are mostly more of the same, such as
+the other files of a signature repository, and would run between the findings
+still waiting. Any other verdict expands the branch as in other scenarios.
+
 | Field | Accepted value |
 |---|---|
 | `seed_min_score` | Integer `1..100` |

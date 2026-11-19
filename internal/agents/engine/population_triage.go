@@ -414,6 +414,17 @@ func populationSeedRelationship(finding populationFinding) string {
 	return fmt.Sprintf("%s finding: on %d of %d comparable hosts", population.Class, population.MatchingHosts, population.ComparableHosts)
 }
 
+// populationBenignEndsBranch reports whether an analysis ends its event's
+// branch under a population_triage scenario. Only the normalised verdict
+// decides, at any score: the run orders findings so that a reviewer reaches
+// the outliers first, and the neighbours of a finding judged benign are mostly
+// more of the same (the other files of a signature repository), which would
+// run between the findings still waiting. A neighbour that is a finding in
+// its own right is queued by the seed stage.
+func (e *Engine) populationBenignEndsBranch(analysis *llm.Analysis) bool {
+	return e.populationTriagePolicy() != nil && analysis != nil && analysis.Disposition == "benign"
+}
+
 // populationContextFor returns the prevalence of an event's finding under a
 // population_triage scenario: the count of the seed stage, or a count made
 // now for an event the investigation reached later. It returns a note for the
