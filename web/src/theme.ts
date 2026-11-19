@@ -89,11 +89,20 @@ export const theme = createTheme({
       '#090c0e',
     ],
   },
+  // The interface uses the fonts of the system it runs on: San Francisco on
+  // macOS, Segoe UI on Windows, the desktop's font on Linux. THOR Lens ships no
+  // font files, so naming a web font here would show it only to the analysts
+  // who happen to have it installed, and another font to everyone else.
   fontFamily:
-    'Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+    'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans", sans-serif',
+  // Monospace is for what is read character by character: paths, hashes,
+  // identifiers, commands and raw records. Figures and labels are not.
   fontFamilyMonospace:
-    '"JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Consolas, monospace',
-  defaultRadius: 'xs',
+    'ui-monospace, "SF Mono", SFMono-Regular, "Cascadia Mono", "Segoe UI Mono", Menlo, Consolas, "Liberation Mono", monospace',
+  headings: {
+    fontWeight: '650',
+  },
+  defaultRadius: 'sm',
   cursorType: 'pointer',
   // A filled badge or button in a score colour has black text, as the score
   // badges of the table and the inspector have: white does not read on the
@@ -110,25 +119,18 @@ export const theme = createTheme({
         size: 'xs',
       },
       styles: {
+        // Controls are flat: a glow around every button and badge competes
+        // with the score colours, which are the signal on these pages.
         root: {
           letterSpacing: 0,
           fontWeight: 600,
-          boxShadow: '0 0 0 1px rgba(18, 205, 244, 0.08), 0 0 14px rgba(18, 205, 244, 0.08)',
-        },
-      },
-    },
-    ActionIcon: {
-      styles: {
-        root: {
-          boxShadow: '0 0 0 1px rgba(18, 205, 244, 0.06)',
         },
       },
     },
     Badge: {
       styles: {
         root: {
-          letterSpacing: 0,
-          boxShadow: '0 0 12px color-mix(in srgb, currentColor 22%, transparent)',
+          letterSpacing: '0.02em',
         },
       },
     },
@@ -143,13 +145,9 @@ export const theme = createTheme({
           padding: 3,
           backgroundColor: 'var(--mantine-color-dark-8)',
           border: '1px solid var(--mantine-color-dark-5)',
-          boxShadow: 'inset 0 0 18px rgba(0, 184, 230, 0.08)',
         },
         label: {
           lineHeight: '16px',
-        },
-        indicator: {
-          boxShadow: '0 0 18px rgba(255, 189, 0, 0.26)',
         },
       },
     },
@@ -237,6 +235,11 @@ export const theme = createTheme({
     Tabs: {
       defaultProps: {
         variant: 'default',
+      },
+      styles: {
+        tab: {
+          fontWeight: 600,
+        },
       },
     },
   },
