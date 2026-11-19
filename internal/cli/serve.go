@@ -421,8 +421,14 @@ func printAccessToken(stdout io.Writer, cfg server.Config) {
 	fmt.Fprintln(stdout, "   The access token is the password of this service. There is no user name.")
 	fmt.Fprintln(stdout, "     Browser:   open the URL and paste the token on the sign-in page")
 	fmt.Fprintln(stdout, "     MCP, API:  send the header \"Authorization: Bearer <token>\"")
-	if cfg.Access.Generated {
+	switch {
+	case cfg.Access.Generated:
 		fmt.Fprintf(stdout, "     Later:     it is kept in %s; delete that file and restart for a new token\n", cfg.Access.TokenFile)
+	case cfg.Access.TokenFile != "":
+		// A later start does not show the token, and the log of the start
+		// that did may be gone, as after a container was replaced.
+		fmt.Fprintf(stdout, "     Read it:   cat %s\n", cfg.Access.TokenFile)
+		fmt.Fprintf(stdout, "                in a container: docker exec <container> cat %s\n", cfg.Access.TokenFile)
 	}
 }
 

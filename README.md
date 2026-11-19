@@ -674,8 +674,10 @@ writes a new token shows it, on a line of its own:
      Later:     it is kept in /data/config/auth-token; delete that file and restart for a new token
 ```
 
-A later start names only the file, or `THORLENS_AUTH_TOKEN`, in place of the
-token.
+A later start does not show the token again. It names the file and the command
+that reads it (`cat <file>`, in a container
+`docker exec <container> cat /data/config/auth-token`), or
+`THORLENS_AUTH_TOKEN`.
 
 The token is the only protection of the cases: whoever has it can read every
 case, change annotations and delete cases. Lens does not count or slow down

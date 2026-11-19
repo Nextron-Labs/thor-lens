@@ -62,7 +62,10 @@ func TestPrintServeBannerDescribesAddressAndAccess(t *testing.T) {
 			cfg: server.Config{Port: 8080, MCPPort: -1, BindAddress: "192.0.2.10", AuthToken: token,
 				Access: server.AccessSetup{Resolved: true, Required: true, TokenFile: "/data/config/auth-token"}},
 			want: []string{"URL:  http://192.0.2.10:8080\n", "Access token: not shown again, it is kept in /data/config/auth-token",
-				"Browser:   open the URL and paste the token on the sign-in page"},
+				"Browser:   open the URL and paste the token on the sign-in page",
+				// The start that showed the token may be out of reach.
+				"Read it:   cat /data/config/auth-token\n",
+				"in a container: docker exec <container> cat /data/config/auth-token\n"},
 			wantNot: []string{token, "Later:"},
 		},
 		{
@@ -71,7 +74,7 @@ func TestPrintServeBannerDescribesAddressAndAccess(t *testing.T) {
 				Access: server.AccessSetup{Resolved: true, Required: true}},
 			want: []string{"URL:  http://127.0.0.1:8080\n", "Access token: the one set in " + server.AccessTokenEnv,
 				"MCP, API:  send the header \"Authorization: Bearer <token>\""},
-			wantNot: []string{token, "Later:"},
+			wantNot: []string{token, "Later:", "Read it:"},
 		},
 		{
 			name: "every interface without a token",
