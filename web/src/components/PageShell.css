@@ -1,0 +1,26 @@
+/* The skip link is out of sight until the keyboard reaches it, as the first
+   stop of the page, and then shows over the header's top left corner. */
+.page-shell-skip-link {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  z-index: 1000;
+  padding: 6px 12px;
+  border-radius: var(--mantine-radius-sm);
+  background: var(--mantine-color-forensicBlue-4);
+  color: var(--mantine-color-black);
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 600;
+  text-decoration: none;
+  transform: translateY(calc(-100% - 8px));
+}
+
+.page-shell-skip-link:focus {
+  transform: none;
+}
+
+/* Main takes the focus only from the skip link; the view's first control
+   shows the focus once Tab moves on. */
+.page-shell-main:focus {
+  outline: none;
+}

@@ -53,7 +53,7 @@ func (h *Handler) registerTagTools() {
 
 	// bulk_add_tag - Add a tag to multiple events
 	h.addTool(mcp.NewTool("bulk_add_tag",
-		mcp.WithDescription("Add a tag to multiple events at once. Max 100 events per request. "+canonicalTagHint+" The reply's tag is the stored tag, and requested_tag the tag as sent when the two differ. The reply lists every distinct event ID under results with its status: applied, unchanged, failed (with the reason in error), not_found, or invalid."),
+		mcp.WithDescription("Add a tag to multiple events at once. Max 100 events per request. "+canonicalTagReference+" The reply's tag is the stored tag, and requested_tag the tag as sent when the two differ. The reply lists every distinct event ID under results with its status: applied, unchanged, failed (with the reason in error), not_found, or invalid."),
 		mcp.WithArray("event_ids", mcp.Required(), mcp.Description("Array of event IDs to tag"), mcp.WithStringItems()),
 		mcp.WithString("tag", mcp.Required(), mcp.Description("The tag to add")),
 		agentCategoryArgument(),

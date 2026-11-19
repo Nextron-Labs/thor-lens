@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"path/filepath"
+	"strings"
 	"time"
 
 	thormcp "github.com/NextronSystems/thor-lens/internal/mcp"
@@ -20,11 +21,13 @@ const (
 )
 
 type serverAppState struct {
-	Mode         string              `json:"mode"`
-	ActiveCase   *caseSummary        `json:"active_case,omitempty"`
-	ActiveImport *importJobDTO       `json:"active_import,omitempty"`
-	Ingestion    ingestionServiceDTO `json:"ingestion"`
-	MCP          mcpSetupDTO         `json:"mcp"`
+	Mode string `json:"mode"`
+	// Mode is ModeWorkstation or ModeService, see Config.Mode.
+	OperatingMode string              `json:"operating_mode"`
+	ActiveCase    *caseSummary        `json:"active_case,omitempty"`
+	ActiveImport  *importJobDTO       `json:"active_import,omitempty"`
+	Ingestion     ingestionServiceDTO `json:"ingestion"`
+	MCP           mcpSetupDTO         `json:"mcp"`
 	// ExclusionFiltersVersion changes whenever an exclusion filter of the
 	// active case is added or removed, from any tab or MCP client, so an open
 	// tab knows when to load the filters again.
@@ -67,9 +70,10 @@ func (h *caseHost) appState() serverAppState {
 
 func (h *caseHost) appStateWithLists(lists ingestionLists) serverAppState {
 	state := serverAppState{
-		Mode:      "setup",
-		Ingestion: lists.applyToReceiver(h.ingestionState()),
-		MCP:       mcpSetupState(h.cfg),
+		Mode:          "setup",
+		OperatingMode: h.cfg.OperatingMode(),
+		Ingestion:     lists.applyToReceiver(h.ingestionState()),
+		MCP:           mcpSetupState(h.cfg),
 	}
 
 	h.runtimeMu.RLock()
@@ -141,13 +145,22 @@ func mcpSetupState(cfg Config) mcpSetupDTO {
 		Enabled:        enabled,
 		Endpoint:       endpoint,
 		Transport:      "streamable_http",
-		LocalOnly:      true,
-		Authentication: "none",
+		LocalOnly:      !cfg.listensBeyondLoopback(),
+		Authentication: mcpAuthentication(cfg),
 		ServerName:     thormcp.ServerName,
 		Version:        version.Version,
 		ToolCount:      thormcp.RegisteredToolCount,
 		ResourceCount:  thormcp.RegisteredResourceCount,
 	}
+}
+
+// mcpAuthentication names what an MCP client must send: "none", or "token"
+// for the access token as a bearer token. It never returns the token.
+func mcpAuthentication(cfg Config) string {
+	if strings.TrimSpace(cfg.AuthToken) == "" {
+		return "none"
+	}
+	return "token"
 }
 
 func requireSetupRequest(w http.ResponseWriter, r *http.Request) bool {

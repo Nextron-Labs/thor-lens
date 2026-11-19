@@ -70,7 +70,7 @@ func (h *caseHost) handleCaseSystemInfo(w http.ResponseWriter, r *http.Request) 
 	}
 	root, err := os.OpenRoot(h.casesDir)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not open cases directory")
+		writeInternalError(w, r, "could not open cases directory", err)
 		return
 	}
 	defer root.Close()
@@ -79,7 +79,7 @@ func (h *caseHost) handleCaseSystemInfo(w http.ResponseWriter, r *http.Request) 
 		if os.IsNotExist(err) {
 			writeError(w, http.StatusNotFound, "case not found")
 		} else {
-			writeError(w, http.StatusInternalServerError, "could not inspect case")
+			writeInternalError(w, r, "could not inspect case", err)
 		}
 		return
 	}
@@ -108,15 +108,15 @@ func (h *caseHost) handleCaseSystemInfo(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusConflict, "system details require a case with exactly one known host")
 		return
 	}
-	engine, err := storage.NewDuckDBEngine(caseDir)
+	engine, err := storage.NewDuckDBEngineWithOptions(caseDir, h.cfg.QueryOptions())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not read case evidence")
+		writeInternalError(w, r, "could not read case evidence", err)
 		return
 	}
 	defer engine.Close()
 	hostnames, records, err := engine.GetCaseInitRecordsContext(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not read case system information")
+		writeInternalError(w, r, "could not read case system information", err)
 		return
 	}
 	for _, candidate := range hostnames {

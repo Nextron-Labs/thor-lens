@@ -4,6 +4,10 @@ import { formatCount } from '../utils/format';
 // A labelled figure with an optional detail line, as the import summary, the
 // Receiver panel, its seal review and the Operations view show them.
 //
+// The value is set in the interface font with tabular figures, which the
+// page sets for all text: a figure is read as a number, not character by
+// character.
+//
 // A tile is framed. In a dense grid its value and detail stay on one line
 // each and show their full text on hover; `wrap` lets them take more lines.
 // Without a frame, the figure sits in its section and its lines wrap.
@@ -36,8 +40,7 @@ export function Metric({
       <Text size="xs" c="dimmed">{label}</Text>
       <Text
         size={size}
-        fw={700}
-        ff="monospace"
+        fw={650}
         c={valueColor}
         mt={2}
         truncate={truncate}

@@ -12,7 +12,10 @@ are described in
 
 ## Configuration files
 
-When the application runs from the repository root:
+The server keeps its configuration in `config/agent_config.yaml` below its data
+directory: `thorlens serve --data-dir <dir>`, or the working directory without
+it. The banner of `thorlens serve` prints the absolute path. Below,
+`./config/agent_config.yaml` stands for that file.
 
 - The server first reads `./config/agent_config.yaml`.
 - If that file cannot be loaded, it falls back to
@@ -28,7 +31,10 @@ When the application runs from the repository root:
   `config` is refused (HTTP `400`).
 - Saving from Agent Management writes `./config/agent_config.yaml` atomically
   (a temporary file in the same directory is flushed and renamed over it), with
-  mode `0600` when the file is created. An existing file keeps its permissions.
+  mode `0600`: an existing file that others could read is made private before
+  it is replaced. On Windows the mode only clears the read-only attribute; who
+  may read the file is set by the access list of its folder, which a folder in
+  the user's profile restricts to that user.
 - Agent Management shows the fallback settings for a file it cannot load, so
   saving from there would replace that file. Before it does, the unreadable
   file is copied to `./config/agent_config.yaml.bak`. The copy is made once: an
@@ -95,8 +101,10 @@ another machine on the network, keeps working, and the configuration API keeps
 it when a save does not change it.
 
 Redaction is optional and all four options default to off. Save applies your
-choices to new runs; the Start Agent dialog shows the saved On/Off state of
-every option alongside the selected provider and model.
+choices to new runs; the Start Agent dialog shows what is redacted and what is
+sent as it is, with the selected provider, model and endpoint host and whether
+that endpoint is local or cloud (see
+[Run a scenario](scenarios.md#agent-management)).
 
 Implemented providers are:
 
@@ -254,9 +262,10 @@ model rejects the larger limit, the call fails with an error that names
 `llm.max_output_tokens` and its value. Reasoning models count their hidden reasoning against the same limit
 and can stop before they write any answer, so they usually need a higher value.
 
-The answer to a structured request is the first JSON object in the model's
-text that fits the expected structure. Prose, code fences, or a value of
-another shape before it are passed over, and so is reasoning that the model
+The answer to a structured request is the last JSON object in the model's
+text that fits the expected structure, so an example or a draft the model
+writes before its answer is not taken for it. Prose, code fences, or a value
+of another shape around it are passed over, and so is reasoning that the model
 writes before `</think>` when the server does not separate it: a draft of the
 answer there never counts. A JSON object that is broken or cut off is not
 searched for a smaller object inside it; the answer counts as malformed
@@ -266,12 +275,37 @@ A provider response larger than 8 MiB fails the request without a retry.
 Errors quote at most the first 1,024 characters of a provider response, for
 example of a proxy's error page.
 
+Each attempt is a request to the provider and counts against the scenario's
+`max_llm_calls` and `max_llm_tokens`: with `retry_attempts: 2` and
+`structured_output_retries: 1`, one model call can take up to four requests.
+A provider that refuses the key, its access, or the model fails the run at
+once, and five calls in a row that fail at the provider fail it too (see
+[`scenarios.md`](scenarios.md#limits-and-outcomes)). The run's error names the
+HTTP status and the provider's message, cut to 300 characters, with the
+configured key and anything that looks like a key replaced by `[redacted]`.
+
 ## Evidence context limits
 
 | Setting | Runtime default | Meaning |
 |---|---:|---|
 | `max_events_per_expansion` | 10 | Maximum events admitted by one evidence expansion. |
 | `max_context_tokens` | 8000 | Approximate evidence-context budget for a model call. Local Ollama also sizes its context window from it. |
+
+When the analyzed event alone exceeds `max_context_tokens`, it is cut step by
+step, the evidence that costs least first, until it fits: existing comments
+beyond a quarter of the budget, the oldest agent comment first and then the
+oldest analyst comment; detail and reference values longer than 1,024 bytes
+and detail lists longer than 20 entries; the same at 256 bytes and 5 entries;
+references beyond the first five; the remaining references; detail fields,
+the largest first, so that the command, path, and hashes stay longest; reason
+values longer than 256 bytes; and only then the THOR reasons. Each step leaves
+a note in the event's `evidence_notes`, and the run's trace records an
+"Evidence trimmed to fit the budget" entry that lists the steps and says
+whether the reasons were kept in full. A required lineage event, the seed or
+parent of a score-shadow child, that does not fit is cut the same way into
+half the room that is left. Earlier versions dropped the details, reasons, and
+references of such an event all at once, so the findings with the most THOR
+reasons were judged on their title and score.
 
 Scenario limits separately bound wall time, task attempts, model calls,
 relationship depth, repetition, and annotation actions. See
@@ -283,11 +317,11 @@ Ollama runs each prompt in a context window of `num_ctx` tokens and cuts a
 longer prompt without an error, so the model answers on part of the
 instructions and evidence. Its default window is small (4096 tokens on
 machines with less than 24 GiB of VRAM), while an analysis call at the default
-limits sends about 2,800 tokens of instructions and up to 8,000 tokens of
+limits sends about 3,100 tokens of instructions and up to 8,000 tokens of
 evidence, and reserves 4,096 tokens for the answer.
 
 Every local Ollama request therefore sets `num_ctx` from
-`max_context_tokens` and `max_output_tokens`: about 3,400 tokens for the
+`max_context_tokens` and `max_output_tokens`: about 3,800 tokens for the
 longest instructions and a corrective retry, plus `max_context_tokens`, plus a
 quarter of both for evidence such as hashes and paths that needs more tokens
 than the estimate of 4 characters per token, plus `max_output_tokens`, rounded
@@ -296,9 +330,9 @@ up to a multiple of 1,024.
 | `max_context_tokens` | `max_output_tokens` | `num_ctx` |
 |---:|---:|---:|
 | 4000 | 4096 | 14,336 |
-| 8000 (default) | 4096 (default) | 18,432 |
-| 16000 | 4096 | 28,672 |
-| 8000 | 16384 | 30,720 |
+| 8000 (default) | 4096 (default) | 19,456 |
+| 16000 | 4096 | 29,696 |
+| 8000 | 16384 | 31,744 |
 
 - The request's `num_ctx` takes precedence over `OLLAMA_CONTEXT_LENGTH` and a
   Modelfile `num_ctx` for these calls.
@@ -332,17 +366,54 @@ requests, so add `/v1` to its base URL.
 Forensic evidence may contain sensitive hostnames, user names, paths, and IP
 addresses. The four `strip_*` settings redact those classes from structured
 evidence before built-in agent model calls, including calls to local models.
-They also apply to investigation relationships and to the mission and goal text
-sent to the model. Hostname matching in free text uses hostnames
-already observed in the run's evidence.
+They also apply to investigation relationships, to the case's existing tags
+shown to the model, and to the mission and goal text sent to the model.
 They do not alter the original case evidence or configure external MCP clients.
 
-| UI toggle | Configuration key | Recognized evidence |
-|---|---|---|
-| Hostnames | `strip_hostnames` | Host/computer fields and occurrences of the event hostname. |
-| Usernames | `strip_usernames` | User fields and recognized usernames in home-folder paths. |
-| File paths | `strip_paths` | Path/directory fields and recognized Windows or Unix absolute paths in text. |
-| IP addresses | `strip_ips` | IPv4 addresses in evidence text. |
+Redaction replaces each identity with a pseudonym that stays the same for the
+whole run: the first user it masks is `USER_1` in every field, path, and
+command line of every request, and `HOST_n`, `DIR_n`, and `IP_n` work the same
+way, so the model can still tell that two events concern the same user or
+host. Spellings that differ only in case share a pseudonym. Redaction masks
+only the identifying part of a value, never a whole command line or URL, so
+file names, arguments, hashes, rule names, URLs, and standard system locations
+stay visible to the model. Earlier versions replaced every path, including the
+rest of a command line after a drive letter, with `[REDACTED_PATH]`, and missed
+the process `owner`, `DOMAIN\user`, UNC hosts, and the eventlog `Computer`
+field.
+
+| UI toggle | Configuration key | Masked | Kept |
+|---|---|---|---|
+| Hostnames | `strip_hostnames` | Host and computer fields (`hostname`, `Computer`, `WorkstationName`, `server`, and similar), the event hostname, the host of a UNC path (`\\fileserver\share`), the domain of an account, the host a THOR log or audit trail is named after (`WS01_thor_2026-08-06_0912.txt`), and each of these names wherever no letter or digit touches it in later text, also in a file name such as `WS01_report.txt`. | `localhost`. |
+| Usernames | `strip_usernames` | User, owner, and account fields (a process `owner`, `TargetUserName`, `SamAccountName`, and similar), `DOMAIN\user` and `user@domain` in text, the user folder of a path (`C:\Users\alice`, `/home/alice`), and each of these users wherever no letter or digit touches it in later text. | Built-in principals and folders such as `NT AUTHORITY\SYSTEM`, `BUILTIN\Users`, `Administrator`, `Public`, and `Default`. |
+| File paths | `strip_paths` | Each directory name of a path that is not a standard location, and the share of a UNC path. | The drive, standard directories (`Windows`, `System32`, `Program Files`, `ProgramData`, `AppData`, `Temp`, `/usr`, `/etc`, and similar), administrative shares (`C$`, `ADMIN$`, `IPC$`, `SYSVOL`), and the file name. |
+| IP addresses | `strip_ips` | IPv4 addresses. | `0.0.0.0`, loopback addresses, and `255.255.255.255`. |
+
+The domain of an account (`CORP` in `CORP\alice`) and a computer account
+(`WS01$`) name a domain or a computer, so they are masked like hosts when
+Hostnames or Usernames is on. A local account's domain is its computer's name
+and gets that computer's pseudonym. A host or user is masked in free text
+once the run has seen it in one of these places, so a name that first appears
+only in a file name or message, before any field names it, reaches the model
+until then; and a short user name that is also an ordinary word, such as
+`admin`, is masked as that word too. In text, `DOMAIN\user` is recognized when
+it stands alone and the domain is written in upper case, as Windows writes
+NetBIOS names, or is a host already seen in the run. A path is recognized after
+a drive letter, a UNC prefix, or a `/` that starts a word; a directory name
+with blanks counts as one only when its words contain no dot and do not start
+with `-`, so that `Program Files` is one directory and the arguments after a
+file name are not.
+
+What the model writes with these pseudonyms is turned back into the real names
+before THOR Lens stores it: the assessment summary, each tag and comment the
+agent adds, and the reason and model-written relationship recorded with them,
+so analysts read `CORP\alice`, not `HOST_2\USER_1`. Only pseudonyms that the
+run issued are replaced; text that only looks like one, such as `USER_99` when
+the run masked three users, is stored as the model wrote it. A tag that the
+real name would make invalid, for example with a blank or a backslash, keeps
+the pseudonym. The run's trace shows the model's text as written, with
+pseudonyms, and a follow-up search the model proposes searches for the text it
+wrote.
 
 Masking can remove context useful for analysis. Pattern-based redaction reduces exposure but is not
 a guarantee that arbitrary sensitive content in commands or raw data will be

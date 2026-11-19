@@ -280,6 +280,7 @@ export function SettingsModal({
               <DateInput
                 value={minDate}
                 onChange={setMinDate}
+                aria-label="Timeline minimum date"
                 placeholder="Select date"
                 clearable
                 valueFormat="YYYY-MM-DD"
@@ -300,6 +301,7 @@ export function SettingsModal({
                 onChange={setFutureDays}
                 min={0}
                 max={365}
+                aria-label="Future days buffer"
                 placeholder="Days"
                 suffix=" days"
                 styles={{

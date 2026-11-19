@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
+	"github.com/NextronSystems/thor-lens/internal/logging"
 	"github.com/NextronSystems/thor-lens/internal/version"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
@@ -19,7 +21,19 @@ const (
 	exitUsage   = 2 // the command line is wrong
 )
 
-var debugMode bool
+var (
+	debugMode bool
+	logLevel  string
+	logFormat string
+)
+
+// logLevels are the values of --log-level.
+var logLevels = map[string]zerolog.Level{
+	"debug": zerolog.DebugLevel,
+	"info":  zerolog.InfoLevel,
+	"warn":  zerolog.WarnLevel,
+	"error": zerolog.ErrorLevel,
+}
 
 var rootCmd = &cobra.Command{
 	Use:   "thorlens",
@@ -32,13 +46,22 @@ It provides:
   - Serve: Local web interface for importing, exploring and annotating events,
     MCP for AI clients, and an optional network receiver for THOR scans
 
-Quick start:
+It runs in two modes, which follow from the options of serve:
+  - Workstation: on an analyst's system, reached on 127.0.0.1 without a
+    login, to import and explore THOR logs
+  - Service: in a container or on a server, with the network receiver for
+    THOR scans, and MCP and the web interface behind an access token
+
+Quick start, workstation mode:
   thorlens serve
 
 This opens the browser-based case importer and case selection. The existing
 command-line workflow remains available:
   1. thorlens import --log <audit.json> --case <name>
   2. thorlens serve --case ./cases/<name>
+
+Service mode:
+  thorlens serve --bind-address 0.0.0.0 --ingest-listen 0.0.0.0:9443
 
 Exit status: 0 on success, 1 when the command fails, 2 when the command line
 is wrong.`,
@@ -47,14 +70,15 @@ is wrong.`,
 	SilenceErrors: true,
 	SilenceUsage:  true,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-		// Configure logging based on debug flag
-		if debugMode {
-			zerolog.SetGlobalLevel(zerolog.DebugLevel)
-			log.Logger = log.Output(zerolog.ConsoleWriter{Out: os.Stderr})
-			log.Debug().Msg("Debug logging enabled")
-		} else {
-			zerolog.SetGlobalLevel(zerolog.InfoLevel)
-			log.Logger = log.Output(zerolog.ConsoleWriter{Out: os.Stderr, TimeFormat: "3:04PM"})
+		// serve reads the flags the command line leaves out from the
+		// environment, the log flags included, so before logging is set up.
+		if cmd == serveCmd {
+			if err := applyFlagEnvironment(cmd); err != nil {
+				return err
+			}
+		}
+		if err := configureLogging(); err != nil {
+			return err
 		}
 		// cobra checks the required flags only after this hook. Checking them
 		// here reports a missing one as a flag error.
@@ -63,6 +87,31 @@ is wrong.`,
 		}
 		return nil
 	},
+}
+
+// configureLogging sets the level and format of the process log on stderr
+// from --log-level and --log-format. --debug is --log-level debug, and wins
+// over a --log-level given with it.
+func configureLogging() error {
+	level, ok := logLevels[strings.ToLower(logLevel)]
+	if !ok {
+		return usageErrorf("invalid --log-level %q: use debug, info, warn or error", logLevel)
+	}
+	if debugMode {
+		level = zerolog.DebugLevel
+	}
+	var json bool
+	switch strings.ToLower(logFormat) {
+	case "console":
+	case "json":
+		json = true
+	default:
+		return usageErrorf("invalid --log-format %q: use console or json", logFormat)
+	}
+	zerolog.SetGlobalLevel(level)
+	log.Logger = logging.New(os.Stderr, json)
+	log.Debug().Msg("Debug logging enabled")
+	return nil
 }
 
 // Execute runs the command line of the process. It prints an error as one line
@@ -127,7 +176,9 @@ func noArguments(hint string) cobra.PositionalArgs {
 }
 
 func init() {
-	rootCmd.PersistentFlags().BoolVar(&debugMode, "debug", false, "Enable debug logging")
+	rootCmd.PersistentFlags().BoolVar(&debugMode, "debug", false, "Enable debug logging (same as --log-level debug, and wins over another --log-level)")
+	rootCmd.PersistentFlags().StringVar(&logLevel, "log-level", "info", "Lowest level logged: debug, info, warn or error")
+	rootCmd.PersistentFlags().StringVar(&logFormat, "log-format", "console", "Log line format: console (colored only on a terminal) or json (one object per line); times are UTC with milliseconds")
 	rootCmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return flagError(err)
 	})

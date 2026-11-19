@@ -3,6 +3,10 @@
 These documents describe the current application behavior. The project-level
 [`README.md`](../README.md) is the best starting point for installation, import,
 and day-to-day use; the pages here cover individual subsystems in more detail.
+Its [Supported log formats](../README.md#supported-log-formats) table names
+every THOR output and whether THOR Lens reads it as a file or over the network,
+and [Two modes](../README.md#two-modes) compares the workstation and the
+service mode.
 
 - [Product vision](product-vision.md): the investigative value of the complete
   audit timeline, score-guided triage, structured verdicts, and high- and
@@ -18,8 +22,13 @@ and day-to-day use; the pages here cover individual subsystems in more detail.
 - [Agent scenarios](agents/scenarios.md): mission-based scenario format,
   structured assessment and deduplication behavior, editor workflow,
   execution, and run evaluation
-- [Demo and test logs](test-data.md): release-log curation, local fixtures,
-  importing, ground truth, and raw-record compatibility
+- [Investigation trace](agents/trace.md): what a run's trace records, reading
+  and exporting it, retention, and paging it over the HTTP API
+- [Demo and test logs](test-data.md): the approved shared audit trail,
+  release-log curation, local fixtures, importing, ground truth, and raw-record
+  compatibility
+- [Operations](operations.md): the data directory, upgrade and downgrade,
+  backup, durability, sizing, and hardening
 
 ## Runtime components
 

@@ -5,11 +5,73 @@ THOR audit logs. It imports or receives THOR evidence, serves a fast web UI for
 timeline and assessment-aware case review, and keeps analyst decisions and AI
 work separate from the immutable evidence.
 
+## Two Modes
+
+THOR Lens is one program that runs in two modes. One rule separates them:
+
+- A **workstation** works on THOR logs that an analyst imports from files, and
+  only that analyst's system reaches it.
+- A **service** is THOR Lens with other systems taking part: they send it
+  their THOR scans over the network, or they reach its web interface and MCP,
+  or both.
+
+| | Workstation | Service |
+|---|---|---|
+| For | An analyst who examines THOR logs on their own system | A team or AI agents that work on the scans of many systems |
+| Start | `./thorlens serve` | The [container image](#container-image), or `./thorlens serve --ingest-listen 0.0.0.0:9443 --bind-address 0.0.0.0` |
+| Evidence comes from | Files, imported in the browser or with `thorlens import` | THOR scans that send their log to the [network receiver](#network-ingestion); files as well |
+| Web interface and MCP | On `127.0.0.1`, without a login | On the network, with the [access token](#serving-on-a-network); on `127.0.0.1` when only the receiver is on |
+| Main interface | The web interface | MCP for AI clients; the web interface shows the receiver and the case |
+
+![The two modes of THOR Lens: a workstation in blue, a service in green, on one shared core](images/modes.svg)
+
+### Which mode do I use?
+
+| You want to | Mode | Start |
+|---|---|---|
+| Examine the THOR log of one system, or the logs of a few, that you have as files | Workstation | `./thorlens serve`, then **Import logs** |
+| Reopen a case you imported earlier and continue | Workstation | `./thorlens serve`, then **Open case** |
+| Let a local AI client (Codex, Claude Code) work on a case on your own system | Workstation | `./thorlens serve`, then **Connect AI** |
+| Collect the scans of many systems as THOR runs on them | Service | The container image, or `--ingest-listen` |
+| Give a team or AI agents on other systems access to a case | Service | The container image, or `--bind-address` |
+| Run THOR Lens on a server, in Docker, for longer than one investigation | Service | The container image |
+
+A workstation has no network receiver: its start page offers the importer,
+the saved cases and **Connect AI**, and nothing about receiving. Start THOR
+Lens as a service to receive scans. A service imports files too, so a case can
+hold received scans and imported logs side by side.
+
+The mode is not a setting. It follows from two options of `thorlens serve`:
+THOR Lens is a service when the network receiver is on (`--ingest-listen`) or
+when the web interface and MCP listen beyond loopback (`--bind-address`), and
+a workstation otherwise. Everything else, from the importer to the MCP tools,
+is the same code in both. `GET /api/app-state` reports the mode as
+`operating_mode`. Its `mode` field is something else: whether a case is open
+(`ready`) or not (`setup`).
+
+THOR Lens says which mode it runs in, in the color of the diagram: **blue**
+for a workstation, **green** for a service.
+
+- The start banner of `thorlens serve` prints `Mode: workstation` or
+  `Mode: service`, with what makes it one.
+- The web interface carries the color on the upper edge of its header and
+  names the mode in a badge next to the logo, on every view.
+- The start page opens with the mode, what reaches the web interface and
+  MCP, whether it asks for the access token, and how evidence arrives. A
+  service lists the network receiver and **Connect AI** first, a workstation
+  the importer.
+
+A service whose receiver is on while its web interface stays on `127.0.0.1`
+(`./thorlens serve --ingest-listen <address>:9443`) asks for no access token:
+only its own system reaches the web interface and MCP. Earlier versions called
+that a workstation.
+
 ## What It Does
 
-- Imports THOR v11 audit trail JSONL and standard THOR JSON logs.
+- Imports THOR v11 audit trail JSONL and THOR JSON logs v3 and v2; see
+  [Supported log formats](#supported-log-formats).
 - Supports single files, multiple files, directories, and Gzip (`.gz`) or Zstandard (`.zst`, `.zstd`) compressed logs.
-- Receives THOR JSON Log v3 streams over TCP or TLS and tracks each host/scan
+- Receives THOR JSON Log v3 and v2 streams over TCP or TLS and tracks each host/scan
   attempt independently through receiving, complete, partial, or unknown
   states while retaining reported THOR errors separately.
 - Starts without an open case so audit trails can be imported and saved cases can be opened directly in the browser.
@@ -42,8 +104,10 @@ work separate from the immutable evidence.
 - [`scenarios/README.md`](scenarios/README.md) is the canonical scenario-schema
   reference; [`docs/agents/scenarios.md`](docs/agents/scenarios.md) covers
   editing, execution, and evaluation.
-- [`docs/test-data.md`](docs/test-data.md) describes demo logs, fixtures, and
-  ground truth.
+- [`docs/test-data.md`](docs/test-data.md) describes the approved shared audit
+  trail, demo logs, fixtures, and ground truth.
+- [`docs/operations.md`](docs/operations.md) covers the data directory,
+  upgrades, backups, sizing, and hardening.
 
 ## Screenshots
 
@@ -120,20 +184,80 @@ required flag, and an unexpected argument.
 `make build` builds the web UI and the main `thorlens` binary. The web UI build
 is not committed: `make build` writes it to `internal/server/static/dist/`,
 which Git ignores, and embeds it in the binary. A plain `go build ./cmd/thorlens`
-or `go install` needs no Node.js, but that binary serves a page at `/` that says
-it was built without its web interface, and logs a warning when it starts; the
-HTTP API and MCP work as usual. Build the standalone agent CLI separately with:
+or `go install ./cmd/thorlens` in the clone needs no Node.js, but that binary
+serves a page at `/` that says it was built without its web interface, and logs
+a warning when it starts; the HTTP API and MCP work as usual. Build the
+standalone agent CLI separately with:
 
 ```bash
 make build-agents
 ```
 
+The Go module path, `github.com/NextronSystems/thor-lens`, is not the address
+of the repository, `github.com/Nextron-Labs/thor-lens`. Build from a clone.
+`go install github.com/Nextron-Labs/thor-lens/cmd/thorlens@latest` fails
+because the module declares the other path, and
+`go install github.com/NextronSystems/thor-lens/cmd/thorlens@latest` works only
+with read access to the private repository and
+`GOPRIVATE=github.com/NextronSystems/thor-lens`, through GitHub's redirect.
+It downloads the whole module, the 65 MB test log in `testdata/audit/`
+included, and builds the binary without its web interface.
+
+## Supported Log Formats
+
+THOR Lens reads newline-delimited JSON written by THOR, plain or compressed
+with Gzip (`.gz`) or Zstandard (`.zst`, `.zstd`), and detects the format from
+the content. The table names every THOR output and whether Lens accepts it as
+a file import and on the [network receiver](#network-ingestion).
+
+| Format | How THOR produces it | File import | Network receiver |
+|---|---|---|---|
+| THOR 11 audit trail | THOR 11 with `--audit-trail`; default name `<hostname>_thor_audit_<time>.jsonl.zst` | **Supported**: full timeline from the timestamps of every object | Not supported: THOR writes it to a file only |
+| THOR JSON log v3 | THOR 11 default output, `<hostname>_thor_<time>.jsonl`; sent with `--remote-log <host>:<port>:JSON:TCP` | **Supported**: full timeline from the timestamps of the assessed objects | **Supported** (`JSON` and `SYSLOGJSON`, over `TCP` or `TCPTLS`) |
+| THOR JSON log v2 | THOR 10 with `--jsonfile --jsonv2`; sent with `--syslog <host>:<port>:JSON:TCP --jsonv2` | **Supported with limits**, see below | **Supported with the same limits** (`JSON` and `SYSLOGJSON`, over `TCP` or `TCPTLS`) |
+| THOR JSON log v1 | THOR 10 with `--jsonfile` alone; the default JSON schema of THOR 10 | **Not supported** | Not supported |
+| THOR 10 audit trail | THOR 10 with `--audit-trail` (experimental, another schema) | Not supported | Not supported |
+| THOR text log | THOR 10 default output (`.txt`); THOR 11 with `--text` | Not supported | Not supported |
+| Syslog in `DEFAULT`, `CEF` or `SYSLOGKV` format, or over UDP | `--syslog` (THOR 10) or `--remote-log` (THOR 11) with one of these formats | — | Not supported |
+| HTML report, hash list and statistics CSV | written next to the logs by THOR 10 and THOR 11 | Not supported | Not supported |
+
+The network receiver also takes the log of a THOR Thunderstorm service, in
+either JSON version. It lists the findings of each host that submitted files
+as a Thunderstorm collection, which is not a scan of that host; see
+[THOR Thunderstorm](docs/network-ingestion.md#thor-thunderstorm).
+
+JSON log v2 is the format to use with THOR 10. Lens reads its records as scan
+output rather than as a forensic timeline:
+
+- every record becomes one event at the time THOR logged it (`LOGGED`); the
+  timestamps of the assessed file, process, or registry key do not position it;
+- the object type is the THOR module, such as `Filescan` or `ProcessCheck`, so
+  the views and MCP tools that select `file`, `process`, or `registry` objects
+  do not find these events;
+- a file import does not track v2 scans for completion, so population
+  analysis has no denominator for them. The network receiver does: it reads
+  the `Thor Scan finished` record and compares THOR's totals of alerts,
+  warnings, notices and errors with the records it received.
+
+Search, scores, levels, hostnames, and scan IDs work as for v3, and the
+reasons are kept with each record.
+
+These statements come from v2 logs that THOR 11 wrote in its legacy formats.
+Lens has not been tested with logs of a THOR 10 installation.
+
+JSON log v1 holds a finding's object and its reasons as numbered top-level
+fields (`file`, `md5`, `reason_1`, `subscore_1`, …). Lens does not map that
+layout. A record without `log_version` and without the v3 `meta` envelope is
+read as v1, because v2 and v3 records always name their version. An import
+that includes a v1 file fails and names the file; see
+[Import rejects a THOR JSON log v1](#import-rejects-a-thor-json-log-v1).
+
 ## Importing Logs
 
-The importer auto-detects supported newline-delimited formats:
+The importer auto-detects the [supported formats](#supported-log-formats):
 
 - THOR v11 audit trail JSONL: records with `id`, `object`, timestamps, reasons, and references.
-- Standard THOR JSON logs: v1/v2/v3 records with hostname, level, module, and message fields. For v3, `meta.time` is retained as observation time while schema-defined subject timestamps position evidence on the timeline.
+- THOR JSON logs v2 and v3: records with hostname, level, module, and message fields. For v3, `meta.time` is retained as observation time while schema-defined subject timestamps position evidence on the timeline.
 
 For standard JSON log v3, THOR Lens never treats `meta.time` as proof that the
 assessed object changed at scan time. It retains that value as `observed_at` and
@@ -362,11 +486,29 @@ into a private staging directory and swaps the result in only after every event,
 diagnostic, and metadata write has succeeded; if the import fails, the existing
 case stays exactly as it was.
 
-`--replace` refuses a case that a THOR Lens service has open, before it imports
-anything: close the case in that service, or stop it, and run the import again.
-While the import runs it holds the case lock itself, so a service that tries to
-open the old case meanwhile reports that the case is open in another THOR Lens
-process.
+`--replace` and `--discard-previous` act only on a THOR Lens case: a folder with
+a `meta.json` file and an `events` folder, as every import and every
+network-received case writes. Anything else at the case path, such as a folder
+of evidence or a file that happens to have the case's name, a link, or a folder
+that has only one of the two, is refused with or without the flags, before
+anything is imported, and stays as it was (see [import says the path is not a
+THOR Lens case](#import-says-the-path-is-not-a-thor-lens-case)). A case whose
+`meta.json` is damaged can still be replaced.
+
+`--replace` refuses a case that a THOR Lens service or an MCP stdio session
+(`thorlens serve --mcp-stdio`) has open, before it imports anything: close the
+case in that service, or stop it or the session, and run the import again (see
+[import --replace says the case is open](#import---replace-says-the-case-is-open)).
+While the import runs it holds the case locks itself, so a service that tries
+to open the old case meanwhile reports that the case is open in another THOR
+Lens process, and a stdio session that starts meanwhile stops with `case <name>
+is being replaced by thorlens import --replace`. On Linux and macOS it holds
+them until the new case is in place. Windows cannot rename a folder in which a
+file is open, so there the import lets go of the locks right before it renames
+the old case away; a process that opens the case in that moment keeps files in
+it open, Windows refuses the rename, and the import fails with the case as it
+was. Either way, nothing goes on writing to the old case after it was renamed.
+MCP stdio sessions of earlier versions take no lock and are not detected.
 
 The previous case is kept, not deleted. It is renamed, not copied, to the hidden
 directory `<cases-dir>/.replaced-<name>-<UTC time>`, for example
@@ -389,7 +531,8 @@ for good.
 To carry the old notes over, stop `thorlens serve` and, before you open the new
 case, copy the stores from the kept directory. Notes belong to event IDs, which
 stay the same when the same log files (same names and content) are imported
-under the same case name. Copy every file that starts with the store name: after
+under the same case name; for inputs that share a file name, the folders that
+tell them apart count as part of the name (see [Architecture](#architecture)). Copy every file that starts with the store name: after
 an unclean shutdown the `-wal` file holds recent notes that the main file does
 not yet contain.
 
@@ -414,9 +557,13 @@ Start THOR Lens without a case to import an audit trail or select a saved case:
 ```
 
 The server listens on the fixed loopback address `127.0.0.1` and HTTP port
-`8080` by default, and stores browser imports below `./cases/`. The port and
-cases directory can be changed explicitly; the HTTP bind address remains
-loopback-only:
+`8080` by default, and stores browser imports below `./cases/`. It keeps its
+cases, scenarios and agent configuration below its working directory, or below
+`--data-dir` when that is given, and prints their absolute paths at start (see
+[Operations](docs/operations.md#where-the-files-are)). The port and
+cases directory can be changed explicitly. The web interface and MCP stay on
+loopback unless `--bind-address` names another address; see
+[Serving on a network](#serving-on-a-network):
 
 ```bash
 ./thorlens serve --port 9090 --cases-dir ./investigations
@@ -436,16 +583,26 @@ To bypass the start page and open one case immediately, use the existing form:
 
 For `serve`, `--case` is the path to an imported case directory. If you imported with `--case investigation1`, serve it with `--case ./cases/investigation1`.
 
+Every serve option can also be set in the environment as `THORLENS_<OPTION>`,
+such as `THORLENS_PORT=9090`; see [Container image](#container-image).
+
 Serve options:
 
 | Option | Description |
 |--------|-------------|
 | `--case, -c` | Optional path to an imported case directory to open immediately. |
-| `--cases-dir` | Directory containing saved cases and receiving browser imports. Default: `./cases`. |
+| `--cases-dir` | Directory containing saved cases and receiving browser imports. Default: `<data-dir>/cases`. |
 | `--port, -p` | Local HTTP server port. Default: `8080`. |
-| `--scenario-dir` | Path to scenarios for the agent UI. Default: `./scenarios`. |
+| `--bind-address` | IP address the web interface and MCP listen on. Default: `127.0.0.1`. `0.0.0.0` or `::` listens on every interface, as a container needs it. Any address beyond loopback needs the access token; see [Serving on a network](#serving-on-a-network). |
+| `--auth-token-file` | File with the access token every request must carry (at least 16 characters, no blanks). The environment variable `THORLENS_AUTH_TOKEN` sets the token too and wins over the file. Default beyond loopback: `<data-dir>/config/auth-token`, written with a new token when it is missing. A token given this way is required on loopback as well. |
+| `--no-auth` | Serve a `--bind-address` beyond loopback without the access token. The service then answers only requests addressed to `127.0.0.1`, `localhost` or `[::1]`, as through `docker run -p 127.0.0.1:8080:8080` or an SSH tunnel. Cannot be combined with a token. |
+| `--scenario-dir` | Path to scenarios for the agent UI. Default: `<data-dir>/scenarios`. Missing built-in scenarios are written there at start; existing files are never replaced. |
+| `--data-dir` | Directory for the agent configuration (`config/agent_config.yaml`), the scenarios (`scenarios/`) and the cases (`cases/`). Default: the working directory. |
+| `--query-memory-mib` | MiB of memory each query engine may hold before it spills to disk. Default: `0`, half of the machine's memory. |
+| `--query-temp-dir` | Directory below which query engines spill, each in a directory of its own that is removed when it closes. Default: the operating system's temporary directory. |
+| `--max-agent-runs` | Agent runs that may be active at once (pending, running, paused, or stopping). A start beyond it answers `429`. Default: `4`; accepted range: `1`–`64`. |
 | `--mcp-stdio` | Run MCP over stdio only; no web server is started. Requires `--case`. |
-| `--mcp-port` | MCP HTTP port. Default: same as the web UI; `0` disables MCP, and with it the start of built-in agent runs; a positive different port starts a separate loopback-only MCP listener. Preferred endpoint: `/mcp`. |
+| `--mcp-port` | MCP HTTP port. Default: same as the web UI; `0` disables MCP, and with it the start of built-in agent runs; a positive different port starts a separate MCP listener on `--bind-address`. Preferred endpoint: `/mcp`. |
 | `--mcp-legacy-sse` | Also serve the legacy SSE transport at `/mcp/sse` and `/mcp/message` for clients that cannot use `/mcp`. Off by default; without it those routes answer `404`. Cannot be combined with `--mcp-stdio` or `--mcp-port 0`. |
 | `--ingest-listen` | Enable the separate TCP/TLS receiver at this address. Without an explicit `--case`, THOR Lens opens its destination case after the first queryable batch. If no source CIDR is supplied, any source that can reach this listener may connect. The web UI remains bound to loopback. |
 | `--ingest-sender-address` | Reachable `host:port` shown in THOR sender instructions when it differs from the bind address, especially for wildcard binds, containers, or NAT. |
@@ -456,10 +613,213 @@ Serve options:
 | `--ingest-max-connections` | Maximum concurrent THOR sender connections. Default: `1024`; accepted range: `1`–`65536`. |
 | `--ingest-max-connections-per-source` | Maximum concurrent THOR sender connections from one source IP address, so that one host or relay cannot take every connection. Default: half of `--ingest-max-connections` (`512`); accepted range: `1` to `--ingest-max-connections`. |
 | `--ingest-max-scans` | Maximum THOR scans one receive session holds. Records of further scans are refused, kept as receiver diagnostics and counted. Default: `10000`; accepted range: `1`–`1000000`. |
-| `--ingest-max-scans-per-connection` | Maximum THOR scans one sender connection carries, as a Syslog relay may. Records of further scans are refused like those past `--ingest-max-scans`. Default: `1000`; at most `--ingest-max-scans`. |
+| `--ingest-max-scans-per-connection` | Maximum THOR scans one sender connection carries, as a Syslog relay may. The connection of a THOR Thunderstorm service, which carries the collections of all submitting hosts, is exempt and bound by `--ingest-max-scans` alone. Records of further scans are refused like those past `--ingest-max-scans`. Default: `1000`; at most `--ingest-max-scans`. |
 | `--ingest-max-diagnostics-mib` | MiB of rejected frames a receive session keeps as diagnostics; later ones are counted but not kept. Default: `64`. |
 | `--ingest-max-session-mib` | MiB a receive session may store before receiving pauses until scans are removed. Default: `0`, no limit. |
 | `--ingest-min-free-mib` | Free MiB to leave on the disk of the cases directory; below it receiving pauses until there is room again. Default: `1024`; `0` turns the check off. |
+
+Logging options apply to `serve` and `import` alike and go before or after the
+command name:
+
+| Option | Description |
+|--------|-------------|
+| `--log-level` | Lowest level that is logged: `debug`, `info`, `warn` or `error`. Default: `info`. |
+| `--log-format` | `console` (default): one readable line per entry, colored only when stderr is a terminal. `json`: one JSON object per line, with the time under `time`, the level under `level` and the text under `message`. |
+| `--debug` | The same as `--log-level debug`. It wins over a `--log-level` given with it, so adding `--debug` to a service's command line always logs debug lines. |
+
+The log goes to stderr. Every line starts with the time in UTC to the
+millisecond, such as `2026-11-16T09:12:03.418Z`, so the log of a receiver that
+runs for days can be ordered and compared with other logs. A log redirected to
+a file or a pipe has no color codes. `serve` logs each HTTP request once it is
+answered, with its method, its path without the query string, its status and
+`duration_ms`: at `info` a request that changes something (an `/api` request
+other than `GET`, `HEAD` or `OPTIONS`) and every `4xx` and `5xx` answer, at
+`debug` everything else, such as the web UI's polling and the static files.
+Query strings and bodies are never logged: they can hold search terms and
+evidence. Earlier versions logged times as `3:04PM` in local time, wrote color
+codes into redirected logs and logged a request only when it failed with `500`.
+
+### Serving on a network
+
+By default only this system reaches the web interface and MCP, and they ask
+for no credentials. `--bind-address` makes them reachable from other systems,
+which a container or a shared analysis server needs:
+
+```bash
+./thorlens serve --bind-address 0.0.0.0 --ingest-listen 0.0.0.0:9443 \
+  --ingest-sender-address lens.example.org:9443
+```
+
+The network receiver keeps its own address and port (`--ingest-listen`), so
+THOR senders can be admitted from a wider network than analysts and AI clients.
+
+On any address beyond loopback every request needs the **access token**, one
+shared secret without user accounts:
+
+- **Where it comes from.** `THORLENS_AUTH_TOKEN` in the environment, or the
+  file named by `--auth-token-file`. Without either, `serve` reads
+  `<data-dir>/config/auth-token` and, when that file does not exist, writes a
+  new random token there (readable by its owner only) and prints it once in
+  the start banner. Later starts read the same file, so configured clients
+  keep working; delete the file to get a new token. A token you supply needs
+  at least 16 characters and no blanks.
+- **Browser.** The service answers with its sign-in page, which has one field
+  for the token; there is no user name. The browser then holds a cookie that
+  stands for the token until it is closed or until **Sign out** in the header
+  of the web interface. The cookie is derived from the token and is not the
+  token itself.
+- **MCP clients and scripts.** Send `Authorization: Bearer <token>`.
+  **Connect AI**, a tab of the start page and a section of **Operations**,
+  shows the token on request and the setup command for Codex, Claude Code and
+  other clients. They read the token from `THORLENS_AUTH_TOKEN` in their own
+  environment, so the setup command does not hold it:
+
+  ```bash
+  curl -H "Authorization: Bearer $THORLENS_AUTH_TOKEN" http://lens.example.org:8080/api/app-state
+  ```
+
+  A tool that can only send HTTP Basic authentication, such as `curl -u`, may
+  send the token as the password, with any user name.
+
+- **Built-in AI workers** get the token from the service. `thorlens-agents run
+  --server http://lens.example.org:8080/mcp` reads it from
+  `THORLENS_AUTH_TOKEN`.
+- **`GET /healthz`** answers without the token, so a container health check
+  needs none; it holds no case data.
+
+The start banner ends with the token and how to present it. The start that
+writes a new token shows it, on a line of its own:
+
+```text
+   URL:  http://<address of this system>:8080 (listening on every interface, 0.0.0.0:8080)
+   Mode: service (the web interface and MCP are reachable from other systems)
+   Access: the web interface, the API and MCP need the access token (see below)
+   …
+
+   Access token (new, shown only this once):
+
+       kT3v…the token…9wQ
+
+   The access token is the password of this service. There is no user name.
+     Browser:   open the URL and paste the token on the sign-in page
+     MCP, API:  send the header "Authorization: Bearer <token>"
+     Later:     it is kept in /data/config/auth-token; delete that file and restart for a new token
+```
+
+A later start does not show the token again. It names the file and the command
+that reads it (`cat <file>`, in a container
+`docker exec <container> cat /data/config/auth-token`), or
+`THORLENS_AUTH_TOKEN`.
+
+The token is the only protection of the cases: whoever has it can read every
+case, change annotations and delete cases. Lens does not count or slow down
+failed attempts, which is why a supplied token must be long. **The connection
+is not encrypted**, so the token and the evidence cross the network in clear
+text. On a network that is not trusted, keep the service on loopback and put a
+reverse proxy that terminates TLS in front of it, or use an
+[SSH tunnel](#remote-access-through-ssh).
+
+`--no-auth` turns the token off for an address beyond loopback. It is meant
+for a container whose port is published on the host's loopback only
+(`docker run -p 127.0.0.1:8080:8080`): the service must listen on `0.0.0.0`
+inside the container, but only the host reaches it. Without the token the
+service answers only requests addressed to `127.0.0.1`, `localhost` or `[::1]`,
+as before. That check is not authentication: do not combine `--no-auth` with a
+port that other systems can reach.
+
+### Container image
+
+The `Dockerfile` builds THOR Lens as a service: the network receiver for THOR
+scans, MCP for AI clients and the web interface in one container. The image is
+not published to a registry yet; build it from a checkout:
+
+```bash
+docker build -t thor-lens .
+docker run -d --name thor-lens -p 8080:8080 -p 9443:9443 -v thor-lens-data:/data thor-lens
+docker logs thor-lens
+```
+
+The start banner in the log shows the new [access token](#serving-on-a-network)
+once. Later, read it with `docker exec thor-lens cat /data/config/auth-token`,
+or set your own with `-e THORLENS_AUTH_TOKEN=<token>`. Open
+`http://<docker host>:8080`, paste the token on the sign-in page, and connect AI clients to `http://<docker host>:8080/mcp` as the **Connect AI**
+tab shows.
+
+| Port | Purpose | Who needs it |
+|------|---------|--------------|
+| `8080` | Web interface, API and MCP, with the access token, not encrypted | Analysts and AI clients |
+| `9443` | Network receiver for THOR JSON Log v3 and v2 over TCP | The systems that THOR scans |
+
+Send a scan to the container with
+`--remote-log <docker host>:9443:JSON:TCP` on the THOR 11 command line, or
+`--syslog <docker host>:9443:JSON:TCP --jsonv2` with THOR 10 (see
+[Network ingestion](#network-ingestion)). The received records become one
+case, which opens for the web interface and MCP after its first batch.
+
+In the container, `serve` runs as the unprivileged user `10001` with these
+defaults, which make it a service rather than a workstation tool:
+
+| Variable | Default in the image | Meaning |
+|----------|----------------------|---------|
+| `THORLENS_DATA_DIR` | `/data` | Cases, scenarios, agent configuration and the access token; mount a volume here |
+| `THORLENS_BIND_ADDRESS` | `0.0.0.0` | A published port reaches the web interface and MCP, which then ask for the access token |
+| `THORLENS_INGEST_LISTEN` | `0.0.0.0:9443` | The network receiver is on |
+
+Every `serve` option can be set this way: `THORLENS_` and the option's name in
+capitals with underscores, such as `THORLENS_INGEST_SENDER_ADDRESS` for
+`--ingest-sender-address` or `THORLENS_LOG_FORMAT=json`. An option on the
+command line wins over its variable, a repeatable option takes a
+comma-separated list, and an empty variable is ignored. This works outside a
+container too. Options after the image name replace the default command, not
+the variables:
+
+```bash
+docker run -d --name thor-lens -p 8080:8080 -p 9443:9443 -v thor-lens-data:/data \
+  -e THORLENS_INGEST_SENDER_ADDRESS=lens.example.org:9443 \
+  -e THORLENS_INGEST_CASE=incident-2026-11 \
+  thor-lens
+```
+
+- **Without the receiver.** An empty `-e THORLENS_INGEST_LISTEN=` turns the
+  network receiver off, for a container that only serves imported cases.
+- **Sender address.** The setup page shows a copy-ready THOR command. The
+  container cannot know the name under which senders reach the Docker host, so
+  give it with `THORLENS_INGEST_SENDER_ADDRESS`.
+- **Only this host.** To reach the web interface and MCP from the Docker host
+  alone, without a token, publish the port on loopback and turn the token off:
+  `-p 127.0.0.1:8080:8080 -e THORLENS_NO_AUTH=true`. The receiver port can
+  still be published to the network.
+- **Sender addresses.** With Docker Desktop and some network modes the
+  receiver sees the address of Docker's gateway instead of the sender's, so
+  `THORLENS_INGEST_ALLOW_CIDR` cannot tell senders apart there; restrict the
+  published port with the host's firewall instead. Lens attributes records to
+  hosts and scans by the hostname and scan ID in the records, not by the
+  sender's address.
+- **Importing files.** Mount the logs and import them into the data volume;
+  the case then appears under **Open a case**:
+
+  ```bash
+  docker run -d --name thor-lens -p 8080:8080 -v thor-lens-data:/data -v "$PWD/logs:/import:ro" thor-lens
+  docker exec thor-lens thorlens import --log /import/host1_thor_audit.jsonl.zst --case incident-1
+  ```
+
+- **AI workers.** `thorlens-agents` and the built-in AI workers are in the
+  image. Their configuration is `/data/config/agent_config.yaml`, which
+  **Agents** in the web interface writes; the model runs elsewhere.
+- **Bind mounts.** A host directory mounted at `/data` must be writable by
+  user `10001`. A named volume needs nothing.
+- **Encryption.** Neither port is encrypted by default. Put a TLS reverse
+  proxy in front of port 8080 on a network that is not trusted, and give the
+  receiver a certificate with `THORLENS_INGEST_TLS_CERT` and
+  `THORLENS_INGEST_TLS_KEY` (see [Network ingestion](#network-ingestion)).
+- **Health.** The image's health check asks `/healthz`, which needs no token.
+
+`docker build --build-arg THORLENS_VERSION=0.7.0 -t thor-lens:0.7.0 .` sets the
+version that the binaries and the web interface show. The build needs access
+to the Go module proxy and the npm registry. The **Container image** workflow
+(`.github/workflows/container.yml`) builds the image and runs
+`.github/scripts/container-smoke-test.sh` against it on pushes to master and
+on pull requests that change the image or the pinned dependencies.
 
 ### Browser imports
 
@@ -516,9 +876,10 @@ Use the command-line importer when importing an entire directory into one case.
 
 ### Network ingestion
 
-The optional receiver accepts THOR Syslog JSON/SYSLOGJSON over a separate TCP
-or TLS listener while the browser UI remains available only on loopback. For a
-typical workstation on a private network, one option is enough:
+The receiver accepts THOR Syslog JSON/SYSLOGJSON over a separate TCP or TLS
+listener. Turning it on makes THOR Lens a [service](#two-modes); the
+browser UI remains available only on loopback unless `--bind-address` opens it
+too. On a single system on a private network, one option is enough:
 
 ```bash
 ./thorlens serve --ingest-listen 192.168.178.36:9443
@@ -589,7 +950,7 @@ limit are retained as diagnostics, while oversized frames are counted and
 discarded. Either makes the scans of its connection ineligible for clean
 population statistics; on a connection that carried no scan, such as a port
 probe, it is counted as noise and changes nothing. A sender that constructs
-valid THOR JSON Log v3 records can still submit them, under any host name and
+valid THOR JSON Log records can still submit them, under any host name and
 scan ID, so restrict the listener with `--ingest-allow-cidr`, host firewall
 rules, or both when the network is not trusted. Lens records the address of
 each scan's first and last sender, flags a scan fed by several addresses, and
@@ -666,6 +1027,15 @@ its records, its hosts when the metadata lists them, when it was created, and
 when it was last opened if THOR Lens has recorded that, in UTC. Long case names
 are shortened visually without changing the stored name.
 
+A badge on each card says whether the case was worked on. **No annotations**
+marks a case that was imported or received and that nobody has tagged,
+commented, bookmarked or assessed since, and on which no agent has run. A case
+with work shows the number of its annotations (tags, comments, verdicts and
+bookmarks together), and the badge's tooltip lists each count and the agent
+runs. A case on which agents ran without leaving an annotation says so. The
+badge is missing while a THOR Lens process has the case open, because its
+work is then not counted.
+
 | Action | Where | Result |
 |--------|-------|--------|
 | Open | **Open** beside a saved case | Opens the case and its timeline. A case that another THOR Lens process has open is refused. |
@@ -721,6 +1091,7 @@ instructions for an AI client running on another system.
 | `make build-release` | Build a release for this machine's platform into `dist/`, as the Release workflow does (see [Releases](#releases)): the web UI from `npm ci` and both binaries with one version, the release line from `internal/version/VERSION` and the commit, such as `0.7-4f3d2e6`, or `THORLENS_VERSION=...` for a release; then the smoke test, the archive, its SBOM and `SHA256SUMS`. The other targets stamp the binaries the same way, but their web UI shows only the release line; a plain `go build` reports the release line. |
 | `make notices` | Write the third-party notices for this machine's binaries to `dist/THIRD_PARTY_NOTICES.txt`. |
 | `make check-licenses` | Check the licences of the linked Go modules and the production web packages against `.github/third-party-licenses.json`. |
+| `make check` | Run the checks that CI runs on every pull request, with its commands: the required-file and `.gitignore` check, `gofmt`, `go vet ./...`, `go test -race ./...`, `npm ci`, `npm run lint` and `npm test` in `web/`, `make build`, `make build-agents`, `make check-licenses` and the smoke test (port `18080`, or `THORLENS_SMOKE_PORT=...`). It needs `curl` and `jq` and leaves both binaries built. The Windows, macOS, vulnerability and fuzz jobs run only in CI. |
 | `make rebuild` | Rebuild frontend and backend. |
 | `make dev` | Start backend server for `./cases/demo` on port `8080`. |
 | `make dev-frontend` | Start Vite dev server on port `5173`. |
@@ -729,6 +1100,7 @@ instructions for an AI client running on another system.
 | `make import LOG_FILE=./audit.json CASE_NAME=demo` | Import a single log file. |
 | `make test` | Run Go tests under `./internal/...`. |
 | `make lint` | Run frontend ESLint. |
+| `make e2e` | Run the browser test against a fresh build of the web UI and a binary, in a temporary directory (see [Development](#development)). Needs `npm ci` in `web/` and Google Chrome. |
 | `make clean` | Remove build artifacts, including the web UI build. |
 | `make clean-all` | Remove build artifacts and `web/node_modules`. |
 
@@ -766,6 +1138,22 @@ npm test
 `npm run test:watch` reruns them on every change. The tests need Node.js
 `^22.13.0`, `^24.0.0` or `>=26.0.0`.
 
+`make e2e` runs the browser test in `web/e2e/` with Playwright. It builds the
+web UI (`npx vite build`) and a binary into a temporary directory, serves an
+empty cases directory there on port `18090` (`THORLENS_E2E_PORT=...` to
+change it), and drives the installed Google Chrome: it imports
+`testdata/standard-log-seeds.jsonl` through the browser importer, filters the
+Timeline, opens the inspector on a row and bookmarks it, and checks the Case
+view, the four built-in scenarios on the Agents page, and the case in
+Operations. With Go's build cache warm, it takes about 10 seconds. A failure
+prints the step and what it waited for, and keeps a screenshot and a trace in
+`web/test-results/` and the HTML report in `web/playwright-report/`; open them
+with `npx playwright show-report playwright-report` in `web/`. The test needs
+`npm ci` in `web/` and downloads no browser: without Google Chrome it fails
+with `Chromium distribution 'chrome' is not found`. CI uses Playwright's own
+Chromium instead (`npx playwright install chromium` in `web/`, then
+`CI=1 make e2e`).
+
 ## Releases
 
 The **Release** workflow (`.github/workflows/release.yml`) builds the release
@@ -798,7 +1186,7 @@ test, and access to the Go module proxy and the npm registry.
 
 | Platform | Release archive | Built and tested in CI |
 |----------|-----------------|------------------------|
-| Linux amd64 | Yes, built on Ubuntu 22.04 | Every pull request: `go test -race ./...`, the production build and smoke test, frontend lint and tests |
+| Linux amd64 | Yes, built on Ubuntu 22.04 | Every pull request: `go test -race ./...`, the production build and smoke test, frontend lint and tests. Master and nightly: the browser test (`make e2e`) in headless Chromium |
 | Windows amd64 | Yes, built on Windows Server 2022 with MinGW-w64 gcc | Master, tags and nightly: `go vet ./...`, the cgo build and `go test ./...` |
 | macOS arm64 (Apple silicon) | Yes, built on macOS 15 for macOS 12 or later | Master, tags and nightly: `go vet ./...`, the cgo build and `go test ./...` |
 | Linux arm64, macOS amd64 (Intel) | No | No; go-duckdb has libraries for both, so `make build` works there |
@@ -809,6 +1197,14 @@ private repository a Windows minute costs two and a macOS minute ten Linux
 minutes. A pull request that changes `platforms.yml`, `go.mod` or `go.sum` runs
 them too. The nightly run skips them when a successful run has already tested
 the commit that master is at.
+
+For the same reason, the browser test (`.github/workflows/e2e.yml`) runs on
+pushes to master, every night and on request (**Actions → Browser test → Run
+workflow**), not on every pull request; a pull request that changes
+`web/e2e/`, `e2e.yml` or `web/package-lock.json` runs it too. The nightly run
+skips it when a successful run has already tested master's commit. When it
+fails, the run keeps the Playwright report, with the trace of the failed test,
+as the `playwright-report` artifact for 14 days.
 
 ### Supply-chain checks
 
@@ -822,8 +1218,11 @@ the commit that master is at.
   package, has a licence outside the allowlist in
   `.github/third-party-licenses.json`, or when a Go module's licence cannot be
   read from its licence file. The allowlist is MIT, MIT-0, ISC, 0BSD,
-  BSD-2-Clause, BSD-3-Clause, Apache-2.0, MPL-2.0, Zlib, Unlicense, CC0-1.0
-  and SQLite's blessing.
+  BSD-2-Clause, BSD-3-Clause, Apache-2.0, MPL-2.0, Zlib, Unlicense, CC0-1.0,
+  SQLite's blessing, and the SIL Open Font License 1.1 (OFL-1.1) for the two
+  fonts the web interface ships, Inter and JetBrains Mono. The OFL asks that
+  each copy carries the fonts' copyright notice and licence, which the notices
+  file does, and that the fonts are not sold on their own.
 - `go.mod` pins the Go toolchain; `actions/setup-go` installs that version in
   every job. Every action is pinned by commit SHA.
 - Dependabot (`.github/dependabot.yml`) proposes grouped monthly minor and
@@ -898,6 +1297,19 @@ Keyboard shortcuts:
 | `d` | Clear histogram brush selection |
 | `c` | Clear search |
 
+Case view shortcuts (while the Case view is shown):
+
+| Key | Action |
+|-----|--------|
+| `j` / `Down` | Next item, opened in the inspector |
+| `k` / `Up` | Previous item |
+| `x` | Select or unselect the item |
+| `1` … `9` | Verdict on the selected items or the item, in the order of the Verdict menu |
+| `0` | Restore the items or withdraw their confirmation |
+| `Shift+F10` / `Menu` | Open the event menu of the item (`Menu` is the context-menu key) |
+| `/` | Search the lane |
+| `Esc` | Clear the selection |
+
 ## Agentic Workflows
 
 THOR Lens includes an agent system that can run YAML investigation scenarios
@@ -909,8 +1321,10 @@ when the engine's mutation policy permits it.
 
 Agents support:
 
-- Mission-based YAML scenarios in `./scenarios/`.
-- Built-in scenarios under `./scenarios/built-in/`.
+- Mission-based YAML scenarios in the scenario directory (`./scenarios/`, or
+  `scenarios/` in `--data-dir`).
+- Built-in scenarios under `built-in/` in it, which every start writes when
+  they are missing.
 - Validated viewing and editing of existing scenario files in the Agent Management UI.
 - Deterministic score-shadow correlation for connecting high-score seeds with related low-score evidence.
 - Deterministic candidate discovery that bounds the initial evidence set before
@@ -933,6 +1347,17 @@ Agents support:
 - CLI execution through the separate `thorlens-agents` binary, with the same
   provider selection and run limits but without structured-assessment storage
   (see [Standalone CLI](docs/agents/scenarios.md#standalone-cli)).
+
+Every run has a budget: its scenario's `max_runtime` of active time (pauses do
+not count), `max_llm_calls` requests to the model provider, retries included,
+and `max_llm_tokens` input and output tokens, checked before each request. The
+built-in scenarios allow 240 minutes, 400 calls and 3 million tokens (600 calls
+and 4.5 million tokens for score-shadow correlation); a run that reaches a
+limit ends partial and keeps its work. A run fails at once with the HTTP
+status and the provider's message when the provider refuses the API key, its
+access, or the model, and after five failed model calls in a row. At most four
+runs may be active at once (`--max-agent-runs`). See
+[Limits and outcomes](docs/agents/scenarios.md#limits-and-outcomes).
 
 ### Choosing a Model
 
@@ -973,6 +1398,13 @@ object-based ground truth:
   --ground-truth ./testdata/audit/<ground-truth>.yaml
 ```
 
+`evaluate` needs a case directory (one with `meta.json`) and one of its runs.
+`thorlens-agents` exits as `thorlens` does: `1` when a command fails, such as a
+scenario that does not validate or a failed run, and `2` for a mistake in the
+command line; an interrupted run exits with `130` or `143`. Earlier versions
+exited with `2` for a scenario that did not validate and with `1` for
+command-line mistakes.
+
 Starting a run sends the evidence it uses to the configured model provider, local or cloud. Enabling and selecting a cloud provider (OpenAI, Anthropic, OpenRouter, or cloud Ollama) is the operator's decision, so review the provider's retention terms and your data handling requirements first, and use the redaction settings to mask hostnames, user names, paths, and IP addresses. The former `--allow-cloud` flag is still accepted and ignored.
 
 Detailed agent docs:
@@ -1012,11 +1444,18 @@ Configure `.mcp.json`:
 }
 ```
 
+The 51 tools take about 105 KB of every prompt. A client whose model has a
+small context window, such as a self-hosted model, appends `?catalogue=read`
+(the 36 read tools, 51 KB) or `?catalogue=triage` (19 of them, 33 KB) to the
+URL; see [Shorter catalogues](docs/MCP.md#shorter-catalogues).
+
 ### Remote access through SSH
 
-The web server and MCP endpoint are intentionally bound to loopback. To connect
-an AI client running on another system, open an SSH tunnel from that client
-system to the machine running THOR Lens:
+The web server and MCP endpoint are bound to loopback by default. To connect
+an AI client running on another system without changing that, open an SSH
+tunnel from that client system to the machine running THOR Lens. The other way
+is [`--bind-address` with the access token](#serving-on-a-network); the tunnel
+also encrypts the connection, which the token does not:
 
 ```bash
 ssh -N -o ExitOnForwardFailure=yes \
@@ -1054,10 +1493,9 @@ tunnel port; it offers them for copying once the user and host are filled in,
 and shows the client setup command for the tunnel's local endpoint. It does
 not guess a LAN address when the browser uses loopback;
 Docker, VPN, NAT, and multi-interface systems make such guesses unreliable.
-The repository does not yet ship a Docker image or Compose configuration. A
-future container deployment must publish the web port on the Docker host before
-this tunnel can target it; the SSH destination is then the Docker host, not a
-container-internal address.
+For the [container image](#container-image), the SSH destination is the Docker
+host, not a container-internal address, and the tunnel targets the port that
+is published there.
 
 See [the complete MCP guide](docs/MCP.md#remote-access-through-ssh) for separate
 MCP-port examples and security notes.
@@ -1122,7 +1560,7 @@ The local HTTP API has these route groups; the web UI uses most of them:
 
 | Group | Routes |
 |-------|--------|
-| Setup and case lifecycle | `GET /api/app-state`, `GET /api/cases`, `GET /api/cases/{name}/system-info`, `GET /api/cases/{name}/removal-preview`, `POST /api/cases/{name}/activate`, `POST /api/case/close`, `DELETE /api/cases/{name}` |
+| Setup and case lifecycle | `GET /api/app-state`, `GET /api/access-token`, `GET /api/cases`, `GET /api/cases/{name}/system-info`, `GET /api/cases/{name}/removal-preview`, `POST /api/cases/{name}/activate`, `POST /api/case/close`, `DELETE /api/cases/{name}` |
 | Service operations | `GET /api/operations` |
 | Browser imports | `POST /api/imports`, `GET /api/imports/{id}`, `POST /api/imports/{id}/cancel`, `GET /api/imports/{id}/diagnostics` |
 | Network ingestion | `GET /api/ingest`, `POST /api/ingest/finalize`, `POST /api/ingest/stop`, `POST /api/ingest/scans/{scan_ref}/removal-preview`, `DELETE /api/ingest/scans/{scan_ref}` |
@@ -1131,13 +1569,20 @@ The local HTTP API has these route groups; the web UI uses most of them:
 | Buckets | `GET /api/buckets`, `/api/buckets-by-type`, `/api/buckets-by-score` |
 | Events | `GET /api/events`, `GET /api/event/{id}`, `GET /api/reference-targets`, and lane-aware `GET /api/case-events` (`actionable`, `needs_review`, `ai_cleared`, or `dismissed`; annotation `types` include `assessment`; `run_id` keeps one agent run's events; a row that Needs review holds for a benign AI verdict on a score of 60 or higher carries `case_lane_reason: "benign_high_score"`) |
 | Tags and comments | `GET/POST /api/event/{id}/tags`, `DELETE /api/event/{id}/tags/{tag}`, `GET/POST /api/event/{id}/comments`, `DELETE /api/event/{id}/comments/{commentId}`, `POST /api/event/{id}/comments/{commentId}/restore`, `GET/DELETE /api/tags` |
+| Tag merge | `POST /api/tags/merge` (gives the chosen tags one name; see below) |
+| Tag merge Undo | `POST /api/tags/merge/{id}/undo` (reverts that merge) |
 | Bookmarks | `PUT/DELETE /api/event/{id}/bookmark` |
-| Case disposition | `PUT/DELETE /api/event/{id}/case-disposition` (an analyst's verdict; see below) |
+| Case disposition | `PUT/DELETE /api/event/{id}/case-disposition` (an analyst's verdict on the event's source record; see below) |
+| Case dispositions | `POST /api/case-dispositions` (several verdicts, restores or an Undo in one request; see below) |
 | Selections | `GET/POST /api/selections`, `GET/POST /api/selections/{id}/events`, `DELETE /api/selections/{id}/events/{eventId}` |
 | Exclusions | `GET/POST /api/exclusion-filters`, `DELETE /api/exclusion-filters/{id}`; read-only counts: `GET /api/exclusion-filters/preview?pattern=...` (the rows one pattern would hide) and `GET /api/exclusion-filters/hidden` (the rows the saved filters hide together) |
 | Exports | `GET /api/case-events/export` with `format=csv` or `format=html` (the default); `POST /api/export/selection/{id}` and `POST /api/export/query` are not implemented and answer `501` |
 | Config | `GET/POST /api/config` |
 | Agents | `/api/agents/...` for scenario editing, config, runs, progress, traces, annotations, rollback, pause/resume/stop, and deletion |
+| Health | `GET/HEAD /healthz` (outside `/api`; answers with or without a case; see [Monitoring the service](#monitoring-the-service)) |
+| Agent run list | `GET /api/agents/runs`, newest first: `limit` (default 500) and `after_run`, the last `run_id` of a page, which lists the runs after it (`400` when it names no run) |
+| Agent run trace | `GET /api/agents/runs/{id}/thinking`: `after` and `before` (sequence numbers) page through the stored trace, `phase`, `kind` and `q` narrow it, `limit` is the page size (at most 5,000); see [docs/agents/trace.md](docs/agents/trace.md#http-api) |
+| Agent run outcomes | `GET /api/agents/run-outcomes?run_id=…&run_id=…` (at most 100 runs): each run's outcome as `/api/agents/runs/{id}/outcome` answers it, and the runs without a record in `not_found` |
 
 The API handlers answer an error with its status and the JSON body
 `{"error": "<message>"}`. A `500` says what failed and, when you can fix the
@@ -1243,6 +1688,39 @@ the rows of `GET /api/case-events` carry the current `case_disposition`
 the case exports name it in a `Human Disposition` column (the last CSV column)
 and a **Disposition** line.
 
+A verdict covers the event's whole source record: every timeline point that
+shares its host, source file and line, and object ID (a file's CREATED,
+MODIFIED and ACCESSED times, for example), whether the Case view had loaded
+them or not, so no point of a dismissed record stays in a lane or its export.
+`PUT` and `DELETE` decide all of them in one transaction, and the answer is the
+named event's disposition. Earlier versions decided the named point only;
+records decided that way keep their points' decisions until the next verdict
+on them.
+
+`POST /api/case-dispositions` decides several items in one request:
+`{"decisions": [{"disposition": "dismissed", "reason": "duplicate", "note": "…",
+"event_ids": ["…", "…"]}]}`. A decision is `dismissed` or `confirmed` with its
+reason, as above, or `active`, which ends the current one and takes no reason
+or note. Each covers the source records of its `event_ids`; with
+`"scope": "event"` it covers the named events only, which is how the Case
+view's **Undo** returns each point to its own earlier decision. A request names
+at most 5,000 events and decides at most 5,000 timeline points. The batch is
+decided whole or not at all: a malformed decision, an invalid event ID, more
+than 5,000 events or points, or two decisions that cover one source record answer
+`400`, and an event the timeline does not have answers `404` with its ID in
+`missing_event_ids`; neither writes anything. The answer lists, for each named
+event in request order, the points it covered, whether each changed, and the
+decision each had before (`previous`, `null` when it had none), and counts the
+changed points in `changed`.
+
+`GET /api/case-events` and `GET /api/case-events/export` search and filter
+the lane like the event list: `q` keeps the events its text matches and
+`min_score` (0 to 100) those that score at least that much. `sort_by=score`
+orders the lane by score instead of time (`sort_by=time`, the default), in
+`sort_direction`. `total` and the export follow the search and the filter;
+`lane_totals` still count the whole lanes. Earlier versions ignored these
+parameters.
+
 `POST /api/imports` takes the `case_name` and `log_timezone` fields before the
 `file` parts and refuses as soon as it can, without reading the rest of the
 upload: `400` for an invalid name or timezone, a file before `case_name`, an
@@ -1296,6 +1774,20 @@ and for a run whose annotations were undone already. The scenario editor's `GET`
 /api/agents/scenarios/content` answer `404` for a missing file and `500` when
 the file cannot be read or written.
 
+A start answers `429` while `--max-agent-runs` runs (default 4) are active,
+and creates no run; the request succeeds unchanged once one has ended. A start
+answers `400`, naming each limit, when the scenario's limits or `max_actions`
+are negative, above their maximum, or (`max_runtime`) not a whole number of
+seconds (see [`scenarios/README.md`](scenarios/README.md#limits)). `POST
+/api/agents/runs/batch` starts each scenario file once, however often or in
+whatever spelling `scenario_paths` names it. It answers `400` when the batch
+names more files than may be active at once, and `429`, starting none of its
+runs, when they do not all fit the free places; a batch is admitted whole or
+not at all, so that a retry does not start a second copy of the runs that fit.
+Earlier versions started a run for every entry and had no cap. A run's
+`limits` and a scenario's `effective_limits` also carry `max_llm_tokens`, the
+run's token budget; a run recorded before it existed has none.
+
 `GET /api/agents/config` never returns an API key; each provider carries
 `has_key`, which says whether one is stored. `POST /api/agents/config` stores a
 key without the blanks around it and answers `400` for a key with a blank or
@@ -1313,6 +1805,27 @@ when the request does not override `max_actions` (`max_runtime_seconds`,
 `max_llm_calls`, `max_actions`, `max_steps`, `max_depth`, as in a run's
 `limits`). Its `limits` remain the values the file declares. Earlier versions
 sent neither field.
+
+`GET /api/agents/scenarios/content` also answers `hash`, the SHA-256 of the
+file's content. `PUT /api/agents/scenarios/content` takes it back as
+`base_hash` and answers `409` without writing anything when the file changed on
+disk since; without `base_hash` it saves without that check, as earlier
+versions did. A save answers the new content's `hash`, and, when it replaced a
+built-in scenario (a file under `built-in/`), `backup`: the `path` of the copy
+it kept of the replaced file, relative to the scenario directory
+(`.backups/built-in/<name>.yaml.<UTC time>.bak`), and `kept`, how many backups
+of each scenario are kept (5). Scenario listing skips `.backups/`.
+
+Before `POST /api/agents/runs` or `POST /api/agents/runs/batch` accepts a
+start, the server resolves the default provider as the run would, without
+contacting it. No default provider, a provider that is not supported, a
+missing API key (including a `${NAME}` key whose variable is not set) and a
+base URL that is not an absolute `http` or `https` URL answer `400` with the
+reason, and no run is recorded; earlier versions accepted such a start, and
+the run failed at once. An undo (`revert-annotations`) answers `"status":
+"partial"` only when something was left in the case; a run whose annotations
+the analyst removed since is undone `completed`, where earlier versions
+reported its annotations as skipped legacy changes.
 
 `GET /api/agents/runs/{id}/outcome` answers what a run left in the case:
 `verdicts` counts its assessments that were not undone by verdict
@@ -1383,6 +1896,20 @@ analyst tagged, and those an agent tagged, so an event both tagged counts in
 `human` and in `agent`. Any other `include` value answers `400`. The web UI
 asks for the origins to mark each tag in its Tags filter.
 
+`POST /api/tags/merge` with `{"sources": ["<tag>", ...], "target": "<tag>"}`
+gives every tag named in `sources`, an analyst's or an agent's, the name
+`target`, in one transaction; an event that already carries `target` in that
+origin keeps one, and an agent tag keeps its run provenance. It answers
+`{"merge_id", "target", "sources", "human", "agent", "collapsed"}`: the tags it
+changed by origin, and how many of them folded into an existing `target`.
+`POST /api/tags/merge/{merge_id}/undo` restores the tags and their provenance
+as they were. The target follows the rules of `POST /api/event/{id}/tags`
+(`400`); a source that no event carries answers `404`, as does the Undo of an
+unknown merge or one already undone, and an Undo after a merged tag was
+removed or its run undone answers `409`. `case:not-relevant` cannot be merged. The merge record
+is schema version 4 of `annotations.sqlite`, which opening a case writes; a
+build that supports only version 3 then refuses the case.
+
 The web UI polls the case summaries, so they leave out lists that can be large.
 In a received case, `ingestion.scans` and `ingestion.sources` hold one entry per
 THOR scan, and so do `ingestion.session.scans` and `ingestion.session.sources`
@@ -1405,17 +1932,39 @@ It is absent for a case that no service which locks cases has opened. An open
 that fails after taking the lock, and `import --replace` of the case, which locks
 it too, also set it. `GET /api/app-state` does not send it.
 
+Each case's `saved_work` counts what was left on its evidence: `tags`,
+`comments`, `verdicts`, `bookmarks`, and `agent_runs`, as the
+[removal preview](#managing-cases) counts them (deleted comments, and the tag
+and comment that record a verdict, are not counted). A case that was imported
+and never worked on has all five at `0`. The counts are read from the case's
+databases read-only and kept until one of those files changes. `saved_work` is
+absent for a case that this service or another THOR Lens process has open, and
+when the work could not be counted; `GET /api/app-state` does not send it.
+Earlier versions sent no `saved_work`.
+
 Closing a case is guarded against stale clients. Read the current
 `mcp.case_activation_id` from `GET /api/app-state`, then send it quoted in the
 close request as `If-Match: "<case_activation_id>"`. `POST /api/case/close`
 returns `428 Precondition Required` when the header is missing and `412
 Precondition Failed` when another case activation has replaced it.
 
+The web UI sends the activation it opened in the `Thor-Lens-Case-Activation-ID`
+header with every request for case data. A request whose activation is no
+longer the open one, because another tab or client closed or replaced the
+case, is not carried out and answers `409 Conflict` with `this case was closed
+or replaced, for example in another browser tab; the request was not carried
+out`; the page then reads `GET /api/app-state` and says where the case went.
+Earlier versions answered `the current case changed; return to Operations and
+reopen the intended case`. A request without the header goes to the open case.
+MCP requests are not affected: a stale activation there keeps its own answers
+(see [`docs/MCP.md`](docs/MCP.md)).
+
 ### Request checks
 
-THOR Lens has no authentication and listens on loopback only. Both listeners,
-the web port and a separate `--mcp-port`, refuse the requests that a web page
-open in the analyst's browser could send by itself:
+Without an access token THOR Lens has no authentication and is reached on
+loopback only. Both listeners, the web port and a separate `--mcp-port`,
+refuse the requests that a web page open in the analyst's browser could send
+by itself:
 
 - The `Host` header must name `127.0.0.1`, `localhost` or `[::1]`. The port is
   not checked, so an SSH tunnel to another local port keeps working. Any other
@@ -1441,7 +1990,36 @@ curl -X POST -H 'X-THOR-Lens-Request: 1' -H 'Content-Type: application/json' \
 These checks are not authentication. Any user or process on the THOR Lens host
 can send these headers, so it can still call the loopback API and the MCP
 endpoint, read every case, change annotations and delete cases. Run THOR Lens
-on a host whose local users you trust.
+on a host whose local users you trust, or give it an access token.
+
+With an [access token](#serving-on-a-network) the checks change in three
+points:
+
+- Every request needs the token: as `Authorization: Bearer <token>`, as the
+  cookie `thorlens_access` of the sign-in page, or as the password of HTTP
+  Basic authentication. Without it the answer is `401` with
+  `WWW-Authenticate: Bearer` and `X-THOR-Lens-Access: token`: the sign-in page
+  for a browser that asks for a page, a JSON error on `/api` and `/mcp`. No
+  answer carries a `Basic` challenge, so a browser never shows its own login
+  dialog. `GET` and `HEAD` `/healthz` need no token.
+- `POST /sign-in` takes the token from the form of the sign-in page
+  (`token`, and `next` for the path to return to) and sets the cookie:
+  `HttpOnly`, `SameSite=Lax`, without a lifetime, and `Secure` when a reverse
+  proxy reports `X-Forwarded-Proto: https`. `POST /sign-out` removes it. Both
+  refuse a form on another site.
+- `GET /api/access-token` answers a request that carries the token or the
+  cookie with `{"token": "…", "variable": "THORLENS_AUTH_TOKEN"}`; **Connect
+  AI** asks it for **Show access token**. A browser that is signed in can
+  therefore read the token itself, so sign out on a system you share. A
+  service without a token answers `404`.
+- The `Host` header may name any host, because the service is reached under
+  the names of its system; a request without a `Host` still answers `403`. A
+  page on another site has no token to send.
+- An `Origin` must name the request's host under `http` or `https`, so that the
+  web interface also works behind a reverse proxy that terminates TLS.
+
+The `Sec-Fetch-Site` rule and the `X-THOR-Lens-Request` and content type rules
+apply unchanged.
 
 The web interface comes with a Content Security Policy that allows only its
 own scripts and keeps it out of other pages' frames, and every answer carries
@@ -1458,7 +2036,7 @@ Import
 THOR JSONL/JSON/LOG (plain, .gz, .zst, .zstd) -> importer -> partitioned Parquet + meta.json
 
 Receive
-THOR JSON Log v3 -> durable receive spools -> live Parquet generations
+THOR JSON Log v3 or v2 -> durable receive spools -> live Parquet generations
 
 Serve
 Parquet -> DuckDB -> HTTP API / MCP -> Web UI / LLM tools
@@ -1466,6 +2044,25 @@ SQLite annotations, dispositions, and AI assessments ---------^
 ```
 
 Every timeline event has a deterministic `event_id` derived from stable event fields, so annotations can survive re-imports when the underlying evidence is unchanged. `import --replace` keeps the previous case's annotation stores so they can be carried over; see [Replacing a case](#replacing-a-case).
+
+The ID also depends on the case name and on the name of the input file, which
+`source_file` and `meta.json`'s `source_files` record. An input is named by its
+file name; for the ID a `.gz`, `.zst`, or `.zstd` suffix does not count, so a
+compressed and a decompressed copy get the same IDs. When inputs of one import
+share a file name, each is named instead by the shortest end of its absolute
+path that none of the others has, in forward slashes on every platform:
+`--log ev/hostA/thor.jsonl --log ev/hostB/thor.jsonl` names them
+`hostA/thor.jsonl` and `hostB/thor.jsonl` from any working directory and
+however the paths are typed (`./ev/...`, `ev/...`, or absolute). A file given
+twice, once relative and once absolute, is imported twice, as `thor.jsonl` and
+`thor.jsonl#input-2`. No local path is stored beyond the folders that tell the
+inputs apart. Inputs whose file names differ, and single inputs, keep the bare
+file name, as browser imports (which refuse two files of the same name) and
+network-received cases (whose source files never share a name) always do. A
+case imported by an earlier version from inputs that share a file name keeps
+its IDs and `source_file` values, the paths as they were typed, until it is
+imported again; the new import gives those inputs new IDs, so notes on their
+events do not carry over.
 
 ## Troubleshooting
 
@@ -1497,6 +2094,28 @@ different one:
 ```bash
 ./thorlens serve --case ./cases/demo --port 9000
 ```
+
+### Monitoring the service
+
+`GET /healthz` (or `HEAD`) on the web port tells a monitoring probe whether the
+service runs. It needs no case and no request header, answers while a case
+opens or closes, and passes the same Host check as every route, so probe
+`http://127.0.0.1:8080/healthz` or `localhost`, directly or through an SSH
+tunnel. A service with an [access token](#serving-on-a-network) answers it
+without the token and under any host name. It answers `200` with a small JSON object: `status` (`ok`), `version`,
+`case_active`, and, when the service runs a receiver, `receiver` with its
+`lifecycle`, `health`, `transport`, `active_connections`, `receipt_paused`,
+`receipt_stopped` and `projection_status`:
+
+```json
+{"status":"ok","version":"0.7","case_active":true,"receiver":{"lifecycle":"open","health":"healthy","transport":"idle","active_connections":0,"receipt_paused":false,"receipt_stopped":false,"projection_status":"current"}}
+```
+
+It names no case, path or evidence. Once the service has begun to stop it
+answers `503` with `status` `stopping`, until its port closes. A probe that
+gets no answer or a `503` sees a service that is down or going down; look at
+the service log for why. Run the service with `--log-format json` when the log
+goes to a log collector.
 
 ### Case is already open by another THOR Lens process
 
@@ -1552,6 +2171,17 @@ No line of the selected files is a THOR audit trail or THOR JSON log record,
 for example a THOR text log, an HTML report, or a CSV export. The error lists
 each file with its number of lines and the detected format. Import the JSON or
 JSONL output of THOR instead.
+
+### Import rejects a THOR JSON log v1
+
+`detect format for <file>: THOR JSON log v1 is not supported: write JSON log v2
+with THOR 10 (--jsonfile --jsonv2) or scan with THOR 11` means that the file is
+a THOR 10 JSON log in the flat v1 schema: its records name `"log_version":"v1.0.0"`
+or no `log_version` at all. The import fails also when other files are imported
+with it. Scan again with THOR 10 and `--jsonfile --jsonv2`, or with THOR 11,
+and import that log; see [Supported log formats](#supported-log-formats). A v1
+record between the records of a v2 or v3 log does not fail the import: it is
+kept as an unparsed record and listed in the import diagnostics.
 
 ### Import rejects a UTF-16 file
 
@@ -1635,6 +2265,28 @@ import summary prints its path. [Replacing a case](#replacing-a-case) describes
 how to copy the notes into the new case and how to delete the old directory.
 With `--discard-previous` the previous case is deleted instead.
 
+### import --replace says the case is open
+
+`thorlens import --replace` stops before it imports anything with `case <path>
+is open in another THOR Lens process` when a `thorlens serve` has the case open,
+or with `case <path> is open in an MCP stdio session (thorlens serve
+--mcp-stdio)` when an MCP client has started a stdio session on it. Close the
+case in the web interface or stop that service, or end the session (for most
+clients, quit the client or turn the server off in its settings), and run the
+import again. Each stdio session holds a shared lock, `.thorlens.shared.lock`
+in the case directory, until it exits; the file itself stays and is harmless.
+
+### import says the path is not a THOR Lens case
+
+`thorlens import` stops before it imports anything with `<path> already exists
+and is not a THOR Lens case (<reason>); choose another case name, or move it
+away yourself`. Something other than a case has the case's name in the cases
+directory: a folder without `meta.json` (`it has no meta.json file`) or without
+an `events` folder (`it has no events folder`), a file (`it is not a folder`), or
+a link (`it is a link`). `--replace` and `--discard-previous` never move or
+delete it. Check what it is, then import under another case name, or move or
+delete it yourself and run the import again.
+
 ### Hidden directories in the cases directory use disk space
 
 Imports, browser uploads, and case deletions work in hidden directories next to
@@ -1653,10 +2305,17 @@ is not undone: the case is complete and listed after the next start. A crash or
 
 `thorlens serve` deletes these directories when it starts, once nothing has
 written to them for 24 hours. It waits that long because another THOR Lens
-service or a `thorlens import` may be using the same cases directory. To free the
-space sooner, stop every THOR Lens process that uses the cases directory and
-delete them. Do not delete `.replaced-<name>-<UTC time>` directories this way:
-they are cases kept by `import --replace`.
+service or a `thorlens import` may be using the same cases directory. An import
+or upload that is still running holds a lock in its directory,
+`.thorlens-staging.lock`, and `thorlens serve` keeps a directory whose lock is
+held however old it is, so an import on a computer that slept for days keeps
+its directory. The kernel releases the lock when the import ends, however it
+ends, so this never keeps a leftover directory. Directories of imports by
+earlier versions, and directories on file systems that cannot lock files, have
+no held lock and are deleted by their age alone. To free the space sooner, stop
+every THOR Lens process that uses the cases directory and delete them. Do not
+delete `.replaced-<name>-<UTC time>` directories this way: they are cases kept
+by `import --replace`.
 
 ### Newly received records are not ready for analysis
 
@@ -1678,6 +2337,22 @@ Senders stay connected and their records wait. Free disk space, or remove
 received scans the case does not need, and receiving resumes by itself. To
 change a limit, restart the service with a different value. See
 [Limits on what senders store](docs/network-ingestion.md#limits-on-what-senders-store).
+
+### An agent run does not start: 429 or "agent runs are active"
+
+At most `--max-agent-runs` runs (default 4) may be active at once, paused and
+stopping runs included. Wait for one to end, or stop one, and start again; a
+batch needs a free place for each of its scenarios. Restart `thorlens serve`
+with a larger `--max-agent-runs` to allow more parallel runs.
+
+### An agent run fails at once with "the model provider cannot serve this run"
+
+The provider refused the run's first model call (`HTTP 401`: the API key,
+`HTTP 403`: the key's access to the model, `HTTP 404` or an unknown model: the
+model name or base URL), or failed five calls in a row (`HTTP 402` for missing
+credit, `429`, `5xx`, or no answer). The run's error names the status and the
+provider's message. Fix the agent configuration (Agent Management, Configure
+LLM) or the provider account, then start the run again.
 
 ### MCP client cannot connect
 

@@ -25,7 +25,7 @@ beforeAll(() => {
 
 afterEach(cleanup);
 
-function renderOverview(score: number, timeKind = 'MODIFIED') {
+function renderOverview(score: number, timeKind = 'MODIFIED', level?: string) {
   render(
     <MantineProvider theme={theme} env="test">
       <OverviewDetails
@@ -33,6 +33,7 @@ function renderOverview(score: number, timeKind = 'MODIFIED') {
         objectType="file"
         time="2024-01-10T12:00:00Z"
         timeKind={timeKind}
+        level={level}
         comparedHostnames={[]}
         entity="C:\Temp\loader.exe"
         objectId="object-1"
@@ -89,6 +90,40 @@ describe('OverviewDetails score card', () => {
   it('shows no score card for an unscored event', () => {
     renderOverview(0);
     expect(document.querySelector('.overview-score-card')).toBeNull();
+  });
+});
+
+describe('OverviewDetails THOR level', () => {
+  const levelLine = () => document.querySelector<HTMLElement>('.overview-score-card .overview-score-level');
+
+  // THOR writes an Alert only for a reason that scores 80 or more, so weaker
+  // reasons that add up to 81–90 stay a Warning in its log; and it writes
+  // Info for every score below 40, also the ones the card draws as no score.
+  it.each([
+    { score: 85, level: 'Warning', band: 'Alert', color: WARNING },
+    { score: 90, level: 'Warning', band: 'Alert', color: WARNING },
+    { score: 12, level: 'Info', band: 'Unscored', color: INFO },
+    { score: 70, level: 'Alert', band: 'Warning', color: ALERT },
+  ])('names THOR level $level on the $band card of $score', ({ score, level, band, color }) => {
+    renderOverview(score, 'MODIFIED', level);
+    expect(scoreCard().label).toBe(band);
+    expect(levelLine()?.textContent).toBe(`THOR level: ${level}`);
+    expect(within(levelLine()!).getByText(level).style.color).toBe(color);
+  });
+
+  it.each([
+    { score: 85, level: 'Alert' },
+    { score: 70, level: 'Warning' },
+    { score: 45, level: 'Notice' },
+    { score: 30, level: 'Info' },
+    // An audit trail stores no level, and a level that names no band.
+    { score: 85, level: undefined },
+    { score: 85, level: 'Error' },
+  ])('says nothing more for THOR level $level and a score of $score', ({ score, level }) => {
+    renderOverview(score, 'MODIFIED', level);
+    expect(document.querySelector('.overview-score-card')).not.toBeNull();
+    expect(levelLine()).toBeNull();
+    expect(screen.queryByText(/THOR level/)).toBeNull();
   });
 });
 

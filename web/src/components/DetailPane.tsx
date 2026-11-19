@@ -1,4 +1,4 @@
-import { memo, useState, useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
+import { memo, useState, useCallback, useEffect, useRef } from 'react';
 import {
   Box,
   Alert,
@@ -58,6 +58,12 @@ import {
   SubjectDetails,
 } from './StructuredEventData';
 import { CLOSE_DETAIL_KEYS } from '../hooks/shortcuts';
+import {
+  useAnnotationDraft,
+  useDetailsMemory,
+  type AnnotationDraft,
+  type AnnotationDrafts,
+} from '../hooks/useAnnotationDrafts';
 import { extractParentPath } from '../hooks/useKeyboard';
 import { AIAssessmentCards, AIVerdictSummary } from './AIAssessmentCards';
 import { CaseVerdictMenu } from './CaseVerdictMenu';
@@ -307,6 +313,10 @@ const CommentCard = memo(function CommentCard({
   );
 });
 
+// The inspector's tooltips that say more than their target shows open on
+// keyboard focus and on a tap too; their targets take the focus.
+const FOCUS_TOOLTIP_EVENTS = { hover: true, focus: true, touch: true };
+
 function annotationProvenanceLabel(kind: string, provenance?: AnnotationProvenance) {
   if (!provenance) {
     return (
@@ -498,51 +508,6 @@ function hasDetailContent(event: EventDetail, tab: string): boolean {
   }
 }
 
-interface AnnotationDraft {
-  tag: string;
-  comment: string;
-}
-
-const EMPTY_DRAFT: AnnotationDraft = { tag: '', comment: '' };
-
-// Unsent text belongs to the event it was typed for: a referenced event
-// shows its own draft, and Back restores this one. The drafts live outside
-// React state so that a keystroke re-renders only its field, not the pane
-// with every tab; the pane reads a draft when it is saved.
-interface AnnotationDrafts {
-  get: (eventId: string, field: keyof AnnotationDraft) => string;
-  update: (eventId: string, field: keyof AnnotationDraft, update: (draft: string) => string) => void;
-  subscribe: (listener: () => void) => () => void;
-}
-
-function createAnnotationDrafts(): AnnotationDrafts {
-  // Only events with unsent text keep an entry.
-  const drafts = new Map<string, AnnotationDraft>();
-  const listeners = new Set<() => void>();
-  return {
-    get: (eventId, field) => drafts.get(eventId)?.[field] ?? '',
-    update: (eventId, field, update) => {
-      if (!eventId) return;
-      const previous = drafts.get(eventId) ?? EMPTY_DRAFT;
-      const next = { ...previous, [field]: update(previous[field]) };
-      if (next[field] === previous[field]) return;
-      if (next.tag || next.comment) drafts.set(eventId, next);
-      else drafts.delete(eventId);
-      listeners.forEach((listener) => listener());
-    },
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-  };
-}
-
-function useAnnotationDraft(drafts: AnnotationDrafts, eventId: string, field: keyof AnnotationDraft) {
-  return useSyncExternalStore(drafts.subscribe, () => drafts.get(eventId, field));
-}
-
 interface SaveState {
   saving: boolean;
   error: string | null;
@@ -595,6 +560,7 @@ function TagComposer({ drafts, eventId, inputRef, autoFocus, error, onClearError
       // data-autofocus is where a dialog's focus trap puts the focus.
       autoFocus={autoFocus}
       data-autofocus={autoFocus || undefined}
+      aria-label="Add a tag"
       placeholder="Add tag..."
       size="xs"
       value={tag}
@@ -631,6 +597,7 @@ function CommentComposer({ drafts, eventId, error, saving, onClearError, onAdd }
     >
       <Stack gap="xs">
         <Textarea
+          aria-label="Add a comment"
           placeholder="Add a comment (markdown supported)..."
           size="xs"
           value={comment}
@@ -683,6 +650,7 @@ function EventTags({
             size="sm"
             variant="light"
             color={isAgentTag ? 'forensicBlue' : 'gray'}
+            tabIndex={isAgentTag ? 0 : undefined}
             leftSection={isAgentTag ? <IconRobot size={11} /> : undefined}
             rightSection={!isAgentTag ? (
               <ActionIcon
@@ -707,6 +675,7 @@ function EventTags({
             multiline
             w={360}
             withArrow
+            events={FOCUS_TOOLTIP_EVENTS}
           >
             {badge}
           </Tooltip>
@@ -832,8 +801,13 @@ export function DetailPane({
   onSelectRelatedEvent,
   onOpenContextMenu,
 }: DetailPaneProps) {
-  const [activeTabsByEvent, setActiveTabsByEvent] = useState<Record<string, string | null>>({});
-  const [drafts] = useState(createAnnotationDrafts);
+  // Drafts and tabs outlive the pane: a view switch or another row unmounts it.
+  const memory = useDetailsMemory();
+  const { drafts } = memory;
+  const [activeTabsByEvent, setActiveTabsByEvent] = useState<Record<string, string | null>>(() => memory.tabs);
+  useEffect(() => {
+    memory.tabs = activeTabsByEvent;
+  }, [memory, activeTabsByEvent]);
   const [savesByEvent, setSavesByEvent] = useState<SavesByEvent>({});
   const [copyStatus, setCopyStatus] = useState<'copied' | 'failed' | null>(null);
   const copyStatusTimerRef = useRef<number | null>(null);
@@ -1017,7 +991,7 @@ export function DetailPane({
                   Scan activity
                 </Badge>
               )}
-              <Text size="sm" fw={600} lineClamp={2}>
+              <Text component="h2" size="sm" fw={600} m={0} lineClamp={2}>
                 {event.title}
               </Text>
             </Group>
@@ -1064,16 +1038,25 @@ export function DetailPane({
             Back to {parentEvent.title || parentEvent.entity || 'previous event'}
           </Button>
           {referenceTarget ? (
-            <Text
-              size="xs"
-              c="dimmed"
-              ff="monospace"
-              lineClamp={1}
-              title={referenceTarget}
-              style={{ minWidth: 0, flex: 1 }}
+            <Tooltip
+              label={referenceTarget}
+              multiline
+              maw={360}
+              withArrow
+              events={FOCUS_TOOLTIP_EVENTS}
+              styles={{ tooltip: { overflowWrap: 'anywhere' } }}
             >
-              via {referenceTarget}
-            </Text>
+              <Text
+                size="xs"
+                c="dimmed"
+                ff="monospace"
+                lineClamp={1}
+                tabIndex={0}
+                style={{ minWidth: 0, flex: 1 }}
+              >
+                via {referenceTarget}
+              </Text>
+            </Tooltip>
           ) : (
             <Box style={{ flex: 1 }} />
           )}
@@ -1458,8 +1441,9 @@ export function DetailPane({
               multiline
               w={360}
               withArrow
+              events={FOCUS_TOOLTIP_EVENTS}
             >
-              <Badge size="sm" variant="light" color="forensicBlue" leftSection={<IconRobot size={12} />}>
+              <Badge size="sm" variant="light" color="forensicBlue" leftSection={<IconRobot size={12} />} tabIndex={0}>
                 AI
               </Badge>
             </Tooltip>

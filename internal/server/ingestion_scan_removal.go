@@ -108,7 +108,7 @@ func (h *caseHost) writeScanRemovalError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ingest.ErrScanNotFound), errors.Is(err, ingest.ErrScanRemoved):
 		writeError(w, http.StatusNotFound, "received scan was not found; refresh the receiver state")
 	case errors.Is(err, ingest.ErrScanConnected):
-		writeError(w, http.StatusConflict, "this scan still has an active sender connection; stop or disconnect that sender before removing it")
+		writeError(w, http.StatusConflict, "this scan still has an active sender connection; stop or disconnect that sender before deleting it")
 	case errors.Is(err, ingest.ErrAlreadyFinalized), errors.Is(err, ingest.ErrFinalizing), errors.Is(err, ingest.ErrClosed),
 		errors.Is(err, ingest.ErrReceiveFailed):
 		writeError(w, http.StatusConflict, "received scans can only be removed while the receiver case is open")
@@ -191,7 +191,7 @@ func (s *ingestionService) scanRemovalBlockingReason(
 ) string {
 	switch {
 	case removal.Connected || removal.ActiveConnections > 0:
-		return "A sender connection is still associated with this scan. Stop or disconnect it before removing the scan."
+		return "A sender connection is still associated with this scan. Stop or disconnect it before deleting the scan."
 	case activeAgent:
 		return "An AI agent is currently analyzing this case. Wait for it to finish or stop it before changing the evidence set."
 	case stats.ReferencedEventIDs > 0:
@@ -314,7 +314,7 @@ func (s *ingestionService) scanRemovalReferenceStatsWithLease(
 	// management. Open short-lived read helpers only when the materialized case
 	// and annotation sidecar already exist; a preview must not create analyst
 	// state as a side effect.
-	query, err := storage.NewDuckDBEngine(s.caseDir)
+	query, err := storage.NewDuckDBEngineWithOptions(s.caseDir, s.queryOptions())
 	if err != nil {
 		return storage.ScanEventReferenceStats{}, false, err
 	}

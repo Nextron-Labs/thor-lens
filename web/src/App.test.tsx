@@ -8,6 +8,8 @@ import App from './App';
 import RootApp from './RootApp';
 import { theme } from './theme';
 import type {
+  AgentRun,
+  AgentRunOutcome,
   CaseEvent,
   CaseIngestionMeta,
   CaseMeta,
@@ -23,6 +25,10 @@ import type {
 // These tests render the whole App against a fake API and pin each view's
 // page structure, the case warnings and the filter presets. They query by
 // role and text so that moving markup between components keeps them green.
+
+// A whole-App test takes up to 2 s alone and over 12 s on a busy machine,
+// such as one that runs the Go suite at the same time, so each may take 30 s.
+vi.setConfig({ testTimeout: 30_000 });
 
 const CASE_NAME = 'case1';
 const SORT_STORAGE_KEY = `thor-lens:event-sort:v3:${CASE_NAME}`;
@@ -116,6 +122,9 @@ interface FakeServer {
   references: Map<string, string>;
   // Holds an event's details back until the promise resolves, by event ID.
   detailGates: Map<string, Promise<void>>;
+  // The agent runs and what each left in the case, by run ID.
+  agentRuns: AgentRun[];
+  agentOutcomes: Map<string, AgentRunOutcome>;
   requests: Array<{ method: string; url: URL }>;
 }
 
@@ -221,7 +230,7 @@ async function respond(method: string, url: URL, body?: string): Promise<Respons
           measured_at: '2026-01-01T00:00:00Z',
         });
       case '/api/agents/runs':
-        return json([]);
+        return json(server.agentRuns);
       case '/api/reference-targets': {
         const target = url.searchParams.get('target_id');
         return json({
@@ -232,6 +241,16 @@ async function respond(method: string, url: URL, body?: string): Promise<Respons
           has_more: false,
         });
       }
+    }
+    const outcome = server.agentOutcomes.get(path.match(/^\/api\/agents\/runs\/([^/]+)\/outcome$/)?.[1] ?? '');
+    if (outcome) return json(outcome);
+    // The Agents page loads the outcomes of its runs in one request.
+    if (path === '/api/agents/run-outcomes') {
+      const runIDs = url.searchParams.getAll('run_id');
+      return json({
+        outcomes: runIDs.flatMap((runID) => server.agentOutcomes.get(runID) ?? []),
+        not_found: runIDs.filter((runID) => !server.agentOutcomes.has(runID)),
+      });
     }
     const detail = path.match(/^\/api\/event\/([0-9a-f]{16})$/);
     if (detail) {
@@ -264,6 +283,21 @@ async function respond(method: string, url: URL, body?: string): Promise<Respons
     if (method === 'PUT') server.dismissedCaseEvents.add(disposition[1]);
     else server.dismissedCaseEvents.delete(disposition[1]);
     return json({ status: 'ok' });
+  }
+  // The Case view decides its items with POST /api/case-dispositions.
+  if (method === 'POST' && path === '/api/case-dispositions') {
+    const { decisions } = JSON.parse(body || '{}') as {
+      decisions: Array<{ disposition: string; event_ids: string[] }>;
+    };
+    const results = decisions.flatMap(({ disposition: decided, event_ids: eventIds }) => eventIds.map((eventId) => {
+      const previous = server.dismissedCaseEvents.has(eventId)
+        ? { event_id: eventId, disposition: 'dismissed', reason: 'false_positive' }
+        : null;
+      if (decided === 'dismissed') server.dismissedCaseEvents.add(eventId);
+      else server.dismissedCaseEvents.delete(eventId);
+      return { event_id: eventId, points: [{ event_id: eventId, previous, changed: true }] };
+    }));
+    return json({ results, changed: results.length });
   }
   if (method === 'POST' && path === '/api/config') return json({ status: 'ok' });
   if (method === 'POST' && path === '/api/exclusion-filters') return json({ id: 1, created: false });
@@ -300,6 +334,8 @@ beforeAll(() => {
 beforeEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
+  // The case's address: each test opens the page at /.
+  window.history.replaceState(null, '', '/');
   server = {
     appState: { mode: 'ready', active_case: { name: CASE_NAME }, mcp: MCP_INFO },
     meta: caseMeta(),
@@ -319,6 +355,8 @@ beforeEach(() => {
     eventTags: new Map(),
     references: new Map(),
     detailGates: new Map(),
+    agentRuns: [],
+    agentOutcomes: new Map(),
     requests: [],
   };
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -540,6 +578,27 @@ describe('App page shell', () => {
     expect(timelineParts()).toEqual(NO_TIMELINE_PARTS);
   });
 
+  // A screen reader jumps between the filters, the evidence and its details
+  // by landmark, and finds each view and its parts by heading.
+  it('names the regions of each view and heads them', async () => {
+    await renderTimeline();
+    const timeline = screen.getByRole('main', { name: `Timeline: ${CASE_NAME}` });
+    expect(within(timeline).getByRole('complementary', { name: 'Filters' })).toBeTruthy();
+    expect(within(timeline).getByRole('heading', { level: 2, name: 'Evidence over time' })).toBeTruthy();
+    expect(screen.queryByRole('complementary', { name: 'Evidence details' })).toBeNull();
+
+    fireEvent.click(screen.getByText('Event 0 title'));
+    const details = await screen.findByRole('complementary', { name: 'Evidence details' });
+    expect(within(details).getByRole('heading', { level: 2, name: 'Event 0 title' })).toBeTruthy();
+
+    await navigate('Case');
+    expect(screen.getByRole('main', { name: `Case: ${CASE_NAME}` })).toBeTruthy();
+
+    await navigate('Agents');
+    const agents = screen.getByRole('main', { name: `Agents: ${CASE_NAME}` });
+    expect(await within(agents).findByRole('heading', { level: 2, name: 'Agent Management' })).toBeTruthy();
+  });
+
   it('shows the Operations view without the Timeline parts', async () => {
     await renderTimeline();
     await navigate('Operations');
@@ -559,7 +618,7 @@ describe('App page shell', () => {
 
   // The Timeline and the Case view mount when first shown and then stay
   // mounted, hidden; Agents and Operations mount only while shown.
-  it('mounts each view when first shown and keeps only the Timeline and the Case view', { timeout: 15_000 }, async () => {
+  it('mounts each view when first shown and keeps only the Timeline and the Case view', async () => {
     const mounted = () => ({
       timeline: screen.queryAllByLabelText('Search evidence').length,
       case: screen.queryAllByLabelText('Case assessment lane').length,
@@ -587,7 +646,7 @@ describe('App page shell', () => {
     expect(mounted()).toEqual({ timeline: 1, case: 1, agents: 0, operations: 1 });
   });
 
-  it('returns to the Timeline from every view', { timeout: 15_000 }, async () => {
+  it('returns to the Timeline from every view', async () => {
     await renderTimeline();
     for (const view of ['Case', 'Agents', 'Operations'] as const) {
       await navigate(view);
@@ -647,7 +706,7 @@ describe('App page shell', () => {
     }
   });
 
-  it('opens the settings from the header in every view', { timeout: 15_000 }, async () => {
+  it('opens the settings from the header in every view', async () => {
     await renderTimeline();
 
     for (const view of ['Timeline', 'Case', 'Agents', 'Operations'] as const) {
@@ -658,7 +717,7 @@ describe('App page shell', () => {
     }
   });
 
-  it('saves the settings from every view', { timeout: 15_000 }, async () => {
+  it('saves the settings from every view', async () => {
     await renderTimeline();
 
     for (const [index, view] of (['Timeline', 'Case', 'Agents', 'Operations'] as const).entries()) {
@@ -690,7 +749,7 @@ describe('App page shell', () => {
     expect(await screen.findByText('Exclusion removed')).toBeTruthy();
   });
 
-  it('keeps the live case status in every view and opens Operations from it', { timeout: 15_000 }, async () => {
+  it('keeps the live case status in every view and opens Operations from it', async () => {
     const ingestion: CaseIngestionMeta = { network_received: true, lifecycle: 'open' };
     server.meta = caseMeta({ ingestion });
     await renderTimeline();
@@ -768,7 +827,7 @@ describe('RootApp', () => {
 // Switch case… in the header's case menu closes the current case with its
 // activation ID and then opens the other one, through the routes the close
 // dialog and the setup page use.
-describe('RootApp case switching', { timeout: 15_000 }, () => {
+describe('RootApp case switching', () => {
   const OTHER = 'case2';
   let storedCases: CaseSummary[];
   let switchRequests: Array<{ method: string; path: string; ifMatch: string | null }>;
@@ -928,6 +987,54 @@ describe('RootApp case switching', { timeout: 15_000 }, () => {
       'The network receiver keeps collecting into this case, but it is not reopened automatically '
         + 'until the service restarts. Switch back to it here.',
     );
+  });
+});
+
+// View in Case on an agent run opens the Case view on the run's items with the
+// lane and filters that show them, whatever the analyst left the view on.
+describe('App View in Case', () => {
+  it('opens the Case view on the run in the default lane with every annotation shown', { timeout: 15_000 }, async () => {
+    server.caseEvents = makeCaseEvents(2);
+    server.agentRuns = [{
+      run_id: 'run-1',
+      scenario_name: 'Persistence sweep',
+      scenario_path: 'built-in/persistence-sweep.yaml',
+      status: 'completed',
+      started_at: '2026-01-01T10:00:00Z',
+      completed_at: '2026-01-01T10:30:00Z',
+      dry_run: false,
+    }];
+    server.agentOutcomes.set('run-1', {
+      run_id: 'run-1',
+      verdicts: { malicious: 1, suspicious: 0, benign: 0, unknown: 0 },
+      annotated_events: 1,
+      case_events: 1,
+      decisions: { open: 1, confirmed: 0, dismissed: 0 },
+      top: [],
+    });
+    await renderTimeline();
+
+    // The analyst leaves the Case view on the Dismissed lane, AI items hidden.
+    await navigate('Case');
+    fireEvent.click(await screen.findByRole('radio', { name: /^Dismissed/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'AI' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'AI' }).getAttribute('aria-pressed')).toBe('false'));
+
+    await navigate('Agents');
+    fireEvent.click(await screen.findByRole('tab', { name: /Finished/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'View in Case' }));
+
+    await waitFor(() => expect(navButton('Case').getAttribute('aria-current')).toBe('page'));
+    expect(await screen.findByRole('status', { name: 'Agent run filter' })).toBeTruthy();
+    expect(screen.getByRole<HTMLInputElement>('radio', { name: /^Actionable/ }).checked).toBe(true);
+    expect(screen.getByRole('button', { name: 'AI' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Human' }).getAttribute('aria-pressed')).toBe('true');
+    await waitFor(() => {
+      const query = [...server.requests].reverse().find(({ url }) => url.pathname === '/api/case-events')?.url.searchParams;
+      expect(query?.get('run_id')).toBe('run-1');
+      expect(query?.get('lane')).toBe('actionable');
+      expect(query?.get('categories')?.split(',').sort()).toEqual(['agent', 'human']);
+    });
   });
 });
 
@@ -1388,7 +1495,7 @@ describe('App filter presets', () => {
 
 // The active-filter chips above the table each remove their own filter, in
 // the state the filters panel shows.
-describe('App filter chips', { timeout: 15_000 }, () => {
+describe('App filter chips', () => {
   // The newest event list query, without the page and the end of the date
   // window, which follows the clock.
   function shownQuery(): Record<string, string> {
@@ -1495,7 +1602,7 @@ describe('App filter chips', { timeout: 15_000 }, () => {
 
 // Another tab or an MCP client can save or remove an exclusion while this
 // tab is open. The tab must show it, or rows vanish without a visible cause.
-describe('App exclusions saved elsewhere', { timeout: 15_000 }, () => {
+describe('App exclusions saved elsewhere', () => {
   const agentFilter = {
     id: 3, pattern: 'C:\\Temp', filter_type: 'path', created_at: '2026-01-01T00:00:00Z', origin: 'agent', client: 'claude-code',
   } as ExclusionFilter;
@@ -1675,7 +1782,7 @@ describe('App untimed evidence shortcut', () => {
   });
 });
 
-describe('App details column', { timeout: 15_000 }, () => {
+describe('App details column', () => {
   let matchMedia: typeof window.matchMedia;
   beforeEach(() => {
     matchMedia = window.matchMedia;
@@ -1767,7 +1874,7 @@ describe('App right-click menus', () => {
 // The event menu acts on the row it opened on, which need not be the
 // selected one, and does there what that row's shortcut does: the same
 // writes, the same notice, the same Undo.
-describe('App event menu actions', { timeout: 15_000 }, () => {
+describe('App event menu actions', () => {
   const id = (index: number) => server.events[index].event_id;
   const row = (index: number) => screen.getAllByRole('row')
     .find((candidate) => within(candidate).queryByText(`Event ${index} title`))!;
@@ -2117,7 +2224,7 @@ describe('App keyboard shortcuts', () => {
   // The compact layout shows the details in a dialog over the timeline.
   // These mount the whole App and walk through its dialogs; under load one
   // took longer than Vitest's 5 s default.
-  describe('with the compact details open', { timeout: 15_000 }, () => {
+  describe('with the compact details open', () => {
     let matchMedia: typeof window.matchMedia;
     beforeEach(() => {
       matchMedia = window.matchMedia;
@@ -2329,7 +2436,7 @@ describe('App keyboard shortcuts', () => {
 
 // An annotation write reloads the event's details once, and a write the
 // server rejects says so instead of failing silently.
-describe('App annotation writes', { timeout: 15_000 }, () => {
+describe('App annotation writes', () => {
   const settle = () => act(() => new Promise<void>((resolve) => { window.setTimeout(resolve, 50); }));
   const eventId = () => server.events[0].event_id;
   const detailRequests = () => requestsTo('GET', `/api/event/${eventId()}`).length;
@@ -2652,6 +2759,59 @@ describe('App annotation writes', { timeout: 15_000 }, () => {
     await failureNotice(`Tags could not be cleared: ${REJECTION}`);
   });
 
+  // The Tags filter merges tag variants. The dialog shows each tag's events
+  // and origin, and the counts the merge changes; Undo asks the server to
+  // revert the merge it answered.
+  it('merges tags from the Tags filter, and Undo reverts the merge', async () => {
+    const variants = {
+      'cobalt-strike': { count: 140, human: 1, agent: 140 },
+      cobaltstrike: { count: 10, human: 0, agent: 10 },
+      CobaltStrike: { count: 2, human: 2, agent: 0 },
+    };
+    server.tags = variants;
+    route('POST', /^\/api\/tags\/merge$/, () => {
+      server.tags = { 'cobalt-strike': { count: 150, human: 3, agent: 150 } };
+      return json({ merge_id: 7, target: 'cobalt-strike', sources: ['cobaltstrike', 'CobaltStrike'], human: 2, agent: 10, collapsed: 1 });
+    });
+    route('POST', /^\/api\/tags\/merge\/7\/undo$/, () => {
+      server.tags = variants;
+      return json({ status: 'ok' });
+    });
+    await renderTimeline();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Merge tags…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Merge tags' });
+    await within(dialog).findByRole('checkbox', { name: 'cobaltstrike' });
+    expect(within(dialog).getAllByRole('listitem').map(readableText).sort()).toEqual([
+      'CobaltStrike 2 events · human',
+      'cobalt-strike 140 events · human 1, AI 140',
+      'cobaltstrike 10 events · AI',
+    ]);
+
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'cobaltstrike' }));
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'CobaltStrike' }));
+    const target = within(dialog).getByRole('textbox', { name: 'Merge into' }) as HTMLInputElement;
+    // The chosen tag on most events is the name until the analyst types one.
+    expect(target.value).toBe('cobaltstrike');
+    fireEvent.change(target, { target: { value: 'cobalt-strike' } });
+    expect(readableText(within(dialog).getByRole('status'))).toBe(
+      '2 human tags and 10 AI tags on 2 tag names become “cobalt-strike”. An event that already has “cobalt-strike” keeps one. Undo reverts the merge.',
+    );
+    const tagLoads = requestsTo('GET', '/api/tags').length;
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Merge 2 tags' }));
+
+    await screen.findByText('2 tags merged into “cobalt-strike”');
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Merge tags' })).toBeNull());
+    const mergeCall = vi.mocked(fetch).mock.calls.find(([input]) => String(input).endsWith('/api/tags/merge'));
+    expect(JSON.parse(String(mergeCall?.[1]?.body))).toEqual({ sources: ['cobaltstrike', 'CobaltStrike'], target: 'cobalt-strike' });
+    await waitFor(() => expect(requestsTo('GET', '/api/tags').length).toBeGreaterThan(tagLoads));
+
+    const mergedLoads = requestsTo('GET', '/api/tags').length;
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(requestsTo('POST', '/api/tags/merge/7/undo')).toHaveLength(1));
+    await waitFor(() => expect(requestsTo('GET', '/api/tags').length).toBeGreaterThan(mergedLoads));
+  });
+
   it('reports an undo the server rejected', async () => {
     await openDetails();
     await addTag('dropper');
@@ -2676,7 +2836,7 @@ describe('App annotation writes', { timeout: 15_000 }, () => {
   });
 });
 
-describe('App search box', { timeout: 15_000 }, () => {
+describe('App search box', () => {
   const settle = () => act(() => new Promise<void>((resolve) => { window.setTimeout(resolve, 50); }));
   const searchedTexts = (path: string) => requestsTo('GET', path)
     .map(({ url }) => url.searchParams.get('q'))
@@ -2702,14 +2862,17 @@ describe('App search box', { timeout: 15_000 }, () => {
 
 // These tests mount every view and walk between them; on a CI runner one took
 // 5.3 s, past Vitest's 5 s default.
-describe('App view switches', { timeout: 15_000 }, () => {
+describe('App view switches', () => {
   // The Timeline's full-table queries: the event list, the facet counts and
   // the histogram.
   const TIMELINE_QUERIES = ['/api/events', '/api/filtered-counts', '/api/buckets-by-type'];
   const timelineQueryCounts = () => Object.fromEntries(
     TIMELINE_QUERIES.map((path) => [path, requestsTo('GET', path).length]),
   );
-  const eventTitles = () => screen.queryAllByText(/^Event \d+ title$/);
+  // The rows the table holds: those it renders, and those its spacers
+  // stand for outside the rendered window.
+  const loadedRows = () => [...screen.getByRole('table', { name: 'Evidence' }).querySelector('tbody')!.rows]
+    .reduce((count, row) => count + Number(row.dataset.rows ?? 1), 0);
   const tableViewport = () => screen.getByText('Event 0 title').closest<HTMLElement>('.mantine-ScrollArea-viewport')!;
   const caseCards = () => screen.queryAllByRole('button', { name: /^Open case event / });
   const caseViewport = () => caseCards()[0].closest<HTMLElement>('.mantine-ScrollArea-viewport')!;
@@ -2756,11 +2919,11 @@ describe('App view switches', { timeout: 15_000 }, () => {
     server.events = makeEvents(120);
     await renderTimeline();
     fireEvent.scroll(tableViewport());
-    await waitFor(() => expect(eventTitles()).toHaveLength(120));
+    await waitFor(() => expect(loadedRows()).toBe(120));
     tableViewport().scrollTop = 900;
 
     await leaveTimelineAndReturn();
-    expect(eventTitles()).toHaveLength(120);
+    expect(loadedRows()).toBe(120);
     expect(tableViewport().scrollTop).toBe(900);
   });
 
@@ -2783,7 +2946,7 @@ describe('App view switches', { timeout: 15_000 }, () => {
     );
     await renderTimeline();
     fireEvent.scroll(tableViewport());
-    await waitFor(() => expect(eventTitles()).toHaveLength(120));
+    await waitFor(() => expect(loadedRows()).toBe(120));
     tableViewport().scrollTop = 900;
 
     await navigate('Case');
@@ -2799,7 +2962,7 @@ describe('App view switches', { timeout: 15_000 }, () => {
     await waitFor(() => expect(
       within(screen.getByText('Event 1 title').closest('tr')!).queryByText('reviewed'),
     ).not.toBeNull());
-    expect(eventTitles()).toHaveLength(120);
+    expect(loadedRows()).toBe(120);
     expect(tableViewport().scrollTop).toBe(900);
   });
 
@@ -2954,7 +3117,7 @@ describe('App shortcuts for closed panels', () => {
   });
 });
 
-describe('App host comparison', { timeout: 15_000 }, () => {
+describe('App host comparison', () => {
   const STORAGE_KEY = `thor-lens:timeline-host-comparison:v1:${CASE_NAME}:${encodeURIComponent('2026-01-01T00:00:00Z')}`;
   const hosts = (count: number) => Array.from({ length: count }, (_, index) => `host${index + 1}`);
   const liveMeta = (dataRevision: number, hostnames: string[]) => caseMeta({
@@ -3082,7 +3245,7 @@ describe('App host comparison', { timeout: 15_000 }, () => {
   });
 });
 
-describe('App reference inspection', { timeout: 15_000 }, () => {
+describe('App reference inspection', () => {
   const eventId = (index: number) => server.events[index].event_id;
   // The titles the evidence details show; the table rows show the others.
   const shownInDetails = () => screen.queryAllByText(/^Event \d+ title$/)
@@ -3246,7 +3409,7 @@ describe('App reference inspection', { timeout: 15_000 }, () => {
   });
 });
 
-describe('App pivots', { timeout: 15_000 }, () => {
+describe('App pivots', () => {
   // Event 200 is at 15:20. On the newest-first first page, which ends at Event
   // 150, it is row 50.
   const SEED = 200;
@@ -3429,11 +3592,16 @@ describe('App pivots', { timeout: 15_000 }, () => {
       expect(pages[pages.length - 1].url.searchParams.get('offset')).toBe('200');
       expect(selectedRow()?.textContent).toContain('Event 350 title');
 
+      // The rows put in front keep the shown rows in place: scroll up again.
+      viewport().scrollTop = 0;
       fireEvent.scroll(viewport());
       await waitFor(() => expect(rowTitles()[0]).toBe('Event 100 title'));
+      viewport().scrollTop = 0;
       fireEvent.scroll(viewport());
       await waitFor(() => expect(rowTitles()[0]).toBe('Event 0 title'));
-      expect(rowTitles()).toEqual(Array.from({ length: 400 }, (_, index) => `Event ${index} title`));
+      // All 400 rows, the table rendering those near its viewport.
+      const rows = [...screen.getByRole('table', { name: 'Evidence' }).querySelector('tbody')!.rows];
+      expect(rows.reduce((count, row) => count + Number(row.dataset.rows ?? 1), 0)).toBe(400);
     });
   });
 
@@ -3592,7 +3760,7 @@ describe('App pivots', { timeout: 15_000 }, () => {
 // the AI runs. Each way of saving one from the Timeline asks first, with the
 // rows the pattern hides; while exclusions are saved, the scope bar counts
 // the rows they hide.
-describe('App exclusion confirmation', { timeout: 15_000 }, () => {
+describe('App exclusion confirmation', () => {
   const DIALOG = 'Save exclusion filter?';
   const confirmation = () => screen.queryByRole('dialog', { name: DIALOG });
   const savedExclusions = () => vi.mocked(fetch).mock.calls

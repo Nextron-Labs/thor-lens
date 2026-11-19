@@ -73,6 +73,12 @@ type Receiver struct {
 	appendsMu   sync.RWMutex
 	appendLocks map[string]*sync.Mutex
 	newSources  map[string]*manifestSource
+	// services holds the scan ID and host name of each Thunderstorm service
+	// the session knows (see thunderstorm.go), guarded by mu. thunderstorm is
+	// set while it holds one, so that a session without a service does not
+	// take mu to look.
+	services     map[string]string
+	thunderstorm atomic.Bool
 
 	deniedConnections atomic.Int64
 	transportErrors   atomic.Int64
@@ -126,6 +132,10 @@ type Receiver struct {
 type connectionState struct {
 	scanKeys map[string]struct{}
 	source   string
+	// thunderstorm is set once the connection carried a record of a
+	// Thunderstorm service or of one of its collections (see
+	// markThunderstormConnectionLocked), guarded by connectionsMu.
+	thunderstorm bool
 	// inFrame is set while a frame is read or processed, and lastFrame holds
 	// when the connection was taken or its latest frame began or ended, in
 	// Unix nanoseconds (see idle).
@@ -134,6 +144,8 @@ type connectionState struct {
 	// peer is the sender's address (see peerAddress) once peerRead is set.
 	peer     string
 	peerRead bool
+	// frames counts the frames the connection's handler has read.
+	frames int
 }
 
 // Open validates the listener safety policy, recovers durable state, takes an
@@ -189,10 +201,13 @@ func Open(cfg Config) (*Receiver, error) {
 	}
 	receiver.deniedConnections.Store(state.DeniedConnections)
 	receiver.transportErrors.Store(state.TransportErrors)
+	receiver.indexThunderstormServices()
 	spoolsValid, err := receiver.recoverSpools()
 	if err != nil {
 		return nil, err
 	}
+	// A failed recovery put the manifest back.
+	receiver.indexThunderstormServices()
 	// A removal that stopped, or failed, before it discarded its scans'
 	// spools left them behind; no removal is in progress yet.
 	if err := receiver.DiscardPendingRemovedScanSources(); err != nil {
@@ -758,6 +773,11 @@ func (r *Receiver) receiveFrame(connection net.Conn, state *connectionState, rea
 	case len(frame) == 0:
 		return true
 	}
+	state.frames++
+	if state.frames == 1 && err == nil && isHTTPRequestLine(frame) {
+		r.refuseHTTPRequest(connection)
+		return false
+	}
 	// The frame is read, in full or as far as its sender sent it, so a stop
 	// that begins now does not change what it is: wait for a permit even then.
 	// Close waits for this handler before its last checkpoint, and after a
@@ -791,6 +811,15 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 	r.appendsMu.RLock()
 	defer r.appendsMu.RUnlock()
 	key, hostname, scanID, ambiguous := canonicalIdentity(envelope.Meta.Hostname, envelope.Meta.ScanID)
+	sampleScanID := false
+	if !ambiguous && r.thunderstorm.Load() {
+		// A sample of a Thunderstorm service belongs to the collection of
+		// its host, which has the service's scan ID.
+		if base, known := r.sampleScanBase(scanID); known {
+			key, hostname, scanID, _ = canonicalIdentity(hostname, base)
+			sampleScanID = true
+		}
+	}
 	source, appendLock, refusal := r.recordSource(connection, key, hostname, scanID, ambiguous)
 	if refusal != "" {
 		r.refuseRecord(frame, refusal)
@@ -838,6 +867,7 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 	now := time.Now().UTC()
 	source.Records++
 	source.Bytes += written
+	source.SampleScanIDs = source.SampleScanIDs || sampleScanID
 	r.state.Records++
 	r.state.Bytes += written
 	if r.state.FirstReceivedAt == nil {
@@ -851,6 +881,7 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 	} else {
 		r.updateScanLocked(key, hostname, scanID, envelope, now)
 		r.recordPeerLocked(connection, key)
+		r.markThunderstormConnectionLocked(connection, key)
 	}
 	r.checkSessionBytesLocked()
 	if r.markDirtyLocked(source) {
@@ -934,7 +965,8 @@ func (r *Receiver) recordSource(connection net.Conn, key, hostname, scanID strin
 
 func (r *Receiver) updateScanLocked(key, hostname, scanID string, envelope recordEnvelope, receivedAt time.Time) {
 	scan := r.state.Scans[key]
-	if scan == nil {
+	created := scan == nil
+	if created {
 		scan = &manifestScan{
 			Key: key, ScanRef: stableScanRef(r.state.SessionID, key), ScanEvidence: timeline.ScanEvidence{
 				Hostname: hostname, ScanID: scanID,
@@ -943,6 +975,7 @@ func (r *Receiver) updateScanLocked(key, hostname, scanID string, envelope recor
 		}
 		r.state.Scans[key] = scan
 	}
+	r.classifyThunderstormLocked(scan, created, envelope)
 	// An empty count map is omitted from the manifest (omitempty), so a scan that
 	// was loaded from it or copied by cloneManifest can have nil maps, which
 	// appendCount would silently skip.
@@ -987,8 +1020,15 @@ func (r *Receiver) updateScanLocked(key, hostname, scanID string, envelope recor
 	if isFooterStart(envelope) {
 		scan.FooterStarted = true
 	}
-	if envelope.Type == "THOR message" && !scan.FooterStarted {
+	// A v2 report counts no messages but the errors.
+	if envelope.Type == "THOR message" && !scan.FooterStarted &&
+		(envelope.v2 == nil || normalizedLevel(envelope.Meta.Level) == "errors") {
 		appendCount(scan.Messages, normalizedLevel(envelope.Meta.Level))
+	}
+	// A v2 report names its totals on "Results" and again on "Thor Scan
+	// finished". One without readable totals leaves the coverage unknown.
+	if findings, messages, ok := envelope.v2ReportedTotals(); ok {
+		scan.ReportedAssessments, scan.ReportedMessages = findings, messages
 	}
 	if envelope.Type == "THOR message" && envelope.Meta.Module == "Report" && envelope.Message == "Assessments" {
 		if counts, valid := reportCounts(envelope, "assessments"); valid {

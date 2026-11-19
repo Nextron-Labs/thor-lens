@@ -7,6 +7,8 @@ import type { CaseSummary, ImportJob, MCPInfo, ServerAppState } from '../api/typ
 import { theme } from '../theme';
 import { formatBytes, formatCount } from '../utils/format';
 import { SetupPage } from './SetupPage';
+import type { OperatingMode } from '../utils/operatingMode';
+import { OperatingModeContext } from '../utils/operatingModeContext';
 
 // These tests drive the launcher against a fake server: every fetch goes to a
 // route the test defines, and the browser upload runs through a fake
@@ -233,11 +235,16 @@ function evidence(name: string, bytes = 1000): File {
   return new File(['x'.repeat(bytes)], name);
 }
 
-function renderSetupPage(props: Partial<ComponentProps<typeof SetupPage>> = {}) {
+function renderSetupPage(
+  props: Partial<ComponentProps<typeof SetupPage>> = {},
+  mode: OperatingMode = 'workstation',
+) {
   const onReady = vi.fn();
   render(
     <MantineProvider theme={theme} env="test">
-      <SetupPage onReady={onReady} {...props} />
+      <OperatingModeContext.Provider value={mode}>
+        <SetupPage onReady={onReady} {...props} />
+      </OperatingModeContext.Provider>
     </MantineProvider>,
   );
   return { onReady };
@@ -259,8 +266,11 @@ function alertTexts(): string[] {
   return screen.queryAllByRole('alert').map((element) => element.textContent ?? '');
 }
 
+// An empty status line, such as the import's before an import, says nothing.
 function statusTexts(): string[] {
-  return screen.queryAllByRole('status').map((element) => element.textContent ?? '');
+  return screen.queryAllByRole('status')
+    .map((element) => element.textContent ?? '')
+    .filter((text) => text !== '');
 }
 
 function alertWith(text: string): HTMLElement {
@@ -434,6 +444,26 @@ describe('SetupPage import flow', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Open Timeline' }));
     expect(onReady).toHaveBeenCalledWith('host-a', 'timeline');
+  });
+
+  // Leaving the page cancels an upload, but not an import the service runs.
+  it('asks before the page is left while files upload, and only then', async () => {
+    const unloadAsks = () => {
+      const unload = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(unload);
+      return unload.defaultPrevented;
+    };
+    renderSetupPage();
+    await screen.findByRole('button', { name: 'Import and create case' });
+    expect(unloadAsks()).toBe(false);
+
+    const upload = await startUpload();
+    expect(unloadAsks()).toBe(true);
+
+    route('GET /api/imports/job-1', () => json(importJob({ status: 'importing' })));
+    await act(async () => upload.respond(201, 'Created', importJob()));
+    await screen.findByRole('heading', { name: 'Importing host-a.jsonl.gz' });
+    expect(unloadAsks()).toBe(false);
   });
 
   it('keeps polling after a failed refresh and offers "Back to import" when the import fails', async () => {
@@ -930,9 +960,9 @@ describe('SetupPage import flow', () => {
 });
 
 describe('SetupPage case list', () => {
-  async function renderCaseList(cases: CaseSummary[] = [alpha, bravo]) {
+  async function renderCaseList(cases: CaseSummary[] = [alpha, bravo], mode: OperatingMode = 'workstation') {
     route('GET /api/cases', () => json(cases));
-    const rendered = renderSetupPage({ initialTab: 'cases' });
+    const rendered = renderSetupPage({ initialTab: 'cases' }, mode);
     await screen.findByRole('list', { name: 'Available cases' });
     return rendered;
   }
@@ -1208,7 +1238,8 @@ describe('SetupPage case list', () => {
   it('keeps the listed cases on screen while receiver data reloads them', async () => {
     const host: CaseSummary = { name: 'host', removal_token: 'token-host', hostnames: ['ws01'] };
     route('GET /api/cases/host/system-info', () => json({ hostname: 'ws01', system: { hostname: 'ws01', domain: 'corp' } }));
-    await renderCaseList([host, bravo]);
+    // A receiver takes records only in a service.
+    await renderCaseList([host, bravo], 'service');
     const openButton = screen.getByRole('button', { name: 'Open case host' });
     openButton.focus();
     fireEvent.click(screen.getByRole('button', { name: 'System and scan details for host' }));
@@ -1240,7 +1271,7 @@ describe('SetupPage case list', () => {
   });
 
   it('shows the newest case list when two reloads answer out of order', async () => {
-    await renderCaseList([alpha, bravo]);
+    await renderCaseList([alpha, bravo], 'service');
     const older = heldReply();
     const newer = heldReply();
     routeSequence('GET /api/cases', () => older.promise, () => newer.promise);
@@ -1387,6 +1418,35 @@ describe('SetupPage case list search, sort and cards', () => {
     const list = screen.getByRole('list', { name: 'Available cases' });
     expect(list.closest('.mantine-ScrollArea-root')).toBeNull();
   });
+
+  // A case nobody worked on reads differently from one with annotations, and
+  // from one whose work the server did not count.
+  it('says on each card how much the case was annotated', async () => {
+    const work = { tags: 0, comments: 0, verdicts: 0, bookmarks: 0, agent_runs: 0 };
+    route('GET /api/cases', () => json([
+      { ...cases[0], saved_work: { tags: 1_190, comments: 12, verdicts: 2, bookmarks: 1, agent_runs: 3 } },
+      { ...cases[1], saved_work: work },
+      { ...cases[2], saved_work: { ...work, agent_runs: 2 } },
+      { name: 'open-elsewhere', removal_token: 'token-open', import_time: '2026-07-01T10:00:00Z', source_records: 5 },
+    ]));
+    renderSetupPage({ initialTab: 'cases' });
+    await screen.findByRole('list', { name: 'Available cases' });
+
+    const badge = (name: string) => within(rowOf(name)).queryByLabelText(/annotations?/i);
+    expect({
+      annotated: badge('live-network')?.getAttribute('aria-label'),
+      untouched: badge('windows-001')?.getAttribute('aria-label'),
+      runsOnly: badge('audit-small')?.getAttribute('aria-label'),
+      notCounted: badge('open-elsewhere'),
+    }).toEqual({
+      annotated: '1,205 annotations: 1,190 tags · 12 comments · 2 verdicts · 1 bookmark · 3 agent runs',
+      untouched: 'No annotations: Nobody has tagged, commented, bookmarked or assessed anything in this case, and no agent has run on it.',
+      runsOnly: 'No annotations · 2 agent runs: No tags, comments, verdicts or bookmarks, but agents ran on this case: 2 agent runs.',
+      notCounted: null,
+    });
+    expect(badge('live-network')?.textContent).toBe('1,205 annotations');
+    expect(badge('windows-001')?.textContent).toBe('No annotations');
+  });
 });
 
 describe('SetupPage header', () => {
@@ -1395,7 +1455,19 @@ describe('SetupPage header', () => {
     await settle();
     const header = screen.getByRole('banner');
     expect(within(header).queryByText(/workspace|service operations/i)).toBeNull();
-    expect(screen.getByText('Investigation workspace')).toBeTruthy();
+    // The header names the mode, which is no state of the page, in a
+    // badge that is no control.
+    const mode = within(header).getByText('Workstation');
+    expect(mode.closest('button, a, [role="button"], [tabindex]')).toBeNull();
+    expect(screen.getByText('Workstation mode')).toBeTruthy();
+  });
+
+  it('puts the page under its header in one main region with the page heading', async () => {
+    renderSetupPage();
+    await settle();
+    const main = screen.getByRole('main');
+    expect(within(main).getByRole('heading', { level: 1, name: 'Start or continue an investigation' })).toBeTruthy();
+    expect(within(main).getByRole('tab', { name: /Import/ })).toBeTruthy();
   });
 
   it('says a case is open in the glossary of the rest of the app', async () => {
@@ -1406,7 +1478,96 @@ describe('SetupPage header', () => {
     await settle();
     expect(within(screen.getByRole('banner')).queryByText(/workspace|service operations/i)).toBeNull();
     expect(screen.queryByText(/service operations/i)).toBeNull();
-    expect(screen.getByText('Investigation workspace')).toBeTruthy();
+    expect(screen.getByText('Workstation mode')).toBeTruthy();
+  });
+});
+
+describe('SetupPage mode', () => {
+  function renderWithMode(mode: OperatingMode, props: Partial<ComponentProps<typeof SetupPage>> = {}) {
+    render(
+      <MantineProvider theme={theme} env="test">
+        <OperatingModeContext.Provider value={mode}>
+          <SetupPage onReady={vi.fn()} {...props} />
+        </OperatingModeContext.Provider>
+      </MantineProvider>,
+    );
+  }
+
+  it('shows a workstation in its color, with the importer first', async () => {
+    renderWithMode('workstation');
+    await settle();
+    const header = screen.getByRole('banner');
+    expect(within(header).getByText('Workstation').closest('[data-mode]')?.getAttribute('data-mode')).toBe('workstation');
+    expect(header.getAttribute('style')).toContain('forensicBlue');
+    expect(screen.getByRole('heading', { level: 1, name: 'Start or continue an investigation' })).toBeTruthy();
+
+    const card = screen.getByRole('region', { name: 'Workstation mode' });
+    expect(within(card).getByText('This THOR Lens runs on a workstation')).toBeTruthy();
+    expect(within(card).getByText('This system only')).toBeTruthy();
+    expect(card.getAttribute('style')).toContain('forensicBlue');
+
+    expect(within(card).getByText('File import')).toBeTruthy();
+
+    // A workstation works on imported files: it offers no receiver.
+    const order = screen.getAllByRole('tab').map((tab) => tab.textContent ?? '');
+    expect(order.map((text) => text.replace(/\d+|Waiting.*|Status.*|…/g, '').trim()))
+      .toEqual(['Import logs', 'Open case', 'Connect AI']);
+    expect(screen.getByText('Import THOR logs or reopen a saved case. Connect an AI assistant after opening a case.')).toBeTruthy();
+    expect(screen.queryByText(/receive scans over the network\. Connect/)).toBeNull();
+    expect(screen.queryByText('Network receiving')).toBeNull();
+    expect(within(card).getByText(/To receive scans over the network or to serve other systems, start THOR Lens as a service/))
+      .toBeTruthy();
+  });
+
+  it('opens a workstation on its importer when the address asks for the receiver', async () => {
+    renderWithMode('workstation', { initialTab: 'receiver' });
+    await settle();
+    expect(screen.getByRole('tab', { name: /Import logs/ }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.queryByRole('tab', { name: /Network receiver/ })).toBeNull();
+  });
+
+  it('calls a system that only receives scans a service, reached on this system only', async () => {
+    const localMCP = mcpInfo({ local_only: true, authentication: 'none' });
+    route('GET /api/app-state', () => json({ mode: 'setup', operating_mode: 'service', mcp: localMCP, ingestion: { enabled: true } }));
+    route('GET /api/ingest', () => json({ enabled: true }));
+    renderWithMode('service', { initialTab: 'receiver', initialMCP: localMCP, initialIngestion: { enabled: true } });
+    await settle();
+
+    const card = screen.getByRole('region', { name: 'Service mode' });
+    expect(within(card).getByText('This system only')).toBeTruthy();
+    expect(within(card).getByText('None')).toBeTruthy();
+    expect(within(card).getByText('Network receiver and file import')).toBeTruthy();
+    expect(screen.getAllByRole('tab')[0].textContent).toContain('Network receiver');
+  });
+
+  it('shows a service in its color, with the receiver and AI access first', async () => {
+    const serviceMCP = mcpInfo({ local_only: false, authentication: 'token' });
+    route('GET /api/app-state', () => json({ mode: 'setup', operating_mode: 'service', mcp: serviceMCP, ingestion: { enabled: true } }));
+    route('GET /api/ingest', () => json({ enabled: true }));
+    renderWithMode('service', {
+      initialTab: 'receiver',
+      initialMCP: serviceMCP,
+      initialIngestion: { enabled: true },
+    });
+    await settle();
+    const header = screen.getByRole('banner');
+    expect(within(header).getByText('Service').closest('[data-mode]')?.getAttribute('data-mode')).toBe('service');
+    expect(header.getAttribute('style')).toContain('forensicGreen');
+    expect(screen.getByText('Service mode')).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 1, name: 'Collect THOR scans and serve them to AI clients' })).toBeTruthy();
+
+    const card = screen.getByRole('region', { name: 'Service mode' });
+    expect(within(card).getByText('This THOR Lens runs as a service')).toBeTruthy();
+    expect(within(card).getByText('Other systems on the network')).toBeTruthy();
+    expect(within(card).getByText('Access token')).toBeTruthy();
+    expect(within(card).getByText('Network receiver and file import')).toBeTruthy();
+    expect(card.getAttribute('style')).toContain('forensicGreen');
+
+    const order = screen.getAllByRole('tab').map((tab) => tab.textContent ?? '');
+    expect(order[0]).toContain('Network receiver');
+    expect(order[1]).toContain('Connect AI');
+    expect(order[3]).toContain('Import logs');
+    expect(screen.getByRole('tab', { name: /Network receiver/ }).getAttribute('aria-selected')).toBe('true');
   });
 });
 
@@ -1450,7 +1611,7 @@ describe('SetupPage with an open case', () => {
     expect(screen.queryByText(/Import is paused while case/)).toBeNull();
     expect(screen.getByRole('heading', { name: 'Start or continue an investigation' })).toBeTruthy();
     expect(screen.getByText(
-      'Import THOR logs, reopen a saved case, or receive scans over the network. Connect an AI assistant after opening a case.',
+      'Import THOR logs or reopen a saved case. Connect an AI assistant after opening a case.',
     )).toBeTruthy();
   });
 
@@ -1929,6 +2090,125 @@ describe('SetupPage import progress', () => {
     expect(alertTexts()).toEqual(['The import stopped before it could be completed.']);
     expect(screen.queryByRole('progressbar')).toBeNull();
     expect(requestsTo('GET /api/imports/job-1')).toHaveLength(0);
+  });
+
+  describe('announcements', () => {
+    // The one status line a screen reader hears about the import. The
+    // progress view itself is no live region: its figures change at every
+    // poll.
+    const importStatus = () => screen.getByRole('status', { name: 'Import status' });
+    const cleanResult = {
+      input_lines: 10,
+      source_records: 10,
+      imported_normally: 10,
+      imported_with_warnings: 0,
+      unparsed: 0,
+      lost: 0,
+      timeline_rows: 10,
+      untimed_rows: 0,
+      diagnostics: 0,
+      duration_ms: 1500,
+      file_results: [],
+    };
+
+    // Polls the job as often as the sequence has answers and returns each
+    // text the status line took, without repeats.
+    async function heardDuringPolls(polls: number, heard: string[] = []) {
+      const listen = () => {
+        const text = importStatus().textContent ?? '';
+        if (heard[heard.length - 1] !== text) heard.push(text);
+      };
+      listen();
+      for (let poll = 0; poll < polls; poll += 1) {
+        act(() => {
+          vi.advanceTimersByTime(750);
+        });
+        await settle();
+        listen();
+      }
+      return heard;
+    }
+
+    it('speaks at the upload and import milestones only, then moves the focus to the summary', async () => {
+      route('GET /api/app-state', () => json(setupState));
+      renderSetupPage();
+      const upload = await startUpload();
+      expect(screen.getByRole('progressbar').closest('[aria-live]')).toBeNull();
+      const heard: string[] = [];
+      for (const loaded of [0, 100, 240, 260, 400, 520, 760, 1000]) {
+        act(() => upload.progress(loaded, 1000));
+        const text = importStatus().textContent ?? '';
+        if (heard[heard.length - 1] !== text) heard.push(text);
+      }
+
+      routeSequence(
+        'GET /api/imports/job-1',
+        ...[120, 180, 260, 300, 490].map((processed) => () => json(importJob({
+          status: 'importing',
+          phase: 'processing',
+          processed_bytes: processed,
+        }))),
+        () => json(importJob({ status: 'importing', phase: 'finalizing', processed_bytes: 1000 })),
+        () => {
+          route('GET /api/app-state', () => json(readyState('host-a')));
+          return json(importJob({ status: 'completed', processed_bytes: 1000, result: cleanResult }));
+        },
+      );
+      await act(async () => upload.respond(202, 'Accepted', importJob({ status: 'importing', phase: 'processing' })));
+      await settle();
+      await heardDuringPolls(8, heard);
+
+      expect(heard).toEqual([
+        'Uploading the evidence',
+        'Uploading the evidence: 25 percent',
+        'Uploading the evidence: 50 percent',
+        'Uploading the evidence: 75 percent',
+        'Uploading the evidence: 100 percent',
+        'Importing records',
+        'Importing records: 25 percent',
+        'Finishing the timeline files: 100 percent',
+        'Import completed: case host-a is ready.',
+      ]);
+      const heading = screen.getByRole('heading', { name: 'Import completed' });
+      expect(document.activeElement).toBe(heading);
+    });
+
+    it('says that the import failed and moves the focus to the failure', async () => {
+      routeSequence(
+        'GET /api/imports/job-1',
+        () => json(importJob({ status: 'importing', phase: 'processing', processed_bytes: 400 })),
+        () => json(importJob({ status: 'failed', processed_bytes: 400, error: 'disk full' })),
+      );
+      renderSetupPage({ initialImport: importJob({ status: 'importing', phase: 'processing', processed_bytes: 400 }) });
+      await screen.findByRole('progressbar', { name: 'Importing records: 40 percent' });
+
+      expect(await heardDuringPolls(2)).toEqual(['Importing records: 25 percent', 'Import failed.']);
+      expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Import failed' }));
+      expect(alertTexts()).toEqual(['disk full']);
+    });
+
+    it('says that the import was cancelled and moves the focus to the form', async () => {
+      routeSequence(
+        'GET /api/imports/job-1',
+        () => json(importJob({ status: 'importing', processed_bytes: 250, cancel_requested: true })),
+        () => json(importJob({ status: 'cancelled', phase: 'cancelled', processed_bytes: 250, cancel_requested: true })),
+      );
+      renderSetupPage({ initialImport: importJob({ status: 'importing', processed_bytes: 250, cancel_requested: true }) });
+      await screen.findByRole('progressbar', { name: 'Cancelling: 25 percent' });
+
+      expect(await heardDuringPolls(2)).toEqual(['Cancelling the import', 'Import cancelled.']);
+      expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Import THOR evidence' }));
+    });
+
+    it('says that the upload was cancelled', async () => {
+      renderSetupPage();
+      const upload = await startUpload();
+      act(() => upload.progress(300, 1000));
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel upload' }));
+      await screen.findByRole('heading', { name: 'Import THOR evidence' });
+      expect(importStatus().textContent).toBe('Upload cancelled.');
+      expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Import THOR evidence' }));
+    });
   });
 
   it('shows a clean import as ready', async () => {

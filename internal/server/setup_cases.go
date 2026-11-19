@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/ingest"
+	"github.com/NextronSystems/thor-lens/internal/storage"
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 	"github.com/rs/zerolog/log"
 )
@@ -35,6 +36,10 @@ type caseSummary struct {
 	// LastOpened is when a service last opened the case, from the case lock
 	// (see caseLastOpened). Only the case list sends it.
 	LastOpened *time.Time `json:"last_opened,omitempty"`
+	// SavedWork counts the tags, comments, verdicts, bookmarks and agent runs
+	// in the case (see addSavedWork). Only the case list sends it, and not
+	// for a case that a THOR Lens process has open.
+	SavedWork *storage.CaseWorkCounts `json:"saved_work,omitempty"`
 }
 
 type caseRemovalToken struct {
@@ -55,6 +60,7 @@ func (h *caseHost) handleListCases(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w, r, "could not open cases directory", err)
 		return
 	}
+	h.addSavedWork(cases)
 	writeJSON(w, cases)
 }
 
@@ -109,7 +115,7 @@ func (h *caseHost) handleRemoveCase(w http.ResponseWriter, r *http.Request) {
 	// directory outside the configured cases directory.
 	root, err := os.OpenRoot(h.casesDir)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not open cases directory")
+		writeInternalError(w, r, "could not open cases directory", err)
 		return
 	}
 	defer root.Close()
@@ -120,7 +126,7 @@ func (h *caseHost) handleRemoveCase(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "case not found")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "could not inspect case")
+		writeInternalError(w, r, "could not inspect case", err)
 		return
 	}
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {

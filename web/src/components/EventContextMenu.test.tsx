@@ -94,6 +94,20 @@ describe('EventContextMenu', () => {
     ]);
   });
 
+  // As the details' ±30 min: an untimed row's ts is the Unix epoch, and an
+  // invalid one is no time either.
+  it.each<[string, Partial<EventSummary>]>([
+    ['untimed', { ts: '1970-01-01T00:00:00Z', ts_precision: 'none', time_kind: 'UNTIMED' }],
+    ['invalid', { ts: '0001-01-01T00:00:00Z' }],
+  ])('disables Based on time for an %s event', (_state, time) => {
+    const handlers = renderMenu({ ...EVENT, ...time });
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Based on time' }));
+
+    expect({ item: items()[3], pivots: handlers.onShowRelatedTime.mock.calls.length })
+      .toEqual({ item: 'Based on time (disabled)', pivots: 0 });
+  });
+
   it('disables the entity copy and exclusions for an event without an entity', () => {
     renderMenu({ ...EVENT, object_type: 'mutex', entity: '' });
     expect(items().slice(-4)).toEqual([
@@ -231,6 +245,58 @@ describe('EventContextMenu', () => {
       element: filename === null ? 'Based on element (no data) (disabled)' : `Filename: ${filename}`,
       location,
     });
+  });
+
+  // THOR kept ctfmon.exe's command line without its program. The title of a
+  // process is its name; the arguments stay the entity, and no path.
+  it('offers the title as the element of a process whose entity is only arguments', () => {
+    const ctfmon = {
+      ...EVENT, object_type: 'process', title: 'ctfmon.exe', entity: '/QuitInfo:00000000000002B0;000000000000029C; ',
+    };
+    const handlers = renderMenu(ctfmon);
+    const menuItems = items();
+    const element = screen.queryByRole('menuitem', { name: 'Filename: ctfmon.exe' });
+
+    if (element) fireEvent.click(element);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Exclude entity' }));
+
+    expect({
+      menuItems,
+      element: handlers.onShowRelatedElement.mock.calls,
+      excluded: handlers.onExcludeEntity.mock.calls.map(([event]) => event.entity),
+    }).toEqual({
+      menuItems: [
+        'Bookmark [b]', 'Tag… [t]',
+        'Based on location (disabled)', 'Based on time', 'Filename: ctfmon.exe',
+        'Copy event ID', 'Copy entity',
+        'Exclude entity [Shift+F]', 'Exclude path [Shift+P] (disabled)',
+      ],
+      element: [['ctfmon.exe']],
+      excluded: ['/QuitInfo:00000000000002B0;000000000000029C; '],
+    });
+  });
+
+  // A command line starts with its program. The element of one that names a
+  // path stays the path's program or file.
+  it.each<[string, string, string | null]>([
+    ['svchost.exe', '-k netsvcs -p', 'svchost.exe'],
+    ['bash', '-bash', 'bash'],
+    ['wpa_supplicant', '-c /etc/wpa_supplicant/wpa_supplicant.conf', 'wpa_supplicant.conf'],
+    // A process without a name is titled by its type, and a standard log's
+    // finding by its message; neither names the program.
+    ['process', '/QuitInfo:00000000000002B0;000000000000029C;', null],
+    ['Suspicious process found', '/QuitInfo:00000000000002B0;000000000000029C;', null],
+  ])('process titled %j with the entity %j: element %j', (title, entity, filename) => {
+    renderMenu({ ...EVENT, object_type: 'process', title, entity });
+
+    expect(items()[4]).toBe(filename === null ? 'Based on element (no data) (disabled)' : `Filename: ${filename}`);
+  });
+
+  // Other objects' titles are not their program: a named pipe's is "pipe".
+  it('offers no title as element for an object other than a process', () => {
+    renderMenu({ ...EVENT, object_type: 'named pipe', title: 'pipe', entity: '/QuitInfo:00000000000002B0;000000000000029C;' });
+
+    expect(items()[4]).toBe('Based on element (no data) (disabled)');
   });
 
   it('closes on Escape', () => {

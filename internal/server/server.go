@@ -39,12 +39,13 @@ const (
 // Config holds server configuration
 type Config struct {
 	CaseDir             string
-	CasesDir            string // Root used by the no-case launcher for imports and saved cases (default: ./cases)
+	CasesDir            string // Root used by the no-case launcher for imports and saved cases (default: <DataDir>/cases)
 	Port                int
 	MCPStdio            bool   // Enable MCP over stdio
 	MCPPort             int    // MCP HTTP port (-1=default same as web UI, 0=disabled, N=separate loopback port)
 	MCPLegacySSE        bool   // Also serve the legacy SSE transport at /mcp/sse and /mcp/message
-	ScenarioDir         string // Optional: path to scenarios directory (default: ./scenarios in current working directory)
+	ScenarioDir         string // Optional: path to scenarios directory (default: <DataDir>/scenarios)
+	MaxAgentRuns        int    // Agent runs that may be active at once (0: DefaultMaxAgentRuns)
 	IngestListen        string
 	IngestSenderAddress string
 	IngestCase          string
@@ -64,6 +65,33 @@ type Config struct {
 	// address; zero means half of IngestMaxConnections.
 	IngestMaxConnectionsPerSource int
 	IngestLimits                  IngestLimits
+
+	// BindAddress is the IP address the web interface and MCP listen on; empty
+	// means 127.0.0.1. Any other address than a loopback one needs the access
+	// token, see ResolveAccess.
+	BindAddress string
+	// AuthToken is the access token every request must carry, as a bearer
+	// token or as the password of HTTP Basic authentication; empty means none.
+	// serve takes it from the environment and ResolveAccess from a file.
+	AuthToken string
+	// AuthTokenFile names the file to read AuthToken from.
+	AuthTokenFile string
+	// NoAuth serves an address beyond loopback without a token. The service
+	// then still answers only requests addressed to a loopback host, as
+	// through a local port forward.
+	NoAuth bool
+	// Access is how ResolveAccess settled the access token.
+	Access AccessSetup
+
+	// DataDir holds the agent configuration (config/), the scenarios
+	// (scenarios/) and the default cases directory (cases/). The default is the
+	// working directory. See ResolveRuntimePaths.
+	DataDir string
+	// QueryMemoryMiB caps the memory of each query engine; 0 is
+	// storage.DefaultQueryMemoryMiB. QueryTempDir is where the engines spill
+	// (default: the operating system's temporary directory).
+	QueryMemoryMiB int64
+	QueryTempDir   string
 }
 
 const (
@@ -134,11 +162,22 @@ func defaultReceiverAllowCIDRs(host string) []string {
 // source-CIDR list is valid at this layer: ApplyReceiverDefaults resolves it to
 // the universal prefixes before the lower-level receiver is opened.
 func ValidateConfig(cfg Config) error {
+	if !cfg.MCPStdio {
+		if err := validateBindAddress(cfg); err != nil {
+			return err
+		}
+	}
 	if cfg.MCPPort < -1 || cfg.MCPPort > 65535 {
 		return fmt.Errorf("--mcp-port must be -1, 0, or a port between 1 and 65535")
 	}
 	if cfg.MCPLegacySSE && (cfg.MCPStdio || cfg.MCPPort == 0) {
 		return fmt.Errorf("--mcp-legacy-sse needs MCP over HTTP; it cannot be used with --mcp-stdio or --mcp-port 0")
+	}
+	if cfg.QueryMemoryMiB < 0 {
+		return fmt.Errorf("--query-memory-mib must be 0 (half of the memory) or a number of MiB")
+	}
+	if cfg.MaxAgentRuns < 0 || cfg.MaxAgentRuns > MaxAgentRunsLimit {
+		return fmt.Errorf("--max-agent-runs must be between 1 and %d", MaxAgentRunsLimit)
 	}
 	if err := importer.ValidateLogTimezone(cfg.IngestLogTimezone); err != nil {
 		return fmt.Errorf("invalid --ingest-log-timezone: %w", err)
@@ -225,13 +264,15 @@ func configuredMCPPort(cfg Config) (int, bool) {
 }
 
 // MCPEndpoint returns the Streamable HTTP endpoint at which a server with cfg
-// serves MCP, or false when cfg disables MCP.
+// serves MCP, or false when cfg disables MCP. It is the address on this
+// system: loopback, also for a wildcard --bind-address, or the bind address
+// itself. Other systems use an address of this one that they can reach.
 func MCPEndpoint(cfg Config) (string, bool) {
 	port, enabled := configuredMCPPort(cfg)
 	if !enabled {
 		return "", false
 	}
-	return fmt.Sprintf("http://127.0.0.1:%d/mcp", port), true
+	return "http://" + net.JoinHostPort(cfg.localServiceHost(), strconv.Itoa(port)) + "/mcp", true
 }
 
 func mcpServedOnWebPort(cfg Config) bool {
@@ -258,6 +299,10 @@ func Run(cfg Config) error {
 
 func run(ctx context.Context, cfg Config) error {
 	var err error
+	cfg, err = ResolveRuntimePaths(cfg)
+	if err != nil {
+		return err
+	}
 	cfg, err = ApplyReceiverDefaults(cfg)
 	if err != nil {
 		return err
@@ -271,7 +316,15 @@ func run(ctx context.Context, cfg Config) error {
 		if strings.TrimSpace(cfg.CaseDir) == "" {
 			return fmt.Errorf("--mcp-stdio requires --case")
 		}
-		queryEngine, err := storage.NewDuckDBEngine(cfg.CaseDir)
+		// The shared case lock, held until the session ends, lets a web
+		// service and other sessions open the case but makes import
+		// --replace refuse it.
+		sharedLock, err := lockCaseShared(cfg.CaseDir)
+		if err != nil {
+			return err
+		}
+		defer sharedLock.Close()
+		queryEngine, err := storage.NewDuckDBEngineWithOptions(cfg.CaseDir, cfg.QueryOptions())
 		if err != nil {
 			return fmt.Errorf("failed to initialize query engine: %w", err)
 		}
@@ -285,6 +338,10 @@ func run(ctx context.Context, cfg Config) error {
 		return mcp.RunStdio(queryEngine, annotations, cfg.CaseDir)
 	}
 
+	if cfg, err = ResolveAccess(cfg); err != nil {
+		return err
+	}
+
 	// Bind the ports before any case state is touched. Opening a case marks its
 	// pending and running agent runs as interrupted by a previous process, so a
 	// start that cannot serve (typically a second instance on a busy port) has to
@@ -295,8 +352,11 @@ func run(ctx context.Context, cfg Config) error {
 	}
 	defer listeners.close()
 
-	if strings.TrimSpace(cfg.CasesDir) == "" {
-		cfg.CasesDir = "cases"
+	if written, err := seedBuiltInScenarios(cfg.ScenarioDir); err != nil {
+		log.Warn().Err(err).Str("directory", cfg.ScenarioDir).
+			Msg("Could not write the missing built-in scenarios; Agent Management lists the scenarios that are there")
+	} else if written > 0 {
+		log.Info().Int("written", written).Str("directory", cfg.ScenarioDir).Msg("Wrote the missing built-in scenarios")
 	}
 	host, err := newCaseHost(cfg)
 	if err != nil {
@@ -347,14 +407,16 @@ func run(ctx context.Context, cfg Config) error {
 	mux := http.NewServeMux()
 	host.registerRoutes(mux)
 
-	// The browser/API listener deliberately remains loopback-only even when the
-	// independent Syslog receiver is exposed on an allowed network interface.
+	// The browser/API listener stays on loopback unless --bind-address names
+	// another address, also when the independent Syslog receiver is exposed
+	// on a network interface. Beyond loopback it asks for the access token.
 	addr := listeners.web.Addr().String()
-	log.Info().Str("addr", addr).Msg("Server listening")
+	access := newAccessPolicy(cfg.AuthToken, cfg.OperatingMode())
+	log.Info().Str("addr", addr).Bool("access_token", access.requiresToken()).Msg("Server listening")
 
 	httpServer := &http.Server{
 		Addr:              addr,
-		Handler:           guardRequests(mux),
+		Handler:           logRequests(guardRequestsFor(access, mux)),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    1 << 20,
@@ -368,7 +430,7 @@ func run(ctx context.Context, cfg Config) error {
 	return superviseServers(ctx, boundHTTPServer{server: httpServer, listener: listeners.web}, host.ingestion, host, mcpServer)
 }
 
-// serviceListeners are the loopback sockets Run binds up front.
+// serviceListeners are the sockets Run binds up front, on --bind-address.
 type serviceListeners struct {
 	web net.Listener
 	mcp net.Listener // nil unless MCP has a port of its own
@@ -377,13 +439,13 @@ type serviceListeners struct {
 // listenForService binds the browser/API listener and, when --mcp-port asks for
 // a separate port, the MCP listener.
 func listenForService(cfg Config) (*serviceListeners, error) {
-	web, err := listenLoopback("web interface", "--port", cfg.Port)
+	web, err := listenOn(cfg.bindHost(), "web interface", "--port", cfg.Port)
 	if err != nil {
 		return nil, err
 	}
 	listeners := &serviceListeners{web: web}
 	if mcpPort, separate := separateMCPPort(cfg); separate {
-		if listeners.mcp, err = listenLoopback("MCP", "--mcp-port", mcpPort); err != nil {
+		if listeners.mcp, err = listenOn(cfg.bindHost(), "MCP", "--mcp-port", mcpPort); err != nil {
 			listeners.close()
 			return nil, err
 		}
@@ -401,7 +463,12 @@ func (l *serviceListeners) close() {
 }
 
 func listenLoopback(what, flag string, port int) (net.Listener, error) {
-	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	return listenOn(defaultBindAddress, what, flag, port)
+}
+
+// listenOn binds port on host, the address of --bind-address.
+func listenOn(host, what, flag string, port int) (net.Listener, error) {
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		if isAddrInUse(err) {
@@ -430,8 +497,8 @@ func newSeparateMCPHTTPServer(cfg Config, host *caseHost) *http.Server {
 	mux := http.NewServeMux()
 	host.registerMCPRoutes(mux)
 	return &http.Server{
-		Addr:              fmt.Sprintf("127.0.0.1:%d", mcpPort),
-		Handler:           guardRequests(mux),
+		Addr:              net.JoinHostPort(cfg.bindHost(), strconv.Itoa(mcpPort)),
+		Handler:           logRequests(guardRequestsFor(newAccessPolicy(cfg.AuthToken, cfg.OperatingMode()), mux)),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    1 << 20,

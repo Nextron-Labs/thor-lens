@@ -6,9 +6,12 @@ export type ThorScoreBand = 'unscored' | 'info' | 'notice' | 'warning' | 'alert'
 // that scores 80 or more, so a record that weaker reasons score 81 to 90 is a
 // Warning in THOR's log and in the Alert band here. THOR writes Info for every
 // score below 40; Lens draws the scores up to 20 as no score and starts Info
-// at 21. The colours are ordered too: grey, then yellow to red with falling
-// lightness, so the bands stay apart without full colour vision, and black
-// text reads on every band from Info up.
+// at 21. The colours are those of THOR's levels, which analysts know from its
+// console and reports: green for Info, blue for Notice, amber for Warning and
+// red for Alert, and grey without a score. Their shades are chosen so that
+// every two bands stay apart without full colour vision too, which the green
+// and the amber do by their lightness, and so that black text reads on every
+// band from Info up.
 export const THOR_SCORE_BANDS: ReadonlyArray<{
   band: ThorScoreBand;
   label: string;
@@ -16,10 +19,10 @@ export const THOR_SCORE_BANDS: ReadonlyArray<{
   color: string;
 }> = [
   { band: 'unscored', label: 'Unscored', min: 0, color: '#68757b' },
-  { band: 'info', label: 'Info', min: 21, color: '#f0e6b0' },
-  { band: 'notice', label: 'Notice', min: 40, color: '#f7c548' },
-  { band: 'warning', label: 'Warning', min: 60, color: '#f78c4f' },
-  { band: 'alert', label: 'Alert', min: 81, color: '#f2283c' },
+  { band: 'info', label: 'Info', min: 21, color: '#34fb21' },
+  { band: 'notice', label: 'Notice', min: 40, color: '#398af7' },
+  { band: 'warning', label: 'Warning', min: 60, color: '#fa960b' },
+  { band: 'alert', label: 'Alert', min: 81, color: '#fb353a' },
 ];
 
 // The highest score drawn as no score.

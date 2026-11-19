@@ -59,7 +59,7 @@ func (e *Engine) scoreShadowAnnotationBundleAllowed(
 	if reason := e.scoreShadowClaimMismatch(analysis.Correlation, todo, expectedParent, expectedEvidence); reason != "" {
 		return scoreShadowAnnotationBundle{}, false, reason
 	}
-	tags, comment, bookmark, reason := collectScoreShadowBundleActions(actionPlan.Actions, event.EventID)
+	tags, comment, bookmark, reason := collectScoreShadowBundleActions(e.rehydrateActions(actionPlan.Actions, event.EventID), event.EventID)
 	if reason != "" {
 		return scoreShadowAnnotationBundle{}, false, reason
 	}
@@ -70,7 +70,7 @@ func (e *Engine) scoreShadowAnnotationBundleAllowed(
 	provenance := lineage.provenance(e.state.RunID, e.state.ScenarioID)
 	provenance.Severity, provenance.Disposition = severity, disposition
 	provenance.GateVersion = scoreShadowGateVersion
-	provenance.Reason = strings.TrimSpace(analysis.Summary)
+	provenance.Reason = e.rehydrate(strings.TrimSpace(analysis.Summary))
 	return scoreShadowAnnotationBundle{tags: tags, comment: comment, bookmark: bookmark, provenance: provenance}, true, ""
 }
 

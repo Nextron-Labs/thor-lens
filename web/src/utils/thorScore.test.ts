@@ -79,17 +79,24 @@ describe('THOR score bands', () => {
 });
 
 describe('THOR score palette', () => {
-  it('is a neutral grey without a score, then yellow to red with falling lightness', () => {
+  // The colours of THOR's levels, as its console and reports show them. The
+  // hue ranges are OKLCH degrees: red around 25, amber 55 to 90, green 130 to
+  // 155 and blue 235 to 270.
+  it('is a neutral grey without a score, then THOR\'s green, blue, amber and red', () => {
     expect(oklch(bandHex('unscored')).chroma).toBeLessThan(0.03);
-    const scored = SCORED_BANDS.map((band) => oklch(bandHex(band)));
-    for (const [lower, higher] of scored.slice(0, -1).map((color, index) => [color, scored[index + 1]])) {
-      expect(higher.lightness).toBeLessThan(lower.lightness - 0.05);
-      expect(higher.hue).toBeLessThan(lower.hue);
-    }
-    for (const { hue, chroma } of scored) {
-      expect(hue).toBeGreaterThanOrEqual(15);
-      expect(hue).toBeLessThanOrEqual(110);
-      expect(chroma).toBeGreaterThan(0.05);
+    const hueRange: Record<string, [number, number]> = {
+      info: [130, 155],
+      notice: [235, 270],
+      warning: [55, 90],
+      alert: [15, 35],
+    };
+    for (const band of SCORED_BANDS) {
+      const { hue, chroma } = oklch(bandHex(band));
+      const [from, to] = hueRange[band];
+      expect(hue, band).toBeGreaterThanOrEqual(from);
+      expect(hue, band).toBeLessThanOrEqual(to);
+      // Vivid, not pastel.
+      expect(chroma, band).toBeGreaterThan(0.15);
     }
   });
 
@@ -100,6 +107,17 @@ describe('THOR score palette', () => {
     for (const band of BANDS) {
       for (const panel of PANELS) {
         expect(contrastRatio(bandHex(band), panel), `${band} on ${panel}`).toBeGreaterThanOrEqual(3);
+      }
+    }
+  });
+
+  // A score band also colours text: the `81+` shortcut and the minimum of the
+  // filters, a run's top scores on the Agents view. Those sit on the panels
+  // of dark 7 and 8, where text needs 4.5:1.
+  it('keeps score text readable on the panels it sits on', () => {
+    for (const band of SCORED_BANDS) {
+      for (const panel of [7, 8].map((shade) => mergedTheme.colors.dark[shade])) {
+        expect(contrastRatio(bandHex(band), panel), `${band} on ${panel}`).toBeGreaterThanOrEqual(4.5);
       }
     }
   });

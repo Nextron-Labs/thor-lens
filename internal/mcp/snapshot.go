@@ -48,12 +48,19 @@ type populationContext struct {
 	PopulationEligibleScans   int            `json:"population_eligible_scans"`
 	PopulationIneligibleScans int            `json:"population_ineligible_scans"`
 	HostsWithMultipleScans    int            `json:"hosts_with_multiple_scans"`
-	IngestionLifecycle        string         `json:"ingestion_lifecycle,omitempty"`
-	DatasetChanging           bool           `json:"dataset_changing"`
-	LastDataReceivedAt        *time.Time     `json:"last_data_received_at,omitempty"`
-	DenominatorScope          string         `json:"denominator_scope"`
-	DenominatorUnit           string         `json:"denominator_unit"`
-	Warning                   string         `json:"warning"`
+	// ThunderstormCollections and ThunderstormServices count the tracked
+	// scans that a Thunderstorm service sent: the findings of the files one
+	// host submitted, and the service's own records. ObservedHosts leaves out
+	// the ThunderstormServiceHosts, which hold nothing but a service.
+	ThunderstormCollections  int        `json:"thunderstorm_collections,omitempty"`
+	ThunderstormServices     int        `json:"thunderstorm_services,omitempty"`
+	ThunderstormServiceHosts int        `json:"thunderstorm_service_hosts,omitempty"`
+	IngestionLifecycle       string     `json:"ingestion_lifecycle,omitempty"`
+	DatasetChanging          bool       `json:"dataset_changing"`
+	LastDataReceivedAt       *time.Time `json:"last_data_received_at,omitempty"`
+	DenominatorScope         string     `json:"denominator_scope"`
+	DenominatorUnit          string     `json:"denominator_unit"`
+	Warning                  string     `json:"warning"`
 }
 
 func (h *Handler) populationContext(ctx context.Context) populationContext {
@@ -109,6 +116,9 @@ func populationContextFromScanList(snapshot *mcpQuerySnapshot, list *storage.Pop
 	if list != nil && list.DataVersion != 0 {
 		result.DataVersion = list.DataVersion
 	}
+	// serviceOnly holds each host that has a Thunderstorm service and, as far
+	// as the scans say, nothing else: the server that scanned the samples.
+	serviceOnly := make(map[string]bool)
 	hostScans := make(map[string]map[string]struct{})
 	for _, hostname := range snapshot.meta.Hostnames {
 		key := strings.ToLower(strings.TrimSpace(hostname))
@@ -132,6 +142,17 @@ func populationContextFromScanList(snapshot *mcpQuerySnapshot, list *storage.Pop
 					hostScans[hostKey] = make(map[string]struct{})
 				}
 				hostScans[hostKey][strings.TrimSpace(scan.ScanID)] = struct{}{}
+				isService := scan.Tracked && scan.Kind == timeline.ScanKindThunderstormService
+				if only, seen := serviceOnly[hostKey]; !seen || only {
+					serviceOnly[hostKey] = isService
+				}
+			}
+			switch {
+			case !scan.Tracked:
+			case scan.Kind == timeline.ScanKindThunderstormService:
+				result.ThunderstormServices++
+			case scan.Kind == timeline.ScanKindThunderstormCollection:
+				result.ThunderstormCollections++
 			}
 			if scan.Tracked {
 				result.TrackedScans++
@@ -145,11 +166,19 @@ func populationContextFromScanList(snapshot *mcpQuerySnapshot, list *storage.Pop
 			}
 		}
 	}
-	result.ObservedHosts = len(hostScans)
+	for _, only := range serviceOnly {
+		if only {
+			result.ThunderstormServiceHosts++
+		}
+	}
+	result.ObservedHosts = len(hostScans) - result.ThunderstormServiceHosts
 	for _, scans := range hostScans {
 		if len(scans) > 1 {
 			result.HostsWithMultipleScans++
 		}
+	}
+	if result.ThunderstormCollections > 0 {
+		result.Warning += " A Thunderstorm collection (kind thunderstorm_collection) holds the findings of the files one host submitted to a Thunderstorm service: it covers those files, not the host, files without a finding leave no record, and its end cannot be observed. It is never a denominator element."
 	}
 	if snapshot.meta.Ingestion != nil {
 		meta := snapshot.meta.Ingestion
@@ -194,7 +223,8 @@ func (h *Handler) addAnnotationTool(tool mcpgo.Tool, handler mcpserver.ToolHandl
 // It publishes the hints of the tool's class (applyToolClass).
 func (h *Handler) registerTool(tool mcpgo.Tool, handler mcpserver.ToolHandlerFunc, pinGeneration bool) {
 	applyToolClass(&tool)
-	handler = boundToolResult(tool, handler)
+	declareBudgetArguments(&tool)
+	handler = boundToolResult(tool, budgetToolResult(tool, handler))
 	arguments := compileToolArguments(tool.InputSchema)
 	h.server.AddTool(tool, func(ctx context.Context, request mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 		timeout := h.toolCallTimeout()

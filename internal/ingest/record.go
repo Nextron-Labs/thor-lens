@@ -23,6 +23,88 @@ type recordEnvelope struct {
 		Hostname string `json:"hostname"`
 	} `json:"meta"`
 	Fields json.RawMessage `json:"fields"`
+
+	// v2 is set for a JSON log v2 record, see v2Envelope. Its Type and Meta
+	// are filled from the record's top-level fields.
+	v2 *v2Report
+}
+
+// v2Report holds what a JSON log v2 record carries at its top level and a v3
+// record under fields: the end time and the totals of the report.
+type v2Report struct {
+	// endTime is the end_time of "Thor Scan finished", nil on other records.
+	endTime *string
+	// totals are the alerts, warnings, notices and errors of "Results" and
+	// "Thor Scan finished" by normalized level, nil when the record has none
+	// or one of them is not a count.
+	totals map[string]int64
+}
+
+// v2Record is a THOR JSON log v2 record, which THOR 10 writes with --jsonv2.
+// It has no type and no meta object: time, hostname, level, module and scan
+// ID are top-level fields, next to those of the module that wrote the record.
+type v2Record struct {
+	Time     string `json:"time"`
+	Hostname string `json:"hostname"`
+	Level    string `json:"level"`
+	Module   string `json:"module"`
+	Message  string `json:"message"`
+	ScanID   string `json:"scanid"`
+
+	EndTime  json.RawMessage `json:"end_time"`
+	Alerts   json.RawMessage `json:"alerts"`
+	Warnings json.RawMessage `json:"warnings"`
+	Notices  json.RawMessage `json:"notices"`
+	Errors   json.RawMessage `json:"errors"`
+}
+
+// v2Envelope reads payload, a JSON log v2 record, as the envelope the
+// receiver tracks scans with. A v2 record names no type: one at the level
+// Alert, Warning or Notice counts as a finding, as THOR's own totals count
+// it, and any other as a message. A module field of an unexpected type leaves
+// its envelope field empty and does not refuse the record.
+func v2Envelope(payload []byte, logVersion string) recordEnvelope {
+	var record v2Record
+	_ = json.Unmarshal(payload, &record)
+	envelope := recordEnvelope{LogVersion: logVersion, Type: "THOR message", Message: record.Message, v2: &v2Report{}}
+	envelope.Meta.Time, envelope.Meta.Level, envelope.Meta.Module = record.Time, record.Level, record.Module
+	envelope.Meta.ScanID, envelope.Meta.Hostname = record.ScanID, record.Hostname
+	switch normalizedLevel(record.Level) {
+	case "alerts", "warnings", "notices":
+		envelope.Type = "THOR finding"
+	}
+	if envelope.Meta.Module != "Report" {
+		return envelope
+	}
+	var endTime string
+	if json.Unmarshal(record.EndTime, &endTime) == nil && len(record.EndTime) > 0 {
+		envelope.v2.endTime = &endTime
+	}
+	totals := make(map[string]int64, 4)
+	for level, raw := range map[string]json.RawMessage{
+		"alerts": record.Alerts, "warnings": record.Warnings, "notices": record.Notices, "errors": record.Errors,
+	} {
+		var count int64
+		if len(raw) == 0 || json.Unmarshal(raw, &count) != nil || count < 0 {
+			return envelope
+		}
+		totals[level] = count
+	}
+	envelope.v2.totals = totals
+	return envelope
+}
+
+// v2ReportedTotals returns the totals a v2 report record names, split the way
+// the receiver counts v2 records: the findings by level, and the errors, the
+// only messages a v2 report counts.
+func (envelope recordEnvelope) v2ReportedTotals() (findings, messages map[string]int64, ok bool) {
+	if envelope.v2 == nil || envelope.v2.totals == nil || envelope.Meta.Module != "Report" ||
+		(envelope.Message != "Results" && envelope.Message != "Thor Scan finished") {
+		return nil, nil, false
+	}
+	totals := envelope.v2.totals
+	return map[string]int64{"alerts": totals["alerts"], "warnings": totals["warnings"], "notices": totals["notices"]},
+		map[string]int64{"errors": totals["errors"]}, true
 }
 
 func parseRecord(frame []byte) ([]byte, recordEnvelope, error) {
@@ -34,13 +116,20 @@ func parseRecord(frame []byte) ([]byte, recordEnvelope, error) {
 		return nil, recordEnvelope{}, err
 	}
 	var envelope recordEnvelope
-	if err := json.Unmarshal(payload, &envelope); err != nil {
+	err = json.Unmarshal(payload, &envelope)
+	switch {
+	case isV2Major(envelope.LogVersion):
+		// A v2 module field may have the name of a v3 envelope field and
+		// another type, which is not an error of the record.
+		envelope = v2Envelope(payload, envelope.LogVersion)
+		if strings.TrimSpace(envelope.Meta.Module) == "" {
+			return nil, recordEnvelope{}, fmt.Errorf("THOR JSON Log v2 record names no module")
+		}
+	case err != nil:
 		return nil, recordEnvelope{}, fmt.Errorf("decode JSON object: %w", err)
-	}
-	if !isV3Major(envelope.LogVersion) {
+	case !isV3Major(envelope.LogVersion):
 		return nil, recordEnvelope{}, fmt.Errorf("unsupported THOR JSON Log version")
-	}
-	if !strings.HasPrefix(envelope.Type, "THOR ") {
+	case !strings.HasPrefix(envelope.Type, "THOR "):
 		return nil, recordEnvelope{}, fmt.Errorf("unsupported JSON object type")
 	}
 	if !validIdentityField(envelope.Meta.Hostname, 255) || !validIdentityField(envelope.Meta.ScanID, 512) {
@@ -68,6 +157,11 @@ func validIdentityField(value string, maxBytes int) bool {
 func isV3Major(version string) bool {
 	version = strings.TrimSpace(strings.ToLower(version))
 	return version == "v3" || strings.HasPrefix(version, "v3.")
+}
+
+func isV2Major(version string) bool {
+	version = strings.TrimSpace(strings.ToLower(version))
+	return version == "v2" || strings.HasPrefix(version, "v2.")
 }
 
 // extractJSONPayload accepts raw JSON or a JSON object following a syslog
@@ -375,24 +469,43 @@ func ParseV3Time(value string) (time.Time, bool) {
 	return parsed, true
 }
 
+// isFooterStart reports whether envelope opens the report at the end of a
+// scan: "Assessments" in v3, "Results" in v2. THOR's totals count the
+// messages before it.
 func isFooterStart(envelope recordEnvelope) bool {
-	return envelope.Type == "THOR message" && envelope.Meta.Module == "Report" && envelope.Message == "Assessments"
+	if envelope.Type != "THOR message" || envelope.Meta.Module != "Report" {
+		return false
+	}
+	if envelope.v2 != nil {
+		return envelope.Message == "Results"
+	}
+	return envelope.Message == "Assessments"
 }
 
 func exactFinishEvidence(envelope recordEnvelope) (observed, endTimeValid bool, observedAt, endTime time.Time) {
-	if !isV3Major(envelope.LogVersion) || envelope.Type != "THOR message" ||
+	if envelope.Type != "THOR message" ||
 		envelope.Meta.Module != "Report" || envelope.Meta.Level != "Info" ||
 		envelope.Message != "Thor Scan finished" {
 		return false, false, time.Time{}, time.Time{}
 	}
-	var fields struct {
-		EndTime *string `json:"end_time"`
+	var reportedEnd *string
+	switch {
+	case envelope.v2 != nil:
+		reportedEnd = envelope.v2.endTime
+	case isV3Major(envelope.LogVersion):
+		var fields struct {
+			EndTime *string `json:"end_time"`
+		}
+		if len(envelope.Fields) == 0 || json.Unmarshal(envelope.Fields, &fields) != nil {
+			return false, false, time.Time{}, time.Time{}
+		}
+		reportedEnd = fields.EndTime
 	}
-	if len(envelope.Fields) == 0 || json.Unmarshal(envelope.Fields, &fields) != nil || fields.EndTime == nil {
+	if reportedEnd == nil {
 		return false, false, time.Time{}, time.Time{}
 	}
 	observedAt, observedOK := ParseV3Time(envelope.Meta.Time)
-	endTime, endOK := ParseV3Time(*fields.EndTime)
+	endTime, endOK := ParseV3Time(*reportedEnd)
 	return observedOK && endOK, endOK, observedAt, endTime
 }
 

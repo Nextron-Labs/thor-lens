@@ -1,13 +1,16 @@
 # Network ingestion
 
-THOR Lens can receive THOR 11 JSON Log v3 records directly from THOR over a
-separate Syslog TCP or TCP-TLS listener. The receiver is optional and disabled
+THOR Lens can receive THOR 11 JSON Log v3 records, and the JSON Log v2 records
+that THOR 10 sends with `--jsonv2`, directly from THOR over a separate Syslog
+TCP or TCP-TLS listener. The receiver is optional and disabled
 when `--ingest-listen` is omitted. With no receiver configured, the setup page
 reports network receiving as disabled while file import and existing-case
-workflows continue to work normally. The browser and MCP HTTP endpoints remain
-bound to loopback. Exposing the receiver does not expose case data or MCP. An
-AI client on another system can reach MCP through the separate
-[SSH-tunnel workflow](MCP.md#remote-access-through-ssh).
+workflows continue to work normally. The browser and MCP HTTP endpoints have
+their own address, loopback unless `--bind-address` names another one.
+Exposing the receiver does not expose case data or MCP. An AI client on
+another system can reach MCP through the separate
+[SSH-tunnel workflow](MCP.md#remote-access-through-ssh), or directly at a
+service that [listens on the network with its access token](../README.md#serving-on-a-network).
 
 The receiver stores accepted records in a durable, append-only receive session
 and incrementally projects committed records into a queryable case. As soon as
@@ -18,7 +21,10 @@ at which the already received evidence first becomes visible.
 
 ## Start a receiver
 
-On a workstation, the normal local-network command is intentionally short:
+Turning the receiver on makes THOR Lens a service (see
+[Two modes](../README.md#two-modes)): a workstation works on imported
+files and has no receiver. On a single system, the normal local-network
+command is intentionally short:
 
 ```bash
 ./thorlens serve --ingest-listen 192.168.178.36:9443
@@ -30,7 +36,7 @@ uses these receiver defaults:
 - the web interface remains at `http://127.0.0.1:8080`;
 - cases remain below `./cases/`;
 - the preferred destination is `live-thor-network-YYYY-MM-DD`, using the
-  workstation's local calendar date;
+  local calendar date of the system THOR Lens runs on;
 - zone-less timestamps embedded in received log lines are interpreted as UTC;
 - transmission uses TCP without TLS encryption when no TLS certificate and key were supplied; and
 - any source that can reach the selected address and port may connect unless a
@@ -118,7 +124,7 @@ is not sender authentication. Malformed or unsupported traffic is not imported
 as evidence: rejected frames within the 4 MiB record limit are retained in
 diagnostic envelopes, and oversized frames are counted and discarded (see
 [Sender provenance](#sender-provenance) for what they change). A sender that
-constructs valid THOR JSON Log v3 records can still submit them, under any host
+constructs valid THOR JSON Log records can still submit them, under any host
 name and scan ID, including the finish marker and Report totals that make a
 scan look complete. Received records can also contain sensitive host, file,
 process, account, and detection data. Use source CIDRs, host firewall rules, or
@@ -247,6 +253,17 @@ executable path and other scan options can stay as usual. `-s` and `--syslog`
 are aliases for `--remote-log`, so the equivalent target option is
 `--syslog lens.example.org:9443:JSON:TCPTLS`.
 
+THOR 10 names the option `--syslog` and sends the flat JSON Log v1 unless
+`--jsonv2` is given, which the receiver rejects; send v2:
+
+```bash
+sudo ./thor-linux-64 --syslog 192.168.178.36:9443:JSON:TCP --jsonv2
+```
+
+A receiver takes THOR 10 and THOR 11 scans side by side in one case. See
+[JSON Log v2](#json-log-v2) for what differs. The setup page shows the THOR 11
+command only.
+
 `SYSLOGJSON` is accepted as well. THOR Lens handles newline-delimited TCP
 framing and RFC 6587 octet-counted frames. Digits are an RFC 6587 length only
 when a space follows them. A line of digits alone is a newline-delimited frame,
@@ -266,10 +283,11 @@ The setup page keeps four questions separate:
 - **Connection and record activity**: whether a sender is connected, and
   separately whether Lens received a record recently. A quiet connection is
   never presented as proof that data or scan work is progressing.
-- **Completion evidence**: THOR Lens observed the exact structured THOR 11
-  `Thor Scan finished` message for every identified scan.
+- **Completion evidence**: THOR Lens observed the exact structured
+  `Thor Scan finished` message, with its end time, for every identified scan.
 - **Coverage**: THOR's reported Assessment and pre-footer Message totals match
-  the records received by Lens.
+  the records received by Lens. For a v2 scan these are THOR's totals of
+  alerts, warnings, notices and errors.
 - **Receiver health**: Lens recorded no warning that no single scan carries,
   or the analyst acknowledged it. A warning that a scan carries, such as a
   rejected frame on its connection, shows on that scan and makes only it
@@ -306,12 +324,113 @@ attempt rather than as partial host coverage. A host with no successful complete
 scan still produces a prominent partial-host warning. In either case, missing
 findings from the incomplete attempt itself are not negative evidence.
 
+## JSON Log v2
+
+THOR 10 sends JSON Log v2 with `--jsonv2`. A v2 record has no `type` and no
+`meta` object: `time`, `hostname`, `level`, `module`, `message` and `scanid`
+are top-level fields, next to the fields of the module that wrote the record.
+The receiver reads it this way:
+
+- **Identity.** `hostname` and `scanid` name the scan. A record with
+  `log_version` `v2.x` and no `module` is rejected like any other frame that
+  holds no THOR record.
+- **Findings and messages.** A record at the level `Alert`, `Warning` or
+  `Notice` counts as a finding, with or without a score, because THOR's own
+  totals count it so. Every other record is a message.
+- **Completion evidence.** The `Report` record `Thor Scan finished` at level
+  `Info` with a readable `end_time` and `time`, as for v3.
+- **Coverage.** The `Report` records `Results` and `Thor Scan finished` name
+  the totals `alerts`, `warnings`, `notices` and `errors`. Lens compares them
+  with the records it received at these levels; the errors are counted up to
+  the `Results` record. A report whose totals cannot be read leaves the
+  coverage unknown.
+
+A received v2 scan therefore reaches the same states as a v3 scan, and a
+complete one is eligible for population analysis. What the events hold is
+limited as for a v2 file import: one event per record at the time THOR logged
+it, with the module as its object type (see
+[Supported log formats](../README.md#supported-log-formats)).
+
+This follows the v2 logs that THOR 11 writes in its legacy format. It has not
+been tested against a THOR 10 installation; if THOR 10 counts its totals
+differently, its scans show **count mismatch** and need a partial seal.
+
+## THOR Thunderstorm
+
+A THOR Thunderstorm service scans the files that collectors submit to it. It
+can send its log to the receiver like any THOR process: THOR 10 with
+`--thunderstorm --jsonv2 --syslog <lens host>:9443:JSON:TCP`, THOR 11 with
+`--remote-log <lens host>:9443:JSON:TCP` among the THOR options of
+`tools/thunderstorm`. Its stream differs from that of a scan, and the receiver
+treats it differently:
+
+- **The service.** The service's own records (startup, the module that takes
+  samples, its report) carry the service's host name and scan ID. The receiver
+  recognizes a service by that module, `Thunderstorm` in THOR 10 and
+  `HTTPServer` in THOR 11, and lists it as **Thunderstorm service** (`kind`
+  `thunderstorm_service`). It scanned no host.
+- **Collections.** A finding carries the name of the host that submitted the
+  file (the collector's `source`) and the scan ID of the service. The receiver
+  lists the findings of each submitting host as one **Thunderstorm
+  collection** (`kind` `thunderstorm_collection`, with the service's host as
+  `service_hostname`).
+- **Sample counters.** THOR 11 appends a counter per sample to the scan ID
+  (`S-e6Zf4XwENfo-3`). The receiver files such a record under the service's
+  scan ID, so that a host is one collection and not one scan per finding. The
+  record is stored as it was received; its events carry the scan ID of the
+  collection, and the source is marked `sample_scan_ids`. Only the scan ID of
+  a service the session has seen is treated this way.
+
+A collection is not a scan of its host. It covers the files a collector
+submitted, a file without a finding leaves no record, and the stream names
+neither the start nor the end of a collection. Therefore:
+
+- A collection and a service are never eligible for population analysis, and
+  their report totals are not compared with their records (coverage
+  `unknown`).
+- Their completion reads **End not observable** (`completion_not_observable`
+  over MCP) instead of **Completion not observed**. A session that holds a
+  collection is sealed as a partial case.
+- Host coverage leaves out a host that shows nothing but a service, and counts
+  the host of a collection as not covered.
+
+Limits and boundaries:
+
+- A collection counts as a scan of the session, which holds 10,000 by default
+  (`--ingest-max-scans`). The limit per connection does not apply to the
+  connection of a service: it sends the collections of every submitting host
+  over one connection, as its normal load. The receiver takes a connection for
+  one of a service once it carried a record of a service or of a collection.
+- The stream does not separate collection runs. Every run of one host, for as
+  long as the service keeps its scan ID, is the same collection.
+- A host that submits files under the service's own host name shares the
+  service's entry.
+- The receiver learns of a service from the records it logs when it starts. A
+  stream that begins in the middle, because the service connected to a new
+  receive session after its start, is listed as ordinary scans that never
+  complete. Within a session the kinds survive a restart of THOR Lens.
+- THOR 10 opens its log connection once. If the receiver is not reachable when
+  the service starts, THOR logs the failed connection and exports nothing for
+  as long as it runs. If the receiver restarts while the service runs, THOR
+  10.7.30 does not connect again and logs no error: later findings are only in
+  the service's own log files. Start the receiver first, and restart the
+  service after a restart of THOR Lens. Whether THOR 11 connects again has not
+  been tested.
+- A file import of a Thunderstorm log does not form collections: each sample
+  ID of a THOR 11 log is a scan identity of its own there.
+- The host counts of the receiver panels count host names and include the
+  service's.
+
+This was tested with THOR 10.7.30 and THOR 11.0.0-rc.3 on macOS. A
+Thunderstorm service that reports the start and the end of a collection run
+does not exist yet; the receiver has no rule for such records.
+
 ## Session and storage model
 
 One configured receiver represents one future case and can contain many hosts,
 connections, and scan IDs. Records are grouped by the v3 `meta.hostname` and
-`meta.scan_id`, so a reconnect continues the same logical source while a new
-scan ID creates a new source.
+`meta.scan_id`, or the v2 top-level `hostname` and `scanid`, so a reconnect
+continues the same logical source while a new scan ID creates a new source.
 
 The destination case is fixed when the service starts. If `--ingest-case` is
 omitted, Lens resumes one unfinished automatically managed receive session,
@@ -482,7 +601,18 @@ Lens collects committed records into larger batches instead of publishing one
 per checkpoint: it publishes the waiting records once they amount to 4 MiB, or
 5 seconds after it first found them waiting, whichever comes first. Each batch
 writes one Parquet file per month its events fall into, and every query reads
-every file, so fewer, larger batches keep a long-running case fast. A record
+every file, so fewer, larger batches keep a long-running case fast. A case
+that receives a trickle for hours still collects a batch every few seconds.
+Lens therefore compacts an open case while it receives: once the case has 64
+batches more than a compaction leaves, it projects the receive session again
+into as few batches as one projection writes and swaps them in at once, as a
+seal does. Queries and receipt go on meanwhile; records received during a
+compaction become queryable after it. Because a compaction reads the whole
+session, the next one waits ten times as long as the last one took, and a
+minute at least. It needs free disk space for a second copy of the case's
+events; one that fails is logged and tried again later, and the case stays as
+it is. See [Sizing a receiver case](operations.md#sizing-a-receiver-case) for
+what this means for query times. A record
 therefore becomes queryable up to about 5 seconds after its checkpoint, plus
 the time to normalize the batch; until then the **Network receiver** tab counts
 it as processing. The first batch of a case is published at once, so the case
@@ -597,12 +727,22 @@ population the receiver's cost tests cover, and one connection carries at most
 1,000 of them (`--ingest-max-scans-per-connection`). A THOR process sends its
 scan over a connection of its own; the per-connection limit leaves room for a
 Syslog relay that forwards many hosts, while one connection cannot fill more
-than a tenth of a session. A record of a scan beyond either limit is refused:
+than a tenth of a session. A [Thunderstorm service](#thor-thunderstorm) sends
+the collections of all submitting hosts over one connection; its connection is
+bound by the session limit alone. The limit per connection guards against a
+sender that invents scans by mistake, not against one that means to: such a
+sender can open several connections, and can send what a service sends. A record of a scan beyond either limit is refused:
 it is kept as a receiver diagnostic whose reason names the limit, counted as a
 rejected frame and in `limits.refused_records` of `GET /api/ingest`, and the
 session becomes degraded. The refusal is not remembered: once there is room,
 for example after a scan was removed, the scan's next record is received.
 Removed scans do not count.
+
+A connection whose first line is an HTTP request, as from a browser that
+opened the receiver port, is not a sender. The receiver answers it with
+`400 Bad Request` and a sentence that names the port's purpose, closes it,
+counts one transport error and logs the peer; none of its lines is kept, so a
+stray browser does not open a receiver case that holds only its header lines.
 
 Rejected frames are kept in `receiver-diagnostics.jsonl` up to 64 MiB
 (`--ingest-max-diagnostics-mib`). Past that, a rejected frame is still counted
@@ -785,7 +925,8 @@ the separate TCP/TLS listener, not to the HTTP API.
 
 ## Current boundaries
 
-- Input is limited to THOR JSON Log v3 (`v3.x`) records.
+- Input is limited to THOR JSON Log v3 (`v3.x`) and v2 (`v2.x`) records.
+  JSON Log v1, text, CEF and key-value Syslog are rejected.
 - Records become queryable after their durable receive checkpoint has been
   normalized into an immutable live batch, up to about 5 seconds after the
   checkpoint (see above). They are not exposed from an uncommitted socket

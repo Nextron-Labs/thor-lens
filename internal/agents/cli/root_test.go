@@ -170,8 +170,9 @@ func TestRunRejectsServerURLsThatAreNotHTTP(t *testing.T) {
 		t.Run(server, func(t *testing.T) {
 			stdout, stderr, exitCode := runCLI(t, "run", "--server", server, "--scenario", scenario)
 
-			if exitCode != 1 {
-				t.Fatalf("exit code = %d, want 1", exitCode)
+			// An invalid flag value is a mistake in the command line.
+			if exitCode != 2 {
+				t.Fatalf("exit code = %d, want 2", exitCode)
 			}
 			for _, want := range []string{"invalid --server", "http://"} {
 				if !strings.Contains(stderr, want) {
@@ -240,8 +241,9 @@ func TestUsageIsStillPrintedForCommandLineMistakes(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			_, stderr, exitCode := runCLI(t, tt.args...)
 
-			if exitCode != 1 {
-				t.Fatalf("exit code = %d, want 1", exitCode)
+			// As in thorlens, a mistake in the command line exits with 2.
+			if exitCode != 2 {
+				t.Fatalf("exit code = %d, want 2", exitCode)
 			}
 			for _, want := range []string{tt.wantErr, "Usage:"} {
 				if !strings.Contains(stderr, want) {

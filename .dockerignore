@@ -1,0 +1,37 @@
+# Everything the image build does not read. Case data, raw logs, agent
+# configuration and credentials must never reach a build context.
+.git
+.github/workflows
+.claude
+.codex
+.vscode
+.env
+.envrc
+
+/cases
+/case-backups
+/cases-review
+/config
+/demo-logs
+/logs
+/output
+/references
+/testdata
+/docs
+/images
+/tools
+/dist
+*.log
+
+/thorlens
+/thorlens-agents
+/thorlens.exe
+/thorlens-agents.exe
+*.test
+
+**/node_modules
+/web/dist
+/web/.vite
+/internal/server/static/dist
+**/*.tsbuildinfo
+**/__pycache__

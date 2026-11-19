@@ -195,12 +195,13 @@ func unmarshalFresh(data []byte, schema interface{}) error {
 }
 
 // decodeStructuredResponse decodes a model answer into schema. The answer is
-// the first JSON object or array in text that decodes into schema, so prose,
-// a placeholder such as {json}, or a value of another shape before it does
-// not hide it, and code fences need no special case. Each bracket group is
-// tried as a whole and passed over as a whole, and the search ends at one
-// that is not closed, so no part of a broken or cut-off answer is taken for
-// the answer. Reasoning is not the answer: a group that ends before the first
+// the last JSON object or array in text that decodes into schema: a model
+// that writes an example or a draft first ends with its answer, and prose, a
+// placeholder such as {json}, or a value of another shape around it does not
+// hide it, and code fences need no special case. Each bracket group is tried
+// as a whole and passed over as a whole, and the search ends at one that is
+// not closed, so no part of a broken or cut-off answer is taken for the
+// answer. Reasoning is not the answer: a group that ends before the first
 // </think>, or starts after an unclosed <think>, is passed over, such as a
 // draft of the answer.
 func decodeStructuredResponse(text string, schema interface{}) error {
@@ -213,9 +214,11 @@ func decodeStructuredResponse(text string, schema interface{}) error {
 	}
 
 	// The error reported is that of the longest candidate, the most likely
-	// attempt at the answer.
+	// attempt at the answer. schema keeps the last candidate that decoded:
+	// unmarshalFresh changes it only when a candidate decodes.
 	var bestErr error
 	bestLength := 0
+	decoded := false
 	for start := 0; start < limit; {
 		offset := strings.IndexAny(text[start:limit], "{[")
 		if offset < 0 {
@@ -237,7 +240,9 @@ func decodeStructuredResponse(text string, schema interface{}) error {
 
 		err := unmarshalFresh([]byte(candidate), schema)
 		if err == nil {
-			return nil
+			decoded = true
+			start = end
+			continue
 		}
 		if start < reasoningEnd {
 			// A bracket in the reasoning that the reasoning does not close.
@@ -254,6 +259,9 @@ func decodeStructuredResponse(text string, schema interface{}) error {
 		start = end
 	}
 
+	if decoded {
+		return nil
+	}
 	if bestErr == nil {
 		if reasoningEnd >= 0 || limit < len(text) {
 			return errors.New("invalid JSON: no JSON object or array after the reasoning")

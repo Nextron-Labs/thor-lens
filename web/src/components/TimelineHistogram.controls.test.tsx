@@ -154,7 +154,7 @@ function stubContainerBox() {
   return { container, xOf: (index: number) => contentLeft + index * (barWidth + 1) + barWidth / 2 };
 }
 
-const selectedBars = () => bucketCells().map((cell) => cell.style.opacity === '1');
+const selectedBars = () => bucketCells().map((cell) => cell.dataset.selected === 'true');
 
 describe('TimelineHistogram header', () => {
   it.each([
@@ -545,17 +545,25 @@ describe('TimelineHistogram chart states', () => {
 
 describe('TimelineHistogram width', () => {
   it('reports how many bars fit the measured width and sizes the bars to it', () => {
+    // Each width is a resize of its own: the chart settles before the next.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const settledWidth = (width: number) => {
+      reportWidth(width);
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+    };
     const onMaxBucketsChange = vi.fn();
     renderHistogram({ buckets: COUNT_FILTERED, onMaxBucketsChange });
 
-    reportWidth(400);
+    settledWidth(400);
     expect(onMaxBucketsChange).toHaveBeenLastCalledWith(131);
     // No room for the empty bucket between: the server's two buckets, at the
     // smallest width.
-    reportWidth(0);
+    settledWidth(0);
     expect(onMaxBucketsChange).toHaveBeenLastCalledWith(1);
     expect(bucketCells().map((cell) => cell.style.width)).toEqual(['2px', '2px']);
-    reportWidth(60);
+    settledWidth(60);
     expect(onMaxBucketsChange).toHaveBeenLastCalledWith(17);
     expect(bucketCells()[0].style.width).toBe('12.25px');
   });
@@ -606,7 +614,7 @@ describe('TimelineHistogram height handle', () => {
     renderHistogram({ buckets: COUNT_FILTERED });
 
     fireEvent.mouseDown(separator(), { clientY: 100 });
-    expect(separator().style.background).toBe('var(--mantine-color-forensicBlue-5)');
+    expect(separator().style.backgroundColor).toBe('var(--mantine-color-forensicBlue-5)');
     fireEvent.mouseMove(document, { clientY: 150 });
     expect(separator().getAttribute('aria-valuenow')).toBe('170');
     expect(chart()!.style.height).toBe('170px');
@@ -616,7 +624,7 @@ describe('TimelineHistogram height handle', () => {
     expect(separator().getAttribute('aria-valuenow')).toBe('40');
 
     fireEvent.mouseUp(document);
-    expect(separator().style.background).toBe('var(--mantine-color-dark-5)');
+    expect(separator().style.backgroundColor).toBe('var(--mantine-color-dark-5)');
     fireEvent.mouseMove(document, { clientY: 150 });
     expect(separator().getAttribute('aria-valuenow')).toBe('40');
   });
@@ -635,9 +643,9 @@ describe('TimelineHistogram height handle', () => {
     renderHistogram({ buckets: COUNT_FILTERED });
 
     fireEvent.mouseEnter(separator());
-    expect(separator().style.background).toBe('var(--mantine-color-forensicBlue-5)');
+    expect(separator().style.backgroundColor).toBe('var(--mantine-color-forensicBlue-5)');
     fireEvent.mouseLeave(separator());
-    expect(separator().style.background).toBe('var(--mantine-color-dark-5)');
+    expect(separator().style.backgroundColor).toBe('var(--mantine-color-dark-5)');
   });
 });
 

@@ -198,7 +198,7 @@ func (h *APIHandler) requireEvent(w http.ResponseWriter, r *http.Request, eventI
 		if requestCancelled(w, r) {
 			return false
 		}
-		writeError(w, http.StatusInternalServerError, "failed to verify event ID")
+		writeInternalError(w, r, "failed to verify event ID", err)
 		return false
 	}
 	if !exists {
@@ -208,10 +208,10 @@ func (h *APIHandler) requireEvent(w http.ResponseWriter, r *http.Request, eventI
 	return true
 }
 
-func (h *APIHandler) requireSelection(w http.ResponseWriter, selectionID int64) bool {
+func (h *APIHandler) requireSelection(w http.ResponseWriter, r *http.Request, selectionID int64) bool {
 	exists, err := h.annotations.SelectionExists(selectionID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to verify selection ID")
+		writeInternalError(w, r, "failed to verify selection ID", err)
 		return false
 	}
 	if !exists {

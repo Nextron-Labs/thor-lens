@@ -27,6 +27,8 @@ import { formatAbsoluteTime, formatCount, formatRelativeTime } from '../utils/fo
 import {
   recentScanOrder,
   scanCompletion,
+  scanKindDescription,
+  scanKindLabel,
   scanHealth,
   scanIsComplete,
   scanRowKey,
@@ -180,6 +182,17 @@ interface ScanRowContext {
   onRequestRemoval: (scan: IngestScanSummary) => void;
 }
 
+// Marks a row that is no scan of a host: what a Thunderstorm service sent.
+function ScanKindBadge({ scan }: { scan: IngestScanSummary }) {
+  const label = scanKindLabel(scan);
+  if (!label) return null;
+  return (
+    <Tooltip label={scanKindDescription(scan)} multiline maw={380} withArrow>
+      <Badge size="xs" variant="outline" color="grape" mt={2} tabIndex={0}>{label}</Badge>
+    </Tooltip>
+  );
+}
+
 function scanCell(kind: ScanColumnKind, scan: IngestScanSummary, row: ScanRowContext): ReactNode {
   const { hostname } = row;
   switch (kind) {
@@ -201,6 +214,7 @@ function scanCell(kind: ScanColumnKind, scan: IngestScanSummary, row: ScanRowCon
               >
                 {scan.scan_id || 'Scan ID not identified'}
               </Text>
+              <ScanKindBadge scan={scan} />
               <ScanSender scan={scan} />
             </Box>
           </Group>
@@ -211,7 +225,10 @@ function scanCell(kind: ScanColumnKind, scan: IngestScanSummary, row: ScanRowCon
         <Table.Td key={kind}>
           <Group gap={7} wrap="nowrap">
             <HostSwatch hostname={hostname} />
-            <Text size="xs" fw={700} ff="monospace" truncate title={hostname}>{hostname}</Text>
+            <Box style={{ minWidth: 0 }}>
+              <Text size="xs" fw={700} ff="monospace" truncate title={hostname}>{hostname}</Text>
+              <ScanKindBadge scan={scan} />
+            </Box>
           </Group>
         </Table.Td>
       );

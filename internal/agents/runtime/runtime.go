@@ -91,6 +91,7 @@ func ResolveProvider(cfg *config.Config) (Provider, error) {
 type Limits struct {
 	MaxRuntime       time.Duration
 	MaxLLMCalls      int
+	MaxLLMTokens     int64
 	MaxActions       int
 	MaxTodos         int
 	MaxSteps         int
@@ -108,6 +109,7 @@ func ResolveLimits(sc *scenario.Scenario, requestedMaxActions int) Limits {
 	limits := Limits{
 		MaxRuntime:       engine.DefaultMaxRuntime,
 		MaxLLMCalls:      engine.DefaultMaxLLMCalls,
+		MaxLLMTokens:     engine.DefaultMaxLLMTokens,
 		MaxActions:       engine.DefaultMaxActions,
 		MaxTodos:         engine.DefaultMaxTodos,
 		MaxDepth:         engine.DefaultMaxDepth,
@@ -119,6 +121,9 @@ func ResolveLimits(sc *scenario.Scenario, requestedMaxActions int) Limits {
 		}
 		if sc.Limits.MaxLLMCalls > 0 {
 			limits.MaxLLMCalls = sc.Limits.MaxLLMCalls
+		}
+		if sc.Limits.MaxLLMTokens > 0 {
+			limits.MaxLLMTokens = sc.Limits.MaxLLMTokens
 		}
 		if sc.Limits.MaxTotalActions > 0 {
 			limits.MaxActions = sc.Limits.MaxTotalActions
@@ -149,6 +154,9 @@ func ResolveLimits(sc *scenario.Scenario, requestedMaxActions int) Limits {
 // configuration nor the scenario.
 type EngineOptions struct {
 	MCPServerURL string
+	// MCPAuthToken is the access token of a THOR Lens service that asks for
+	// one; the MCP client sends it as a bearer token.
+	MCPAuthToken string
 	// RunToken is the token of the run's registration, which the MCP client
 	// sends with every call so that the run's annotations are attributed.
 	RunToken string
@@ -167,6 +175,7 @@ type EngineOptions struct {
 func BuildEngineConfig(cfg *config.Config, provider Provider, limits Limits, opts EngineOptions) engine.EngineConfig {
 	return engine.EngineConfig{
 		MCPServerURL:       opts.MCPServerURL,
+		MCPAuthToken:       opts.MCPAuthToken,
 		RunToken:           opts.RunToken,
 		LLMProvider:        provider.ID,
 		LLMConfig:          provider.Config,
@@ -174,6 +183,7 @@ func BuildEngineConfig(cfg *config.Config, provider Provider, limits Limits, opt
 		DebugMode:          opts.Debug,
 		MaxRuntime:         limits.MaxRuntime,
 		MaxLLMCalls:        limits.MaxLLMCalls,
+		MaxLLMTokens:       limits.MaxLLMTokens,
 		MaxActions:         limits.MaxActions,
 		MaxTodos:           limits.MaxTodos,
 		MaxSteps:           limits.MaxSteps,

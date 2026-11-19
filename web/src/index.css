@@ -14,6 +14,9 @@ body {
   overflow: hidden;
   color: var(--mantine-color-dark-0);
   font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
 }
 
 .setup-page {
@@ -122,7 +125,6 @@ body {
   background: var(--mantine-color-dark-5);
   border: 2px solid var(--mantine-color-dark-9);
   border-radius: 8px;
-  box-shadow: 0 0 10px rgba(18, 205, 244, 0.28);
 }
 
 ::-webkit-scrollbar-thumb:hover {
@@ -131,22 +133,18 @@ body {
 
 .json-key {
   color: #80ebff;
-  text-shadow: 0 0 8px rgba(128, 235, 255, 0.22);
 }
 
 .json-string {
   color: #a9ff82;
-  text-shadow: 0 0 8px rgba(169, 255, 130, 0.2);
 }
 
 .json-number {
   color: #ffd21f;
-  text-shadow: 0 0 8px rgba(255, 210, 31, 0.22);
 }
 
 .json-boolean {
   color: #df99ff;
-  text-shadow: 0 0 8px rgba(223, 153, 255, 0.22);
 }
 
 .json-null {
@@ -237,12 +235,10 @@ body {
 
 .structured-value--string {
   color: var(--mantine-color-forensicGreen-2);
-  text-shadow: 0 0 8px rgba(169, 255, 130, 0.12);
 }
 
 .structured-value--number {
   color: var(--mantine-color-forensicYellow-2);
-  text-shadow: 0 0 8px rgba(255, 210, 31, 0.12);
 }
 
 .structured-value--boolean {
@@ -420,7 +416,7 @@ body {
   color: var(--mantine-color-forensicBlue-2);
   background: var(--mantine-color-dark-8);
   font-family: var(--mantine-font-family-monospace);
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.045em;
   text-transform: uppercase;
@@ -506,7 +502,6 @@ body {
   font-weight: 700;
   line-height: 1.35;
   overflow-wrap: anywhere;
-  text-shadow: 0 0 9px rgba(169, 255, 130, 0.12);
 }
 
 .reason-primary-description {
@@ -563,7 +558,7 @@ body {
 }
 
 .matched-string-meta > .mantine-Text-root {
-  font-size: 9px;
+  font-size: 10px;
   line-height: 1.35;
 }
 

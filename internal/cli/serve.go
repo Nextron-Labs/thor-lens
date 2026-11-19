@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/NextronSystems/thor-lens/internal/ingest"
@@ -23,6 +24,8 @@ var (
 	serveMCPPort              int
 	serveMCPLegacySSE         bool
 	serveScenarioDir          string
+	serveDataDir              string
+	serveMaxAgentRuns         int
 	serveIngestListen         string
 	serveIngestSenderAddress  string
 	serveIngestCase           string
@@ -33,6 +36,10 @@ var (
 	serveIngestMaxConnections int
 
 	serveIngestMaxConnectionsPerSource int
+
+	serveBindAddress   string
+	serveAuthTokenFile string
+	serveNoAuth        bool
 )
 
 // The receiver limits, see server.IngestLimits; byte limits in MiB.
@@ -42,6 +49,12 @@ var (
 	serveIngestMaxDiagnosticsMiB     int64
 	serveIngestMaxSessionMiB         int64
 	serveIngestMinFreeMiB            int64
+)
+
+// The query engine's resources, see server.Config.QueryOptions.
+var (
+	serveQueryMemoryMiB int64
+	serveQueryTempDir   string
 )
 
 var serveCmd = &cobra.Command{
@@ -64,9 +77,28 @@ MCP:
   - Streamable HTTP at /mcp (preferred) on the web UI port
   - --mcp-legacy-sse also serves the legacy SSE transport at /mcp/sse and
     /mcp/message for older clients; it is off by default
-  - --mcp-port N serves them on a separate loopback-only port, 0 disables MCP
+  - --mcp-port N serves them on a separate port of --bind-address, 0
+    disables MCP
   - --mcp-stdio serves MCP over stdio for the --case only, without the web
-    server`,
+    server
+
+Modes:
+  - Workstation, the default: imported THOR logs, with the web interface and
+    MCP on 127.0.0.1 without a login, for the analyst on this system
+  - Service: --ingest-listen, --bind-address or both, as the container image
+    sets them. Other systems send THOR scans to the receiver, or reach MCP
+    and the web interface with the access token
+
+Network access:
+  - --bind-address 0.0.0.0 makes the web interface and MCP reachable from
+    other systems, as a container needs it. Every request then needs the
+    access token: a browser asks for it on a sign-in page, MCP clients send
+    "Authorization: Bearer <token>"
+  - The token comes from THORLENS_AUTH_TOKEN, from --auth-token-file, or
+    from <data-dir>/config/auth-token, which serve writes with a new token
+    and prints once when the file is missing
+  - The connection is not encrypted; put a TLS reverse proxy in front of it
+    on a network that is not trusted`,
 	Example: `  thorlens serve
   thorlens serve --cases-dir ./investigations
   thorlens serve --case ./cases/demo
@@ -76,6 +108,8 @@ MCP:
   thorlens serve --case ./cases/demo --port 8080 --mcp-port 9091
   thorlens serve --ingest-listen 192.168.1.20:9443
   thorlens serve --ingest-listen 127.0.0.1:9443
+  thorlens serve --bind-address 0.0.0.0 --ingest-listen 0.0.0.0:9443 \
+    --ingest-sender-address lens.example.org:9443
   thorlens serve --ingest-listen 0.0.0.0:9443 \
     --ingest-sender-address lens.example.org:9443 \
     --ingest-tls-cert ./receiver.crt --ingest-tls-key ./receiver.key \
@@ -86,12 +120,17 @@ MCP:
 
 func init() {
 	serveCmd.Flags().StringVarP(&serveCase, "case", "c", "", "Path to a case directory to open immediately")
-	serveCmd.Flags().StringVar(&serveCasesDir, "cases-dir", defaultCasesDir, "Directory containing cases and receiving browser imports")
+	serveCmd.Flags().StringVar(&serveCasesDir, "cases-dir", "", "Directory containing cases and receiving browser imports (default: <data-dir>/cases)")
 	serveCmd.Flags().IntVarP(&servePort, "port", "p", 8080, "HTTP server port")
+	serveCmd.Flags().StringVar(&serveBindAddress, "bind-address", "127.0.0.1", "IP address the web interface and MCP listen on; 0.0.0.0 or :: for every interface, as in a container. Any address beyond loopback needs the access token")
+	serveCmd.Flags().StringVar(&serveAuthTokenFile, "auth-token-file", "", "File with the access token every request must carry, as a bearer token or from the sign-in page of the web interface (at least 16 characters; "+server.AccessTokenEnv+" in the environment sets it too). Default beyond loopback: <data-dir>/config/auth-token, written with a new token when it is missing")
+	serveCmd.Flags().BoolVar(&serveNoAuth, "no-auth", false, "Serve a --bind-address beyond loopback without the access token. Only requests addressed to 127.0.0.1 or localhost are answered, as through a published container port (-p 127.0.0.1:8080:8080) or an SSH tunnel")
 	serveCmd.Flags().BoolVar(&serveMCPStdio, "mcp-stdio", false, "Enable MCP server over stdio for compatible MCP clients. When enabled, only MCP is available, no HTTP server.")
-	serveCmd.Flags().IntVar(&serveMCPPort, "mcp-port", -1, "MCP HTTP port (default=same as the web UI, 0=disabled, N=separate loopback-only port). Preferred endpoint: http://127.0.0.1:<port>/mcp")
+	serveCmd.Flags().IntVar(&serveMCPPort, "mcp-port", -1, "MCP HTTP port (default=same as the web UI, 0=disabled, N=separate port on --bind-address). Preferred endpoint: http://127.0.0.1:<port>/mcp")
 	serveCmd.Flags().BoolVar(&serveMCPLegacySSE, "mcp-legacy-sse", false, "Also serve the legacy MCP SSE transport at /mcp/sse and /mcp/message for older clients (off by default; prefer /mcp)")
-	serveCmd.Flags().StringVar(&serveScenarioDir, "scenario-dir", "", "Path to scenarios directory (default: ./scenarios)")
+	serveCmd.Flags().StringVar(&serveScenarioDir, "scenario-dir", "", "Path to scenarios directory (default: <data-dir>/scenarios)")
+	serveCmd.Flags().StringVar(&serveDataDir, "data-dir", "", "Directory for the agent configuration (config/), the scenarios (scenarios/) and the cases (cases/) (default: the working directory)")
+	serveCmd.Flags().IntVar(&serveMaxAgentRuns, "max-agent-runs", server.DefaultMaxAgentRuns, fmt.Sprintf("Agent runs that may be active at once (1-%d); a start over it is refused with 429", server.MaxAgentRunsLimit))
 	serveCmd.Flags().StringVar(&serveIngestListen, "ingest-listen", "", "Listen address for receiving THOR Syslog JSON/SYSLOGJSON (accepts every reachable source over TCP without TLS encryption by default)")
 	serveCmd.Flags().StringVar(&serveIngestSenderAddress, "ingest-sender-address", "", "Address THOR senders should connect to when it differs from the listen address, for example with Docker, NAT, or port forwarding")
 	serveCmd.Flags().StringVar(&serveIngestCase, "ingest-case", "", "Case name for received logs (default: resume one unfinished automatic session or create live-thor-network-YYYY-MM-DD[-N])")
@@ -102,15 +141,24 @@ func init() {
 	serveCmd.Flags().IntVar(&serveIngestMaxConnections, "ingest-max-connections", 1024, "Maximum concurrent THOR sender connections (1-65536)")
 	serveCmd.Flags().IntVar(&serveIngestMaxConnectionsPerSource, "ingest-max-connections-per-source", 0, "Maximum concurrent THOR sender connections from one source IP address (1 to --ingest-max-connections; 0, the default, means half of --ingest-max-connections)")
 	serveCmd.Flags().IntVar(&serveIngestMaxScans, "ingest-max-scans", ingest.DefaultMaxScans, "Maximum THOR scans one receive session holds; records of further scans are refused, kept as diagnostics and counted")
-	serveCmd.Flags().IntVar(&serveIngestMaxScansPerConnection, "ingest-max-scans-per-connection", ingest.DefaultMaxScansPerConnection, "Maximum THOR scans one sender connection carries; records of further scans are refused, kept as diagnostics and counted")
+	serveCmd.Flags().IntVar(&serveIngestMaxScansPerConnection, "ingest-max-scans-per-connection", ingest.DefaultMaxScansPerConnection, "Maximum THOR scans one sender connection carries; records of further scans are refused, kept as diagnostics and counted. The connection of a Thunderstorm service is exempt")
 	serveCmd.Flags().Int64Var(&serveIngestMaxDiagnosticsMiB, "ingest-max-diagnostics-mib", ingest.DefaultMaxDiagnosticBytes>>20, "MiB of rejected frames a receive session keeps as diagnostics; later ones are only counted")
 	serveCmd.Flags().Int64Var(&serveIngestMaxSessionMiB, "ingest-max-session-mib", 0, "MiB a receive session may store before receipt pauses until scans are removed (0: no limit)")
 	serveCmd.Flags().Int64Var(&serveIngestMinFreeMiB, "ingest-min-free-mib", 1024, "Free MiB to leave on the disk of the cases directory; below it receipt pauses until there is room again (0: no check)")
+	serveCmd.Flags().Int64Var(&serveQueryMemoryMiB, "query-memory-mib", 0, "MiB of memory each query engine may hold before it spills to --query-temp-dir (0: half of the machine's memory)")
+	serveCmd.Flags().StringVar(&serveQueryTempDir, "query-temp-dir", "", "Directory for the temporary files of queries that do not fit into memory (default: the operating system's temporary directory)")
 }
 
 func runServe(cmd *cobra.Command, args []string) error {
-	cfg := buildServerConfig()
-	var err error
+	// A server.Config without the setting gets the default; the flag must
+	// name a cap.
+	if serveMaxAgentRuns < 1 {
+		return usageErrorf("--max-agent-runs must be between 1 and %d", server.MaxAgentRunsLimit)
+	}
+	cfg, err := server.ResolveRuntimePaths(buildServerConfig())
+	if err != nil {
+		return err
+	}
 	cfg, err = server.ApplyReceiverDefaults(cfg)
 	if err != nil {
 		return err
@@ -118,9 +166,13 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if err := validateServeConfig(cfg); err != nil {
 		return err
 	}
+	// The banner names the access token setup, and shows a new token once.
+	if cfg, err = server.ResolveAccess(cfg); err != nil {
+		return &usageError{err: err}
+	}
 
 	logEvent := log.Info().
-		Str("cases_dir", serveCasesDir).
+		Str("cases_dir", cfg.CasesDir).
 		Int("port", servePort).
 		Bool("mcp_stdio", serveMCPStdio)
 	if serveCase != "" {
@@ -189,6 +241,12 @@ func buildServerConfig() server.Config {
 		MCPPort:              serveMCPPort,
 		MCPLegacySSE:         serveMCPLegacySSE,
 		ScenarioDir:          serveScenarioDir,
+		DataDir:              serveDataDir,
+		BindAddress:          serveBindAddress,
+		AuthToken:            os.Getenv(server.AccessTokenEnv),
+		AuthTokenFile:        serveAuthTokenFile,
+		NoAuth:               serveNoAuth,
+		MaxAgentRuns:         serveMaxAgentRuns,
 		IngestListen:         serveIngestListen,
 		IngestSenderAddress:  serveIngestSenderAddress,
 		IngestCase:           serveIngestCase,
@@ -205,6 +263,8 @@ func buildServerConfig() server.Config {
 			MaxSessionBytes:    mebibytes(serveIngestMaxSessionMiB),
 			MinFreeBytes:       mebibytes(serveIngestMinFreeMiB),
 		},
+		QueryMemoryMiB: serveQueryMemoryMiB,
+		QueryTempDir:   serveQueryTempDir,
 	}
 }
 
@@ -215,6 +275,24 @@ func mebibytes(count int64) int64 {
 		return -1
 	}
 	return count << 20
+}
+
+// printRuntimePaths prints where the service keeps its cases, scenarios and
+// agent configuration, and what its queries may use; runServe resolved the
+// paths to absolute ones. A configuration without a data directory has the
+// cases directory only.
+func printRuntimePaths(stdout io.Writer, cfg server.Config) {
+	fmt.Fprintf(stdout, "   Cases: %s\n", cfg.CasesDir)
+	if cfg.DataDir == "" {
+		return
+	}
+	fmt.Fprintf(stdout, "   Scenarios: %s\n", cfg.ScenarioDir)
+	fmt.Fprintf(stdout, "   Agent configuration: %s\n", cfg.AgentConfigPath())
+	if memory := cfg.QueryMemoryLimitMiB(); memory > 0 {
+		fmt.Fprintf(stdout, "   Query memory: %d MiB per engine, temporary files in %s\n", memory, cfg.QueryTempDir)
+	} else {
+		fmt.Fprintf(stdout, "   Query temporary files: %s\n", cfg.QueryTempDir)
+	}
 }
 
 // printServeBanner prints what the service serves. receiver is the state of
@@ -228,11 +306,14 @@ func printServeBanner(stdout, stderr io.Writer, cfg server.Config, receiver *ser
 
 	fmt.Fprintln(stdout, "\n🔍 THOR Lens Server")
 	if cfg.CaseDir != "" {
-		fmt.Fprintf(stdout, "   Case: %s\n", cfg.CaseDir)
-	} else {
-		fmt.Fprintf(stdout, "   Cases: %s\n", cfg.CasesDir)
+		caseDir := cfg.CaseDir
+		if absolute, err := filepath.Abs(caseDir); err == nil {
+			caseDir = absolute
+		}
+		fmt.Fprintf(stdout, "   Case: %s\n", caseDir)
 	}
-	fmt.Fprintf(stdout, "   URL:  http://127.0.0.1:%d\n", cfg.Port)
+	printRuntimePaths(stdout, cfg)
+	printServeAddress(stdout, cfg)
 	if cfg.IngestListen != "" {
 		scheme := "tcp"
 		transport := "TCP without TLS encryption"
@@ -280,7 +361,81 @@ func printServeBanner(stdout, stderr io.Writer, cfg server.Config, receiver *ser
 			fmt.Fprintf(stdout, "   MCP legacy SSE: %s/sse\n", endpoint)
 		}
 	}
+	printAccessToken(stdout, cfg)
 	fmt.Fprintln(stdout)
+}
+
+// printServeAddress prints where the web interface listens, the mode and
+// whether a request needs the access token; printAccessToken explains it.
+func printServeAddress(stdout io.Writer, cfg server.Config) {
+	bind := strings.TrimSpace(cfg.BindAddress)
+	if bind == "" {
+		bind = "127.0.0.1"
+	}
+	ip := net.ParseIP(strings.Trim(bind, "[]"))
+	port := strconv.Itoa(cfg.Port)
+	beyondLoopback := ip != nil && !ip.IsLoopback()
+	switch {
+	case ip == nil || !beyondLoopback:
+		fmt.Fprintf(stdout, "   URL:  http://%s\n", net.JoinHostPort(bind, port))
+	case ip.IsUnspecified():
+		fmt.Fprintf(stdout, "   URL:  http://<address of this system>:%s (listening on every interface, %s)\n", port, net.JoinHostPort(bind, port))
+	default:
+		fmt.Fprintf(stdout, "   URL:  http://%s\n", net.JoinHostPort(bind, port))
+	}
+
+	switch {
+	case cfg.OperatingMode() != server.ModeService:
+		fmt.Fprintln(stdout, "   Mode: workstation (imported files; the web interface and MCP are reachable on this system only)")
+	case !beyondLoopback:
+		// The receiver alone makes it a service.
+		fmt.Fprintln(stdout, "   Mode: service (receives THOR scans; the web interface and MCP are reachable on this system only)")
+	case cfg.ReceivesScans():
+		fmt.Fprintln(stdout, "   Mode: service (receives THOR scans; the web interface and MCP are reachable from other systems)")
+	default:
+		fmt.Fprintln(stdout, "   Mode: service (the web interface and MCP are reachable from other systems)")
+	}
+
+	switch {
+	case cfg.Access.Required:
+		fmt.Fprintln(stdout, "   Access: the web interface, the API and MCP need the access token (see below)")
+	case beyondLoopback:
+		fmt.Fprintln(stdout, "   Access: no token (--no-auth). Only requests addressed to 127.0.0.1 or localhost are answered")
+	}
+}
+
+// printAccessToken ends the banner of a service with an access token with
+// what the token is and how a browser and a client present it. It shows the
+// token itself only when this start wrote it, once, and otherwise where it
+// is kept.
+func printAccessToken(stdout io.Writer, cfg server.Config) {
+	if !cfg.Access.Required {
+		return
+	}
+	fmt.Fprintln(stdout)
+	switch {
+	case cfg.Access.Generated:
+		fmt.Fprintln(stdout, "   Access token (new, shown only this once):")
+		fmt.Fprintln(stdout)
+		fmt.Fprintf(stdout, "       %s\n", cfg.AuthToken)
+		fmt.Fprintln(stdout)
+	case cfg.Access.TokenFile != "":
+		fmt.Fprintf(stdout, "   Access token: not shown again, it is kept in %s\n", cfg.Access.TokenFile)
+	default:
+		fmt.Fprintf(stdout, "   Access token: the one set in %s\n", server.AccessTokenEnv)
+	}
+	fmt.Fprintln(stdout, "   The access token is the password of this service. There is no user name.")
+	fmt.Fprintln(stdout, "     Browser:   open the URL and paste the token on the sign-in page")
+	fmt.Fprintln(stdout, "     MCP, API:  send the header \"Authorization: Bearer <token>\"")
+	switch {
+	case cfg.Access.Generated:
+		fmt.Fprintf(stdout, "     Later:     it is kept in %s; delete that file and restart for a new token\n", cfg.Access.TokenFile)
+	case cfg.Access.TokenFile != "":
+		// A later start does not show the token, and the log of the start
+		// that did may be gone, as after a container was replaced.
+		fmt.Fprintf(stdout, "     Read it:   cat %s\n", cfg.Access.TokenFile)
+		fmt.Fprintf(stdout, "                in a container: docker exec <container> cat %s\n", cfg.Access.TokenFile)
+	}
 }
 
 func receiverAcceptsAnyReachableSource(listen string, allowedCIDRs []string) bool {

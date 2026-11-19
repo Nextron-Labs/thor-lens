@@ -11,7 +11,6 @@ import {
   ActionIcon,
   Tooltip,
   Collapse,
-  ScrollArea,
   Button,
 } from '@mantine/core';
 import {
@@ -23,7 +22,6 @@ import {
   IconCheck,
   IconX,
   IconClock,
-  IconBrain,
   IconTrash,
   IconAlertTriangle,
   IconRestore,
@@ -34,31 +32,33 @@ import {
   stopAgentRun, 
   pauseAgentRun, 
   resumeAgentRun, 
-  getAgentThinking, 
   getAgentProgress,
   deleteAgentRun,
   revertAgentRunAnnotations,
-  type ThinkingEntry,
   type AgentProgress,
 } from '../api/agents';
 import { usePolling } from '../hooks/usePolling';
 import { formatCount, formatTokenCount } from '../utils/agentBudget';
-import { formatUtcDateTime, formatUtcTime } from '../utils/eventTime';
+import { formatUtcDateTime } from '../utils/eventTime';
 import { getThorScoreColor } from '../utils/thorScore';
-import { DeleteRunModal, UndoRunModal, type UndoRunResult } from './AgentRunModals';
+import { DeleteRunModal, StopRunModal, UndoRunModal, type UndoRunResult } from './AgentRunModals';
+import { AgentRunTrace } from './AgentRunTrace';
 
 interface AgentRunCardProps {
   run: AgentRun;
   // What the run left in the case; absent until it is loaded.
   outcome?: AgentRunOutcome;
+  // The outcome is loading, or failed to load and why.
+  outcomeLoading?: boolean;
+  outcomeError?: string;
+  // Loads the run's outcome again after a failure.
+  onRetryOutcome?: (runId: string) => void;
   onStop?: () => void;
   onDelete?: () => void;
   onAnnotationsReverted?: () => void | Promise<void>;
   // Opens the Case view on the run's items.
   onViewInCase?: (run: AgentRun) => void;
 }
-
-const PERSISTED_TRACE_ENTRY_LIMIT = 200;
 
 // The server answers 404 with "run not found: <id>" for a run it does not
 // have. Other 404s, such as a server without the agent routes, are failures.
@@ -169,10 +169,16 @@ function outcomeHeading(run: AgentRun): string {
 function RunOutcome({
   run,
   outcome,
+  loading,
+  error,
+  onRetry,
   onViewInCase,
 }: {
   run: AgentRun;
   outcome?: AgentRunOutcome;
+  loading?: boolean;
+  error?: string;
+  onRetry?: (runId: string) => void;
   onViewInCase?: (run: AgentRun) => void;
 }) {
   const headingId = useId();
@@ -199,7 +205,7 @@ function RunOutcome({
       summary = 'No findings: the run left no assessments or annotations in the case.';
     }
   }
-  if (summary === null) return null;
+  if (summary === null && !loading && !error) return null;
   const caseItems = !run.dry_run && run.status !== 'pending' && outcome ? outcome.case_events : 0;
   const top = caseItems > 0 && outcome ? outcome.top : [];
 
@@ -216,12 +222,38 @@ function RunOutcome({
             color="forensicBlue"
             leftSection={<IconListDetails size={12} />}
             onClick={() => onViewInCase(run)}
+            // A 24 px target (WCAG 2.5.8); compact-xs is 22.
+            style={{ '--button-height': '24px' }}
           >
             View in Case
           </Button>
         ) : null}
       </Group>
-      <Text size="sm" fw={600}>{summary}</Text>
+      {summary !== null ? (
+        <Text size="sm" fw={600}>{summary}</Text>
+      ) : loading && !error ? (
+        <Text size="xs" c="dimmed">Loading the outcome…</Text>
+      ) : null}
+      {error ? (
+        <Group gap="xs" wrap="nowrap" align="flex-start">
+          <Text size="xs" c="forensicRed.4" style={{ minWidth: 0 }}>
+            {`The outcome could not be loaded: ${error}`}
+          </Text>
+          {onRetry ? (
+            <Button
+              size="compact-xs"
+              variant="light"
+              color="gray"
+              aria-label="Retry loading the outcome"
+              loading={loading}
+              onClick={() => onRetry(run.run_id)}
+              style={{ flexShrink: 0 }}
+            >
+              Retry
+            </Button>
+          ) : null}
+        </Group>
+      ) : null}
       {caseItems > 0 && outcome ? (
         <Text size="xs" c="dimmed">
           {`Review: ${formatCount(outcome.decisions.open)} open · ${formatCount(outcome.decisions.confirmed)} confirmed · ${formatCount(outcome.decisions.dismissed)} dismissed`}
@@ -329,80 +361,46 @@ function getStatusIcon(status: AgentRun['status']) {
   }
 }
 
-function getPhaseColor(phase: string): string {
-  switch (phase) {
-    case 'planning':
-      return 'blue';
-    case 'querying':
-      return 'cyan';
-    case 'analyzing':
-      return 'violet';
-    case 'deciding':
-      return 'yellow';
-    case 'acting':
-      return 'green';
-    case 'checking':
-      return 'purple';
-    case 'skipping':
-      return 'orange';
-    case 'paused':
-      return 'gray';
-    case 'error':
-      return 'red';
-    case 'complete':
-      return 'teal';
-    default:
-      return 'gray';
-  }
-}
-
 // Memoized: the page polls the run list every few seconds and keeps the
 // object of a run that did not change, so only changed runs re-render.
 export const AgentRunCard = memo(function AgentRunCard({
   run,
   outcome,
+  outcomeLoading,
+  outcomeError,
+  onRetryOutcome,
   onStop,
   onDelete,
   onAnnotationsReverted,
   onViewInCase,
 }: AgentRunCardProps) {
   const [expanded, setExpanded] = useState(false);
-  const [thinkingExpanded, setThinkingExpanded] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [pausing, setPausing] = useState(false);
   const [resuming, setResuming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [reverting, setReverting] = useState(false);
-  const [thinkingLog, setThinkingLog] = useState<ThinkingEntry[]>([]);
-  const [thinkingLoaded, setThinkingLoaded] = useState(false);
-  const [thinkingError, setThinkingError] = useState<string | null>(null);
-  const [thinkingTruncated, setThinkingTruncated] = useState(false);
   const [progress, setProgress] = useState<AgentProgress | null>(null);
   const [isPaused, setIsPaused] = useState(false);
   const [controlError, setControlError] = useState<string | null>(null);
-  const [confirming, setConfirming] = useState<'delete' | 'undo' | null>(null);
+  const [confirming, setConfirming] = useState<'stop' | 'delete' | 'undo' | null>(null);
   const [confirmError, setConfirmError] = useState<string | null>(null);
   const [undoResult, setUndoResult] = useState<UndoRunResult | null>(null);
 
   const statusColor = getStatusColor(run.status);
   const isRunning = run.status === 'running';
   const isActive = isRunning || run.status === 'pending';
+  // The last poll's control state holds only while the run runs: a paused
+  // run that was stopped, here or elsewhere, is no longer paused.
+  const paused = isRunning && isPaused;
 
-  // Poll for thinking log and progress every 2 s when running. A hidden page
-  // skips the poll and fetches once when it is shown again. When the run
-  // ends, the poll stops and aborts its request: a late live answer must not
-  // stand in for the durable trace.
+  // Poll for progress every 2 s when running. A hidden page skips the poll
+  // and fetches once when it is shown again. When the run ends, the poll
+  // stops and aborts its request.
   const loadLiveData = useCallback(async (signal: AbortSignal) => {
     try {
-      const [thinkingData, progressData] = await Promise.all([
-        getAgentThinking(run.run_id, 20, signal),
-        getAgentProgress(run.run_id, signal),
-      ]);
+      const progressData = await getAgentProgress(run.run_id, signal);
       if (signal.aborted) return;
-      setThinkingLog(thinkingData.entries || []);
-      setThinkingLoaded(true);
-      setThinkingError(null);
-      setThinkingTruncated(false);
       setProgress(progressData);
       setIsPaused(progressData.control_state === 'paused');
     } catch (err) {
@@ -414,69 +412,26 @@ export const AgentRunCard = memo(function AgentRunCard({
   }, [run.run_id]);
   usePolling(loadLiveData, { baseMs: 2000, enabled: isRunning });
 
-  useEffect(() => {
-    if (!isRunning) return;
-    // Force one durable-trace refresh if this active run becomes terminal.
-    return () => setThinkingLoaded(false);
-  }, [run.run_id, isRunning]);
-
-  // Completed workers are removed from memory, but their operational trace is
-  // durable. Load it lazily when the analyst opens the trace panel.
-  useEffect(() => {
-    if (isRunning || !thinkingExpanded || thinkingLoaded) return;
-
-    let cancelled = false;
-    const fetchPersistedThinking = async () => {
-      try {
-        // Request one extra row so the UI can distinguish a complete trace
-        // from a bounded latest-N view without requiring a separate count API.
-        const thinkingData = await getAgentThinking(run.run_id, PERSISTED_TRACE_ENTRY_LIMIT + 1);
-        if (!cancelled) {
-          const entries = thinkingData.entries || [];
-          const truncated = entries.length > PERSISTED_TRACE_ENTRY_LIMIT;
-          setThinkingLog(truncated ? entries.slice(-PERSISTED_TRACE_ENTRY_LIMIT) : entries);
-          setThinkingTruncated(truncated);
-          setThinkingError(null);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setThinkingError(err instanceof Error ? err.message : 'Failed to load investigation trace');
-        }
-      } finally {
-        if (!cancelled) setThinkingLoaded(true);
-      }
-    };
-
-    fetchPersistedThinking();
-    return () => {
-      cancelled = true;
-    };
-  }, [run.run_id, isRunning, thinkingExpanded, thinkingLoaded]);
-
-  useEffect(() => {
-    setThinkingLog([]);
-    setThinkingLoaded(false);
-    setThinkingError(null);
-    setThinkingTruncated(false);
-    setThinkingExpanded(false);
-  }, [run.run_id]);
-
   // A failed stop, pause or resume leaves the run as it was; show the failure
   // on the card instead of only logging it.
-  const reportControlError = (action: 'stop' | 'pause' | 'resume', err: unknown) => {
+  const reportControlError = (action: 'pause' | 'resume', err: unknown) => {
     console.error(`Failed to ${action} agent:`, err);
     setControlError(`Could not ${action} the agent: ${err instanceof Error ? err.message : String(err)}`);
   };
 
+  // Stop asks first in a dialog, which shows a failure: a stopped run
+  // cannot be resumed.
   const handleStop = async () => {
     if (stopping) return;
     setStopping(true);
-    setControlError(null);
+    setConfirmError(null);
     try {
       await stopAgentRun(run.run_id);
+      setConfirming(null);
       onStop?.();
     } catch (err) {
-      reportControlError('stop', err);
+      console.error('Failed to stop agent:', err);
+      setConfirmError(`Could not stop the agent: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setStopping(false);
     }
@@ -510,9 +465,9 @@ export const AgentRunCard = memo(function AgentRunCard({
     }
   };
 
-  // Delete and undo ask in a dialog, which also shows a failure and, for
-  // undo, the result.
-  const openConfirmation = (action: 'delete' | 'undo') => {
+  // Stop, delete and undo ask in a dialog, which also shows a failure and,
+  // for undo, the result.
+  const openConfirmation = (action: 'stop' | 'delete' | 'undo') => {
     setConfirmError(null);
     setUndoResult(null);
     setConfirming(action);
@@ -521,7 +476,7 @@ export const AgentRunCard = memo(function AgentRunCard({
   // A request in flight keeps the dialog open; the undo result can be closed
   // while the run list refreshes.
   const closeConfirmation = () => {
-    if (deleting || (reverting && !undoResult)) return;
+    if (stopping || deleting || (reverting && !undoResult)) return;
     setConfirming(null);
   };
 
@@ -594,7 +549,7 @@ export const AgentRunCard = memo(function AgentRunCard({
           <Box style={{ flex: 1 }}>
             <Group gap="xs" mb={4}>
               <Badge color={statusColor} variant="filled" size="sm" leftSection={getStatusIcon(run.status)}>
-                {isPaused ? 'paused' : run.status}
+                {paused ? 'paused' : run.status}
               </Badge>
               {run.dry_run && (
                 <Badge color="gray" variant="outline" size="xs">
@@ -626,7 +581,7 @@ export const AgentRunCard = memo(function AgentRunCard({
             </Text>
           </Box>
           <Group gap="xs">
-            {isRunning && !isPaused && (
+            {isRunning && !paused && (
               <Tooltip label="Pause agent">
                 <ActionIcon
                   variant="subtle"
@@ -640,7 +595,7 @@ export const AgentRunCard = memo(function AgentRunCard({
                 </ActionIcon>
               </Tooltip>
             )}
-            {isPaused && (
+            {paused && (
               <Tooltip label="Resume agent">
                 <ActionIcon
                   variant="subtle"
@@ -654,13 +609,13 @@ export const AgentRunCard = memo(function AgentRunCard({
                 </ActionIcon>
               </Tooltip>
             )}
-            {(isRunning || isPaused) && (
+            {isRunning && (
               <Tooltip label="Stop agent">
                 <ActionIcon
                   variant="subtle"
                   color="red"
                   size="sm"
-                  onClick={handleStop}
+                  onClick={() => openConfirmation('stop')}
                   loading={stopping}
                   aria-label="Stop agent"
                 >
@@ -668,7 +623,7 @@ export const AgentRunCard = memo(function AgentRunCard({
                 </ActionIcon>
               </Tooltip>
             )}
-            {!isRunning && !isPaused && (
+            {!isRunning && (
               <>
                 {!run.dry_run && !run.annotation_revert_status && (
                   <Tooltip label="Undo run changes">
@@ -724,6 +679,14 @@ export const AgentRunCard = memo(function AgentRunCard({
           </Alert>
         )}
 
+        <StopRunModal
+          run={run}
+          opened={confirming === 'stop'}
+          busy={stopping}
+          error={confirmError}
+          onClose={closeConfirmation}
+          onConfirm={() => void handleStop()}
+        />
         <DeleteRunModal
           run={run}
           opened={confirming === 'delete'}
@@ -742,7 +705,14 @@ export const AgentRunCard = memo(function AgentRunCard({
           onConfirm={() => void handleRevertAnnotations()}
         />
 
-        <RunOutcome run={run} outcome={outcome} onViewInCase={onViewInCase} />
+        <RunOutcome
+          run={run}
+          outcome={outcome}
+          loading={outcomeLoading}
+          error={outcomeError}
+          onRetry={onRetryOutcome}
+          onViewInCase={onViewInCase}
+        />
 
         {/* The budgets an analyst watches, against the limits captured when
             the worker started. Run details holds the other counters. */}
@@ -772,7 +742,10 @@ export const AgentRunCard = memo(function AgentRunCard({
             >
               <Box>
                 <Text size="sm" c="dimmed">Tokens</Text>
-                <Text size="sm" fw={600}>{formatTokenCount(run.stats?.total_tokens || 0)}</Text>
+                <Text size="sm" fw={600} c={getBudgetColor(run.stats?.total_tokens || 0, run.limits?.max_llm_tokens || 0)}>
+                  {formatTokenCount(run.stats?.total_tokens || 0)}
+                  {run.limits?.max_llm_tokens ? ` / ${formatTokenCount(run.limits.max_llm_tokens)}` : ''}
+                </Text>
               </Box>
             </Tooltip>
             <BudgetCounter
@@ -811,48 +784,7 @@ export const AgentRunCard = memo(function AgentRunCard({
           </Box>
         )}
 
-        {/* Live thinking for active workers; durable operational trace afterward. */}
-        {(isRunning ? thinkingLog.length > 0 : run.status !== 'pending') && (
-          <Box>
-            <Button
-              variant="subtle"
-              color="gray"
-              size="sm"
-              leftSection={<IconBrain size={16} />}
-              rightSection={thinkingExpanded ? <IconChevronUp size={16} /> : <IconChevronDown size={16} />}
-              onClick={() => setThinkingExpanded(!thinkingExpanded)}
-              fullWidth
-              justify="space-between"
-            >
-              {isRunning ? 'Thinking Log' : 'Investigation Trace'}
-              {thinkingLoaded || thinkingLog.length > 0
-                ? thinkingTruncated
-                  ? ` (latest ${thinkingLog.length} entries)`
-                  : ` (${thinkingLog.length} entries)`
-                : ''}
-            </Button>
-            <Collapse in={thinkingExpanded}>
-              <ScrollArea h={150} mt="xs">
-                {thinkingError ? (
-                  <Text size="xs" c="red.5">{thinkingError}</Text>
-                ) : thinkingLoaded && thinkingLog.length === 0 ? (
-                  <Text size="xs" c="dimmed">No persisted trace entries.</Text>
-                ) : (
-                  <Stack gap={4}>
-                    {thinkingTruncated && (
-                      <Text size="xs" c="dimmed">
-                        Showing the latest {thinkingLog.length} trace entries.
-                      </Text>
-                    )}
-                    {thinkingLog.slice().reverse().map((entry, idx) => (
-                      <ThinkingEntryItem key={idx} entry={entry} />
-                    ))}
-                  </Stack>
-                )}
-              </ScrollArea>
-            </Collapse>
-          </Box>
-        )}
+        <AgentRunTrace run={run} isRunning={isRunning} />
 
         {/* Error message */}
         {run.error_message && (
@@ -890,47 +822,3 @@ export const AgentRunCard = memo(function AgentRunCard({
     </Card>
   );
 });
-
-function ThinkingEntryItem({ entry }: { entry: ThinkingEntry }) {
-  const phaseColor = getPhaseColor(entry.phase);
-  const time = formatUtcTime(entry.timestamp);
-  
-  return (
-    <Box
-      p="xs"
-      style={{
-        background: 'var(--mantine-color-dark-6)',
-        borderLeft: `3px solid var(--mantine-color-${phaseColor}-6)`,
-        borderRadius: 'var(--mantine-radius-sm)',
-      }}
-    >
-      <Group gap="xs" mb={2}>
-        <Badge size="xs" color={phaseColor} variant="light">
-          {entry.phase}
-        </Badge>
-        <Text size="xs" c="dimmed" title={formatUtcDateTime(entry.timestamp)}>{time}</Text>
-        {entry.tool_name && (
-          <Badge size="xs" color="cyan" variant="outline">
-            {entry.tool_name}
-          </Badge>
-        )}
-        {entry.result_count !== undefined && (
-          <Text size="xs" c="dimmed">{entry.result_count} results</Text>
-        )}
-      </Group>
-      <Text size="xs" fw={500} lineClamp={2}>
-        {entry.summary}
-      </Text>
-      {entry.details && (
-        <Text size="xs" c="dimmed" lineClamp={1} mt={2}>
-          {entry.details}
-        </Text>
-      )}
-      {entry.query && (
-        <Text size="xs" c="cyan.2" lineClamp={2} mt={2} ff="monospace">
-          {entry.query}
-        </Text>
-      )}
-    </Box>
-  );
-}

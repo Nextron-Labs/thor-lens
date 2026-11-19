@@ -20,9 +20,10 @@ const (
 )
 
 // guardRequests is the one middleware in front of both listeners, the web
-// port and a separate --mcp-port. The service has no authentication and
-// listens on loopback, so it answers only requests that a page on another
-// site cannot make for the user:
+// port and a separate --mcp-port, of a service without an access token. Such
+// a service listens on loopback, or is reached through a local port forward,
+// so it answers only requests that a page on another site cannot make for
+// the user:
 //
 //   - the Host must be 127.0.0.1, localhost or [::1], on any port, so that a
 //     DNS-rebinding page is not same-origin, while SSH tunnels and other
@@ -40,6 +41,23 @@ const (
 // answer carries the security headers and a cache rule; none allows another
 // origin.
 func guardRequests(next http.Handler) http.Handler {
+	return guardRequestsFor(accessPolicy{}, next)
+}
+
+// guardRequestsFor is guardRequests for a service with an access token, see
+// ResolveAccess. With a token:
+//
+//   - the Host may be any name or address at which the service is reached,
+//     because a DNS-rebinding page has no token to send;
+//   - every request needs the token: as a bearer token, as the cookie that a
+//     browser gets for it on the sign-in page (/sign-in, see serveSignIn), or
+//     as the password of HTTP Basic authentication. GET and HEAD /healthz
+//     need none: it holds no case data and a container health check asks it;
+//   - an Origin must name the request's Host under either scheme, so that
+//     the UI also works behind a reverse proxy that terminates TLS.
+//
+// The other rules apply unchanged.
+func guardRequestsFor(access accessPolicy, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		api := isUnderPath(r.URL.Path, "/api")
 		programmatic := api || isUnderPath(r.URL.Path, "/mcp")
@@ -57,21 +75,37 @@ func guardRequests(next http.Handler) http.Handler {
 			header.Set("Cache-Control", "no-cache")
 		}
 
-		if !isLoopbackHost(r.Host) {
+		if access.requiresToken() {
+			if strings.TrimSpace(r.Host) == "" {
+				writeError(w, http.StatusForbidden, "THOR Lens answers only requests that name a Host")
+				return
+			}
+		} else if !isLoopbackHost(r.Host) {
 			writeError(w, http.StatusForbidden, "THOR Lens answers only requests for 127.0.0.1, localhost or [::1]")
 			return
 		}
-		if origin := r.Header.Get("Origin"); origin != "" && !isSameOrigin(origin, r) {
+		if origin := r.Header.Get("Origin"); origin != "" && !isSameOrigin(origin, r) &&
+			!(access.requiresToken() && isSameHostOrigin(origin, r)) {
 			writeError(w, http.StatusForbidden, "requests from another origin are not accepted")
+			return
+		}
+		if programmatic {
+			switch r.Header.Get("Sec-Fetch-Site") {
+			case "cross-site", "same-site":
+				writeError(w, http.StatusForbidden, "requests from another site are not accepted")
+				return
+			}
+		}
+		if access.requiresToken() && (r.URL.Path == signInPath || r.URL.Path == signOutPath) {
+			access.serveSignIn(w, r)
+			return
+		}
+		if !access.authorized(r) && !isHealthProbe(r) {
+			access.challenge(w, r)
 			return
 		}
 		if !programmatic {
 			next.ServeHTTP(w, r)
-			return
-		}
-		switch r.Header.Get("Sec-Fetch-Site") {
-		case "cross-site", "same-site":
-			writeError(w, http.StatusForbidden, "requests from another site are not accepted")
 			return
 		}
 		if api && !isSafeMethod(r.Method) {
@@ -121,6 +155,24 @@ func isSameOrigin(origin string, r *http.Request) bool {
 		scheme, defaultPort = "https", ":443"
 	}
 	return strings.EqualFold(strings.TrimSuffix(origin, defaultPort), scheme+"://"+strings.TrimSuffix(r.Host, defaultPort))
+}
+
+// isSameHostOrigin reports whether origin names the Host of r under http or
+// https. A reverse proxy that terminates TLS passes the browser's https
+// Origin to a service that answers http.
+func isSameHostOrigin(origin string, r *http.Request) bool {
+	for _, candidate := range []struct{ scheme, defaultPort string }{{"http", ":80"}, {"https", ":443"}} {
+		if strings.EqualFold(strings.TrimSuffix(origin, candidate.defaultPort), candidate.scheme+"://"+strings.TrimSuffix(r.Host, candidate.defaultPort)) {
+			return true
+		}
+	}
+	return false
+}
+
+// isHealthProbe reports whether r asks /healthz the way a monitoring probe
+// does.
+func isHealthProbe(r *http.Request) bool {
+	return r.URL.Path == "/healthz" && (r.Method == http.MethodGet || r.Method == http.MethodHead)
 }
 
 func isJSONContent(r *http.Request) bool {

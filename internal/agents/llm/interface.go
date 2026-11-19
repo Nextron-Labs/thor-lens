@@ -149,6 +149,56 @@ type InvestigationContext struct {
 	// for this event, so missing evidence is not mistaken for the absence of
 	// related activity.
 	EvidenceGaps []string `json:"evidence_gaps,omitempty"`
+	// CaseTags are the case's most used tags, for the model to reuse rather
+	// than write new spellings of. Analysts and agents wrote them, so the
+	// clients send them with the evidence, not in the engine context.
+	CaseTags            []CaseTag `json:"case_tags,omitempty"`
+	OmittedCaseTagCount int       `json:"omitted_case_tag_count,omitempty"`
+	// Population says on how many hosts of the case the analyzed finding
+	// occurs, under a population_triage scenario. The engine counted it; it
+	// is nil when the event has no identity to count or the count failed.
+	Population *PopulationContext `json:"population,omitempty"`
+}
+
+// The classes of a PopulationContext.
+const (
+	PopulationClassRare    = "rare"
+	PopulationClassPartial = "partial"
+	PopulationClassCommon  = "common"
+	PopulationClassUnknown = "unknown"
+
+	// PopulationBasisCompletedScans counts the hosts with a completed scan,
+	// so a host without the finding does not have it.
+	// PopulationBasisObservedHosts counts every host seen so far; a host
+	// without the finding may only not have reported it yet.
+	PopulationBasisCompletedScans = "completed_scans"
+	PopulationBasisObservedHosts  = "observed_hosts"
+)
+
+// PopulationContext is the prevalence of one finding across the hosts of a
+// case: the events with the object type and entity of the analyzed event, at
+// any score. MatchingHosts of ComparableHosts show it; Basis says what
+// ComparableHosts counts, and Class is the engine's reading of the share under
+// the scenario's thresholds. SourceRecords counts the matching records of the
+// whole case.
+type PopulationContext struct {
+	Class           string `json:"class"`
+	MatchingHosts   int64  `json:"matching_hosts"`
+	ComparableHosts int64  `json:"comparable_hosts"`
+	Basis           string `json:"basis,omitempty"`
+	// MatchingHostsOutside counts, under the completed_scans basis, the
+	// hosts that show the finding but have no completed scan, so they are
+	// not among the comparable hosts.
+	MatchingHostsOutside int64  `json:"matching_hosts_outside,omitempty"`
+	SourceRecords        int64  `json:"source_records"`
+	Identity             string `json:"identity"`
+}
+
+// CaseTag is one of the case's existing tags and the number of events that
+// carry it.
+type CaseTag struct {
+	Tag   string `json:"tag"`
+	Count int64  `json:"count"`
 }
 
 // ToolRequest is a structured, engine-executed request for an allow-listed

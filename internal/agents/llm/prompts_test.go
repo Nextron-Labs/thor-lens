@@ -240,3 +240,42 @@ func TestEventPromptsRespectExistingAnnotationOriginsAndHumanDisposition(t *test
 		})
 	}
 }
+
+// The guidance on reading prevalence joins the system prompt only of a call
+// whose event carries a population context, and the context itself goes into
+// the engine's block, not into the untrusted evidence.
+func TestEventPromptExplainsPopulationContextOnlyWhenPresent(t *testing.T) {
+	event := EventData{EventID: "event", Title: "TeamViewer_Service.exe", Investigation: &InvestigationContext{Mission: "Triage the hosts"}}
+	system, user := eventPrompt(AnalyzeEventSystemPrompt, "Event", event, nil)
+	if strings.Contains(system, "POPULATION CONTEXT") || strings.Contains(user, `"population"`) {
+		t.Fatal("a call without population context carries the population guidance")
+	}
+
+	event.Investigation.Population = &PopulationContext{
+		Class: PopulationClassRare, MatchingHosts: 1, ComparableHosts: 40, Basis: PopulationBasisCompletedScans,
+		SourceRecords: 2, Identity: "object_type and entity",
+	}
+	for _, prompt := range []string{AnalyzeEventSystemPrompt, DecideActionsSystemPrompt} {
+		system, user = eventPrompt(prompt, "Event", event, nil)
+		for _, rule := range []string{
+			"POPULATION CONTEXT",
+			"It is not proof of benign",
+			"Prevalence is context, never the only reason for a verdict",
+			`"observed_hosts": every host seen so far`,
+		} {
+			if !strings.Contains(system, rule) {
+				t.Errorf("the system prompt lacks %q", rule)
+			}
+		}
+		if !strings.HasSuffix(system, "Mission:\nTriage the hosts") {
+			t.Errorf("the scenario instructions no longer end the system prompt: %.120q", system[max(0, len(system)-120):])
+		}
+		engineBlock, evidence, found := strings.Cut(user, "</engine_context>")
+		if !found || !strings.Contains(engineBlock, `"population":{"class":"rare","matching_hosts":1,"comparable_hosts":40,"basis":"completed_scans","source_records":2,"identity":"object_type and entity"}`) {
+			t.Errorf("engine context = %s", engineBlock)
+		}
+		if strings.Contains(evidence, "comparable_hosts") {
+			t.Errorf("the population context leaked into the untrusted evidence: %s", evidence)
+		}
+	}
+}

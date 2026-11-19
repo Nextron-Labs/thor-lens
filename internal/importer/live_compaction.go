@@ -37,6 +37,19 @@ type LiveCompaction struct {
 	staged   bool
 }
 
+// ExcessBatches returns how many batches an open live case has beyond those a
+// compaction would leave: zero or one right after one, and one more with
+// every batch the projection publishes since. It is zero for a case that is
+// not open.
+func (l *LiveCase) ExcessBatches() int64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.failed || l.state.Lifecycle != "open" {
+		return 0
+	}
+	return max(0, int64(len(l.state.Batches))-(l.state.Result.InputBytes/l.cfg.MaxBatchBytes+1))
+}
+
 // StageCompaction stages the compaction of an open live case that has caught
 // up with checkpoint exactly, such as the checkpoint a seal publishes. It
 // returns nil when the case has at most one batch more than a compaction

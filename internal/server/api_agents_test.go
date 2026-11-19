@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/NextronSystems/thor-lens/internal/agents/config"
 	"github.com/NextronSystems/thor-lens/internal/agents/engine"
 	"github.com/NextronSystems/thor-lens/internal/agents/llm"
 	"github.com/NextronSystems/thor-lens/internal/agents/scenario"
@@ -27,9 +28,9 @@ mission: |
 `
 
 // newAgentStartTestHandler returns an API handler whose agent service reads
-// the given files from its scenario directory. The MCP URL is never contacted:
-// after isolateAgentConfig a start uses the defaults, which enable no LLM
-// provider, so a started run fails at once; Close waits for it.
+// the given files from its scenario directory. Its MCP URL refuses
+// connections: after isolateAgentConfig a started run fails at once; Close
+// waits for it.
 func newAgentStartTestHandler(t *testing.T, scenarios map[string]string) (*APIHandler, *AgentService) {
 	t.Helper()
 	scenarioDir := t.TempDir()
@@ -49,10 +50,24 @@ func newAgentStartTestHandler(t *testing.T, scenarios map[string]string) (*APIHa
 
 // isolateAgentConfig gives the test a working directory and home directory of
 // its own, so that a run start reads only the configuration the test stores
-// there: config/agent_config.yaml, or the defaults without one.
+// there, config/agent_config.yaml. It stores startableAgentConfigYAML, which
+// a test may replace.
 func isolateAgentConfig(t *testing.T) {
 	t.Helper()
 	t.Cleanup(chdirTemp(t))
+	writeAgentConfigFile(t, startableAgentConfigYAML)
+}
+
+// startableAgentConfigYAML enables a local Ollama at an address that refuses
+// connections: a run starts, and fails once it reaches MCP or the model.
+const startableAgentConfigYAML = "default_provider: ollama\nproviders:\n  ollama:\n    enabled: true\n" +
+	"    model: test-model\n    base_url: http://127.0.0.1:1\n"
+
+// startableAgentConfig is startableAgentConfigYAML for a direct StartRun.
+func startableAgentConfig() *config.Config {
+	cfg := &config.Config{DefaultProvider: "ollama"}
+	cfg.Providers.Ollama = config.ProviderConfig{Enabled: true, Model: "test-model", BaseURL: "http://127.0.0.1:1"}
+	return cfg
 }
 
 // serveAgentRequest calls one agent handler directly. runID, when set, is the

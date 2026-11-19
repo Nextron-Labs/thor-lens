@@ -4,18 +4,32 @@ import type {
   AgentConfig,
   AgentConfigResponse,
   ScenarioDocument,
+  ScenarioSaveResult,
   ScenariosResponse,
 } from './types';
 import { fetchJSON, fetchOK } from './client';
 
 const API_BASE = '/api';
 
-// List all agent runs
-export async function listAgentRuns(statusFilter?: string, signal?: AbortSignal): Promise<AgentRun[]> {
-  const url = statusFilter
-    ? `${API_BASE}/agents/runs?status=${statusFilter}`
-    : `${API_BASE}/agents/runs`;
-  return fetchJSON<AgentRun[]>(url, { signal });
+// A page of the run list: at most limit runs (the server's default is 500),
+// after the run afterRun when it is set.
+export interface AgentRunsPage {
+  limit?: number;
+  afterRun?: string;
+}
+
+// List agent runs, newest first.
+export async function listAgentRuns(
+  statusFilter?: string,
+  signal?: AbortSignal,
+  page: AgentRunsPage = {},
+): Promise<AgentRun[]> {
+  const params = new URLSearchParams();
+  if (statusFilter) params.set('status', statusFilter);
+  if (page.limit) params.set('limit', String(page.limit));
+  if (page.afterRun) params.set('after_run', page.afterRun);
+  const query = params.toString();
+  return fetchJSON<AgentRun[]>(`${API_BASE}/agents/runs${query ? `?${query}` : ''}`, { signal });
 }
 
 // Get a single agent run
@@ -151,10 +165,55 @@ export async function getAgentThinking(
   return fetchJSON<ThinkingLogResponse>(`${API_BASE}/agents/runs/${runId}/thinking?limit=${limit}`, { signal });
 }
 
-// What a run left in the case: its verdicts, the analyst's decisions on its
-// items and its top items.
-export async function getAgentRunOutcome(runId: string, signal?: AbortSignal): Promise<AgentRunOutcome> {
-  return fetchJSON<AgentRunOutcome>(`${API_BASE}/agents/runs/${runId}/outcome`, { signal });
+// The cursors and filters of a page of a run's stored trace. after reads
+// forward from a sequence number, before back from one; without after, the
+// page holds the newest entries before before.
+export interface AgentTraceQuery {
+  after?: number;
+  before?: number;
+  phase?: string;
+  kind?: string;
+  q?: string;
+  limit?: number;
+}
+
+// The most entries the server answers in one trace page.
+export const AGENT_TRACE_PAGE_MAX = 5000;
+
+// A before cursor after every entry: the newest page.
+export const AGENT_TRACE_END = Number.MAX_SAFE_INTEGER;
+
+// Get one page of a run's stored trace, also of a running run.
+export async function getAgentTracePage(
+  runId: string,
+  query: AgentTraceQuery,
+  signal?: AbortSignal,
+): Promise<ThinkingLogResponse> {
+  const params = new URLSearchParams();
+  for (const [name, value] of Object.entries(query)) {
+    if (value !== undefined && value !== '') params.set(name, String(value));
+  }
+  return fetchJSON<ThinkingLogResponse>(
+    `${API_BASE}/agents/runs/${encodeURIComponent(runId)}/thinking?${params}`,
+    { signal },
+  );
+}
+
+// The most runs one outcomes request names.
+export const AGENT_RUN_OUTCOMES_MAX = 100;
+
+export interface AgentRunOutcomes {
+  outcomes: AgentRunOutcome[];
+  // The runs without a record.
+  not_found: string[];
+}
+
+// What several runs left in the case, from one request: each run's
+// verdicts, the analyst's decisions on its items and its top items.
+export async function getAgentRunOutcomes(runIds: string[], signal?: AbortSignal): Promise<AgentRunOutcomes> {
+  const params = new URLSearchParams();
+  for (const runId of runIds) params.append('run_id', runId);
+  return fetchJSON<AgentRunOutcomes>(`${API_BASE}/agents/run-outcomes?${params}`, { signal });
 }
 
 // Get progress for a run
@@ -164,6 +223,8 @@ export async function getAgentProgress(runId: string, signal?: AbortSignal): Pro
 
 // Types for thinking log
 export interface ThinkingEntry {
+  // The entry's place in the run's trace; absent from a live log.
+  sequence?: number;
   timestamp: string;
   phase: string;
   kind?: string;
@@ -181,6 +242,13 @@ export interface ThinkingEntry {
 export interface ThinkingLogResponse {
   entries: ThinkingEntry[];
   count: number;
+  // An answer from the stored trace also has these: the entries that match
+  // its filters, whether matching entries come before and after the page,
+  // and how many entries trace retention removed from the run.
+  total?: number;
+  more_before?: boolean;
+  more_after?: boolean;
+  trimmed_entries?: number;
 }
 
 export interface AgentProgress {
@@ -228,15 +296,17 @@ export async function getScenario(path: string): Promise<ScenarioDocument> {
   );
 }
 
-// Validate and save one scenario's YAML source.
-export async function saveScenario(path: string, content: string): Promise<void> {
+// Validate and save one scenario's YAML source. baseHash is the hash of the
+// content the editor loaded: the server answers 409 when the file changed
+// since.
+export async function saveScenario(path: string, content: string, baseHash?: string): Promise<ScenarioSaveResult> {
   const params = new URLSearchParams({ path });
-  await fetchJSON<{ status: string }>(
+  return fetchJSON<ScenarioSaveResult>(
     `${API_BASE}/agents/scenarios/content?${params}`,
     {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content }),
+      body: JSON.stringify(baseHash ? { content, base_hash: baseHash } : { content }),
     }
   );
 }

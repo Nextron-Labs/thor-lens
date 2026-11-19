@@ -29,6 +29,9 @@ func agentErrorStatus(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, errAgentConflict):
 		return http.StatusConflict
+	case errors.Is(err, errAgentTooManyRuns):
+		// The request is valid and succeeds unchanged once a run has ended.
+		return http.StatusTooManyRequests
 	case errors.Is(err, errAgentUnavailable):
 		return http.StatusServiceUnavailable
 	default:
@@ -56,7 +59,8 @@ func writeAgentConfigFileError(w http.ResponseWriter, r *http.Request, msg strin
 	writeError(w, http.StatusInternalServerError, fmt.Sprintf("%s: %v", msg, err))
 }
 
-// HandleListAgentRuns lists agent runs
+// HandleListAgentRuns lists agent runs, newest first. after_run, the ID of
+// the last run of a page, lists the runs after it.
 func (h *APIHandler) HandleListAgentRuns(w http.ResponseWriter, r *http.Request) {
 	statusFilter := r.URL.Query().Get("status")
 	limit := 500 // Increased default to show more historical runs
@@ -66,7 +70,12 @@ func (h *APIHandler) HandleListAgentRuns(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	runs, err := h.agentService.ListRuns(statusFilter, limit)
+	afterRun := r.URL.Query().Get("after_run")
+	runs, err := h.agentService.ListRunsAfter(statusFilter, limit, afterRun)
+	if errors.Is(err, status.ErrRunNotFound) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("after_run names no run: %s; list from the start", afterRun))
+		return
+	}
 	if err != nil {
 		writeInternalError(w, r, "Failed to list agent runs", err)
 		return
@@ -114,6 +123,9 @@ func (h *APIHandler) HandleGetAgentRun(w http.ResponseWriter, r *http.Request) {
 	}
 	if run.Limits != nil {
 		response["limits"] = run.Limits
+	}
+	if run.TraceEntriesTrimmed > 0 {
+		response["trace_entries_trimmed"] = run.TraceEntriesTrimmed
 	}
 
 	if run.CompletedAt != nil {
@@ -259,27 +271,44 @@ func (h *APIHandler) HandleResumeAgentRun(w http.ResponseWriter, r *http.Request
 	writeJSON(w, map[string]string{"status": "ok"})
 }
 
-// HandleGetAgentThinking gets the thinking log for a run
+// HandleGetAgentThinking gets the thinking log for a run: the newest entries
+// of an active worker's live log, or a page of the stored trace. after and
+// before page through the stored trace by sequence number; phase, kind and q
+// narrow it. Each of them reads the stored trace, also of an active run.
 func (h *APIHandler) HandleGetAgentThinking(w http.ResponseWriter, r *http.Request) {
 	runID := r.PathValue("run_id")
 
-	limit := 50
-	if limitStr := r.URL.Query().Get("limit"); limitStr != "" {
-		if parsed, err := strconv.Atoi(limitStr); err == nil && parsed > 0 {
-			limit = parsed
+	query, paged, err := parseTraceQuery(r.URL.Query())
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !paged {
+		if entries, live := h.agentService.liveThinkingLog(runID, query.Limit); live {
+			writeJSON(w, map[string]interface{}{
+				"entries": entries,
+				"count":   len(entries),
+			})
+			return
 		}
 	}
 
-	entries, err := h.agentService.GetThinkingLog(runID, limit)
+	page, err := h.agentService.GetThinkingLogPage(runID, query)
 	if err != nil {
 		writeAgentError(w, r, "Failed to load agent run thinking", err)
 		return
 	}
-
-	writeJSON(w, map[string]interface{}{
-		"entries": entries,
-		"count":   len(entries),
-	})
+	answer := map[string]interface{}{
+		"entries":     page.Entries,
+		"count":       len(page.Entries),
+		"total":       page.Total,
+		"more_before": page.MoreBefore,
+		"more_after":  page.MoreAfter,
+	}
+	if page.TrimmedEntries > 0 {
+		answer["trimmed_entries"] = page.TrimmedEntries
+	}
+	writeJSON(w, answer)
 }
 
 // HandleGetAgentRunAnnotations returns the annotations attributed to one
@@ -544,8 +573,9 @@ func (h *APIHandler) HandleGetAgentConfig(w http.ResponseWriter, r *http.Request
 		provider.Settings.HasKey = &hasKey
 		provider.Settings.APIKey = ""
 	}
-	if loadErr := storedConfigLoadError(getConfigPath()); loadErr != nil {
-		redacted.LoadError = fmt.Sprintf("%s: %v", getConfigPath(), loadErr)
+	configPath := h.agentService.ConfigPath()
+	if loadErr := storedConfigLoadError(configPath); loadErr != nil {
+		redacted.LoadError = fmt.Sprintf("%s: %v", configPath, loadErr)
 	}
 	writeJSON(w, &redacted)
 }
@@ -630,11 +660,14 @@ func (h *APIHandler) HandleListScenarios(w http.ResponseWriter, r *http.Request)
 	}
 
 	// Include scenario directory info and validation errors in response
+	// max_active_runs is the most scenarios a batch may name: Start Agent
+	// offers no more.
 	response := map[string]interface{}{
-		"scenarios": result.Scenarios,
-		"directory": result.Directory,
-		"count":     len(result.Scenarios),
-		"errors":    result.Errors,
+		"scenarios":       result.Scenarios,
+		"directory":       result.Directory,
+		"count":           len(result.Scenarios),
+		"errors":          result.Errors,
+		"max_active_runs": h.agentService.MaxActiveRuns(),
 	}
 
 	log.Debug().
@@ -668,23 +701,32 @@ func (h *APIHandler) HandleSaveScenario(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "path is required")
 		return
 	}
+	// base_hash is the hash of the content the editor loaded; without it the
+	// save does not check whether the file changed since.
 	var request struct {
-		Content string `json:"content"`
+		Content  string `json:"content"`
+		BaseHash string `json:"base_hash,omitempty"`
 	}
 	if err := decodeJSONBody(w, r, &request); err != nil {
 		writeBodyError(w, err, fmt.Sprintf("Invalid request: %v", err))
 		return
 	}
-	parsed, err := h.agentService.SaveScenario(scenarioPath, request.Content)
+	saved, err := h.agentService.SaveScenario(scenarioPath, request.Content, request.BaseHash)
 	if err != nil {
 		writeAgentError(w, r, "Failed to save scenario", err)
 		return
 	}
-	writeJSON(w, map[string]interface{}{
+	parsed := saved.Scenario
+	response := map[string]interface{}{
 		"status":      "ok",
 		"id":          parsed.ID,
 		"name":        parsed.Name,
 		"description": parsed.Description,
 		"version":     parsed.Version,
-	})
+		"hash":        saved.Hash,
+	}
+	if saved.Backup != nil {
+		response["backup"] = saved.Backup
+	}
+	writeJSON(w, response)
 }

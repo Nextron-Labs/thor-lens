@@ -28,8 +28,11 @@ import {
 } from '@tabler/icons-react';
 import { useState } from 'react';
 import type { MCPInfo } from '../api/types';
+import { displayTransport, isLoopbackHost, mcpConnection } from '../utils/mcpEndpoint';
 import { mcpActivity, mcpBindingLabel, mcpStatus } from '../utils/mcpStatus';
+import { AccessTokenField } from './AccessTokenField';
 import { CopyField } from './CopyField';
+import { Disclosure } from './Disclosure';
 import { RoleAlert } from './RoleAlert';
 
 type MCPClient = 'codex' | 'claude' | 'generic';
@@ -44,22 +47,6 @@ interface CapabilityGroupProps {
   icon: React.ReactNode;
   title: string;
   description: string;
-}
-
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
-
-function isLoopbackHost(hostname: string): boolean {
-  return LOOPBACK_HOSTS.has(hostname.trim().replace(/^\[|\]$/g, '').toLowerCase());
-}
-
-function endpointURL(endpoint: string | undefined): string {
-  const fallback = `${window.location.origin}/mcp`;
-  if (!endpoint?.trim()) return fallback;
-  try {
-    return new URL(endpoint, window.location.origin).toString().replace(/\/$/, '');
-  } catch {
-    return fallback;
-  }
 }
 
 // ssh takes an IPv6 address without the brackets of a URL host: it keeps
@@ -98,36 +85,70 @@ function tunnelEndpointDetails(endpoint: string): {
   }
 }
 
-function displayTransport(value: string | undefined): string {
-  if (!value) return 'Streamable HTTP';
-  const label = value
-    .replace(/[-_]/g, ' ')
-    .replace(/\b\w/g, (character) => character.toUpperCase());
-  return label.replace(/\bHttp\b/g, 'HTTP');
-}
-
 function displayAuthentication(value: string | undefined): string {
   if (!value) return 'Not reported';
   if (value.toLowerCase() === 'none') return 'None';
+  if (value.toLowerCase() === 'token') return 'Access token';
   return value.replace(/[-_]/g, ' ');
 }
 
-function clientSnippet(client: MCPClient, endpoint: string): string {
+// The client reads the access token from this variable, so that neither this
+// page nor a copied command holds the token itself.
+const ACCESS_TOKEN_VARIABLE = 'THORLENS_AUTH_TOKEN';
+
+function clientSnippet(client: MCPClient, endpoint: string, needsToken: boolean): string {
   switch (client) {
     case 'codex':
-      return `codex mcp add thor-lens --url ${endpoint}`;
+      return needsToken
+        ? `codex mcp add thor-lens --url ${endpoint} --bearer-token-env-var ${ACCESS_TOKEN_VARIABLE}`
+        : `codex mcp add thor-lens --url ${endpoint}`;
     case 'claude':
-      return `claude mcp add --transport http --scope project thor-lens ${endpoint}`;
+      // Single quotes keep the reference, which Claude Code resolves when it
+      // connects, out of the shell's hands and the token out of .mcp.json.
+      return needsToken
+        ? `claude mcp add --transport http --scope project thor-lens ${endpoint} --header 'Authorization: Bearer \${${ACCESS_TOKEN_VARIABLE}}'`
+        : `claude mcp add --transport http --scope project thor-lens ${endpoint}`;
     case 'generic':
       return JSON.stringify({
         mcpServers: {
           'thor-lens': {
             type: 'http',
             url: endpoint,
+            ...(needsToken ? { headers: { Authorization: `Bearer \${${ACCESS_TOKEN_VARIABLE}}` } } : {}),
           },
         },
       }, null, 2);
   }
+}
+
+interface SetupStepProps {
+  number: number;
+  title: string;
+  description: React.ReactNode;
+  // A control that belongs to the step's heading, such as a choice.
+  aside?: React.ReactNode;
+  children?: React.ReactNode;
+}
+
+// One numbered step of connecting a client.
+function SetupStep({ number, title, description, aside, children }: SetupStepProps) {
+  return (
+    <Group component="section" gap="md" wrap="nowrap" align="flex-start" aria-label={`Step ${number}: ${title}`}>
+      <ThemeIcon size={28} radius="xl" variant="light" color="forensicPurple" style={{ flexShrink: 0 }}>
+        <Text size="sm" fw={700} aria-hidden="true">{number}</Text>
+      </ThemeIcon>
+      <Box style={{ flex: 1, minWidth: 0 }}>
+        <Group justify="space-between" align="flex-end" gap="sm" mb={children ? 'xs' : 0} wrap="wrap">
+          <Box>
+            <Text size="sm" fw={700}>{title}</Text>
+            <Text size="xs" c="dimmed" mt={2}>{description}</Text>
+          </Box>
+          {aside}
+        </Group>
+        {children}
+      </Box>
+    </Group>
+  );
 }
 
 function CapabilityGroup({ icon, title, description }: CapabilityGroupProps) {
@@ -148,22 +169,13 @@ function CapabilityGroup({ icon, title, description }: CapabilityGroupProps) {
 
 export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
   const [client, setClient] = useState<MCPClient>('codex');
-  const [toolsOpen, setToolsOpen] = useState(false);
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [remoteGuide, setRemoteGuide] = useState<RemoteGuide>('command');
   const [sshUser, setSSHUser] = useState('');
   const [sshHost, setSSHHost] = useState(initialSSHHost);
   const [localTunnelPort, setLocalTunnelPort] = useState('');
-  const endpoint = endpointURL(info?.endpoint);
+  const { endpoint, localOnly, needsToken, loopbackForRemote } = mcpConnection(info);
   const activeCase = info?.active_case?.trim() || activeCaseName?.trim() || '';
-  const inferredLocalOnly = (() => {
-    try {
-      return isLoopbackHost(new URL(endpoint).hostname);
-    } catch {
-      return true;
-    }
-  })();
-  const localOnly = info?.local_only ?? inferredLocalOnly;
   const explicitlyDisabled = info?.enabled === false;
   const waitingForReceiverData = info?.status_reason === 'waiting_for_first_batch';
   const activationFailed = info?.status_reason === 'activation_failed';
@@ -171,7 +183,7 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
   const availability = mcpStatus(info, activeCaseName);
   const bindingLabel = mcpBindingLabel(info);
   const activity = mcpActivity(info);
-  const snippet = clientSnippet(client, endpoint);
+  const snippet = clientSnippet(client, endpoint, needsToken);
   const tunnel = tunnelEndpointDetails(endpoint);
   const requestedLocalPort = localTunnelPort.trim() || tunnel.port;
   const parsedLocalPort = Number(requestedLocalPort);
@@ -197,7 +209,7 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
       ? undefined
       : `Correct the connection details above to make this ${sshGuideNoun} copy-ready.`;
   const tunnelLocalEndpoint = `${tunnel.protocol}//127.0.0.1:${requestedLocalPort}${tunnel.path}`;
-  const tunnelSnippet = clientSnippet(client, tunnelLocalEndpoint);
+  const tunnelSnippet = clientSnippet(client, tunnelLocalEndpoint, needsToken);
   const tunnelCopyBlocked = localTunnelPortValid
     ? undefined
     : 'Enter a valid local tunnel port to make this copy-ready.';
@@ -226,8 +238,8 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
         <Box>
           <Title order={2} size="h3">Connect an AI assistant</Title>
           <Text size="sm" c="dimmed" mt={4} maw={720}>
-            Connect Codex, Claude Code, or another MCP client to investigate the current case
-            with THOR Lens tools. The client discovers the available tools automatically.
+            Codex, Claude Code, or another MCP client investigates the current case with
+            THOR Lens tools.
           </Text>
         </Box>
       </Group>
@@ -291,52 +303,49 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
           </Alert>
         ) : null}
 
-        <SimpleGrid
-          type="container"
-          cols={{ base: 1, '360px': 2, '560px': 3, '820px': 5 }}
-          spacing="sm"
-        >
-          <Paper p="sm" bg="dark.8" withBorder>
-            <Text size="xs" c="dimmed">MCP data source</Text>
-            <Text size="sm" fw={700} mt={4} truncate title={activeCase || 'No case open'}>
-              {activeCase || 'No case open'}
-            </Text>
-            {activity ? <Text size="xs" c="dimmed" mt={3}>{activity}</Text> : null}
-          </Paper>
-          <Paper p="sm" bg="dark.8" withBorder>
-            <Text size="xs" c="dimmed">Case binding</Text>
-            <Text size="sm" fw={700} mt={4}>{bindingLabel}</Text>
-          </Paper>
-          <Paper p="sm" bg="dark.8" withBorder>
-            <Text size="xs" c="dimmed">Transport</Text>
-            <Text size="sm" fw={700} mt={4}>{displayTransport(info?.transport)}</Text>
-          </Paper>
-          <Paper p="sm" bg="dark.8" withBorder>
-            <Text size="xs" c="dimmed">Authentication</Text>
-            <Text size="sm" fw={700} mt={4}>{displayAuthentication(info?.authentication)}</Text>
-          </Paper>
-          <Paper p="sm" bg="dark.8" withBorder>
-            <Text size="xs" c="dimmed">Reachability</Text>
-            <Text size="sm" fw={700} mt={4}>{localOnly ? 'This system only' : 'Network reachable'}</Text>
-          </Paper>
-        </SimpleGrid>
-
-        <Box>
-          <Text size="sm" fw={700} mb={6}>MCP endpoint</Text>
-          <CopyField value={endpoint} label="MCP endpoint" />
+        <Box component="section" aria-label="MCP endpoint">
+          <Text size="xs" c="dimmed" mb={5}>AI clients connect to</Text>
+          <CopyField value={endpoint} label="MCP endpoint" p="xs" />
+          <Text size="sm" mt={8}>
+            {[
+              displayTransport(info?.transport),
+              needsToken ? 'Access token required' : 'No access token',
+              localOnly ? 'This system only' : 'Reachable from the network',
+            ].join(' · ')}
+          </Text>
           {localOnly ? (
-            <Text size="xs" c="dimmed" mt={6}>
+            <Text size="xs" c="dimmed" mt={4}>
               This address is intended for an AI client running on the same system as THOR Lens.
+              From another system, open an SSH tunnel (below).
+            </Text>
+          ) : loopbackForRemote ? (
+            <Text size="xs" c="dimmed" mt={4}>
+              From another system, put this system&rsquo;s name or IP address in place of the host.
             </Text>
           ) : null}
         </Box>
 
-        <Box>
-          <Group justify="space-between" align="flex-end" gap="sm" mb="xs" wrap="wrap">
-            <Box>
-              <Text size="sm" fw={700}>Add THOR Lens to your client</Text>
-              <Text size="xs" c="dimmed" mt={2}>Choose a client, then copy its setup command or configuration.</Text>
-            </Box>
+        {needsToken ? (
+          <SetupStep
+            number={1}
+            title="Put the access token into your terminal"
+            description={(
+              <>
+                The setup command of the next step names only the environment variable{' '}
+                <Text span ff="monospace">{ACCESS_TOKEN_VARIABLE}</Text>; the client reads the token from
+                it each time it starts. This command sets the variable.
+              </>
+            )}
+          >
+            <AccessTokenField variable={ACCESS_TOKEN_VARIABLE} />
+          </SetupStep>
+        ) : null}
+
+        <SetupStep
+          number={needsToken ? 2 : 1}
+          title="Add THOR Lens to your client"
+          description="Choose a client, then run its setup command or add the configuration."
+          aside={(
             <SegmentedControl
               size="xs"
               value={client}
@@ -344,13 +353,46 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
               data={[
                 { label: 'Codex', value: 'codex' },
                 { label: 'Claude Code', value: 'claude' },
-                { label: 'Generic', value: 'generic' },
+                { label: 'Other client', value: 'generic' },
               ]}
               aria-label="AI client"
             />
-          </Group>
+          )}
+        >
           <CopyField value={snippet} label={snippetLabel} block />
-        </Box>
+          {client === 'generic' ? (
+            <Text size="xs" c="dimmed" mt={6}>
+              Any MCP client that speaks Streamable HTTP can connect. It needs the endpoint above
+              {needsToken ? (
+                <>
+                  {' '}and the request header{' '}
+                  <Text span ff="monospace">Authorization: Bearer &lt;access token&gt;</Text>
+                </>
+              ) : null}
+              ; where a client does not expand <Text span ff="monospace">{'${…}'}</Text> in its
+              configuration, write the value in its place.
+            </Text>
+          ) : null}
+        </SetupStep>
+
+        <SetupStep
+          number={needsToken ? 3 : 2}
+          title="Check the connection"
+          description={(
+            <>
+              Start the client{needsToken ? ' in the same terminal' : ''} and ask it, for example:{' '}
+              <Text span fs="italic">“Use the THOR Lens tools and tell me which case is open.”</Text>{' '}
+              The client discovers the tools itself.
+              {needsToken ? (
+                <>
+                  {' '}If it reports that <Text span ff="monospace">{ACCESS_TOKEN_VARIABLE}</Text> is not
+                  set, or that THOR Lens refused the request (401), the variable is missing in that
+                  terminal: run the command of step 1 there and start the client again.
+                </>
+              ) : null}
+            </>
+          )}
+        />
 
         <Box>
           <Button
@@ -371,7 +413,16 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
             Connect from another system
           </Button>
           <Collapse in={remoteOpen}>
-            <Paper id="mcp-remote-connection-guide" p="md" mt="xs" bg="dark.8" withBorder>
+            {/* Closed, its fields are out of reach of the Tab key and screen readers. */}
+            <Paper
+              id="mcp-remote-connection-guide"
+              p="md"
+              mt="xs"
+              bg="dark.8"
+              withBorder
+              aria-hidden={remoteOpen ? undefined : true}
+              style={remoteOpen ? undefined : { visibility: 'hidden' }}
+            >
               <Stack gap="md">
                 <Box>
                   <Group gap="xs" mb={4}>
@@ -470,75 +521,94 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
           </Collapse>
         </Box>
 
-        <Box>
-          <Text size="sm" fw={700} mb="xs">What an AI assistant can do</Text>
-          <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
-            <CapabilityGroup
-              icon={<IconDatabaseSearch size={16} />}
-              title="Case and evidence context"
-              description="Understand the current case, scans, hosts, important findings, and surrounding timeline evidence."
-            />
-            <CapabilityGroup
-              icon={<IconChartBar size={16} />}
-              title="Multi-host population analysis"
-              description="Measure prevalence and distributions while keeping receiving and completed scans distinct."
-            />
-            <CapabilityGroup
-              icon={<IconBinaryTree size={16} />}
-              title="Forensic relationships"
-              description="Pivot between related processes, files, registry activity, entities, and nearby events."
-            />
-            <CapabilityGroup
-              icon={<IconTags size={16} />}
-              title="Analyst workflow"
-              description="Work with tags, comments, bookmarks, selections, and other investigation annotations."
-            />
-          </SimpleGrid>
-        </Box>
-
-        <Box>
-          <Button
-            type="button"
-            variant="subtle"
-            color="gray"
-            leftSection={<IconPlugConnected size={15} />}
-            rightSection={(
-              <IconChevronDown
-                size={14}
-                style={{ transform: toolsOpen ? 'rotate(180deg)' : undefined }}
-              />
-            )}
-            onClick={() => setToolsOpen((open) => !open)}
-            aria-expanded={toolsOpen}
-            aria-controls="mcp-tool-discovery-summary"
-          >
-            How tool discovery works
-          </Button>
-          <Collapse in={toolsOpen}>
-            <Paper id="mcp-tool-discovery-summary" p="sm" mt="xs" bg="dark.8" withBorder>
-              <Group gap="sm" wrap="nowrap" align="flex-start">
-                <IconTerminal2 size={17} style={{ flexShrink: 0, marginTop: 2 }} />
-                <Box>
-                  <Text size="sm">
-                    After connecting, the MCP client asks THOR Lens for its current tool and resource
-                    definitions. You do not need to paste a tool list into the agent prompt.
+        <Disclosure label="Connection details and what a client can do">
+          <Stack gap="lg">
+            <Box>
+              <Text size="sm" fw={700} mb="xs">Connection details</Text>
+              <SimpleGrid
+                type="container"
+                cols={{ base: 1, '360px': 2, '560px': 3, '820px': 5 }}
+                spacing="sm"
+              >
+                <Paper p="sm" bg="dark.8" withBorder>
+                  <Text size="xs" c="dimmed">MCP data source</Text>
+                  <Text size="sm" fw={700} mt={4} truncate title={activeCase || 'No case open'}>
+                    {activeCase || 'No case open'}
                   </Text>
-                  <Text size="xs" c="dimmed" mt={5}>
-                    {reportedCapabilities
-                      ? `This server currently reports ${reportedCapabilities}. The exact set can change with the THOR Lens version and the current case.`
-                      : 'The server reports the exact tool set during connection. Counts are unavailable until this THOR Lens version exposes MCP status metadata.'}
-                  </Text>
-                </Box>
-              </Group>
-            </Paper>
-          </Collapse>
-        </Box>
+                  {activity ? <Text size="xs" c="dimmed" mt={3}>{activity}</Text> : null}
+                </Paper>
+                <Paper p="sm" bg="dark.8" withBorder>
+                  <Text size="xs" c="dimmed">Case binding</Text>
+                  <Text size="sm" fw={700} mt={4}>{bindingLabel}</Text>
+                </Paper>
+                <Paper p="sm" bg="dark.8" withBorder>
+                  <Text size="xs" c="dimmed">Transport</Text>
+                  <Text size="sm" fw={700} mt={4}>{displayTransport(info?.transport)}</Text>
+                </Paper>
+                <Paper p="sm" bg="dark.8" withBorder>
+                  <Text size="xs" c="dimmed">Authentication</Text>
+                  <Text size="sm" fw={700} mt={4}>{displayAuthentication(info?.authentication)}</Text>
+                </Paper>
+                <Paper p="sm" bg="dark.8" withBorder>
+                  <Text size="xs" c="dimmed">Reachability</Text>
+                  <Text size="sm" fw={700} mt={4}>{localOnly ? 'This system only' : 'Network reachable'}</Text>
+                </Paper>
+              </SimpleGrid>
+            </Box>
 
-        {info?.server_name || info?.version ? (
-          <Text size="xs" c="dimmed">
-            {info.server_name || 'THOR Lens MCP'}{info.version ? ` · version ${info.version}` : ''}
-          </Text>
-        ) : null}
+            <Box>
+              <Text size="sm" fw={700} mb="xs">What an AI assistant can do</Text>
+              <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
+                <CapabilityGroup
+                  icon={<IconDatabaseSearch size={16} />}
+                  title="Case and evidence context"
+                  description="Understand the current case, scans, hosts, important findings, and surrounding timeline evidence."
+                />
+                <CapabilityGroup
+                  icon={<IconChartBar size={16} />}
+                  title="Multi-host population analysis"
+                  description="Measure prevalence and distributions while keeping receiving and completed scans distinct."
+                />
+                <CapabilityGroup
+                  icon={<IconBinaryTree size={16} />}
+                  title="Forensic relationships"
+                  description="Pivot between related processes, files, registry activity, entities, and nearby events."
+                />
+                <CapabilityGroup
+                  icon={<IconTags size={16} />}
+                  title="Analyst workflow"
+                  description="Work with tags, comments, bookmarks, selections, and other investigation annotations."
+                />
+              </SimpleGrid>
+            </Box>
+
+            <Box>
+              <Text size="sm" fw={700} mb={4}>How tool discovery works</Text>
+              <Text size="sm">
+                After connecting, the MCP client asks THOR Lens for its current tool and resource
+                definitions. You do not need to paste a tool list into the agent prompt.
+              </Text>
+              <Text size="xs" c="dimmed" mt={5}>
+                {reportedCapabilities
+                  ? `This server currently reports ${reportedCapabilities}. The exact set can change with the THOR Lens version and the current case.`
+                  : 'The server reports the exact tool set during connection. Counts are unavailable until this THOR Lens version exposes MCP status metadata.'}
+              </Text>
+            </Box>
+
+            <Text size="xs" c="dimmed">
+              {needsToken ? (
+                <>
+                  The access token is also in the start output of the service and in{' '}
+                  <Text span ff="monospace">config/auth-token</Text> of its data directory. The AI workers
+                  that run inside THOR Lens (Agents) need no setup: the service hands them the token.{' '}
+                </>
+              ) : null}
+              {info?.server_name || info?.version
+                ? `${info.server_name || 'THOR Lens MCP'}${info.version ? ` · version ${info.version}` : ''}`
+                : null}
+            </Text>
+          </Stack>
+        </Disclosure>
       </Stack>
     </Paper>
   );

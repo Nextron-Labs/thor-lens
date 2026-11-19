@@ -5,6 +5,15 @@ audit-trail and standard JSON logs. The main application imports evidence into
 partitioned Parquet, queries it with DuckDB, stores mutable analyst and agent
 annotations in SQLite, and serves a React web interface.
 
+THOR Lens runs in two modes that share one code base: the **workstation**
+mode (`thorlens serve` on loopback, no login, imported files only) and the
+**service** mode (the container image: network receiver, MCP and web
+interface behind an access token). THOR Lens is a service as soon as the
+network receiver is on (`--ingest-listen`) or the web interface listens beyond
+loopback (`--bind-address`); a workstation's interface shows no receiver. See
+"Two Modes" in the README. Do not fork behavior by mode; a mode is a
+set of `serve` options.
+
 ## Source of truth
 
 - [`README.md`](README.md) covers installation, imports, serving, the case
@@ -34,6 +43,12 @@ scenarios/             Built-in scenarios and schema documentation
 web/                   React frontend
 ```
 
+The packages form layers, which `internal/architecture` tests: core
+(`importer`, `ingest`, `storage`, `mcp`, `timeline`, `types`, `config` and the
+small helper packages) imports only core; `agents` may import core; `server`
+may import core and agents; `cli` may import everything. A new package below
+`internal/` must be given a layer in that test.
+
 ## Build and verify
 
 ```bash
@@ -47,6 +62,12 @@ npm run build
 npm run lint
 npm test
 ```
+
+`make check` runs what CI runs on every pull request, with the same commands:
+the required-file and `.gitignore` check, `gofmt`, `go vet`,
+`go test -race ./...`, `npm ci`, the frontend lint and tests, `make build`,
+`make build-agents`, `make check-licenses` and the smoke test. Run it before
+handing a change in; it does not run the browser tests.
 
 Frontend tests are Vitest files next to the code (`*.test.ts(x)`). They run
 in Node; a test that needs the DOM starts with `// @vitest-environment jsdom`.
@@ -79,7 +100,9 @@ Or import and open a case explicitly:
 ```
 
 Do not commit case data, raw audit logs, model credentials, or populated agent
-configuration files.
+configuration files. The one approved audit trail in `testdata/audit/` is the
+exception to the audit-log rule; committed tests do not read it (see
+[`docs/test-data.md`](docs/test-data.md)).
 
 ## MCP
 

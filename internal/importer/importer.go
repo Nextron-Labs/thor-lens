@@ -165,6 +165,7 @@ func runIntoCase(cfg Config, writerFactory eventWriterFactory, progress *progres
 		scanEvidence:     scanEvidence,
 		progress:         progress,
 		sources:          describeInputSources(cfg.LogPaths),
+		sampleScanIDs:    cfg.Ingestion.SampleScanIDSources(),
 		logTimezone:      effectiveLogTimezone,
 		totals:           result,
 		importAggregates: newImportAggregates(),
@@ -372,6 +373,9 @@ type importRun struct {
 	progress      *progressReporter
 	// sources names the records of each input file, by its index.
 	sources []sourceDescriptor
+	// sampleScanIDs holds, by file name, the scan ID of each receiver source
+	// whose records carry it with a sample counter (see foldSampleScanIDs).
+	sampleScanIDs map[string]string
 	// logTimezone is the effective Config.LogTimezone.
 	logTimezone string
 	// legacyEnvelope adds up the files with a moved legacy envelope time.
@@ -574,6 +578,7 @@ func (run *importRun) readLines(file inputFile, reader io.Reader, lineChan chan<
 					line: line, oversize: oversize, sourceFile: file.path,
 					sourceIdentity: file.source.identity, sourceProvenance: file.source.provenance,
 					auditIdentity: auditIdentity,
+					sampleScanID:  run.sampleScanIDs[filepath.Base(file.path)],
 				}
 			}
 		}
@@ -753,6 +758,9 @@ type lineWork struct {
 	sourceIdentity   string
 	sourceProvenance string
 	auditIdentity    auditSourceIdentity
+	// sampleScanID is the scan ID of a receiver source whose records carry it
+	// with a sample counter appended; see foldSampleScanIDs.
+	sampleScanID string
 }
 
 const (
@@ -906,7 +914,26 @@ func parseInputLine(caseName string, format LogFormat, work lineWork, registry *
 			events[index].ScanID = work.auditIdentity.ScanID
 		}
 	}
+	foldSampleScanIDs(events, work.sampleScanID)
 	return parsedLine{work: work, events: events, diagnostic: diagnostic, legacyEnvelope: envelope}
+}
+
+// foldSampleScanIDs gives the events of a Thunderstorm sample the scan ID of
+// their collection. A THOR 11 Thunderstorm service logs each sample under its
+// own scan ID with a counter appended; the receiver keeps the samples of a
+// host as one collection under the service's scan ID, collectionScanID, and
+// the events carry it, so that they are the events of that collection and not
+// each of a scan of its own. The raw record keeps the scan ID it was sent
+// with. An empty collectionScanID folds nothing.
+func foldSampleScanIDs(events []timeline.Event, collectionScanID string) {
+	if collectionScanID == "" {
+		return
+	}
+	for index := range events {
+		if base, _, ok := timeline.SplitSampleScanID(strings.TrimSpace(events[index].ScanID)); ok && base == collectionScanID {
+			events[index].ScanID = base
+		}
+	}
 }
 
 func classifyDiagnostic(err error) string {
@@ -1000,33 +1027,114 @@ type sourceDescriptor struct {
 	provenance string
 }
 
-// describeInputSources preserves the historical basename identity for the
-// common single-source case (including plain/compressed equivalence). Only logical
-// basename collisions within one multi-input import receive path-qualified
-// source keys, making SourceFile+SourceLine reversible and collision-free.
+// describeInputSources names the inputs of an import for event IDs (identity)
+// and for source_file (provenance). An input whose logical name (its base name
+// without a compression suffix) no other input has keeps its base name, as a
+// single input does: the identity is the logical name, so a plain and a
+// compressed copy get the same event IDs, and the provenance is the base name.
+//
+// Inputs that share a logical name are named by the shortest suffix of their
+// cleaned absolute paths, in forward slashes, that no other of these inputs
+// has (see distinguishingSuffixes), so that how a path was typed and the
+// working directory do not change any event ID and no absolute path is
+// stored. Inputs with the same path, which no suffix tells apart, get
+// #input-2, #input-3, ... from their second occurrence on. This keeps
+// SourceFile+SourceLine reversible and collision-free.
 func describeInputSources(paths []string) []sourceDescriptor {
 	logicalCounts := make(map[string]int, len(paths))
 	for _, path := range paths {
 		logicalCounts[logicalSourceName(path)]++
 	}
-	pathCounts := make(map[string]int, len(paths))
 	descriptors := make([]sourceDescriptor, len(paths))
+	taken := make(map[string]bool, len(paths))
+	var shared []int
 	for index, path := range paths {
 		logical := logicalSourceName(path)
-		if logicalCounts[logical] == 1 {
-			descriptors[index] = sourceDescriptor{
-				identity: logical, provenance: filepath.Base(path),
-			}
+		if logicalCounts[logical] > 1 {
+			shared = append(shared, index)
 			continue
 		}
-		qualified := filepath.ToSlash(filepath.Clean(path))
-		pathCounts[qualified]++
-		if pathCounts[qualified] > 1 {
-			qualified = fmt.Sprintf("%s#input-%d", qualified, pathCounts[qualified])
+		descriptors[index] = sourceDescriptor{
+			identity: logical, provenance: filepath.Base(path),
 		}
-		descriptors[index] = sourceDescriptor{identity: qualified, provenance: qualified}
+		taken[logical] = true
+	}
+	sharedPaths := make([]string, len(shared))
+	for position, index := range shared {
+		sharedPaths[position] = paths[index]
+	}
+	for position, suffix := range distinguishingSuffixes(sharedPaths) {
+		identity, provenance := suffix.identity, suffix.provenance
+		for occurrence := 2; taken[identity]; occurrence++ {
+			identity = fmt.Sprintf("%s#input-%d", suffix.identity, occurrence)
+			provenance = fmt.Sprintf("%s#input-%d", suffix.provenance, occurrence)
+		}
+		taken[identity] = true
+		descriptors[shared[position]] = sourceDescriptor{identity: identity, provenance: provenance}
 	}
 	return descriptors
+}
+
+// distinguishingSuffixes returns, for each path, the shortest run of its last
+// components that no other of the paths ends with, from the cleaned absolute
+// path without its volume, joined by forward slashes. The identity has the
+// logical name of the file as its last component and the provenance its base
+// name. Paths with the same components, which no suffix tells apart, get the
+// shortest suffix that tells them apart from the other paths, as one path does.
+// A path whose every suffix another path ends with as well (a/x.jsonl next to
+// z/a/x.jsonl) gets all of its components.
+func distinguishingSuffixes(paths []string) []sourceDescriptor {
+	components := make([][]string, len(paths))
+	keys := make(map[string]bool, len(paths))
+	suffixCounts := make(map[string]int)
+	for index, path := range paths {
+		components[index] = sourcePathComponents(path)
+		key := strings.Join(components[index], "/")
+		if keys[key] {
+			continue
+		}
+		keys[key] = true
+		// Suffixes with different numbers of components never share a
+		// string, so one map counts them all.
+		for depth := 1; depth <= len(components[index]); depth++ {
+			suffixCounts[joinLastComponents(components[index], depth)]++
+		}
+	}
+	suffixes := make([]sourceDescriptor, len(paths))
+	for index, path := range paths {
+		parts := components[index]
+		depth := 1
+		for depth < len(parts) && suffixCounts[joinLastComponents(parts, depth)] > 1 {
+			depth++
+		}
+		identity := joinLastComponents(parts, depth)
+		provenance := strings.TrimSuffix(identity, logicalSourceName(path)) + filepath.Base(path)
+		suffixes[index] = sourceDescriptor{identity: identity, provenance: provenance}
+	}
+	return suffixes
+}
+
+// sourcePathComponents returns the folders and the logical file name of path,
+// from its cleaned absolute path without the volume. A path that cannot be
+// made absolute is used as it was cleaned.
+func sourcePathComponents(path string) []string {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		absolute = filepath.Clean(path)
+	}
+	absolute = absolute[len(filepath.VolumeName(absolute)):]
+	var components []string
+	for _, component := range strings.Split(filepath.ToSlash(filepath.Dir(absolute)), "/") {
+		if component != "" && component != "." {
+			components = append(components, component)
+		}
+	}
+	return append(components, logicalSourceName(path))
+}
+
+// joinLastComponents joins the last depth components with forward slashes.
+func joinLastComponents(components []string, depth int) string {
+	return strings.Join(components[len(components)-depth:], "/")
 }
 
 func sourceIdentityForWork(work lineWork) string {

@@ -63,7 +63,7 @@ func TestValidateScenarioDirExitStatus(t *testing.T) {
 		{
 			name:       "invalid scenario",
 			files:      map[string]string{"a.yaml": invalidScenario},
-			wantExit:   2,
+			wantExit:   1,
 			wantStderr: "Validation errors",
 		},
 		{
@@ -72,12 +72,12 @@ func TestValidateScenarioDirExitStatus(t *testing.T) {
 			files: map[string]string{
 				"a.yaml": "id: a\nname: A\nsteps:\n  - name: find\n    type: query\n    mcp_tool: search_events\n    output_var: events\n",
 			},
-			wantExit:   2,
+			wantExit:   1,
 			wantStderr: "step-based scenarios are not implemented; use a mission-based scenario",
 		},
 		{
 			name:        "empty directory",
-			wantExit:    2,
+			wantExit:    1,
 			wantNoFiles: true,
 		},
 		{
@@ -87,13 +87,13 @@ func TestValidateScenarioDirExitStatus(t *testing.T) {
 				"test-x/a.yaml": validScenario,
 				".x/b.yaml":     validScenario,
 			},
-			wantExit:    2,
+			wantExit:    1,
 			wantNoFiles: true,
 		},
 		{
 			name:        "missing directory",
 			dir:         "missing",
-			wantExit:    2,
+			wantExit:    1,
 			wantNoFiles: true,
 		},
 	}

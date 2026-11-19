@@ -25,12 +25,19 @@ import type { CaseMeta, MCPInfo } from '../api/types';
 import { APP_VERSION } from '../version';
 import thorLensLogo from '../assets/thor-lens-logo.png';
 import thorLensLogoRetina from '../assets/thor-lens-logo@2x.png';
+import { modeAccent, type OperatingMode } from '../utils/operatingMode';
+import { useOperatingMode } from '../utils/operatingModeContext';
 import { CaseCloseImpact } from './CaseCloseImpact';
+import { ModeBadge } from './ModeBadge';
+import { SignOutButton } from './SignOutButton';
 import { SwitchCaseModal } from './SwitchCaseModal';
 
 interface HeaderProps {
   meta: CaseMeta | null;
   mcpInfo?: MCPInfo;
+  // The mode this THOR Lens runs in, shown by its color and badge.
+  // Default: the one the root component provides.
+  mode?: OperatingMode;
   onSettingsClick: () => void;
   onNavigateTimeline: () => void;
   onNavigateCase: () => void;
@@ -46,6 +53,7 @@ interface HeaderProps {
 export function Header({
   meta,
   mcpInfo,
+  mode: modeOverride,
   onSettingsClick,
   onNavigateTimeline,
   onNavigateCase,
@@ -64,6 +72,8 @@ export function Header({
   const [refreshingServiceState, setRefreshingServiceState] = useState(false);
   const [serviceStateRefreshError, setServiceStateRefreshError] = useState<string | null>(null);
   const caseName = meta?.case_name || 'Loading...';
+  const providedMode = useOperatingMode();
+  const mode = modeOverride ?? providedMode;
 
   const handleCloseCase = async () => {
     if (closingCase) return;
@@ -131,6 +141,8 @@ export function Header({
         style={{
           background: 'var(--mantine-color-dark-7)',
           borderBottom: '1px solid var(--mantine-color-dark-5)',
+          // The edge carries the mode's color on every view.
+          boxShadow: `inset 0 2px 0 ${modeAccent(mode)}`,
         }}
       >
         <Group gap="xs" visibleFrom="sm" wrap="nowrap">
@@ -142,9 +154,10 @@ export function Header({
             alt="THOR Lens"
             style={{ display: 'block', width: 'auto', height: 26, flexShrink: 0 }}
           />
-          <Badge variant="outline" size="xs" color="forensicBlue">
+          <Badge variant="outline" size="xs" color="gray">
             v{APP_VERSION}
           </Badge>
+          <ModeBadge mode={mode} size="xs" />
         </Group>
 
         <Group gap={0} wrap="nowrap" style={{ gap: 'clamp(0.25rem, 1.2vw, 1rem)' }}>
@@ -204,7 +217,7 @@ export function Header({
             </Menu>
           </Group>
 
-          <Group gap={2} wrap="nowrap">
+          <Group component="nav" aria-label="Case views" gap={2} wrap="nowrap">
             <Button
               variant={currentView === 'timeline' ? 'filled' : 'subtle'}
               color={currentView === 'timeline' ? 'forensicBlue' : 'gray'}
@@ -265,6 +278,7 @@ export function Header({
           >
             <IconSettings size={16} />
           </ActionIcon>
+          <SignOutButton />
         </Group>
       </Group>
 

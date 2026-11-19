@@ -236,6 +236,14 @@ func TestArrayArgumentsDeclareStringItems(t *testing.T) {
 				continue
 			}
 			checked++
+			// count_conditions takes condition objects, which its handler
+			// decodes as get_event_statistics decodes its one condition.
+			if name == "count_conditions" && argument == "conditions" {
+				if schema.items == nil || schema.items.kind != "object" {
+					t.Errorf("%s.%s does not declare object items: %#v", name, argument, schema)
+				}
+				continue
+			}
 			if schema.items == nil || schema.items.kind != "string" {
 				t.Errorf("%s.%s does not declare string items: %#v", name, argument, schema)
 			}

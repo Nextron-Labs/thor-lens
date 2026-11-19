@@ -28,6 +28,10 @@ type Scenario struct {
 	// are parsed from trusted scenario configuration rather than invented by an
 	// LLM at run time.
 	DeterministicDiscovery *DeterministicDiscoveryConfig `yaml:"deterministic_discovery,omitempty" json:"deterministic_discovery,omitempty"`
+	// PopulationTriage orders the findings of a case with several hosts by how
+	// many of the hosts show each one, and gives the model that prevalence
+	// with every event it assesses.
+	PopulationTriage *PopulationTriageConfig `yaml:"population_triage,omitempty" json:"population_triage,omitempty"`
 }
 
 const (
@@ -44,6 +48,29 @@ func (s *Scenario) EffectiveAnnotationContext() string {
 		return AnnotationContextAll
 	}
 	return strings.TrimSpace(s.AnnotationContext)
+}
+
+// PopulationTriageConfig enables a prevalence-first workflow for a case that
+// holds the scans of several hosts. The engine reads the findings at or above
+// SeedMinScore, groups the ones that are the same finding on different hosts,
+// asks the case on how many hosts each occurs, and queues the findings that
+// few hosts show before the ones most hosts share. Every assessed event is
+// sent to the model with that count. Zero selects the engine default of a
+// field.
+type PopulationTriageConfig struct {
+	SeedMinScore int `yaml:"seed_min_score" json:"seed_min_score"`
+	// MaxFindings bounds the distinct findings a run assesses.
+	MaxFindings int `yaml:"max_findings,omitempty" json:"max_findings,omitempty"`
+	// RareMaxHosts is the largest number of hosts a rare finding is on, and
+	// CommonMinShare the smallest share of the comparable hosts a common
+	// finding is on.
+	RareMaxHosts   int     `yaml:"rare_max_hosts,omitempty" json:"rare_max_hosts,omitempty"`
+	CommonMinShare float64 `yaml:"common_min_share,omitempty" json:"common_min_share,omitempty"`
+	// MaxEventsPerFinding bounds the hosts on which one finding that is not
+	// common is assessed, and MaxCommonFindings the common findings a run
+	// assesses with one representative each.
+	MaxEventsPerFinding int `yaml:"max_events_per_finding,omitempty" json:"max_events_per_finding,omitempty"`
+	MaxCommonFindings   int `yaml:"max_common_findings,omitempty" json:"max_common_findings,omitempty"`
 }
 
 // ScoreShadowConfig enables a seed-first workflow that deliberately searches
@@ -126,6 +153,7 @@ type ScenarioLimits struct {
 	MaxSteps             int    `yaml:"max_steps,omitempty" json:"max_steps,omitempty"`
 	MaxTodos             int    `yaml:"max_todos,omitempty" json:"max_todos,omitempty"` // discovery cap: todos a run may queue
 	MaxLLMCalls          int    `yaml:"max_llm_calls,omitempty" json:"max_llm_calls,omitempty"`
+	MaxLLMTokens         int64  `yaml:"max_llm_tokens,omitempty" json:"max_llm_tokens,omitempty"`                 // input plus output tokens of all model requests
 	MaxDepth             int    `yaml:"max_depth,omitempty" json:"max_depth,omitempty"`                           // how deep to follow links/references/entities
 	SkipPatternThreshold int    `yaml:"skip_pattern_threshold,omitempty" json:"skip_pattern_threshold,omitempty"` // Skip after N similar findings
 }
@@ -283,10 +311,14 @@ func (s *Scenario) Validate() error {
 	if s.ScoreShadow != nil && s.DeterministicDiscovery != nil {
 		return fmt.Errorf("score_shadow and deterministic_discovery are mutually exclusive")
 	}
+	if s.PopulationTriage != nil && (s.ScoreShadow != nil || s.DeterministicDiscovery != nil) {
+		return fmt.Errorf("population_triage excludes score_shadow and deterministic_discovery")
+	}
 
 	for _, validate := range []func() error{
 		s.validateDeterministicDiscovery,
 		s.validateScoreShadow,
+		s.validatePopulationTriage,
 		s.validateGoals,
 		s.validateLimits,
 		s.validateMission,
@@ -414,6 +446,35 @@ func (s *Scenario) validateScoreShadow() error {
 		if err := validateHarvestFamilyTerms(family); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// validatePopulationTriage checks the population_triage policy.
+func (s *Scenario) validatePopulationTriage() error {
+	policy := s.PopulationTriage
+	if policy == nil {
+		return nil
+	}
+	if policy.SeedMinScore < 1 || policy.SeedMinScore > 100 {
+		return fmt.Errorf("population_triage.seed_min_score must be between 1 and 100")
+	}
+	for _, field := range []struct {
+		name       string
+		value, max int
+	}{
+		{"max_findings", policy.MaxFindings, 500},
+		{"rare_max_hosts", policy.RareMaxHosts, 50},
+		{"max_events_per_finding", policy.MaxEventsPerFinding, 10},
+		{"max_common_findings", policy.MaxCommonFindings, 100},
+	} {
+		if field.value < 0 || field.value > field.max {
+			return fmt.Errorf("population_triage.%s must be between 0 and %d", field.name, field.max)
+		}
+	}
+	// A NaN compares false with everything, so test for the accepted range.
+	if !(policy.CommonMinShare >= 0 && policy.CommonMinShare <= 1) {
+		return fmt.Errorf("population_triage.common_min_share must be between 0 and 1")
 	}
 	return nil
 }

@@ -1,0 +1,45 @@
+name: Container image
+
+# Builds the container image of the Dockerfile and runs it as a service
+# (.github/scripts/container-smoke-test.sh): the access token, the network
+# receiver and MCP on received records. Like the browser test, it runs on
+# pushes to master and on request, not on every pull request, because Actions
+# minutes count on a private repository. A pull request that changes the
+# image, this workflow, the smoke test or the pinned dependencies runs it too.
+# Nothing is pushed to a registry here.
+on:
+  push:
+    branches: [master]
+  pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - .github/workflows/container.yml
+      - .github/scripts/container-smoke-test.sh
+      - go.mod
+      - go.sum
+      - web/package-lock.json
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: container-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  container:
+    name: Container image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build the image
+        run: docker build --tag thor-lens:ci .
+
+      - name: Run the image as a service
+        run: ./.github/scripts/container-smoke-test.sh thor-lens:ci

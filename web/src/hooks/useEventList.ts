@@ -10,6 +10,9 @@ export type EventList = ReturnType<typeof useEventList>;
 const PAGE_SIZE = 100;
 // The most events the server returns for one request.
 const MAX_EVENTS_LIMIT = 2000;
+// The most events the list keeps: the table renders only the rows near its
+// viewport, and a live refresh reloads every kept row, so one request.
+const MAX_LOADED_EVENTS = MAX_EVENTS_LIMIT;
 
 // Requests limit events of the list filter from offset.
 function fetchEventsPage(filter: EventsFilter, limit: number, offset: number, signal: AbortSignal) {
@@ -38,6 +41,7 @@ export function useEventList({ listFilter }: Pick<TimelineFilters, 'listFilter'>
     fetchPage: fetchEventsPage,
     pageSize: PAGE_SIZE,
     maxLimit: MAX_EVENTS_LIMIT,
+    maxRows: MAX_LOADED_EVENTS,
   });
   const [totalEvents, setTotalEvents] = useState<number | null>(null);
   const [selectedEvent, setSelectedEvent] = useState<EventSummary | null>(null);

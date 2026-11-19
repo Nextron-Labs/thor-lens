@@ -58,6 +58,7 @@ mission: |
 | `mission` | yes | Non-empty multi-line investigation instructions |
 | `deterministic_discovery` | no | Optional bounded, scenario-owned literal discovery policy |
 | `score_shadow` | no | Optional deterministic score-shadow policy |
+| `population_triage` | no | Optional prevalence-first policy for a case with several hosts |
 | `tagging` | no | Optional verdict-to-annotation mapping retained for compatibility |
 | `steps` | do not use for new scenarios | Legacy pipeline schema; validated beside a `mission` but not executed |
 
@@ -123,25 +124,35 @@ limits:
   max_steps: 50
   max_todos: 200
   max_llm_calls: 40
+  max_llm_tokens: 300000
   max_depth: 4
   skip_pattern_threshold: 5
 ```
 
 All numeric values are integers. Use positive values to override a limit;
-missing, zero, or negative values use the runtime default. `max_runtime` uses
-Go duration syntax such as `30s`, `10m`, `2h`, or `1h30m` and must be greater
-than zero to override the default. A `max_runtime` that does not parse, such
-as `10` without a unit, fails validation.
+missing or zero values use the runtime default. `max_runtime` uses Go duration
+syntax such as `30s`, `10m`, `2h`, or `1h30m`. A `max_runtime` that does not
+parse, such as `10` without a unit, fails validation.
 
-| Field | Meaning | Runtime default |
-|---|---|---:|
-| `max_total_actions` | Maximum combined tags, comments, and bookmarks | `500` |
-| `max_runtime` | Maximum wall-clock runtime | `30m` |
-| `max_steps` | Maximum investigation task attempts, retries included | `max_todos` |
-| `max_todos` | Maximum investigation tasks a run may queue (its discovery cap) | `1000` |
-| `max_llm_calls` | Maximum model requests the engine makes (see below) | `100` |
-| `max_depth` | Maximum context/follow-up depth | `4` |
-| `skip_pattern_threshold` | Repetition threshold before equivalent findings are skipped | `5` |
+A run checks its limits when it starts, from Agent Management, the API, or
+`thorlens-agents run`, and refuses to start, naming each problem, when a value
+is negative or above the maximum below, or when `max_runtime` is not a whole
+number of seconds (`500ms`, `1500ms`). The API answers `400`. Earlier versions
+replaced a negative value with the default and rounded a fractional
+`max_runtime` down to whole seconds, so `500ms` ran for the 30-minute default.
+The same applies to the API's `max_actions` and the CLI's `--max-actions`.
+Validation and saving a scenario do not check these ranges.
+
+| Field | Meaning | Runtime default | Maximum |
+|---|---|---:|---:|
+| `max_total_actions` | Maximum combined tags, comments, and bookmarks | `500` | `100000` |
+| `max_runtime` | Maximum active runtime; time spent paused does not count | `30m` | `24h` |
+| `max_steps` | Maximum investigation task attempts, retries included | `max_todos` | `100000` |
+| `max_todos` | Maximum investigation tasks a run may queue (its discovery cap) | `1000` | `100000` |
+| `max_llm_calls` | Maximum requests to the model provider, retries included (see below) | `100` | `10000` |
+| `max_llm_tokens` | Maximum input plus output tokens of those requests (see below) | `750000` | `100000000` |
+| `max_depth` | Maximum context/follow-up depth | `4` | `20` |
+| `skip_pattern_threshold` | Repetition threshold before equivalent findings are skipped | `5` | `1000` |
 
 `max_todos` counts every task a run queues, whether or not it is processed. A
 task discovered after the cap is reached is not queued; a duplicate of queued,
@@ -152,14 +163,31 @@ and it then ends partial with the reason
 sets `max_steps` above `max_todos` can use the extra steps only for retries.
 The built-in scenarios do not set `max_todos`, so they keep the cap of `1000`.
 
-`max_llm_calls` counts each mission-planning, event-analysis, and
-action-decision request once, however many provider attempts it takes:
-transient-failure retries (`llm.retry_attempts`) and corrective retries after
-malformed structured output (`llm.structured_output_retries`, see
-[`../docs/agents/config.md`](../docs/agents/config.md#reliability-controls))
-do not count against it. A task the engine retries makes new requests, which
-count. A run's **HTTP Requests** statistic counts every provider attempt,
-retries included.
+`max_llm_calls` counts every request the engine sends to the model provider:
+each mission-planning, event-analysis, and action-decision request, and each
+of its transient-failure retries (`llm.retry_attempts`) and corrective retries
+after malformed structured output (`llm.structured_output_retries`, see
+[`../docs/agents/config.md`](../docs/agents/config.md#reliability-controls)).
+A retry the budget has no room for is not sent, and the run stops at the
+limit. Earlier versions counted each request once however many attempts it
+took, so retries were free.
+
+`max_llm_tokens` bounds the input plus output tokens the provider reports for
+the run's requests. Before each request, a retry included, the engine adds the
+request's estimate (its size at four bytes a token plus the output-token limit
+it asks for, `llm.max_output_tokens`) to the tokens used so far, and stops the
+run at the limit instead of sending a request that would take it over. For an
+answer that reports no usage, as some OpenAI-compatible servers send, the
+tokens are estimated at four bytes a token of the prompts and the answer. The
+default, 750,000, fits the default 100 calls at the about 7,500 tokens a call
+used in the built-in scenarios' runs. A run recorded before this limit existed
+shows its tokens without one.
+
+The built-in scenarios set `max_runtime: 240m`, `max_llm_calls: 400` and
+`max_llm_tokens: 3000000` (score-shadow correlation: 600 calls and 4,500,000
+tokens). Their earlier limits were 1080 minutes and 1,080 or 2,700 calls; their
+runs on a Windows service case that ended on their own used 195 and
+212 calls, 1.2 and 1.7 million tokens, and 38 and 42 minutes.
 
 ## Deterministic discovery
 
@@ -232,7 +260,8 @@ it.
 
 This policy changes scenario orchestration, not the ordinary MCP contract:
 interactive and model-issued `search_events` queries remain literal substring
-searches. `deterministic_discovery` and `score_shadow` are mutually exclusive.
+searches. `deterministic_discovery`, `score_shadow` and `population_triage`
+are mutually exclusive.
 Use `modules` only when that metadata is guaranteed by every supported input
 format. Legacy Audit Trail records may omit it; the built-in persistence sweep
 therefore relies on exact object types and literal artifact paths instead.
@@ -293,6 +322,83 @@ candidates are hydrated in batches, and harvest searches and details are kept
 for the run as in deterministic discovery: the retried seed query searches
 again only the harvest queries that failed and reads again only the details
 that could not be read.
+
+## Population-triage policy
+
+`population_triage` is for a case that holds the scans of several hosts, such
+as a network receiver's. A finding on one of 40 hosts and the same finding on
+all 40 are different findings to a reviewer, and a score alone does not tell
+them apart. The policy makes the engine count that before the model assesses
+anything.
+
+```yaml
+population_triage:
+  seed_min_score: 60
+  max_findings: 40
+  rare_max_hosts: 2
+  common_min_share: 0.5
+  max_events_per_finding: 2
+  max_common_findings: 10
+```
+
+Before any model call the engine:
+
+1. reads the events with a score of `seed_min_score` or more, at most 1,000
+   rows, in the order that lets the hosts take turns with their best rows;
+2. treats events with the same object type and entity on different hosts as
+   one finding. The entity is what the import normalized as the artifact's
+   identity: the path of a file, the rule of a log-line match, the key of a
+   registry value. An event without an entity, or whose entity only repeats
+   its title, has no such identity and is not counted;
+3. asks the case with `count_conditions` on how many hosts each finding
+   occurs, at any score: three times `max_findings` findings and at most 240,
+   the hosts taking turns with their highest-scoring ones; and
+4. queues the findings by class, the hosts taking turns within a class: rare
+   ones first, then those neither rare nor common, then those it could not
+   count, and the common ones last.
+
+A finding is **common** from `common_min_share` of the comparable hosts on,
+and **rare** when it is not common and on at most `rare_max_hosts` hosts of
+the case. The comparable hosts are those with a completed, eligible scan when
+the case has at least three of them, because only a completed scan makes a
+missing finding mean that the host does not have it. Otherwise every observed
+host counts, as in a case of imported files without scan lifecycle, and a low
+count is then low so far. With fewer than three hosts either way, prevalence
+is unknown: the findings are assessed in order of score, and the trace says
+so.
+
+A rare, partial or uncounted finding is assessed on up to
+`max_events_per_finding` hosts; a common one with one representative, and only
+`max_common_findings` of them. `max_findings` bounds the findings of a run.
+
+Every event the run assesses, a seed or an event the investigation reached
+later, is sent to the model with the prevalence of its finding: the class, the
+matching and the comparable hosts, and what the comparable hosts count. The
+prompt tells the model how to read it; the mission should say what to do with
+it. A finding that the seed stage did not count is counted when it is
+assessed, once per finding. A count that fails is reported to the model as an
+evidence gap, not as an unknown population.
+
+A finding the model judges benign ends its branch, at any score: neither its
+context events nor the model's follow-up requests are queued, and the trace
+says so. The neighbours of such a finding are mostly more of the same, such as
+the other files of a signature repository, and would run between the findings
+still waiting. Any other verdict expands the branch as in other scenarios.
+
+| Field | Accepted value |
+|---|---|
+| `seed_min_score` | Integer `1..100` |
+| `max_findings` | Integer `0..500`; `0` uses the engine default of `40` |
+| `rare_max_hosts` | Integer `0..50`; `0` uses the engine default of `2` |
+| `common_min_share` | Number `0..1`; `0` uses the engine default of `0.5` |
+| `max_events_per_finding` | Integer `0..10`; `0` uses the engine default of `2` |
+| `max_common_findings` | Integer `0..100`; `0` uses the engine default of `10` |
+
+Prevalence is context for the model, not authority: the policy does not gate
+annotations as deterministic discovery does, and the mission decides what
+justifies one. The seed stage needs the `count_conditions` MCP tool, so a
+`thorlens-agents` run against a THOR Lens server without it fails at that
+stage with an error that names the tool.
 
 ## Compatibility-only fields
 

@@ -2,13 +2,23 @@ package timeline
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
+// CaseMetaFormatVersion is the format_version of the meta.json this build
+// writes. A meta.json without one was written before the version was recorded
+// and has the format of version 1. A change that an older build would misread
+// raises it, and LoadCaseMeta refuses a version above this build's.
+const CaseMetaFormatVersion = 1
+
 // CaseMeta contains metadata about an imported case
 type CaseMeta struct {
+	// FormatVersion is the format of meta.json; Save writes this build's.
+	FormatVersion                 int              `json:"format_version,omitempty"`
 	CaseName                      string           `json:"case_name"`
 	SourceFile                    string           `json:"source_file"`
 	ImportTime                    time.Time        `json:"import_time"`
@@ -166,19 +176,42 @@ type SourceEvidence struct {
 	Bytes       int64  `json:"bytes"`
 	Diagnostics int64  `json:"diagnostics,omitempty"`
 	Fallback    bool   `json:"fallback,omitempty"`
+	// SampleScanIDs is set once the source holds a record whose scan ID is
+	// ScanID with a sample counter appended, as a THOR 11 Thunderstorm service
+	// logs it (see SplitSampleScanID). The events of such a record carry
+	// ScanID; the record itself is stored as it was received.
+	SampleScanIDs bool `json:"sample_scan_ids,omitempty"`
 }
 
 type IngestionSourceMeta struct {
 	SourceEvidence
 }
 
+// The kinds of a ScanEvidence that is not the scan of a host. A Thunderstorm
+// service scans the files that collectors submit to it and logs each finding
+// under the name of the collector's host, so its records split into the
+// service's own (ScanKindThunderstormService: startup and service messages
+// under the service's host name) and one group per submitting host
+// (ScanKindThunderstormCollection). Neither is a population element: the
+// service scanned no host, and a collection covers only the files that were
+// submitted and names no end.
+const (
+	ScanKindThunderstormService    = "thunderstorm_service"
+	ScanKindThunderstormCollection = "thunderstorm_collection"
+)
+
 // ScanEvidence is what was observed of one THOR scan: its records and their
 // counts by level, and its startup, last error and finish. The receiver
 // manifest, the receiver's scan summaries and the case ingestion metadata
 // embed it, so a scan field is declared once and copied by Clone or CloneUTC.
 type ScanEvidence struct {
-	Hostname              string           `json:"hostname"`
-	ScanID                string           `json:"scan_id"`
+	Hostname string `json:"hostname"`
+	ScanID   string `json:"scan_id"`
+	// Kind is empty for the scan of a host and one of the ScanKind values
+	// otherwise. ServiceHostname names, on a collection, the host of the
+	// Thunderstorm service that scanned the samples.
+	Kind                  string           `json:"kind,omitempty"`
+	ServiceHostname       string           `json:"service_hostname,omitempty"`
 	Records               int64            `json:"records"`
 	FirstReceivedAt       *time.Time       `json:"first_received_at,omitempty"`
 	LastReceivedAt        *time.Time       `json:"last_received_at,omitempty"`
@@ -288,10 +321,13 @@ func cloneInt64Map(value map[string]int64) map[string]int64 {
 	return clone
 }
 
-// Save writes the metadata to meta.json in the case directory
+// Save writes the metadata to meta.json in the case directory, in the format
+// of this build.
 func (m *CaseMeta) Save(caseDir string) error {
 	path := filepath.Join(caseDir, "meta.json")
-	data, err := json.MarshalIndent(m, "", "  ")
+	stamped := *m
+	stamped.FormatVersion = CaseMetaFormatVersion
+	data, err := json.MarshalIndent(&stamped, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -309,5 +345,50 @@ func LoadCaseMeta(caseDir string) (*CaseMeta, error) {
 	if err := json.Unmarshal(data, &meta); err != nil {
 		return nil, err
 	}
+	if meta.FormatVersion < 0 || meta.FormatVersion > CaseMetaFormatVersion {
+		// A newer build may have changed what a field means.
+		return nil, fmt.Errorf(
+			"meta.json has format version %d, but this THOR Lens build reads versions up to %d: open the case with the newer THOR Lens build that wrote it",
+			meta.FormatVersion, CaseMetaFormatVersion,
+		)
+	}
 	return &meta, nil
+}
+
+// SplitSampleScanID splits a scan ID of the form <base>-<n>, where n is a
+// decimal number, into the two. A THOR 11 Thunderstorm service logs each
+// sample under the scan ID of the service with such a counter appended. The
+// form alone does not make a scan ID one of a sample: the caller decides that
+// from the base.
+func SplitSampleScanID(scanID string) (base, sample string, ok bool) {
+	index := strings.LastIndexByte(scanID, '-')
+	if index <= 0 || index == len(scanID)-1 || len(scanID)-index-1 > 18 {
+		return "", "", false
+	}
+	for _, character := range scanID[index+1:] {
+		if character < '0' || character > '9' {
+			return "", "", false
+		}
+	}
+	return scanID[:index], scanID[index+1:], true
+}
+
+// SampleScanIDSources returns, by source name, the scan ID of each source
+// whose records carry it with a sample counter (see
+// SourceEvidence.SampleScanIDs), or nil when there is none.
+func (m *IngestionMeta) SampleScanIDSources() map[string]string {
+	if m == nil {
+		return nil
+	}
+	var result map[string]string
+	for _, source := range m.Sources {
+		if !source.SampleScanIDs || source.ScanID == "" {
+			continue
+		}
+		if result == nil {
+			result = make(map[string]string)
+		}
+		result[source.Name] = source.ScanID
+	}
+	return result
 }

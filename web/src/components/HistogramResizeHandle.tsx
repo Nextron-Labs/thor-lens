@@ -58,15 +58,24 @@ export function HistogramResizeHandle({
         }
       }}
       style={{
-        height: 4,
-        background: isResizing ? 'var(--mantine-color-forensicBlue-5)' : 'var(--mantine-color-dark-5)',
+        // A 24 px target (WCAG 2.5.8) that paints only its 4 px line, the
+        // content box between the paddings. The negative margins keep the
+        // 6 px it took before: it reaches 8 px into the axis labels above,
+        // and ends where the controls below start.
+        position: 'relative',
+        zIndex: 1,
+        height: 24,
+        padding: '10px 0',
+        marginTop: -8,
+        marginBottom: -10,
+        backgroundClip: 'content-box',
+        backgroundColor: isResizing ? 'var(--mantine-color-forensicBlue-5)' : 'var(--mantine-color-dark-5)',
         cursor: 'ns-resize',
         borderRadius: 2,
-        marginTop: 2,
-        transition: 'background 0.2s',
+        transition: 'background-color 0.2s',
       }}
-      onMouseEnter={(e) => !isResizing && (e.currentTarget.style.background = 'var(--mantine-color-forensicBlue-5)')}
-      onMouseLeave={(e) => !isResizing && (e.currentTarget.style.background = 'var(--mantine-color-dark-5)')}
+      onMouseEnter={(e) => !isResizing && (e.currentTarget.style.backgroundColor = 'var(--mantine-color-forensicBlue-5)')}
+      onMouseLeave={(e) => !isResizing && (e.currentTarget.style.backgroundColor = 'var(--mantine-color-dark-5)')}
     />
   );
 }

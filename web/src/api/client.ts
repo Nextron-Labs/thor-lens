@@ -13,6 +13,8 @@ import type {
   ExclusionMatches,
   CaseEventsFilter,
   CaseEventsResponse,
+  CaseDispositionDecision,
+  CaseDispositionsResponse,
   ServerAppState,
   CaseSummary,
   CaseSystemInfo,
@@ -37,9 +39,13 @@ const DOWNLOAD_URL_LIFETIME_MS = 40_000;
 // this header, which a page on another site cannot send.
 const SETUP_REQUEST_HEADER = 'X-THOR-Lens-Request';
 const CASE_ACTIVATION_HEADER = 'Thor-Lens-Case-Activation-ID';
+// The service marks an answer it refused for the missing access token.
+const ACCESS_REQUIRED_HEADER = 'X-THOR-Lens-Access';
 
 let caseAPIBinding: { caseName: string; activationID: string } | null = null;
 const caseAPIBindingListeners = new Set<() => void>();
+const caseAPIConflictListeners = new Set<() => void>();
+const accessRequiredListeners = new Set<() => void>();
 
 export function bindCaseAPIToAppState(appState: ServerAppState): void {
   const caseName = appState.active_case?.name?.trim() || '';
@@ -63,8 +69,40 @@ export function onCaseAPIBindingChange(listener: () => void): () => void {
   };
 }
 
-export function fetchWithCaseBinding(input: RequestInfo | URL, options?: RequestInit): Promise<Response> {
+// Calls listener when a request bound to a case answers 409 Conflict. The
+// service refuses so a request for a case that another tab or client closed
+// or replaced; the listener reads the service state again to find out.
+export function onCaseAPIConflict(listener: () => void): () => void {
+  caseAPIConflictListeners.add(listener);
+  return () => {
+    caseAPIConflictListeners.delete(listener);
+  };
+}
+
+// Calls listener when the service refuses a request for the missing access
+// token: the browser signed out in another tab, or the service was restarted
+// with another token. The root component then loads the page again, which the
+// service answers with its sign-in page.
+export function onAccessRequired(listener: () => void): () => void {
+  accessRequiredListeners.add(listener);
+  return () => {
+    accessRequiredListeners.delete(listener);
+  };
+}
+
+// Makes the service take back the cookie of its sign-in page. A form would be
+// refused: under the no-referrer policy of this page a browser posts it with
+// "Origin: null", while fetch names the origin.
+export async function signOut(): Promise<void> {
+  const response = await fetch('/sign-out', { method: 'POST', redirect: 'manual' });
+  if (response.type !== 'opaqueredirect' && !response.ok) {
+    throw new Error(`Sign out failed: ${response.status} ${response.statusText}`);
+  }
+}
+
+export async function fetchWithCaseBinding(input: RequestInfo | URL, options?: RequestInit): Promise<Response> {
   const headers = new Headers(options?.headers);
+  const bound = caseAPIBinding !== null;
   if (caseAPIBinding) {
     headers.set(CASE_ACTIVATION_HEADER, caseAPIBinding.activationID);
   }
@@ -72,7 +110,12 @@ export function fetchWithCaseBinding(input: RequestInfo | URL, options?: Request
   if (method !== 'GET' && method !== 'HEAD') {
     headers.set(SETUP_REQUEST_HEADER, '1');
   }
-  return fetch(input, { ...options, headers });
+  const response = await fetch(input, { ...options, headers });
+  if (response.status === 401 && response.headers.get(ACCESS_REQUIRED_HEADER)) {
+    accessRequiredListeners.forEach((listener) => listener());
+  }
+  if (bound && response.status === 409) caseAPIConflictListeners.forEach((listener) => listener());
+  return response;
 }
 
 async function apiResponseError(res: Response): Promise<Error> {
@@ -146,6 +189,21 @@ export async function fetchJSON<T>(url: string, options?: RequestInit): Promise<
 // Server startup and browser-based import
 export async function getAppState(signal?: AbortSignal): Promise<ServerAppState> {
   return fetchJSON<ServerAppState>(`${API_BASE}/app-state`, {
+    cache: 'no-store',
+    signal,
+  });
+}
+
+// The access token of a service that asks for one, and the environment
+// variable from which AI clients read it. The service shows it to whoever
+// presented it; a service without a token answers 404.
+export interface AccessToken {
+  token: string;
+  variable: string;
+}
+
+export async function getAccessToken(signal?: AbortSignal): Promise<AccessToken> {
+  return fetchJSON<AccessToken>(`${API_BASE}/access-token`, {
     cache: 'no-store',
     signal,
   });
@@ -519,10 +577,19 @@ export async function getCaseEvents(
   if (filter.categories?.length) params.set('categories', filter.categories.join(','));
   params.set('lane', filter.lane);
   if (filter.runId) params.set('run_id', filter.runId);
+  setCaseLaneSearch(params, filter);
   if (filter.sortDirection) params.set('sort_direction', filter.sortDirection);
   if (filter.limit) params.set('limit', String(filter.limit));
   if (filter.offset) params.set('offset', String(filter.offset));
   return fetchJSON<CaseEventsResponse>(`${API_BASE}/case-events?${params}`, { signal });
+}
+
+// The search, score filter and score order within a Case lane; the defaults
+// send nothing.
+function setCaseLaneSearch(params: URLSearchParams, filter: CaseEventsFilter) {
+  if (filter.search?.trim()) params.set('q', filter.search.trim());
+  if (filter.minScore) params.set('min_score', String(filter.minScore));
+  if (filter.sortBy === 'score') params.set('sort_by', 'score');
 }
 
 function getCaseExportURL(
@@ -533,6 +600,7 @@ function getCaseExportURL(
   if (filter.types?.length) params.set('types', filter.types.join(','));
   if (filter.categories?.length) params.set('categories', filter.categories.join(','));
   if (filter.runId) params.set('run_id', filter.runId);
+  setCaseLaneSearch(params, filter);
   if (filter.sortDirection) params.set('sort_direction', filter.sortDirection);
   return `${API_BASE}/case-events/export?${params}`;
 }
@@ -548,7 +616,11 @@ export async function downloadCaseExport(
   const blob = await response.blob();
   const disposition = response.headers.get('Content-Disposition') || '';
   const reportedName = /filename="([^"\\]+)"/i.exec(disposition)?.[1];
-  const filename = reportedName || `thor-lens-case.${format}`;
+  saveBlobAs(blob, reportedName || `thor-lens-case.${format}`);
+}
+
+// Hands blob to the browser as a download named filename.
+export function saveBlobAs(blob: Blob, filename: string): void {
   const objectURL = URL.createObjectURL(blob);
   try {
     const link = document.createElement('a');
@@ -571,6 +643,28 @@ export async function setCaseDisposition(eventId: string, decision: CaseDecision
   if (!res.ok) {
     throw await apiResponseError(res);
   }
+}
+
+// Records several decisions in one request, whole or not at all. Each covers
+// the source records of its events; scope 'event' covers the named events
+// only, as Undo needs.
+export async function setCaseDispositions(
+  decisions: CaseDispositionDecision[],
+  scope: 'record' | 'event' = 'record',
+): Promise<CaseDispositionsResponse> {
+  const body = {
+    ...(scope === 'event' ? { scope } : {}),
+    decisions: decisions.map((decision) => {
+      if (decision.disposition === 'active') return { disposition: 'active', event_ids: decision.event_ids };
+      const { disposition, reason, note, event_ids: eventIds } = decision;
+      return { disposition, reason, ...(note?.trim() ? { note: note.trim() } : {}), event_ids: eventIds };
+    }),
+  };
+  return fetchJSON<CaseDispositionsResponse>(`${API_BASE}/case-dispositions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
 }
 
 export async function restoreCaseEvent(eventId: string): Promise<void> {
@@ -664,6 +758,38 @@ export async function getHumanTagCount(
     names += 1;
   }
   return { tags: count, names };
+}
+
+// The case's tags with the events that carry each one, and those that an
+// analyst and AI tagged.
+export async function getTagOriginCounts(signal?: AbortSignal): Promise<Record<string, TagOriginCounts>> {
+  return fetchJSON<Record<string, TagOriginCounts>>(`${API_BASE}/tags?include=origin`, { cache: 'no-store', signal });
+}
+
+// What a merge did: undoTagMerge takes merge_id. human and agent count the
+// tags it renamed by origin, collapsed those it dropped because their event
+// already had the target.
+export interface TagMerge {
+  merge_id: number;
+  target: string;
+  sources: string[];
+  human: number;
+  agent: number;
+  collapsed: number;
+}
+
+// Gives every tag named in sources, an analyst's or AI's, the name target.
+export async function mergeTags(sources: string[], target: string): Promise<TagMerge> {
+  const res = await fetchOK(`${API_BASE}/tags/merge`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sources, target }),
+  });
+  return res.json();
+}
+
+export async function undoTagMerge(mergeId: number): Promise<void> {
+  await fetchOK(`${API_BASE}/tags/merge/${mergeId}/undo`, { method: 'POST' });
 }
 
 // Resolves to whether the tag was added: false when the event already had it.

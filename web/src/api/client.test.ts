@@ -10,6 +10,7 @@ import {
   fetchJSON,
   getAllTags,
   getMeta,
+  onAccessRequired,
   onCaseAPIBindingChange,
   removeExclusionFilter,
   restoreCaseEvent,
@@ -214,5 +215,40 @@ describe('the request header', () => {
       { request: 'POST /api/agents/runs/run-1/stop', header: '1' },
       { request: 'GET /api/meta', header: null },
     ]);
+  });
+});
+
+describe('onAccessRequired', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('tells its listener when the service refuses a request for the missing access token', async () => {
+    const listener = vi.fn();
+    const stop = onAccessRequired(listener);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'needs its access token' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json', 'X-THOR-Lens-Access': 'token' },
+    })));
+
+    await expect(getMeta()).rejects.toThrow('401');
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    stop();
+    await expect(getMeta()).rejects.toThrow('401');
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves a 401 that a handler passes on to the caller', async () => {
+    const listener = vi.fn();
+    const stop = onAccessRequired(listener);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'the provider refused the key' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json' },
+    })));
+
+    await expect(getMeta()).rejects.toThrow('401');
+    expect(listener).not.toHaveBeenCalled();
+    stop();
   });
 });

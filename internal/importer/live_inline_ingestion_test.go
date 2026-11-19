@@ -152,6 +152,9 @@ func metaWithoutToolVersion(t *testing.T, caseDir string) map[string]string {
 	t.Helper()
 	keys := readMetaKeys(t, caseDir)
 	delete(keys, "tool_version")
+	// The build that rewrites meta.json writes its format version, which
+	// the copied case predates.
+	delete(keys, "format_version")
 	return keys
 }
 

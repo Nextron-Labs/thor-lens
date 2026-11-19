@@ -428,7 +428,7 @@ func TestSaveConfigIsAtomicAndKeepsBackup(t *testing.T) {
 		}
 	})
 
-	t.Run("existing permissions are kept and a new file is private", func(t *testing.T) {
+	t.Run("a new and an existing file are private", func(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("permission bits are not meaningful on Windows")
 		}
@@ -441,12 +441,14 @@ func TestSaveConfigIsAtomicAndKeepsBackup(t *testing.T) {
 		postAgentConfig(t, handler, cfg)
 		assertFileMode(t, getConfigPath(), 0o600)
 
-		if err := os.Chmod(getConfigPath(), 0o640); err != nil {
+		// The file holds API keys: a save makes one that others can read
+		// private again.
+		if err := os.Chmod(getConfigPath(), 0o644); err != nil {
 			t.Fatalf("chmod config: %v", err)
 		}
 		cfg.LLM.TimeoutSeconds = 240
 		postAgentConfig(t, handler, cfg)
-		assertFileMode(t, getConfigPath(), 0o640)
+		assertFileMode(t, getConfigPath(), 0o600)
 	})
 
 	t.Run("a symlinked file stays a symlink", func(t *testing.T) {

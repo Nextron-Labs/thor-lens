@@ -22,6 +22,9 @@ type AgentRun struct {
 	AnnotationRevertStatus string          `json:"annotation_revert_status,omitempty"`
 	Limits                 *AgentRunLimits `json:"limits,omitempty"`
 	Stats                  *AgentStats     `json:"stats,omitempty"` // Statistics for terminal or active runs
+	// TraceEntriesTrimmed counts the entries trace retention removed from
+	// the run's stored trace (see TraceRetention).
+	TraceEntriesTrimmed int64 `json:"trace_entries_trimmed,omitempty"`
 }
 
 // AgentRunLimits is the effective execution budget captured when a run starts.
@@ -30,9 +33,12 @@ type AgentRun struct {
 type AgentRunLimits struct {
 	MaxRuntimeSeconds int64 `json:"max_runtime_seconds"`
 	MaxLLMCalls       int   `json:"max_llm_calls"`
-	MaxActions        int   `json:"max_actions"`
-	MaxSteps          int   `json:"max_steps"`
-	MaxDepth          int   `json:"max_depth"`
+	// MaxLLMTokens is the run's budget of input plus output tokens; zero for
+	// a run recorded before runs had one.
+	MaxLLMTokens int64 `json:"max_llm_tokens,omitempty"`
+	MaxActions   int   `json:"max_actions"`
+	MaxSteps     int   `json:"max_steps"`
+	MaxDepth     int   `json:"max_depth"`
 }
 
 // AgentStep represents a step in an agent execution

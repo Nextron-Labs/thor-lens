@@ -1,8 +1,10 @@
 # Web interface
 
 THOR Lens separates the case launcher from the four views of an open case.
-Without an open case, the launcher offers **Import logs**, **Open case**,
-**Network receiver**, and **Connect AI**. Once a case is open, the persistent
+Without an open case, the launcher offers **Import logs**, **Open case** and
+**Connect AI**, and in a service **Network receiver** as well: a workstation
+works on imported files and has no receiver (see
+[Two modes](../README.md#two-modes)). Once a case is open, the persistent
 case header names the **Current case** and switches between **Timeline**,
 **Case**, **Agents**, and **Operations** without leaving or closing that case.
 Its case-name menu has **Switch case…**, which lists the other stored cases,
@@ -11,10 +13,40 @@ in one step, and **Close case…**, which closes the case for the whole service
 without deleting it. Both say what closing stops: MCP requests, AI workers, and
 the analysis in other tabs.
 
-The **Operations** view is the operator dashboard for the open case. It shows
-case and source size, source records, timed timeline points, observed hosts and
-scans, free capacity on the volume containing the case, receiver activity,
-received scans, MCP binding, active MCP requests, and running AI workers.
+The **Operations** view is the operator dashboard for the open case. It has
+up to four sections, as tabs, and the address keeps the open one
+(`&tab=connect`), so that a link leads straight to it:
+
+| Section | What it holds |
+|---------|---------------|
+| **Overview** | Where to connect, first: the address THOR sends scans to and the MCP endpoint for AI clients, each with its status. Below them the case and source size, source records, timed timeline points, observed hosts and scans, and the free capacity of the volume containing the case. Fits on one screen. |
+| **Received scans** | The scans of the case. Shown when the case holds receiver data. |
+| **Send scans** | The THOR sender command and the receiver's address and settings. Shown when the receiver writes to the open case. |
+| **Connect AI** | How to connect Codex, Claude Code or another MCP client, with the access token; see [Connect AI](#connect-ai). |
+
+Every section shows first what its reader needs to act, and keeps the rest
+one click away. On the overview, the **Network receiver** card shows the
+receiver address with its port, the transmission, who may connect, how much
+arrived and when, and any receiver errors; the **MCP for AI clients** card
+shows the endpoint, the transport, whether an access token is needed and the
+number of tools. Either address can be copied. **Details** on a card opens its
+figures: connections, records, data, last input and errors of the receiver;
+the case binding, active MCP requests and running AI workers of MCP. The
+storage volume shows its free capacity and opens the remaining figures the
+same way.
+
+A workstation's overview has the MCP card alone, because nothing sends a
+workstation scans. The receiver card is there in a service, and for a case
+that a service received and a workstation opens: it then shows what the
+receiver recorded.
+
+A receiver that listens on every interface of its system (`0.0.0.0`, as in
+the container image) reports no address for senders unless
+`--ingest-sender-address` names one. The card then shows the port with
+`<THOR_LENS_HOST>` in the host's place and asks for the name or address under
+which the source systems reach the service; THOR Lens does not guess it (see
+[Network ingestion](network-ingestion.md)).
+
 For file imports, the host total comes from THOR log metadata. Audit-trail
 imports, whose envelope has no hostname field, show an inferred total only when
 each source file contains one consistent `COMPUTERNAME` or `HOSTNAME` value;
@@ -22,13 +54,13 @@ otherwise the host total remains unknown rather than displaying a misleading
 zero. Like the Timeline, Operations, Agents, and the receiver show times in UTC
 and name the zone: `2026-08-24 12:33:17 UTC`.
 
-When the open case is the network receiver's destination, Operations shows the
-receiver's controls in place of its read-only receiver figures, as the start
-page's **Network receiver** tab does: the receiver's status, the THOR sender
-instructions, **Received scans** with **Delete scan**, and **Stop receiving and
-seal case**, which always asks for confirmation. When the receiver writes to
-another case, Operations shows only the receiver's status and says where its
-controls are.
+When the open case is the network receiver's destination, **Received scans**
+holds the receiver's controls, as the start page's **Network receiver** tab
+does: the received case with its status, the scans with **Delete scan**, and
+**Stop receiving and seal case**, which always asks for confirmation; **Send
+scans** holds the sender instructions. When the receiver writes to another
+case, the overview shows the receiver's status and says where its controls
+are, and **Received scans** lists only the scans this case holds.
 
 ## Case setup
 
@@ -82,11 +114,35 @@ See
 
 ### Connect AI
 
-The **Connect AI** tab reports the open case, transport, authentication,
-reachability, MCP endpoint, and current tool/resource counts. Codex, Claude
-Code, and generic client selectors produce copy-ready setup commands or
-configuration. Clients discover the current tool definitions after connecting;
-the operator does not need to paste a static tool list into an agent prompt.
+**Connect AI** is a tab of the start page and a section of **Operations**
+while a case is open; the settings dialog shows it too. It starts with the MCP
+endpoint, to copy, and one line that says how to reach it: the transport,
+whether an access token is needed, and whether other systems can connect. Then
+it leads through the setup in numbered steps:
+
+1. **Put the access token into your terminal**, on a THOR Lens that asks for
+   one. The setup command of step 2 names only the environment variable
+   `THORLENS_AUTH_TOKEN`, from which the client reads the token each time it
+   starts. The step shows the command that sets the variable, for macOS and
+   Linux or for PowerShell, with `<access token>` in the token's place.
+   **Show access token** loads the token into the command, which can then be
+   copied, and shows the token alone for a client that takes it directly;
+   **Hide access token** takes it out of the page again. The variable lasts as
+   long as the terminal window, so the client starts in the same window; the
+   step says how to keep it in the shell profile. The AI workers that run
+   inside THOR Lens need none of this: the service hands them the token.
+2. **Add THOR Lens to your client.** The Codex, Claude Code and **Other
+   client** selectors produce a copy-ready setup command or configuration.
+   Any client that speaks Streamable HTTP can connect.
+3. **Check the connection** by asking the client which case is open. The
+   step says what to do when the client reports that the variable is not set
+   or THOR Lens refuses the request.
+
+Below the steps, **Connection details and what a client can do** opens the
+open case, case binding, transport, authentication and reachability, what an
+assistant can do with the tools, and the current tool and resource counts.
+Clients discover the current tool definitions after connecting; the operator
+does not need to paste a static tool list into an agent prompt.
 
 For an AI client on another machine, expand **Connect from another system**.
 The panel generates either a one-time SSH tunnel command or a reusable
@@ -102,9 +158,9 @@ select and copy the text manually.
 THOR Lens uses the browser hostname as a suggestion only when the page was
 opened through a non-loopback address. It does not guess a LAN address from
 local interfaces because VPN, NAT, Docker, and multi-interface systems can make
-that address unreachable. THOR Lens does not yet ship a Docker image or Compose
-configuration. A future container deployment must publish the web/MCP port on
-the Docker host; that host, rather than a container-internal address, is the SSH
+that address unreachable. For the
+[container image](../README.md#container-image), the Docker host and its
+published port, rather than a container-internal address, are the SSH
 destination. See the
 [MCP remote-access guide](MCP.md#remote-access-through-ssh) for complete
 commands and security notes.
@@ -127,8 +183,14 @@ keyboard-shortcut hints, and they give the histogram's controls at least 24 px
 each way.
 
 Switching to another view and back keeps the Timeline as it was left: the
-loaded rows and their scroll position, the expanded filter sections, and the
-histogram. It queries again only when its filters changed meanwhile (a pivot
+loaded rows and their scroll position, the expanded filter sections, the
+histogram, and the selected event (opening the Case view closes its details).
+Unsent comment and tag text stays with the event it was typed for, together
+with the tab its details were on, across view switches, other rows and closed
+details, until it is sent; leaving or reloading the page with unsent text, or
+while files upload, asks first, and **Close case…** and **Switch case…** say
+how many events' text they discard. The Timeline queries again only when its
+filters changed meanwhile (a pivot
 from the Case view, for example) or new data arrived in a live case; the tag
 counts and the open details refresh. Annotations changed meanwhile (Case view
 decisions, the details, agent runs reported in Agents, clearing tags, and any
@@ -136,6 +198,35 @@ change of the tag counts) reload the loaded rows in place, keeping their number
 and scroll position. Only comments and bookmarks written outside this page, by
 an MCP client or an agent run while Agents is not open, wait for the refresh
 button.
+
+The page's address holds the open case, the view, the event whose details are
+shown, the Case view's lane, the section of Operations, and the Timeline's
+filters: the search text, the
+minimum score, the time range and **Show full case**, object types, hosts, tags,
+time kinds and bases, record roles, annotation authors and scan states, for
+example `/?case=host-a&view=timeline&event=<event ID>&q=svchost&host=WS-01`. A
+reload shows them again, and a copied link opens them in another tab or browser
+of the same THOR Lens service. A view change, a selected event and a pivot add
+a browser history entry, so **Back** and **Forward** step through them; typed
+search text, other filter changes, a lane change and `j` or `k` replace the
+current entry, so that Back does not step through every keystroke or row. The
+address does not hold the table's order (the browser keeps it per case), the
+histogram's mode and bar size, column widths, references opened from the
+details, the Case view's type, author and run filters, or unsent text. A
+parameter THOR Lens does not know, or a value it cannot use, keeps its default.
+A link never opens its case by itself, since that would close the open case for
+every tab, MCP client and AI worker: the open case, or the start page when none
+is open, says which case the link is for, and the link's view appears once
+that case is opened in the same tab. The browser tab's title names the shown
+event, the view and the case.
+
+The service has one open case for all tabs. When another tab or window closes
+it or opens another case, this tab says so where it lands, in the case that is
+open now or on the start page: which case was closed and which one is open.
+The closed case's unsent comment and tag text, and its address, stay in this
+tab and return when that case is opened here again. The tab notices within 5
+seconds, when it gets focus, or at once when the service refuses one of its
+requests because the case changed.
 
 ### Filters
 
@@ -170,7 +261,23 @@ one origin, **All**, **Human**, and **AI** narrow the list to the tags that
 origin added. Neither the search nor the origin choice filters the evidence:
 selecting a tag finds every event that carries it, whoever added it, while
 **Show Only**'s **Tagged** finds the events that an analyst or AI tagged with
-any tag.
+any tag. AI agents store each tag in one
+[canonical form](MCP.md#canonical-tags), such as `cobalt-strike` for
+`CobaltStrike`; tags an analyst types keep their spelling.
+
+**Merge tags…** below the tag list folds spellings of one finding into one
+tag, such as the variants that cases tagged before the canonical forms keep,
+or renames a tag. The dialog starts with the Tags search and lists each tag
+with its events and whether a human, AI, or both added it. Choose the tags and
+type the name they get under **Merge into**, which starts as the chosen tag on
+the most events; the summary names the human and AI tags the merge changes.
+Every event with a chosen tag then has that name instead, and an event that
+already had it keeps one. A human tag stays a human tag, and an AI tag stays
+with its run, so undoing the run still removes it. A tag filter on a merged
+tag moves to the new name. The notice's **Undo** reverts the whole merge,
+including the tags that folded into a name the event already had; it is
+refused once a merged tag was removed or a merged tag's run was undone
+meanwhile. `case:not-relevant` cannot be merged.
 
 Selecting a counted value lists the events counted for it, and excluding it
 lists the rest. Object Types ignores case and the blanks around a type, so it
@@ -253,8 +360,12 @@ the remainder instead of relying on color alone.
 
 Scores have the same color in every view, in the bands of the histogram
 legend: up to 20 no score (gray), then Info 21–39, Notice 40–59, Warning
-60–80, and Alert 81 or more, from pale yellow to red with falling lightness,
-so the bands stay apart for color-blind readers too. Notice, Warning, and
+60–80, and Alert 81 or more, in the colors of THOR's levels: green for Info,
+blue for Notice, amber for Warning, and red for Alert. Their shades are chosen
+so that the bands stay apart for color-blind readers too; the green and the
+amber, which fall together without red-green vision, differ in lightness. A
+filled score badge glows in its color, and a bar of the histogram has its
+color in full unless a selection dims it. Notice, Warning, and
 Alert start where THOR's levels of the same name start; THOR writes Info for
 every score below 40, including 1 to 20. Score badges have black text. The score card of
 the **Overview** tab names the band, and the **Level** column of a standard
@@ -262,9 +373,26 @@ log shows THOR's level in the color of its band. THOR writes an Alert only when
 one reason scores at least 80, so a record that weaker reasons score above 80
 is a Warning in the Level column and in the Alert band. The **Min score**
 shortcuts are the band starts; the slider moves one point at a time, and any
-other minimum works as before. The host strip and its legend use teal, aqua,
-blue, and lavender, with a light gray for **Other**, which no score color comes
-near. A host keeps its color when another host joins the breakdown.
+other minimum works as before. The host strip and its legend use magenta,
+lavender, mint, and pale yellow, with a light gray for **Other**: each sits
+between two score colors and none comes near one. A host keeps its color when
+another host joins the breakdown.
+
+Object types use no amber, red, or pink, so none looks like a high score; a
+type may be green or blue, as Info and Notice are, in its own column. Outside
+the timeline, in **Operations**, the receiver panels, the
+seal and scan deletion dialogs, and the case summary, a host's swatch comes from
+its name: the comparison color the host prefers in the timeline, or a deeper or
+lighter shade of it (pale pink, mauve, pale aqua, or khaki), so the host
+has the same swatch in each of these views. The **Type** column, the bucket
+tooltip, and the Case view's item icons give each object type its own color from
+green through blue to violet, with black text on the Type badge: green for
+execution evidence such as processes, AmCache, and the shim cache, blue for the
+registry, and violet for persistence such as services, scheduled tasks, and
+autoruns. Log lines and types without a color of their own are gray. When THOR's
+stored level names another band than the score, the **Overview** score card adds
+it, for example `THOR level: Warning` on an Alert card for a record that weaker
+reasons score 81 to 90; when the two agree, the card shows only the band.
 
 THOR Lens chooses a bar size from the visible width and range. The Bar size
 selector can override it with an available minute, hour, day, week, month, or
@@ -348,6 +476,26 @@ Android does; Safari on iOS does not). `Command/Ctrl+C` on a focused row copies
 its visible cells, separated by tabs, unless text is selected. Selecting useful
 text also offers **Search for this** and **Copy string**, and below them
 **Add to exclusion filters** and, for a path, **Add parent path to exclusions**.
+
+The table renders only the rows near its viewport, and the selected row
+wherever it is, so that a long list scrolls and resizes its columns as quickly
+as a short one. It keeps at most 2,000 loaded rows, the most one request
+returns, so that a live refresh reloads them in one request: scrolling on
+drops the rows furthest back, and scrolling back loads them again. The
+selection, `j` and `k`, the event menu, row copy, and the scroll position kept
+across views work wherever the rows are.
+
+**Timeline Time (UTC)** and **Observed (UTC)** are wide enough by default for a
+timestamp with its seconds. A value that does not fit its column ends in an
+ellipsis, and its tooltip names it in full (a time with its fraction of a
+second, a type, a time kind). A row with keyboard focus, from `Tab`, `j`, or
+`k`, wraps its cells instead, so that it shows these values, every tag, and why
+a **Live** row is marked without a pointer; a clicked row stays on one line.
+The **Columns** menu repeats the descriptions that the time columns' headers
+show on hover. Each column's resize handle is a 24 px target on the column's
+edge, and the arrow keys resize a focused one. Column widths saved by an
+earlier version are kept, except the earlier defaults of the time columns,
+which become the wider ones.
 
 A saved exclusion hides every row whose entity, title, or raw record contains
 its text, ignoring case, in every view, every browser tab, later sessions, and
@@ -453,11 +601,14 @@ and **Exclude path** use too: `C:\WINDOWS\System32\` and `Taskmgr.exe` for
 `"C:\WINDOWS\System32\Taskmgr.exe" /2`, and `ctfmon.exe` without a location
 for `Sigma rule … · \ctfmon.exe · /QuitInfo:`. Switches such as `/2`, `-k`, or
 `--user` are not paths; an unquoted Windows path keeps its spaces.
+A process whose command line THOR kept without its program, such as
+ctfmon.exe's `/QuitInfo:…`, offers its name from the title as the **Filename**.
 
 - **±30 min** and **Based on time** select the event, list the window oldest
   first, and bring the event into view; scrolling up loads the rows before it.
   The order lasts until a reset or until you choose one, and it does not replace
-  the order stored for the case.
+  the order stored for the case. Both are disabled for an event without a
+  timeline time.
 - **Location**, **Entity**, and the other search actions keep the order. They
   bring the selected row into view when the search lists it on its first page,
   and otherwise show the top of the list.
@@ -512,11 +663,20 @@ boundary is a material decision change and may add one new supporting comment.
 The full structured assessment history remains retained in the case database
 for audit and rollback even when reworded supporting comments are collapsed.
 
-Filter a lane by assessment, comment, tag, or bookmark and by analyst/AI origin,
-then choose newest-first or oldest-first. A verdict counts as an analyst
-comment for these filters.
+The toolbar has two rows: the lanes and the view's actions, then the lane's
+selection box, search, score filter, filters and order. Neither row wraps at
+1440 px with the inspector closed; a narrower view wraps them. Filter a
+lane by assessment, comment, tag, or bookmark and by analyst/AI origin. A
+verdict counts as an analyst comment for these filters. **Search this lane**
+keeps the items whose text matches, as the Timeline's search does, and the
+score filter keeps those from THOR's Notice (40), Warning (60) or Alert (81)
+band up; above the list, `12 of 304 timeline points` then counts the matches,
+while the lane controls still count the whole lanes. Order a lane by **Time**,
+newest or oldest first, or by **Score**, highest or lowest first; ordered by
+score, the items stand under their score band instead of their day.
 
-An analyst gives an item a human verdict from its card or from the inspector's
+An analyst gives an item a human verdict from its row or card, from the
+selection's **Verdict** menu, by key, or from the inspector's
 **Verdict** menu. **Confirm as** malicious or suspicious moves it to
 **Actionable**. **Dismiss as** not relevant, an incorrect AI interpretation,
 false positive, benign/expected, duplicate, out of scope, or other moves it to
@@ -538,12 +698,26 @@ reloads as many items as were loaded, so the list stays where the analyst was.
 An item is one source record. Its timeline points in the lane, for example a
 file's ACCESSED, MODIFIED, and CREATED times, appear together where the first
 of them falls, and each point opens in the inspector. A point that loads with a
-later page joins its item. One verdict or restore covers every loaded point of
-the item, and one **Undo** returns them to the decisions they had before. Points the server refuses stay in the
-case, and the view reports how many. The lane counts and the item count above
-the list count timeline points.
+later page joins its item. A verdict or restore covers every point of the
+record, decided on the server, also the points not loaded yet and those no
+annotation had brought into the case; the inspector's **Verdict** does the
+same. A dismissed record therefore leaves the lane and its export whole, and a
+confirmed one brings all its points into **Actionable**. One **Undo** returns
+each point to the decision it had before. The server saves a decision whole or
+not at all; a refused one changes nothing and the view says why. Records that
+earlier versions decided one point at a time keep those decisions until their
+next verdict. The lane counts and the item count above the list count timeline
+points.
 
-The view opens as a compact **List**: one row per item with its time, score,
+Select items with their boxes: Shift-click selects every item from the one
+chosen last, and the box at the start of the second toolbar row selects every
+item of the lane, loading the pages still to come, up to 500 items. A bar under
+the toolbar counts the selection and gives it one **Verdict** with one reason
+(one note for **Other**), or **Restore** in **Dismissed**, and **Clear
+selection**; one **Undo** covers the whole selection. A decision that is being
+saved locks only its own rows, so the analyst can go on with the next item.
+
+The view opens as a compact **List**: one row per item with its selection box, time, score,
 object type, title and path, the leading AI verdict (**AI notes** for AI
 annotations without a structured assessment), an **Analyst** mark when an
 analyst annotated it (the confirmation instead when it is confirmed), and the
@@ -553,7 +727,8 @@ every case. The inspector's Overview shows the selected point's type, times,
 source, and object ID, so the cards show only the path and the points' times.
 
 The selected Case lane can be exported as CSV or a printable HTML report.
-Exports honor the lane, selected annotation types, origins, and sort direction.
+Exports honor the lane, selected annotation types, origins, search, score
+filter, and order, and the report names the search and the filter.
 A CSV text cell that starts like a spreadsheet formula (`=`, `+`, `-`, `@`, a
 tab, or a carriage return) is written with a leading apostrophe, so it opens as
 text; the Score, Source Line, and AI Confidence columns stay numbers.
@@ -563,8 +738,18 @@ the events it assessed or still annotates. A bar under the toolbar names the
 run, and **Show all items** clears it. While the filter is on, the lane counts,
 the pages, the item rows, and the exports cover only the run's items, and each
 item stays in the lane that every run's assessments and the analyst's verdicts
-give it. An item holds the run's timeline points of its record, so a verdict
-covers those points.
+give it. An item holds the run's timeline points of its record; a verdict
+covers every point of the record, as it does without the filter.
+
+The Case view has keys of its own while it is shown; see
+[Keyboard shortcuts](#keyboard-shortcuts). `j` and `k` step through the items
+and open each in the inspector, `x` selects the current item, `1` to `9` give
+the verdicts in the order of the **Verdict** menu, which shows each key, and
+`0` restores the items or withdraws their confirmation. A number key acts on the
+selection, or on the current item when nothing is selected; in **Dismissed** it
+does nothing, as the rows there offer only **Restore**. `Shift+F10` or the
+context-menu key opens the event menu on the current item, `/` focuses the
+lane's search, and `Esc` clears the selection.
 
 ![Assessment-aware Case review](../images/case-review.jpg)
 
@@ -593,6 +778,16 @@ run works, **incomplete** for a partial run, and **before the stop** for a
 cancelled or failed one. Runtime, LLM calls, tokens, and actions follow; the
 other counters, and the start and end times in UTC, are under **Run details**.
 
+The page shows the 50 newest runs; **Load more runs** adds the next 50. The
+counts in its header and the cost guide of **Start Agent** read the runs it
+shows. The page loads the outcomes of its runs in one request; a card says
+**Loading the outcome…** until its outcome arrives, and says why when it
+cannot be loaded, with **Retry**. **Refresh** stays busy until the runs and
+all their outcomes are loaded again: an analyst's decisions on a run's items
+change its outcome without changing the run. A card's trace panel shows the
+newest entries; **Open full trace** reads, filters, and exports the whole
+trace (see [Investigation trace](agents/trace.md)).
+
 See [agent configuration](agents/config.md) and
 [agent scenarios](agents/scenarios.md) for setup and safety details.
 
@@ -620,6 +815,48 @@ drawer and do nothing. While the event menu is open, `b`, `t`, `Shift+F`, and
 | `Shift+P` | Add its parent path to exclusions, after the same confirmation. |
 | `d` | Clear the histogram selection. |
 | `c` | Clear search. |
+
+### Case view
+
+While the Case view is shown, these keys act on it, under the same rules: not
+in a text field, a dialog or an open menu. The Timeline's keys do not act there.
+
+| Key | Action |
+|---|---|
+| `j` or `Down` | Make the next item the current one and open it in the inspector. |
+| `k` or `Up` | Make the previous item the current one. |
+| `x` | Select or unselect the current item. |
+| `1` … `9` | A verdict on the selected items, or on the current item, in the order of the **Verdict** menu: `1` Confirm as malicious, `2` Confirm as suspicious, `3` to `9` Dismiss as Not relevant, Incorrect AI interpretation, False positive, Benign / expected, Duplicate, Out of scope, Other (asks for a note). |
+| `0` | Restore the items, or withdraw their confirmation. |
+| `Shift+F10` or `Menu` | Open the event menu of the current item (`Menu` is the context-menu key). |
+| `/` | Focus the lane's search. |
+| `Esc` | Clear the selection. |
+
+## Accessibility
+
+Every view of an open case has the same landmarks, so a screen reader can move
+between its parts. The case header is the banner, and its view buttons are the
+**Case views** navigation. The view is the one main region, named by its
+level-1 heading: `Timeline: <case>`, `Case: <case>`, `Agents: <case>` or
+`Operations: <case>`. On the Timeline, the filters panel is the **Filters**
+region; on the Timeline and in the Case view, the details of the selected
+event are the **Evidence details** region, headed by the event's title. The
+histogram is headed **Evidence over time**, and the Agents view **Agent
+Management**. On narrower screens the filters and the details open as dialogs
+instead. The first `Tab` on the page reaches **Skip to main content**, which
+appears while it has the focus and moves the focus past the header to the main
+region. The start page has its header as the banner and its content as the main
+region.
+
+From the keyboard, `/` moves to evidence search in the filters, `Enter` opens
+the details of the selected event, and `t` moves to their tag input (see the
+table above). In the details, who added an AI tag or bookmark, and the
+reference an event was reached by, are tooltips that open on keyboard focus as
+well as on hover. A dialog's close button is named **Close dialog** unless the
+dialog names it more precisely. The browser import speaks through one status
+line, at its milestones only: each phase, and every quarter of the upload and
+of the import. It says when the import completes, fails or is cancelled, and
+the focus then moves to the summary, the failure or the import form.
 
 ## Older imported cases
 

@@ -28,7 +28,7 @@ func decodeStructuredAnswer(t *testing.T, answer string) (structuredOKResult, in
 	return result, calls, err
 }
 
-func TestStructuredOutputTakesFirstJSONValueThatFitsTheSchema(t *testing.T) {
+func TestStructuredOutputFindsTheJSONValueThatFitsTheSchema(t *testing.T) {
 	tests := []struct {
 		name   string
 		answer string

@@ -1795,6 +1795,7 @@ describe('useAppState requests', () => {
         'clearAllTags',
         'configuredMaxDate',
         'configuredMinDate',
+        'debouncedSearch',
         'eventDetail',
         'eventDetailLoadError',
         'eventLoadError',
@@ -1821,6 +1822,7 @@ describe('useAppState requests', () => {
         'loading',
         'loadingEarlier',
         'loadingMore',
+        'mergeTags',
         'meta',
         'noteAnnotationsChanged',
         'noteExclusionFiltersVersion',
@@ -1855,6 +1857,7 @@ describe('useAppState requests', () => {
         'setShowDetailPanel',
         'setShowSettings',
         'setSortMode',
+        'showAddressedFilters',
         'showDetailPanel',
         'showEventDetail',
         'showSettings',
@@ -1866,6 +1869,7 @@ describe('useAppState requests', () => {
         'toggleBookmark',
         'totalEvents',
         'uiConfig',
+        'undoTagMerge',
       ]);
     });
 

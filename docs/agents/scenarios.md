@@ -11,7 +11,11 @@ application workflow, execution behavior, and run evaluation.
 ## Discovery and file safety
 
 By default, `thorlens serve` recursively discovers `.yaml` and `.yml` files
-under `./scenarios`. Use `--scenario-dir <path>` to select another root.
+under `scenarios/` in its data directory (`--data-dir`, by default the working
+directory). Use `--scenario-dir <path>` to select another root. The built-in
+scenarios are part of the binary: every start writes the ones missing from
+`built-in/` below that root and never replaces a file that is there (see
+[Operations](../operations.md#where-the-files-are)).
 
 - Hidden sub-directories and sub-directories whose names begin with `test-`
   are skipped; the root itself is always scanned.
@@ -93,6 +97,18 @@ evidence:
 | `all` | Analyst annotations and attributable annotations from other runs. This is the default. |
 | `human_only` | Analyst tags and comments only. |
 | `none` | No free-form annotations; intended for controlled tests and benchmarks. |
+
+With `annotation_context: all`, the default, a run also reads the case's 50
+most used tags once when it starts (`list_tags`) and shows them with their
+counts to the model with every event, so that it reuses an existing tag for
+the same finding instead of writing a new spelling, such as `cobaltstrike`
+beside `cobalt-strike`. The prompt asks for new tags in the
+[canonical form](../MCP.md#canonical-tags) that the MCP tools store. The list
+travels with the evidence rather than as an instruction, is redacted like the
+evidence, and counts against `max_context_tokens`; tags added during the run
+are not added to it. With `human_only` or `none`, the run does not read the
+case's tags, because the list does not say who wrote a tag. Earlier versions
+showed the model only the tags of the analyzed event.
 
 Human case dispositions are a separate enforcement boundary. A dismissed event
 is not analyzed or annotated by a worker, regardless of
@@ -176,10 +192,27 @@ operational abuse.
 
 ## Limits and outcomes
 
-The scenario controls maximum wall time, task attempts, queued tasks, model
-calls, annotation actions, relationship depth, and repeated-pattern handling.
-Missing, zero, or negative numeric limits use runtime defaults; `max_runtime`
-uses Go duration syntax such as `30s`, `10m`, or `1h30m`.
+The scenario controls maximum active time, task attempts, queued tasks, model
+calls, model tokens, annotation actions, relationship depth, and
+repeated-pattern handling. Missing or zero limits use runtime defaults;
+`max_runtime` uses Go duration syntax such as `30s`, `10m`, or `1h30m`. A run
+whose limits are negative, above their maximum, or (for `max_runtime`) not a
+whole number of seconds does not start.
+
+Model retries count against `max_llm_calls`, and every request, a retry
+included, must fit `max_llm_tokens` with its estimate before it is sent; time
+a run spends paused does not count against `max_runtime`. A run fails at once,
+naming the HTTP status and the provider's message, when the provider refuses
+the API key (401), its access (403), or the model or endpoint (404, or a 400
+that names an unknown model), and after five model calls in a row that the
+provider failed (no answer after the transport retries, or another status
+such as 402 for missing credit, 429 or 5xx). In the built-in scenarios' runs
+that ended on their own the provider never failed more than two calls in a
+row. When another run or an analyst changes an event's tags, comments, or
+disposition while the model analyzes it, the event is analyzed again with the
+change, up to three times, without using one of the event's two attempts. The
+assessment is recorded before the follow-up call that decides the annotations,
+so a failure of that call keeps it.
 
 The effective defaults and validated `score_shadow` ranges are listed in
 [`../../scenarios/README.md`](../../scenarios/README.md#limits).
@@ -274,9 +307,10 @@ still analyzed, while the run remains partial unless a retry completes the
 missing discovery work. A hit whose event the case no longer has is not a failed
 read: it is dropped with a trace entry.
 
-Use `deterministic_discovery` for fixed artifact-family sweeps and
-`score_shadow` for high-score-rooted low-score correlation. A scenario cannot
-enable both. The built-in
+Use `deterministic_discovery` for fixed artifact-family sweeps,
+`score_shadow` for high-score-rooted low-score correlation, and
+`population_triage` for a case with several hosts. A scenario can enable only
+one of them. The built-in
 [`persistence-sweep.yaml`](../../scenarios/built-in/persistence-sweep.yaml) is
 the complete deterministic-discovery example. It covers the native THOR
 persistence object types as well as bounded Windows Startup, Linux cron/systemd,
@@ -287,6 +321,40 @@ the [canonical schema](../../scenarios/README.md#deterministic-discovery).
 Unknown YAML fields are rejected during load and validation; a misspelled
 discovery section therefore cannot silently disable this boundary.
 
+## Population-triage scenarios
+
+The optional `population_triage` section is for a case that holds the scans of
+several hosts. Before any model assessment, the worker:
+
+1. reads the findings at or above the seed score, the hosts taking turns;
+2. treats events with the same object type and entity on different hosts as
+   one finding and counts, with `count_conditions`, on how many hosts each
+   occurs;
+3. queues the findings that few hosts show before the ones most hosts share,
+   which get one representative each; and
+4. sends every assessed event to the model with that prevalence: the class
+   (`rare`, `partial`, `common` or `unknown`), the matching and the comparable
+   hosts, and whether the comparable hosts are completed scans or every host
+   observed so far.
+
+The model is told that a high score says the detection logic is strong, not
+that the event is malicious in this environment; that a common finding is not
+proof of benign and a rare one not proof of compromise; and to state the
+numbers when they shaped its assessment. A finding the investigation reaches
+later is counted when it is assessed. A finding the model judges benign is not
+followed up, so the run reaches the remaining findings sooner.
+
+A case with fewer than three hosts has no population to compare against. The
+run then assesses the findings in order of score without prevalence, and its
+trace says so.
+
+Unlike deterministic discovery, the policy does not restrict which events may
+be annotated: prevalence is context, and the mission states what justifies an
+annotation. The built-in
+[`multi-host-outlier-triage.yaml`](../../scenarios/built-in/multi-host-outlier-triage.yaml)
+is the complete example. Field ranges and the classification rules are in the
+[canonical schema](../../scenarios/README.md#population-triage-policy).
+
 ## View and edit in Agent Management
 
 Open **Agent Management → Scenarios**. The page lists valid scenarios and shows
@@ -296,10 +364,23 @@ the selected YAML. Saving an existing file:
 2. preserves the file permissions; and
 3. atomically replaces the file only after validation succeeds.
 
-An invalid edit does not replace the existing scenario. Save or cancel changes
-before switching files. The editor updates existing files; create a new YAML
-file inside the configured scenario directory, then select **Refresh** to make
-it available.
+An invalid edit does not replace the existing scenario. The editor updates
+existing files; create a new YAML file inside the configured scenario
+directory, then select **Refresh** to make it available.
+
+Unsaved edits stay in the editor while you visit another view and come back,
+for as long as the case is open; reloading or closing the browser tab asks
+first. **Cancel** and opening another scenario ask before they discard
+unsaved edits. A save names the content the editor loaded (by its SHA-256
+hash): when the file changed on disk since, for example in another tab or an
+editor, the save is refused, the edits stay in the editor, and **Discard
+edits and reload** loads the current file. Before a save replaces a built-in
+scenario (a file under `built-in/`), the server copies the current file to
+`.backups/built-in/<name>.yaml.<UTC time>.bak` in the scenario directory and
+keeps the newest five backups of each scenario; the editor says so while you
+edit a built-in and names the backup after the save. Scenario listing and
+validation skip `.backups/`, so a backup is never offered as a scenario; to
+restore one, copy it back over the scenario file.
 
 ## Validate from the command line
 
@@ -317,6 +398,14 @@ Directory validation is recursive. `validate` exits unsuccessfully when it
 finds invalid YAML; `list` reports invalid files but still lists valid ones.
 Both exit unsuccessfully for a `--scenario-dir` that does not exist.
 
+`thorlens-agents` exits as `thorlens` does: `0` on success, `1` when the
+command fails (a scenario that does not validate, a failed or partial run,
+unmet `evaluate --require-success` criteria), and `2` when the command line is
+wrong (an unknown command or flag, a missing flag, an invalid flag value such
+as a `--server` that is not an http URL). An interrupted run exits with `130`
+or `143` (see below). Earlier versions exited with `2` for a scenario that
+does not validate and with `1` for command-line mistakes.
+
 ## Run a scenario
 
 ### Agent Management
@@ -328,7 +417,30 @@ Both exit unsuccessfully for a `--scenario-dir` that does not exist.
 5. Monitor effective limits, status, progress, investigation trace, steps,
    provider/model, token and request counts, and annotations.
 
-Active runs can be paused, resumed, or stopped. A completed non-dry run can
+At most four runs may be active at once (`thorlens serve --max-agent-runs`):
+pending, running, paused, or stopping, until the run's worker has returned. A
+start beyond that is refused with a message that says so; a batch starts each
+scenario file once, all of its runs or none, and cannot name more scenarios
+than may be active at once.
+
+Before it starts, the Start Agent dialog shows **Where evidence goes**: the
+default provider and model, the host of the endpoint the run sends evidence
+to, whether that endpoint is **Local** or **Cloud**, and which of hostnames,
+user names, file paths and IP addresses are redacted and which are sent as
+they are. An endpoint is local when its host is `localhost` or a loopback,
+private or link-local address (`127.0.0.0/8`, `::1`, `10.0.0.0/8`,
+`172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `fc00::/7`,
+`fe80::/10`); any other host, a host name on the local network included, and
+Ollama Cloud count as cloud. **Start** is disabled, with the reason, when no
+default provider is set up, the provider is not enabled or has no API key, or
+the agent configuration cannot be loaded. The server checks the same before it
+accepts a start, without contacting the provider, and refuses a start it could
+not carry out with `400` (see the README's HTTP API).
+
+Active runs can be paused, resumed, or stopped. **Pause** takes one click and
+can be undone with **Resume**. **Stop** first asks in a dialog that names the
+run, its runtime, tokens and LLM calls so far, and says that a stopped run
+cannot be resumed. A completed non-dry run can
 undo its attributable annotation changes while retaining the run and trace for
 audit. A stopped run shows as cancelled at once, but its worker can still be
 finishing a model or tool call; undoing its changes is refused until it has
@@ -381,6 +493,10 @@ prints the summary as **Investigation Interrupted**, and exits with `130`
 Earlier versions ended at once on the first signal and left the run without a
 summary.
 
+`--debug` writes `agent-debug-<time>.log` to the working directory with the
+run's statistics and thinking log, which quote case evidence, so the file is
+readable by its owner only (mode `0600`).
+
 The CLI reaches the case only through MCP, and MCP deliberately offers no way to
 write structured assessments, so a CLI run stores none and says so before it
 starts. Its decisions therefore do not appear as assessments in Case review,
@@ -408,6 +524,12 @@ name, time kind, and normalized timestamp.
 `--require-success` makes unmet criteria produce a non-zero exit status. Without
 it, the command always prints the JSON report when evaluation succeeds.
 
+`--case` must be a case directory (one with `meta.json`), and `--run-id` one of
+its runs: a run with a record in the case (runs from Agent Management) or with
+annotations attributed to it, also ones removed since (runs of the CLI).
+Anything else is an error, where earlier versions scored it as a run that
+annotated nothing.
+
 Ground-truth version 1 contains:
 
 | Section | Purpose |
@@ -434,6 +556,7 @@ evidence.
 The repository currently includes:
 
 - **Highlights and rabbit hole investigation** for selective deep review;
+- **Multi-host outlier triage** for findings that few hosts of a case show;
 - **Persistence sweep triage** for suspicious persistence mechanisms;
 - **Score shadow correlation** for verified low-score child evidence; and
 - **Top score neighborhood triage** for bounded context around strong findings.

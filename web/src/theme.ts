@@ -89,11 +89,20 @@ export const theme = createTheme({
       '#090c0e',
     ],
   },
+  // THOR Lens ships its two fonts (main.tsx loads them), so the interface
+  // looks the same on every system. Inter is for the interface. JetBrains
+  // Mono is for what is read character by character: paths, hashes,
+  // identifiers, commands and raw records; figures and labels are not. The
+  // names after them are the system's fonts, which show until a font file
+  // has loaded and on the sign-in page, which loads no file.
   fontFamily:
-    'Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+    '"Inter Variable", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans", sans-serif',
   fontFamilyMonospace:
-    '"JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Consolas, monospace',
-  defaultRadius: 'xs',
+    '"JetBrains Mono Variable", ui-monospace, "SF Mono", SFMono-Regular, "Cascadia Mono", Menlo, Consolas, "Liberation Mono", monospace',
+  headings: {
+    fontWeight: '650',
+  },
+  defaultRadius: 'sm',
   cursorType: 'pointer',
   // A filled badge or button in a score colour has black text, as the score
   // badges of the table and the inspector have: white does not read on the
@@ -110,27 +119,25 @@ export const theme = createTheme({
         size: 'xs',
       },
       styles: {
+        // Controls are flat: a glow around every button and badge competes
+        // with the score colours, which are the signal on these pages.
         root: {
           letterSpacing: 0,
           fontWeight: 600,
-          boxShadow: '0 0 0 1px rgba(18, 205, 244, 0.08), 0 0 14px rgba(18, 205, 244, 0.08)',
         },
       },
     },
-    ActionIcon: {
-      styles: {
-        root: {
-          boxShadow: '0 0 0 1px rgba(18, 205, 244, 0.06)',
-        },
-      },
-    },
+    // A filled badge in a score colour glows in that colour: the score is the
+    // signal of these pages, and the only thing on them that glows.
     Badge: {
-      styles: {
+      styles: (_theme: unknown, props: { color?: string; variant?: string }) => ({
         root: {
-          letterSpacing: 0,
-          boxShadow: '0 0 12px color-mix(in srgb, currentColor 22%, transparent)',
+          letterSpacing: '0.02em',
+          boxShadow: (props.variant ?? 'filled') === 'filled' && isScoreBandColor(props.color)
+            ? '0 0 12px color-mix(in srgb, var(--badge-bg) 55%, transparent)'
+            : undefined,
         },
-      },
+      }),
     },
     SegmentedControl: {
       defaultProps: {
@@ -143,13 +150,9 @@ export const theme = createTheme({
           padding: 3,
           backgroundColor: 'var(--mantine-color-dark-8)',
           border: '1px solid var(--mantine-color-dark-5)',
-          boxShadow: 'inset 0 0 18px rgba(0, 184, 230, 0.08)',
         },
         label: {
           lineHeight: '16px',
-        },
-        indicator: {
-          boxShadow: '0 0 18px rgba(255, 189, 0, 0.26)',
         },
       },
     },
@@ -217,6 +220,8 @@ export const theme = createTheme({
         withColumnBorders: false,
       },
     },
+    // A dialog's close button shows only an ×; this names it for screen
+    // readers. A dialog that names its own keeps that name.
     Modal: {
       defaultProps: {
         centered: true,
@@ -224,38 +229,53 @@ export const theme = createTheme({
           backgroundOpacity: 0.78,
           blur: 2,
         },
+        closeButtonProps: { 'aria-label': 'Close dialog' },
+      },
+    },
+    Drawer: {
+      defaultProps: {
+        closeButtonProps: { 'aria-label': 'Close dialog' },
       },
     },
     Tabs: {
       defaultProps: {
         variant: 'default',
       },
+      styles: {
+        tab: {
+          fontWeight: 600,
+        },
+      },
     },
   },
 });
 
+// One colour per object type, from green through blue to violet. None is the
+// amber of a Warning or the red of an Alert, or the pink next to red: a type
+// never looks like a high score. Black badge text reads on each. Execution evidence (process, AmCache, shim cache)
+// is green, the registry blue and persistence violet.
 const objectTypeColors: Record<string, string> = {
   file: '#35dcff',
-  process: '#42e925',
-  'registry key': '#ffd21f',
-  'registry value': '#ff9f1c',
-  'registry scheduled task': '#ff7a18',
+  process: '#11c558',
+  'registry key': '#0584dc',
+  'registry value': '#3dbadb',
+  'registry scheduled task': '#748cc6',
   'windows service': '#b82cff',
-  'scheduled task': '#ff2678',
-  'autorun entry': '#ff5bd6',
+  'scheduled task': '#ae60da',
+  'autorun entry': '#dcbcf1',
   'eventlog entry': '#7b8cff',
   'log line': '#8da2b0',
   'wmi element': '#b88cff',
-  'amcache entry': '#74f54b',
+  'amcache entry': '#7aee93',
   'powershell module analysis cache module entry': '#54d6a0',
-  'shim cache entry': '#ffbd00',
-  'shim cache': '#f5ca52',
-  'shim database entry': '#e9a83a',
-  'shellbag entry': '#ff6b6b',
+  'shim cache entry': '#a7e0ad',
+  'shim cache': '#affebf',
+  'shim database entry': '#65ae7c',
+  'shellbag entry': '#956dad',
   'srum resource usage entry': '#df99ff',
   'jump list entry': '#80ebff',
   'web page visit': '#00f0c8',
-  'web download': '#9cff38',
+  'web download': '#309745',
 };
 
 export function getObjectTypeColor(type: string): string {
@@ -283,30 +303,34 @@ export function getObjectTypeColor(type: string): string {
   return '#8da2b0';
 }
 
-const hostnameColors = [
-  '#35dcff',
-  '#42e925',
-  '#ffd21f',
-  '#ff4f92',
-  '#cc5cff',
-  '#00f0c8',
-  '#ff9f1c',
-  '#7b8cff',
-] as const;
-
-// The colours of the (at most four) hosts the timeline compares: teal, aqua,
-// blue and lavender. They share no hue family with the grey-yellow-red score
-// colours, which the strip sits on, and stay apart from them and from each
-// other under protanopia, deuteranopia and tritanopia. Hosts outside the
+// The colours of the (at most four) hosts the timeline compares: magenta,
+// lavender, mint and pale yellow. The score colours, which the strip sits on,
+// are THOR's green, blue, amber and red, so each host colour takes a hue
+// between two of those, at least 30 degrees from both. They stay apart from
+// the score colours and from each other under protanopia, deuteranopia and
+// tritanopia, by lightness where the hues fall together. Hosts outside the
 // comparison are grouped as Other in a lighter grey than the unscored band.
 const hostnameComparisonColors = [
-  '#66caa6',
-  '#7fe6ff',
-  '#4f82fb',
-  '#c59ef4',
+  '#c54ebe',
+  '#bca8fd',
+  '#83cfbd',
+  '#e9e9ab',
 ] as const;
 
-export const NEUTRAL_HOST_COLOR = '#909496';
+// The host swatches outside the timeline: the four comparison colours, then
+// a paler or deeper shade of each (pale pink, mauve, pale aqua and khaki), so
+// a host's swatch is the colour its name prefers in the timeline or a shade
+// of it. The four shades keep the comparison colours' distance from the
+// score colours and stay apart from each other under each dichromacy.
+const hostnameColors = [
+  ...hostnameComparisonColors,
+  '#f2c8ef',
+  '#ab88c1',
+  '#b4fbfa',
+  '#b4ab88',
+] as const;
+
+export const NEUTRAL_HOST_COLOR = '#949698';
 
 function hostnameHash(normalized: string): number {
   let hash = 2166136261;
@@ -338,10 +362,10 @@ export function getComparisonHostnameColor(
   return NEUTRAL_HOST_COLOR;
 }
 
-// Supporting host swatches are derived from the hostname so they remain stable
-// in filters, table rows, and details. The timeline deliberately does not use
-// this eight-color hash for larger categorical sets; explicit breakdowns use
-// the collision-free palette above instead.
+// The swatch of a host in Operations, the receiver panels, the seal and
+// scan-deletion dialogs and the case summary, hashed from its name so it is
+// the same in each of them. The timeline's filters, rows, details and host
+// breakdown use the collision-free comparison colours above instead.
 export function getHostnameColor(hostname: string): string {
   const normalized = hostname.trim().toLowerCase();
   if (!normalized) return '#8da2b0';

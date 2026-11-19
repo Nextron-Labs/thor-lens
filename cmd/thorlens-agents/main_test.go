@@ -48,8 +48,9 @@ func runAgents(t *testing.T, args ...string) (stdout, stderr string, exitCode in
 	return out.String(), errOut.String(), exitCode
 }
 
-// main exits 0 when the command succeeds, 2 when validate finds a scenario that
-// does not validate, and 1 for any other error.
+// main exits as thorlens does: 0 when the command succeeds, 1 when it fails,
+// such as validate finding a scenario that does not validate, and 2 when the
+// command line is wrong.
 func TestMainExitStatus(t *testing.T) {
 	invalid := filepath.Join(t.TempDir(), "invalid.yaml")
 	if err := os.WriteFile(invalid, []byte("name: Missing id\nmission: m\n"), 0o644); err != nil {
@@ -63,9 +64,11 @@ func TestMainExitStatus(t *testing.T) {
 		wantStderr string
 	}{
 		{name: "version", args: []string{"--version"}, wantStdout: "thorlens-agents version " + version.Version + "\n"},
-		{name: "unknown command", args: []string{"no-such-command"}, wantExit: 1,
+		{name: "unknown command", args: []string{"no-such-command"}, wantExit: 2,
 			wantStderr: `Error: unknown command "no-such-command" for "thorlens-agents"`},
-		{name: "invalid scenario", args: []string{"validate", "--scenario", invalid}, wantExit: 2,
+		{name: "unknown flag", args: []string{"validate", "--no-such-flag"}, wantExit: 2,
+			wantStderr: "Error: unknown flag: --no-such-flag"},
+		{name: "invalid scenario", args: []string{"validate", "--scenario", invalid}, wantExit: 1,
 			wantStderr: "❌ Validation failed: scenario validation failed: scenario id is required"},
 	} {
 		t.Run(test.name, func(t *testing.T) {

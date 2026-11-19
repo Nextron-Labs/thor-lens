@@ -155,9 +155,27 @@ function outcomeOf(runId: string): AgentRunOutcome {
   };
 }
 
+// The runs a batch outcome request asked for.
+function outcomeRunIDs(search: URLSearchParams): string[] {
+  return search.getAll('run_id');
+}
+
+// Answers the run list as the server does: newest first, at most limit runs,
+// and with after_run the runs after that one.
+function listPage(runs: AgentRun[], search: URLSearchParams): AgentRun[] {
+  const after = search.get('after_run');
+  const start = after === null ? 0 : runs.findIndex((run) => run.run_id === after) + 1;
+  const limit = Number(search.get('limit') || 500);
+  return runs.slice(start, start + limit);
+}
+
 // Serves the run list and each run's detail, outcome and live data.
 function serveRuns(runs: () => AgentRun[]) {
-  route('GET /api/agents/runs', () => runs());
+  route('GET /api/agents/runs', (search) => listPage(runs(), search));
+  route('GET /api/agents/run-outcomes', (search) => ({
+    outcomes: outcomeRunIDs(search).map(outcomeOf),
+    not_found: [],
+  }));
   for (const run of runs()) {
     route(`GET /api/agents/runs/${run.run_id}`, () => runs().find((item) => item.run_id === run.run_id));
     route(`GET /api/agents/runs/${run.run_id}/outcome`, () => outcomeOf(run.run_id));
@@ -221,6 +239,14 @@ function openTab(name: RegExp) {
 // Mounted cards, in the open panel or in a hidden one.
 function mountedCards(runId: string): number {
   return screen.queryAllByText(runId).length;
+}
+
+// The batch outcome requests that asked for a run.
+function outcomeLoads(runId: string): number {
+  return queries
+    .filter((query) => query.startsWith('GET /api/agents/run-outcomes?'))
+    .filter((query) => new URLSearchParams(query.split('?')[1]).getAll('run_id').includes(runId))
+    .length;
 }
 
 let pageHidden = false;
@@ -382,7 +408,7 @@ describe('AgentManagementPage run cards', () => {
     await settle();
     await advance(10_000);
     expect(screen.getByText('2 malicious · 1 suspicious · 0 benign')).toBeTruthy();
-    expect(requestsTo('GET /api/agents/runs/run-done/outcome')).toBe(1);
+    expect(outcomeLoads('run-done')).toBe(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'View in Case' }));
     expect(onViewRunInCase).toHaveBeenCalledWith(expect.objectContaining({ run_id: 'run-done' }));
@@ -395,16 +421,113 @@ describe('AgentManagementPage run cards', () => {
     })]);
     renderPage();
     await settle();
-    const outcomeLoads = () => requestsTo('GET /api/agents/runs/run-active/outcome');
-    expect(outcomeLoads()).toBe(1);
+    expect(outcomeLoads('run-active')).toBe(1);
     expect(screen.getByText('Outcome so far')).toBeTruthy();
 
     // An unchanged run keeps its outcome; a run that worked reloads it.
     await advance(3000);
-    expect(outcomeLoads()).toBe(1);
+    expect(outcomeLoads('run-active')).toBe(1);
     llmCalls = 4;
     await advance(3000);
-    expect(outcomeLoads()).toBe(2);
+    expect(outcomeLoads('run-active')).toBe(2);
+  });
+
+  it('loads the outcomes of all runs in one request and shows each card loading until then', async () => {
+    serveRuns(() => [
+      agentRun('run-1', 'completed'),
+      agentRun('run-2', 'partial'),
+      agentRun('run-3', 'cancelled'),
+      agentRun('run-dry', 'completed', { dry_run: true }),
+    ]);
+    const outcomes = heldReply();
+    route('GET /api/agents/run-outcomes', () => outcomes.promise);
+    renderPage();
+    await settle();
+    openTab(/All/);
+    await settle();
+
+    expect(requestsTo('GET /api/agents/run-outcomes')).toBe(1);
+    expect(requests.filter((request) => request.endsWith('/outcome'))).toEqual([]);
+    const asked = queries.find((query) => query.startsWith('GET /api/agents/run-outcomes?')) ?? '';
+    // A dry run left nothing in the case to load.
+    expect(new URLSearchParams(asked.split('?')[1]).getAll('run_id').sort()).toEqual(['run-1', 'run-2', 'run-3']);
+    expect(screen.getAllByText('Loading the outcome…')).toHaveLength(3);
+
+    await act(async () => {
+      outcomes.resolve({ outcomes: ['run-1', 'run-2', 'run-3'].map(outcomeOf), not_found: [] });
+    });
+    await settle();
+    expect(screen.queryByText('Loading the outcome…')).toBeNull();
+    expect(screen.getAllByText('2 malicious · 1 suspicious · 0 benign')).toHaveLength(3);
+  });
+
+  it('shows on its card that an outcome failed to load, and loads it again on Retry', async () => {
+    serveRuns(() => [agentRun('run-done', 'completed')]);
+    route('GET /api/agents/run-outcomes', () => serverError());
+    route('GET /api/agents/runs/run-done/outcome', () => serverError());
+    renderPage();
+    await settle();
+    openTab(/Finished/);
+    await settle();
+
+    const card = within(screen.getByRole('tabpanel'));
+    expect(card.getByText(/The outcome could not be loaded: .*agent store unavailable/)).toBeTruthy();
+
+    route('GET /api/agents/run-outcomes', (search) => ({ outcomes: outcomeRunIDs(search).map(outcomeOf), not_found: [] }));
+    fireEvent.click(card.getByRole('button', { name: 'Retry loading the outcome' }));
+    await settle();
+    expect(card.queryByText(/The outcome could not be loaded/)).toBeNull();
+    expect(card.getByText('2 malicious · 1 suspicious · 0 benign')).toBeTruthy();
+  });
+
+  it('shows Refresh loading until the runs and their outcomes are loaded again', async () => {
+    serveRuns(() => [agentRun('run-done', 'completed')]);
+    renderPage();
+    await settle();
+    const refresh = screen.getByRole('button', { name: 'Refresh' });
+    expect(refresh.getAttribute('data-loading')).toBeNull();
+    expect(outcomeLoads('run-done')).toBe(1);
+
+    // The analyst decided on the run's items elsewhere: Refresh loads the
+    // outcomes again, also of runs that did not change.
+    const slowOutcomes = heldReply();
+    route('GET /api/agents/run-outcomes', () => slowOutcomes.promise);
+    fireEvent.click(refresh);
+    await settle();
+    expect(requestsTo('GET /api/agents/runs')).toBe(2);
+    expect(outcomeLoads('run-done')).toBe(2);
+    expect(refresh.getAttribute('data-loading')).toBe('true');
+
+    await act(async () => {
+      slowOutcomes.resolve({ outcomes: [outcomeOf('run-done')], not_found: [] });
+    });
+    await settle();
+    expect(refresh.getAttribute('data-loading')).toBeNull();
+  });
+
+  it('lists older runs with Load more', { timeout: 15_000 }, async () => {
+    const runs = Array.from({ length: 55 }, (_, index) => (
+      agentRun(`run-${String(55 - index).padStart(3, '0')}`, 'completed')
+    ));
+    serveRuns(() => runs);
+    renderPage();
+    await settle();
+    openTab(/Finished/);
+    await settle();
+
+    expect(mountedCards('run-055')).toBe(1);
+    expect(mountedCards('run-006')).toBe(1);
+    expect(mountedCards('run-005')).toBe(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Load more runs' }));
+    await settle();
+
+    expect(queries.some((query) => query.startsWith('GET /api/agents/runs?')
+      && new URLSearchParams(query.split('?')[1]).get('after_run') === 'run-006')).toBe(true);
+    expect(mountedCards('run-005')).toBe(1);
+    expect(mountedCards('run-001')).toBe(1);
+    expect(screen.queryByRole('button', { name: 'Load more runs' })).toBeNull();
+    // Every run loaded so far has its outcome.
+    expect(outcomeLoads('run-001')).toBe(1);
   });
 
   it('keeps unsaved scenario YAML when switching tabs', async () => {

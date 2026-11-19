@@ -394,7 +394,7 @@ export function TimelineHistogram({
     >
       <Group justify="space-between" gap="xs" mb={6}>
         <Group gap={5}>
-          <Text size="xs" fw={600}>Evidence over time</Text>
+          <Text component="h2" size="xs" fw={600} m={0}>Evidence over time</Text>
           {baselineVisible ? (
             <Text size="xs" c="dimmed">
               · {histogramFit

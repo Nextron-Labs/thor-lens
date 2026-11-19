@@ -54,7 +54,7 @@ func newCaseRuntime(cfg Config, caseDir string) (*caseRuntime, error) {
 		return nil, fmt.Errorf("load case metadata: %w", err)
 	}
 
-	queryEngine, err := storage.NewDuckDBEngine(caseDir)
+	queryEngine, err := storage.NewDuckDBEngineWithOptions(caseDir, cfg.QueryOptions())
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize query engine: %w", err)
 	}
@@ -91,11 +91,14 @@ func newCaseRuntime(cfg Config, caseDir string) (*caseRuntime, error) {
 		log.Warn().Err(agentErr).Msg("Failed to initialize agent service (agents will not be available)")
 	} else {
 		agentService.SetAssessmentStore(annotations)
+		agentService.SetConfigPath(cfg.AgentConfigPath())
+		agentService.SetMaxActiveRuns(cfg.MaxAgentRuns)
 		// Built-in runs register where MCP checks run provenance.
 		runtime.agentRuns = agentService.runs
 		// With MCP disabled the service gets no URL and refuses to start runs.
 		if mcpURL, enabled := MCPEndpoint(cfg); enabled {
 			agentService.SetMCPServerURL(mcpURL)
+			agentService.SetMCPAuthToken(cfg.AuthToken)
 			log.Debug().Str("mcp_url", mcpURL).Msg("Agent service configured with MCP URL")
 		}
 		runtime.agentService = agentService
@@ -369,6 +372,8 @@ func registerCaseAPIRoutes(mux *http.ServeMux, api *APIHandler, agentsAvailable 
 	mux.HandleFunc("GET /api/buckets-by-score", api.HandleBucketsByScore)
 	mux.HandleFunc("GET /api/tags", api.HandleListAllTags)
 	mux.HandleFunc("DELETE /api/tags", api.HandleClearAllTags)
+	mux.HandleFunc("POST /api/tags/merge", api.HandleMergeTags)
+	mux.HandleFunc("POST /api/tags/merge/{id}/undo", api.HandleUndoTagMerge)
 	mux.HandleFunc("GET /api/time-kinds", api.HandleTimeKinds)
 	mux.HandleFunc("GET /api/hostname-counts", api.HandleHostnameCounts)
 	mux.HandleFunc("GET /api/filtered-counts", api.HandleFilteredCounts)
@@ -386,6 +391,7 @@ func registerCaseAPIRoutes(mux *http.ServeMux, api *APIHandler, agentsAvailable 
 	mux.HandleFunc("DELETE /api/event/{id}/tags/{tag}", api.HandleDeleteTag)
 	mux.HandleFunc("PUT /api/event/{id}/case-disposition", api.HandleSetCaseDisposition)
 	mux.HandleFunc("DELETE /api/event/{id}/case-disposition", api.HandleRestoreCaseEvent)
+	mux.HandleFunc("POST /api/case-dispositions", api.HandleSetCaseDispositions)
 	mux.HandleFunc("GET /api/event/{id}/comments", api.HandleGetComments)
 	mux.HandleFunc("POST /api/event/{id}/comments", api.HandleAddComment)
 	mux.HandleFunc("DELETE /api/event/{id}/comments/{commentId}", api.HandleDeleteComment)
@@ -432,6 +438,7 @@ func registerCaseAPIRoutes(mux *http.ServeMux, api *APIHandler, agentsAvailable 
 	mux.HandleFunc("POST /api/agents/runs/{run_id}/revert-annotations", api.HandleRevertAgentRunAnnotations)
 	mux.HandleFunc("GET /api/agents/runs/{run_id}/revert-preview", api.HandleGetAgentRunRevertPreview)
 	mux.HandleFunc("GET /api/agents/annotation-runs", api.HandleListAnnotationOnlyAgentRuns)
+	mux.HandleFunc("GET /api/agents/run-outcomes", api.HandleGetAgentRunOutcomes)
 	mux.HandleFunc("GET /api/agents/runs/{run_id}/progress", api.HandleGetAgentProgress)
 	mux.HandleFunc("DELETE /api/agents/runs/{run_id}", api.HandleDeleteAgentRun)
 	mux.HandleFunc("GET /api/agents/config", api.HandleGetAgentConfig)

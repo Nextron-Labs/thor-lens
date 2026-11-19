@@ -111,6 +111,9 @@ func TestValidateServeConfigNetworkIngestionSafety(t *testing.T) {
 		{name: "more scans per connection than per session", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestCase: "incoming", IngestMaxConnections: 1024, IngestLimits: server.IngestLimits{MaxScans: 10, MaxScansPerConnection: 11}}, wantErr: "--ingest-max-scans-per-connection"},
 		{name: "negative free space", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestCase: "incoming", IngestMaxConnections: 1024, IngestLimits: server.IngestLimits{MinFreeBytes: mebibytes(-1)}}, wantErr: "--ingest-min-free-mib"},
 		{name: "free space beyond the byte range", cfg: server.Config{IngestListen: "127.0.0.1:9443", IngestCase: "incoming", IngestMaxConnections: 1024, IngestLimits: server.IngestLimits{MinFreeBytes: mebibytes(1 << 50)}}, wantErr: "--ingest-min-free-mib"},
+		{name: "max agent runs above the limit", cfg: server.Config{MaxAgentRuns: 65}, wantErr: "--max-agent-runs must be between 1 and 64"},
+		{name: "negative max agent runs", cfg: server.Config{MaxAgentRuns: -1}, wantErr: "--max-agent-runs must be between 1 and 64"},
+		{name: "max agent runs at the limit", cfg: server.Config{MaxAgentRuns: 64}},
 		{name: "secured non-loopback", cfg: server.Config{IngestListen: "0.0.0.0:9443", IngestCase: "incoming", IngestTLSCert: "receiver.crt", IngestTLSKey: "receiver.key", IngestAllowCIDRs: []string{"10.0.0.0/8"}, IngestMaxConnections: 65536}},
 	}
 	for _, test := range tests {
@@ -356,10 +359,15 @@ func TestPrintServeBannerExplainsReceiverCaseActivation(t *testing.T) {
 func TestServeFlagDefaults(t *testing.T) {
 	for name, want := range map[string]string{
 		"port":                   "8080",
-		"cases-dir":              defaultCasesDir,
+		"cases-dir":              "",
+		"scenario-dir":           "",
+		"data-dir":               "",
+		"query-memory-mib":       "0",
+		"query-temp-dir":         "",
 		"ingest-sender-address":  "",
 		"ingest-log-timezone":    "UTC",
 		"ingest-max-connections": "1024",
+		"max-agent-runs":         "4",
 	} {
 		flag := serveCmd.Flags().Lookup(name)
 		if flag == nil {
@@ -382,7 +390,7 @@ func TestServeFlagDefaults(t *testing.T) {
 			t.Fatalf("serve flag --%s = %+v, want the default %s", name, flag, want)
 		}
 	}
-	if usage := serveCmd.Flags().Lookup("mcp-port").Usage; !strings.Contains(usage, "separate loopback-only port") ||
+	if usage := serveCmd.Flags().Lookup("mcp-port").Usage; !strings.Contains(usage, "separate port on --bind-address") ||
 		!strings.Contains(usage, "/mcp") {
 		t.Fatalf("serve --mcp-port help does not explain the preferred endpoint and listener scope: %q", usage)
 	}
@@ -443,13 +451,16 @@ func TestHelpTextsDescribeTheCommands(t *testing.T) {
 			want: []string{
 				"audit trails and standard THOR JSON logs",
 				"network receiver",
+				"two modes", "Workstation:", "Service:",
+				"thorlens serve --bind-address 0.0.0.0 --ingest-listen 0.0.0.0:9443",
 				"Exit status: 0 on success, 1 when the command fails, 2 when the command line is wrong",
 			},
 		},
 		{
 			name: "serve",
 			text: serveCmd.Long,
-			want: []string{"/mcp (preferred)", "--mcp-legacy-sse", "/mcp/sse and /mcp/message", "off by default", "separate loopback-only port", "--ingest-listen"},
+			want: []string{"/mcp (preferred)", "--mcp-legacy-sse", "/mcp/sse and /mcp/message", "off by default", "separate port of --bind-address", "--ingest-listen", "--bind-address 0.0.0.0", "THORLENS_AUTH_TOKEN", "--auth-token-file", "not encrypted",
+				"Modes:", "Workstation, the default: imported THOR logs", "Service: --ingest-listen, --bind-address or both"},
 		},
 		{
 			name: "import --log-timezone",
@@ -480,6 +491,9 @@ func captureServeFlags() func() {
 	oldMCPPort := serveMCPPort
 	oldMCPLegacySSE := serveMCPLegacySSE
 	oldScenarioDir := serveScenarioDir
+	oldDataDir := serveDataDir
+	oldQueryMemoryMiB, oldQueryTempDir := serveQueryMemoryMiB, serveQueryTempDir
+	oldBindAddress, oldAuthTokenFile, oldNoAuth := serveBindAddress, serveAuthTokenFile, serveNoAuth
 	oldIngestListen := serveIngestListen
 	oldIngestSenderAddress := serveIngestSenderAddress
 	oldIngestCase := serveIngestCase
@@ -496,6 +510,9 @@ func captureServeFlags() func() {
 		serveMCPPort = oldMCPPort
 		serveMCPLegacySSE = oldMCPLegacySSE
 		serveScenarioDir = oldScenarioDir
+		serveDataDir = oldDataDir
+		serveQueryMemoryMiB, serveQueryTempDir = oldQueryMemoryMiB, oldQueryTempDir
+		serveBindAddress, serveAuthTokenFile, serveNoAuth = oldBindAddress, oldAuthTokenFile, oldNoAuth
 		serveIngestListen = oldIngestListen
 		serveIngestSenderAddress = oldIngestSenderAddress
 		serveIngestCase = oldIngestCase

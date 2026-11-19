@@ -72,7 +72,7 @@ func (h *APIHandler) HandleGetAgentRunOutcome(w http.ResponseWriter, r *http.Req
 		writeAgentError(w, r, "Failed to load agent run", err)
 		return
 	}
-	outcome, err := h.agentRunOutcome(r.Context(), runID)
+	outcomes, err := h.agentRunOutcomes(r.Context(), []string{runID})
 	if err != nil {
 		if requestCancelled(w, r) {
 			return
@@ -80,14 +80,61 @@ func (h *APIHandler) HandleGetAgentRunOutcome(w http.ResponseWriter, r *http.Req
 		writeInternalError(w, r, "Failed to load agent run outcome", err)
 		return
 	}
-	writeJSON(w, outcome)
+	writeJSON(w, outcomes[0])
 }
 
-func (h *APIHandler) agentRunOutcome(ctx context.Context, runID string) (*agentRunOutcome, error) {
-	runEvents, err := h.annotations.GetAgentRunEvents(runID)
-	if err != nil {
-		return nil, err
+// agentRunOutcomes returns the outcome of each run of runIDs, in that order.
+// The runs share one read of the analyst's decisions and one query of their
+// events.
+func (h *APIHandler) agentRunOutcomes(ctx context.Context, runIDs []string) ([]*agentRunOutcome, error) {
+	runEvents := make([]storage.AgentRunEvents, len(runIDs))
+	caseEventIDs := make(map[string]struct{})
+	for i, runID := range runIDs {
+		events, err := h.annotations.GetAgentRunEvents(runID)
+		if err != nil {
+			return nil, err
+		}
+		runEvents[i] = events
+		for _, eventID := range events.CaseEventIDs() {
+			caseEventIDs[eventID] = struct{}{}
+		}
 	}
+	var dispositions map[string]*storage.CaseDisposition
+	var rows []storage.EventRow
+	if len(caseEventIDs) > 0 {
+		var err error
+		dispositions, err = h.annotations.GetCaseDispositions()
+		if err != nil {
+			return nil, fmt.Errorf("load case event dispositions: %w", err)
+		}
+		eventIDs := make([]string, 0, len(caseEventIDs))
+		for eventID := range caseEventIDs {
+			eventIDs = append(eventIDs, eventID)
+		}
+		sort.Strings(eventIDs)
+		// One query finds the events that exist, as the Case view lists them, and
+		// ranks them by score.
+		result, err := h.query.GetEventsContext(ctx, storage.EventsFilter{
+			EventIDs:       eventIDs,
+			SortBy:         "score",
+			SortDescending: true,
+			Limit:          len(eventIDs),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("load the run's case events: %w", err)
+		}
+		rows = result.Events
+	}
+	outcomes := make([]*agentRunOutcome, len(runIDs))
+	for i, runID := range runIDs {
+		outcomes[i] = summarizeAgentRunOutcome(runID, runEvents[i], dispositions, rows)
+	}
+	return outcomes, nil
+}
+
+// summarizeAgentRunOutcome builds one run's outcome from what it left in the
+// case and from rows, the events of one or more runs ranked by score.
+func summarizeAgentRunOutcome(runID string, runEvents storage.AgentRunEvents, dispositions map[string]*storage.CaseDisposition, rows []storage.EventRow) *agentRunOutcome {
 	outcome := &agentRunOutcome{
 		RunID: runID,
 		Verdicts: map[string]int{
@@ -108,27 +155,27 @@ func (h *APIHandler) agentRunOutcome(ctx context.Context, runID string) (*agentR
 	}
 	caseEventIDs := runEvents.CaseEventIDs()
 	if len(caseEventIDs) == 0 {
-		return outcome, nil
+		return outcome
 	}
-	dispositions, err := h.annotations.GetCaseDispositions()
-	if err != nil {
-		return nil, fmt.Errorf("load case event dispositions: %w", err)
+	// The run's rows, at most one per event of the run, as a query of its
+	// events alone ranks them.
+	runEventIDs := make(map[string]bool, len(caseEventIDs))
+	for _, eventID := range caseEventIDs {
+		runEventIDs[eventID] = true
 	}
-	// One query finds the events that exist, as the Case view lists them, and
-	// ranks them by score.
-	result, err := h.query.GetEventsContext(ctx, storage.EventsFilter{
-		EventIDs:       caseEventIDs,
-		SortBy:         "score",
-		SortDescending: true,
-		Limit:          len(caseEventIDs),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("load the run's case events: %w", err)
+	runRows := make([]storage.EventRow, 0, len(caseEventIDs))
+	for _, row := range rows {
+		if runEventIDs[row.EventID] {
+			runRows = append(runRows, row)
+			if len(runRows) == len(caseEventIDs) {
+				break
+			}
+		}
 	}
-	seenEvents := make(map[string]bool, len(result.Events))
-	candidates := make([]storage.EventRow, 0, len(result.Events))
+	seenEvents := make(map[string]bool, len(runRows))
+	candidates := make([]storage.EventRow, 0, len(runRows))
 	confirmed := make(map[string]bool)
-	for _, row := range result.Events {
+	for _, row := range runRows {
 		if seenEvents[row.EventID] {
 			continue
 		}
@@ -175,7 +222,7 @@ func (h *APIHandler) agentRunOutcome(ctx context.Context, runID string) (*agentR
 			break
 		}
 	}
-	return outcome, nil
+	return outcome
 }
 
 // caseSourceRecordKey identifies the source record of an event as the Case

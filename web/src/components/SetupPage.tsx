@@ -4,7 +4,9 @@ import {
   Button,
   Container,
   Group,
+  Paper,
   ScrollArea,
+  SimpleGrid,
   Stack,
   Tabs,
   Text,
@@ -28,10 +30,13 @@ import type {
   NetworkIngestResponse,
 } from '../api/types';
 import { useImportJob } from '../hooks/useImportJob';
+import { useUnloadGuard } from '../hooks/useUnloadGuard';
 import { useImportSelection } from '../hooks/useImportSelection';
 import { useLauncherState } from '../hooks/useLauncherState';
 import { formatCount } from '../utils/format';
 import { mcpStatus } from '../utils/mcpStatus';
+import { OPERATING_MODES, modeAccent, modeFacts } from '../utils/operatingMode';
+import { useOperatingMode } from '../utils/operatingModeContext';
 import {
   ACTIVE_IMPORT_STATUSES,
   isActiveCaseConflict,
@@ -41,13 +46,15 @@ import { APP_VERSION } from '../version';
 import thorLensLogo from '../assets/thor-lens-logo.png';
 import thorLensLogoRetina from '../assets/thor-lens-logo@2x.png';
 import { ImportForm } from './ImportForm';
-import { ImportFailedView, ImportLostView, ImportProgressView } from './ImportProgressViews';
+import { ImportFailedView, ImportLostView, ImportProgressView, ImportStatusAnnouncer } from './ImportProgressViews';
 import { ImportSummary } from './ImportSummary';
 import { NetworkIngestPanel } from './NetworkIngestPanel';
 import { DeactivateServiceCaseModal, type ServiceCaseCloseTarget } from './DeactivateServiceCaseModal';
 import { RemoveCaseModal } from './RemoveCaseModal';
 import { ConnectAIPanel } from './ConnectAIPanel';
 import { CaseList, type CaseRemovalNotice } from './CaseList';
+import { ModeBadge } from './ModeBadge';
+import { SignOutButton } from './SignOutButton';
 import { RoleAlert } from './RoleAlert';
 
 export type SetupTab = 'import' | 'cases' | 'receiver' | 'mcp';
@@ -74,6 +81,8 @@ export function SetupPage({
   onReady,
 }: SetupPageProps) {
   const pageRef = useRef<HTMLDivElement>(null);
+  const mode = useOperatingMode();
+  const modeInfo = OPERATING_MODES[mode];
   const [activeTab, setActiveTab] = useState<SetupTab>(initialTab);
   const [cases, setCases] = useState<CaseSummary[]>([]);
   const [casesLoading, setCasesLoading] = useState(true);
@@ -107,6 +116,7 @@ export function SetupPage({
     reset: resetImport,
   } = useImportJob(initialImport);
   const uploading = importState.phase === 'uploading';
+  useUnloadGuard(uploading);
   const checkingImportAvailability = importState.phase === 'checking';
   const uploadProgress = importState.phase === 'uploading' ? importState.progress : { loaded: 0, total: 0 };
   const pollError = importState.phase === 'processing' ? importState.pollError : null;
@@ -454,10 +464,72 @@ export function SetupPage({
       && mcpInfo?.case_activation_id === closeActiveCaseTarget.activationID,
   );
   const mcpTabStatus = mcpStatus(mcpInfo, activeServiceCase?.name);
+  // A service leads with what it is for, the receiver and AI access; a
+  // workstation with the importer.
+  // A workstation works on imported files and has no receiver to show. Only
+  // an earlier version of the service reports a receiver on a workstation.
+  const tabOrder: SetupTab[] = mode === 'service'
+    ? ['receiver', 'mcp', 'cases', 'import']
+    : ingestionInfo?.enabled
+      ? ['import', 'cases', 'receiver', 'mcp']
+      : ['import', 'cases', 'mcp'];
+  const shownTab = tabOrder.includes(activeTab) ? activeTab : tabOrder[0];
+  const tabs: Record<SetupTab, React.ReactNode> = {
+    import: (
+      <Tabs.Tab key="import" value="import" leftSection={<IconFileImport size={16} />}>
+        <Group gap={7} wrap="nowrap">
+          <Text component="span" inherit>Import logs</Text>
+          {files.length > 0 ? (
+            <Badge size="xs" variant="light" color="forensicBlue">{files.length}</Badge>
+          ) : null}
+        </Group>
+      </Tabs.Tab>
+    ),
+    cases: (
+      <Tabs.Tab
+        key="cases"
+        value="cases"
+        leftSection={<IconFolderOpen size={16} />}
+        disabled={contentMode !== 'setup'}
+      >
+        <Group gap={7} wrap="nowrap">
+          <Text component="span" inherit>Open case</Text>
+          <Badge size="xs" variant="light" color="forensicPurple">
+            {casesPending ? '…' : formatCount(cases.length)}
+          </Badge>
+        </Group>
+      </Tabs.Tab>
+    ),
+    receiver: (
+      <Tabs.Tab key="receiver" value="receiver" leftSection={<IconNetwork size={16} />}>
+        <Group gap={7} wrap="nowrap">
+          <Text component="span" inherit>Network receiver</Text>
+          <Badge size="xs" variant="light" color={receiverTabStatus.color}>
+            {receiverTabStatus.label}
+          </Badge>
+        </Group>
+      </Tabs.Tab>
+    ),
+    mcp: (
+      <Tabs.Tab key="mcp" value="mcp" leftSection={<IconRobot size={16} />}>
+        <Group gap={7} wrap="nowrap">
+          <Text component="span" inherit>Connect AI</Text>
+          <Badge size="xs" variant="light" color={mcpTabStatus.color}>
+            {mcpTabStatus.label}
+          </Badge>
+        </Group>
+      </Tabs.Tab>
+    ),
+  };
 
   return (
     <Box ref={pageRef} className="setup-page">
-      <Box className="setup-header" component="header">
+      {/* The edge carries the mode's color, as the header of a case does. */}
+      <Box
+        className="setup-header"
+        component="header"
+        style={{ boxShadow: `inset 0 2px 0 ${modeAccent(mode)}` }}
+      >
         <Container size="xl" h="100%">
           {/* The page names itself below; the header carries only the brand. */}
           <Group h="100%" justify="space-between">
@@ -470,27 +542,71 @@ export function SetupPage({
                 alt="THOR Lens"
                 style={{ display: 'block', width: 'auto', height: 30 }}
               />
-              <Badge variant="outline" size="xs" color="forensicBlue">v{APP_VERSION}</Badge>
+              <Badge variant="outline" size="xs" color="gray">v{APP_VERSION}</Badge>
+            </Group>
+            <Group gap="xs" wrap="nowrap">
+              <ModeBadge mode={mode} size="md" />
+              <SignOutButton />
             </Group>
           </Group>
         </Container>
       </Box>
 
-      <Container size="xl" py={{ base: 'xl', sm: 48 }}>
+      <Container component="main" size="xl" py={{ base: 'xl', sm: 48 }}>
         <Stack gap="xl">
           <Box maw={720}>
-            <Text tt="uppercase" size="xs" fw={700} c="forensicBlue.3" lts="0.08em">
-              Investigation workspace
+            <Text tt="uppercase" size="xs" fw={700} c={`${modeInfo.color}.3`} lts="0.08em">
+              {modeInfo.label} mode
             </Text>
             <Title order={1} mt={6}>
-              {activeServiceCase ? 'Monitor this THOR Lens service' : 'Start or continue an investigation'}
+              {activeServiceCase
+                ? 'Monitor this THOR Lens service'
+                : mode === 'service'
+                  ? 'Collect THOR scans and serve them to AI clients'
+                  : 'Start or continue an investigation'}
             </Title>
             <Text c="dimmed" size="md" mt="xs">
               {activeServiceCase
                 ? 'Monitor receiver operations and AI access without closing the case.'
-                : 'Import THOR logs, reopen a saved case, or receive scans over the network. Connect an AI assistant after opening a case.'}
+                : mode === 'service'
+                  ? 'Point THOR scans at the network receiver and connect an AI client over MCP. Logs can also be imported from files, and saved cases reopened.'
+                  : 'Import THOR logs or reopen a saved case. Connect an AI assistant after opening a case.'}
             </Text>
           </Box>
+          <Paper
+            component="section"
+            aria-label={`${modeInfo.label} mode`}
+            p="md"
+            withBorder
+            bg="dark.8"
+            style={{ borderLeft: `3px solid ${modeAccent(mode)}` }}
+          >
+            <Group justify="space-between" align="flex-start" gap="md" wrap="wrap">
+              <Box maw={520}>
+                <Group gap="xs">
+                  <ModeBadge mode={mode} />
+                  <Text size="sm" fw={700}>
+                    {mode === 'service'
+                      ? 'This THOR Lens runs as a service'
+                      : 'This THOR Lens runs on a workstation'}
+                  </Text>
+                </Group>
+                <Text size="xs" c="dimmed" mt={6}>
+                  {mode === 'service'
+                    ? 'Started for other systems, which send it THOR scans or reach its web interface and MCP, as the container image starts it. A workstation is the same program started with thorlens serve alone.'
+                    : 'Started for the analyst on this system, to work on imported THOR logs. To receive scans over the network or to serve other systems, start THOR Lens as a service: the container image, or thorlens serve with --ingest-listen or --bind-address.'}
+                </Text>
+              </Box>
+              <SimpleGrid cols={{ base: 1, xs: 3 }} spacing="lg" verticalSpacing="xs" style={{ flex: '1 1 420px' }}>
+                {modeFacts(mode, mcpInfo, ingestionInfo).map((fact) => (
+                  <Box key={fact.label}>
+                    <Text size="xs" c="dimmed">{fact.label}</Text>
+                    <Text size="sm" fw={600} mt={2}>{fact.value}</Text>
+                  </Box>
+                ))}
+              </SimpleGrid>
+            </Group>
+          </Paper>
           {contentMode === 'setup' && activeServiceCase ? (
             <RoleAlert
               color="forensicBlue"
@@ -559,7 +675,7 @@ export function SetupPage({
           ) : null}
           <Tabs
             className="setup-task-tabs"
-            value={activeTab}
+            value={shownTab}
             onChange={(value) => {
               if (value) setActiveTab(value as SetupTab);
             }}
@@ -571,61 +687,29 @@ export function SetupPage({
                 aria-label="Investigation workspace tasks"
                 grow
               >
-                <Tabs.Tab value="import" leftSection={<IconFileImport size={16} />}>
-                  <Group gap={7} wrap="nowrap">
-                    <Text component="span" inherit>Import logs</Text>
-                    {files.length > 0 ? (
-                      <Badge size="xs" variant="light" color="forensicBlue">{files.length}</Badge>
-                    ) : null}
-                  </Group>
-                </Tabs.Tab>
-                <Tabs.Tab
-                  value="cases"
-                  leftSection={<IconFolderOpen size={16} />}
-                  disabled={contentMode !== 'setup'}
-                >
-                  <Group gap={7} wrap="nowrap">
-                    <Text component="span" inherit>Open case</Text>
-                    <Badge size="xs" variant="light" color="forensicPurple">
-                      {casesPending ? '…' : formatCount(cases.length)}
-                    </Badge>
-                  </Group>
-                </Tabs.Tab>
-                <Tabs.Tab value="receiver" leftSection={<IconNetwork size={16} />}>
-                  <Group gap={7} wrap="nowrap">
-                    <Text component="span" inherit>Network receiver</Text>
-                    <Badge size="xs" variant="light" color={receiverTabStatus.color}>
-                      {receiverTabStatus.label}
-                    </Badge>
-                  </Group>
-                </Tabs.Tab>
-                <Tabs.Tab value="mcp" leftSection={<IconRobot size={16} />}>
-                  <Group gap={7} wrap="nowrap">
-                    <Text component="span" inherit>Connect AI</Text>
-                    <Badge size="xs" variant="light" color={mcpTabStatus.color}>
-                      {mcpTabStatus.label}
-                    </Badge>
-                  </Group>
-                </Tabs.Tab>
+                {tabOrder.map((tab) => tabs[tab])}
               </Tabs.List>
             </ScrollArea>
 
             <Tabs.Panel value="import" pt="lg">
               {pageContent}
+              <ImportStatusAnnouncer state={importState} />
             </Tabs.Panel>
             <Tabs.Panel value="cases" pt="lg">
               {casesContent}
             </Tabs.Panel>
-            <Tabs.Panel value="receiver" pt="lg">
-              <NetworkIngestPanel
-                active={activeTab === 'receiver'}
-                initialState={ingestionInfo}
-                activeServiceCaseName={activeServiceCase?.name}
-                mcpInfo={mcpInfo}
-                onCasesChanged={refreshCasesAfterIngest}
-                onOpenCase={activateCaseByName}
-              />
-            </Tabs.Panel>
+            {tabOrder.includes('receiver') ? (
+              <Tabs.Panel value="receiver" pt="lg">
+                <NetworkIngestPanel
+                  active={shownTab === 'receiver'}
+                  initialState={ingestionInfo}
+                  activeServiceCaseName={activeServiceCase?.name}
+                  mcpInfo={mcpInfo}
+                  onCasesChanged={refreshCasesAfterIngest}
+                  onOpenCase={activateCaseByName}
+                />
+              </Tabs.Panel>
+            ) : null}
             <Tabs.Panel value="mcp" pt="lg">
               <ConnectAIPanel info={mcpInfo} activeCaseName={activeServiceCase?.name} />
             </Tabs.Panel>

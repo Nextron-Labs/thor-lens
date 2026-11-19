@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Box,
@@ -10,6 +11,7 @@ import {
   Text,
   ThemeIcon,
   Title,
+  VisuallyHidden,
 } from '@mantine/core';
 import {
   IconAlertCircle,
@@ -20,12 +22,44 @@ import {
 } from '@tabler/icons-react';
 import type { ImportJob } from '../api/types';
 import { formatBytes, formatCount } from '../utils/format';
-import type { UploadProgress } from '../utils/importFlow';
+import { importAnnouncement, importEndTakesFocus } from '../utils/importAnnouncement';
+import type { ImportFlowState, UploadProgress } from '../utils/importFlow';
 import { displayPhase, displaySourceFileName, importProgress } from '../utils/setupImport';
 import { SummaryMetric } from './ImportSummary';
 
 // The import tab between the form and the summary: the upload and the
 // import while they run, and the two ends that lead back to the form.
+
+// The import tab's one live region, which stays mounted while the views of
+// the tab change beside it. It speaks at the import's milestones only, and
+// when the import ends it moves the focus to the heading of the view that
+// shows the end: the one marked data-import-focus.
+export function ImportStatusAnnouncer({ state }: { state: ImportFlowState }) {
+  const [tracked, setTracked] = useState(() => ({
+    state,
+    message: importAnnouncement(null, state),
+    focusRequests: 0,
+  }));
+  if (tracked.state !== state) {
+    setTracked({
+      state,
+      message: importAnnouncement(tracked.state, state),
+      focusRequests: tracked.focusRequests + (importEndTakesFocus(tracked.state, state) ? 1 : 0),
+    });
+  }
+
+  const regionRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (tracked.focusRequests === 0) return;
+    regionRef.current?.parentElement?.querySelector<HTMLElement>('[data-import-focus]')?.focus();
+  }, [tracked.focusRequests]);
+
+  return (
+    <VisuallyHidden ref={regionRef} role="status" aria-label="Import status">
+      {tracked.message}
+    </VisuallyHidden>
+  );
+}
 
 interface ImportProgressViewProps {
   // The browser is sending the files; the service has no job yet.
@@ -93,7 +127,7 @@ export function ImportProgressView({
 
   return (
     <Paper p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
-      <Stack gap="xl" aria-live="polite">
+      <Stack gap="xl">
         <Group gap="md" wrap="nowrap">
           <ThemeIcon size={48} radius="xl" color="forensicBlue" variant="light">
             <IconFileImport size={25} />
@@ -206,7 +240,7 @@ export function ImportFailedView({ job, onBack }: ImportEndViewProps) {
             <IconAlertCircle size={24} />
           </ThemeIcon>
           <Box>
-            <Title order={2} size="h3">Import failed</Title>
+            <Title order={2} size="h3" tabIndex={-1} data-import-focus>Import failed</Title>
             <Text c="dimmed" mt={3}>
               No incomplete case was opened. You can correct the problem and try again.
             </Text>
@@ -240,7 +274,7 @@ export function ImportLostView({ job, onBack }: ImportEndViewProps) {
             <IconAlertTriangle size={24} />
           </ThemeIcon>
           <Box>
-            <Title order={2} size="h3">Import status unknown</Title>
+            <Title order={2} size="h3" tabIndex={-1} data-import-focus>Import status unknown</Title>
             <Text c="dimmed" mt={3}>
               The service no longer knows the import of case “{lostCaseName}”, most likely because it restarted.
             </Text>

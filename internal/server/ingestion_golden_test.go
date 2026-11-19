@@ -68,7 +68,8 @@ const goldenIngestionState = `{
 				"records": 20,
 				"bytes": 4000,
 				"diagnostics": 11,
-				"fallback": true
+				"fallback": true,
+				"sample_scan_ids": true
 			},
 			{
 				"name": "HOST-B_scan-b_00bb.jsonl",
@@ -83,6 +84,8 @@ const goldenIngestionState = `{
 				"scan_ref": "scan-00aa",
 				"hostname": "HOST-A",
 				"scan_id": "scan-a",
+				"kind": "thunderstorm_collection",
+				"service_hostname": "HOST-S",
 				"records": 20,
 				"first_received_at": "2026-10-01T09:00:02Z",
 				"last_received_at": "2026-10-01T09:00:50Z",
@@ -212,7 +215,8 @@ const goldenIngestionMeta = `{
 			"records": 20,
 			"bytes": 4000,
 			"diagnostics": 11,
-			"fallback": true
+			"fallback": true,
+			"sample_scan_ids": true
 		},
 		{
 			"name": "HOST-B_scan-b_00bb.jsonl",
@@ -227,6 +231,8 @@ const goldenIngestionMeta = `{
 			"scan_ref": "scan-00aa",
 			"hostname": "HOST-A",
 			"scan_id": "scan-a",
+			"kind": "thunderstorm_collection",
+			"service_hostname": "HOST-S",
 			"records": 20,
 			"first_received_at": "2026-10-01T09:00:02Z",
 			"last_received_at": "2026-10-01T09:00:50Z",
@@ -312,7 +318,7 @@ func goldenIngestionSnapshot() ingest.Snapshot {
 			Sources: []ingest.SourceSummary{
 				{SourceEvidence: timeline.SourceEvidence{
 					Name: "HOST-A_scan-a_00aa.jsonl", Hostname: "HOST-A", ScanID: "scan-a",
-					Records: 20, Bytes: 4000, Diagnostics: 11, Fallback: true,
+					Records: 20, Bytes: 4000, Diagnostics: 11, Fallback: true, SampleScanIDs: true,
 				}},
 				{SourceEvidence: timeline.SourceEvidence{
 					Name: "HOST-B_scan-b_00bb.jsonl", Hostname: "HOST-B", ScanID: "scan-b", Records: 1, Bytes: 400,
@@ -323,6 +329,7 @@ func goldenIngestionSnapshot() ingest.Snapshot {
 					ScanRef: "scan-00aa",
 					ScanEvidence: timeline.ScanEvidence{
 						Hostname: "HOST-A", ScanID: "scan-a", Records: 20,
+						Kind: timeline.ScanKindThunderstormCollection, ServiceHostname: "HOST-S",
 						FirstReceivedAt: goldenIngestionTime(2), LastReceivedAt: goldenIngestionTime(50),
 						StartupObservedAt: goldenIngestionTime(3), StartupTimeBasis: ingest.ScanTimeBasisTHORStartupRecord,
 						LastErrorMessage: "lock failed", LastErrorAt: goldenIngestionTime(40),

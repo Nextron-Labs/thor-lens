@@ -1,8 +1,9 @@
 import { Alert, Box, Button, Group, Modal, Stack, Text } from '@mantine/core';
-import { IconAlertCircle, IconRestore, IconTrash } from '@tabler/icons-react';
+import { IconAlertCircle, IconPlayerStop, IconRestore, IconTrash } from '@tabler/icons-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { getAgentRunRevertPreview, type AgentAnnotationRevertResult, type AgentRunRevertPreview } from '../api/agents';
 import type { AgentRun } from '../api/types';
+import { formatCount, formatTokenCount } from '../utils/agentBudget';
 
 export interface UndoRunResult {
   status: 'completed' | 'partial';
@@ -96,6 +97,53 @@ export function DeleteRunModal({ run, opened, busy, error, onClose, onConfirm }:
       <RunIdentity run={run} />
       {annotationWarning ? <Text size="sm" c="orange.4">{annotationWarning}</Text> : null}
       <Text size="sm" fw={600}>This action cannot be undone.</Text>
+    </RunModal>
+  );
+}
+
+// 750 → "12 min 30 s", 3725 → "1 h 2 min 5 s".
+function formatElapsed(totalSeconds: number): string {
+  const seconds = Math.max(0, Math.floor(totalSeconds));
+  const parts: string[] = [];
+  if (seconds >= 3600) parts.push(`${Math.floor(seconds / 3600)} h`);
+  if (seconds >= 60) parts.push(`${Math.floor((seconds % 3600) / 60)} min`);
+  parts.push(`${seconds % 60} s`);
+  return parts.join(' ');
+}
+
+/**
+ * Confirms a stop. A stopped run cannot be resumed, so the dialog names what
+ * the run has used and points to Pause.
+ */
+export function StopRunModal({ run, opened, busy, error, onClose, onConfirm }: RunModalProps) {
+  const started = new Date(run.started_at).getTime();
+  const elapsed = Number.isFinite(started) ? (Date.now() - started) / 1000 : 0;
+  const tokens = run.stats?.total_tokens || 0;
+  const calls = run.stats?.llm_calls || 0;
+  return (
+    <RunModal
+      opened={opened}
+      busy={busy}
+      error={error}
+      title="Stop this agent run?"
+      onClose={onClose}
+      actions={(
+        <>
+          <Button variant="default" onClick={onClose} disabled={busy} data-autofocus>Keep running</Button>
+          <Button color="red" leftSection={<IconPlayerStop size={16} />} loading={busy} onClick={onConfirm}>
+            Stop run
+          </Button>
+        </>
+      )}
+    >
+      <RunIdentity run={run} />
+      <Text size="sm">
+        {`Runtime so far: ${formatElapsed(elapsed)} · ${formatTokenCount(tokens)} tokens · ${formatCount(calls)} LLM call${calls === 1 ? '' : 's'}`}
+      </Text>
+      <Text size="sm" c="dimmed">
+        What the run has added to the case stays there; Undo run changes withdraws it once the run has ended.
+      </Text>
+      <Text size="sm" fw={600}>A stopped run cannot be resumed. To continue it later, pause it instead.</Text>
     </RunModal>
   );
 }

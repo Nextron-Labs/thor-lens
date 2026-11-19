@@ -77,16 +77,6 @@ export function formatDuration(milliseconds: number | undefined): string {
   return `${minutes}m ${seconds}s`;
 }
 
-export function formatImportTime(value: string | undefined): string | null {
-  if (!value) return null;
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(date);
-}
-
 // The phases the service reports for a browser import: the importer's
 // progress phases and the job's own steps around them.
 const IMPORT_PHASE_LABELS: Record<string, string> = {

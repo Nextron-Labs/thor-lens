@@ -15,7 +15,7 @@ import (
 // committed together by the annotations store.
 func (h *Handler) registerAnnotationBundleTools() {
 	options := []mcp.ToolOption{
-		mcp.WithDescription("Atomically apply a score-shadow agent tag/comment pair and optional bookmark with complete structured provenance. " + canonicalTagHint + " The reply's tags are the stored tags, each once, and requested_tags the tags as sent when the two differ."),
+		mcp.WithDescription("Atomically apply a score-shadow agent tag/comment pair and optional bookmark with complete structured provenance. " + canonicalTagReference + " The reply's tags are the stored tags, each once, and requested_tags the tags as sent when the two differ."),
 		mcp.WithString("event_id", mcp.Required(), mcp.Description("Exact child event ID to annotate")),
 		mcp.WithArray("tags", mcp.Required(), mcp.Description("One or more agent tags"), mcp.WithStringItems()),
 		mcp.WithString("comment", mcp.Required(), mcp.Description("Factual comment linking the child to its evidence")),

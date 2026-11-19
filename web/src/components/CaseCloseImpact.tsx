@@ -1,6 +1,7 @@
 import { Alert, Badge, Box, Group, Loader, Text } from '@mantine/core';
 import { IconAlertTriangle } from '@tabler/icons-react';
 import type { MCPInfo } from '../api/types';
+import { useUnsentDraftCount } from '../hooks/useAnnotationDrafts';
 import { RoleAlert } from './RoleAlert';
 
 interface CaseCloseImpactProps {
@@ -25,6 +26,8 @@ export function CaseCloseImpact({
 }: CaseCloseImpactProps) {
   const activeRequests = mcpInfo?.active_requests ?? 0;
   const activeAgentRuns = mcpInfo?.active_agent_runs ?? 0;
+  // Asked here because closing discards it; another tab's close keeps it.
+  const unsentEvents = useUnsentDraftCount();
   return (
     <>
       <Alert color="red" variant="light" icon={<IconAlertTriangle size={18} />}>
@@ -46,6 +49,12 @@ export function CaseCloseImpact({
         Case data and annotations are preserved. A configured network receiver continues
         collecting into its fixed destination case.
       </Text>
+      {unsentEvents > 0 ? (
+        <RoleAlert color="orange" variant="light" role="status">
+          Unsent comment or tag text on {unsentEvents.toLocaleString()}{' '}
+          {unsentEvents === 1 ? 'event' : 'events'} in this tab is discarded when the case closes.
+        </RoleAlert>
+      ) : null}
 
       {mcpInfo && (mcpInfo.active_requests !== undefined
         || mcpInfo.active_agent_runs !== undefined) ? (

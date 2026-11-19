@@ -1,6 +1,7 @@
 import { memo, useState, type ReactNode } from 'react';
 import { Box } from '@mantine/core';
 import type { ViewMode } from '../App';
+import { AgentsViewMemoryContext, useAgentsViewMemoryRoot } from '../hooks/useAgentsViewMemory';
 
 // A view that stays mounted while another one is shown. Hidden, it keeps its
 // scroll positions and component state.
@@ -29,8 +30,11 @@ interface ViewRouterProps {
   operations: ReactNode;
 }
 
-// Shows the current case view. Agents and Operations mount only while shown.
+// Shows the current case view. Agents and Operations mount only while shown;
+// the Agents view keeps its tab and an unsaved scenario edit in memory held
+// here.
 export function ViewRouter({ view, timeline, caseView, agents, operations }: ViewRouterProps) {
+  const agentsMemory = useAgentsViewMemoryRoot();
   const timelineShown = view === 'timeline';
   const caseShown = view === 'case';
   // The Timeline and the Case view mount when they are first shown and then
@@ -51,7 +55,9 @@ export function ViewRouter({ view, timeline, caseView, agents, operations }: Vie
         <ViewPane shown={caseShown}>{caseView}</ViewPane>
       ) : null}
 
-      {view === 'agents' ? agents : null}
+      <AgentsViewMemoryContext.Provider value={agentsMemory}>
+        {view === 'agents' ? agents : null}
+      </AgentsViewMemoryContext.Provider>
 
       {view === 'operations' ? operations : null}
     </>

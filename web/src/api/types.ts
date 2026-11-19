@@ -49,10 +49,18 @@ export type IngestCompletionEvidence = 'partial_unknown' | 'reported_complete';
 export type IngestCoverageStatus = 'unknown' | 'count_consistent' | 'count_mismatch';
 export type IngestHealth = 'healthy' | 'degraded' | 'failed';
 
+// What a Thunderstorm service sent instead of the scan of a host: its own
+// records, or the findings of the files one host submitted to it.
+export type IngestScanKind = 'thunderstorm_service' | 'thunderstorm_collection';
+
 export interface IngestScanSummary {
   scan_ref?: string;
   hostname?: string;
   scan_id?: string;
+  // kind is absent for the scan of a host. service_hostname names, on a
+  // collection, the host of the Thunderstorm service that scanned the files.
+  kind?: IngestScanKind | string;
+  service_hostname?: string;
   connected?: boolean;
   active_connections?: number;
   startup_observed_at?: string;
@@ -125,6 +133,9 @@ export interface IngestSourceSummary {
   bytes?: number;
   diagnostics?: number;
   fallback?: boolean;
+  // Set once the source holds records that carry scan_id with a sample
+  // counter appended, as a THOR 11 Thunderstorm service logs them.
+  sample_scan_ids?: boolean;
 }
 
 export interface CaseIngestionMeta {
@@ -287,6 +298,10 @@ export interface CaseSummary {
   ingestion?: CaseIngestionMeta;
   // When a service last opened the case; only GET /api/cases sends it.
   last_opened?: string;
+  // The tags, comments, verdicts, bookmarks and agent runs in the case; only
+  // GET /api/cases sends it. Missing while a THOR Lens process has the case
+  // open, when the work could not be counted, and from an older server.
+  saved_work?: CaseWorkCounts;
 }
 
 // What the delete-case dialog shows besides the facts of the case card.
@@ -465,6 +480,9 @@ export interface MCPInfo {
 
 export interface ServerAppState {
   mode: 'setup' | 'ready';
+  // 'workstation' or 'service'; see utils/operatingMode.ts. Earlier services
+  // report none.
+  operating_mode?: string;
   // Without hostnames, source_files, ingestion.scans and ingestion.sources,
   // and ingestion below without session.scans and session.sources, unless
   // include on GET /api/app-state asks for them.
@@ -705,9 +723,33 @@ export interface CaseEventsFilter {
   lane: CaseLane;
   // Only the events this agent run assessed or annotated.
   runId?: string;
+  // Only the events this text matches, as the Timeline's search does.
+  search?: string;
+  // Only the events that score at least this much.
+  minScore?: number;
+  sortBy?: 'time' | 'score';
   sortDirection?: 'asc' | 'desc';
   limit?: number;
   offset?: number;
+}
+
+// One decision of POST /api/case-dispositions and the events it covers:
+// active ends the current decision.
+export type CaseDispositionDecision =
+  | (CaseDecision & { event_ids: string[] })
+  | { disposition: 'active'; event_ids: string[] };
+
+// A timeline point a decision covered, and the decision it had before.
+export interface CaseDecidedPoint {
+  event_id: string;
+  previous: CaseDecisionState | null;
+  changed: boolean;
+}
+
+export interface CaseDispositionsResponse {
+  // One per named event, in request order: the points of its source record.
+  results: Array<{ event_id: string; points: CaseDecidedPoint[] }>;
+  changed: number;
 }
 
 // Filtered counts response
@@ -802,11 +844,15 @@ export interface AgentRun {
   limits?: AgentRunLimits;
   stats?: AgentStats;
   steps?: AgentStep[];
+  // The entries trace retention removed from the run's stored trace.
+  trace_entries_trimmed?: number;
 }
 
 export interface AgentRunLimits {
   max_runtime_seconds: number;
   max_llm_calls: number;
+  // Input plus output tokens; absent for runs recorded before runs had a token budget.
+  max_llm_tokens?: number;
   max_actions: number;
   max_steps: number;
   max_depth: number;
@@ -930,6 +976,7 @@ export interface ScenarioLimits {
   max_steps?: number;
   max_todos?: number;
   max_llm_calls?: number;
+  max_llm_tokens?: number;
   max_depth?: number;
   skip_pattern_threshold?: number;
 }
@@ -959,9 +1006,23 @@ export interface ScenariosResponse {
   directory: string;
   count: number;
   errors?: string[]; // Validation and loading errors
+  // The runs that may be active at once (serve --max-agent-runs), which is
+  // also the most scenarios one batch may name.
+  max_active_runs?: number;
 }
 
 export interface ScenarioDocument {
   path: string;
   content: string;
+  // Identifies the content; a save sends it back as base_hash. Absent from
+  // servers that predate the check.
+  hash?: string;
+}
+
+// PUT /api/agents/scenarios/content. backup names the copy the save kept of
+// a built-in scenario it replaced, relative to the scenario directory.
+export interface ScenarioSaveResult {
+  status: string;
+  hash?: string;
+  backup?: { path: string; kept: number };
 }

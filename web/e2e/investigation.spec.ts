@@ -1,0 +1,93 @@
+import { expect, test } from '@playwright/test';
+
+// One analyst session on a fresh service: import the committed standard log
+// fixture through the browser importer, then visit each main view. Each step
+// checks what the view renders from the service's responses, so a renamed
+// field that breaks a page fails here while both unit suites pass.
+const caseName = 'e2e-standard-log';
+const fixtureName = 'standard-log-seeds.jsonl';
+const hotfixTitle = 'Suspicious hotfix summary found';
+const builtInScenarios = [
+  'Highlights and rabbit hole investigation',
+  'Multi-host outlier triage',
+  'Persistence sweep triage',
+  'Score shadow correlation',
+  'Top score neighborhood triage',
+];
+
+test('imports a log and opens the timeline, case, agents and operations views', async ({ page }, testInfo) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  const fixture = `${testInfo.project.testDir}/../../testdata/${fixtureName}`;
+
+  await test.step('import the fixture through the browser importer', async () => {
+    await page.goto('/');
+    const fileChooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: /^Choose a log/ }).click();
+    await (await fileChooser).setFiles(fixture);
+    await expect(page.getByRole('list', { name: 'Files selected for this case' })).toContainText(fixtureName);
+    await page.getByRole('textbox', { name: 'Case name' }).fill(caseName);
+    await page.getByRole('button', { name: 'Import and create case' }).click();
+
+    await expect(page.getByRole('heading', { name: 'Import completed' })).toBeVisible();
+    // File, format, source records, assessments, timed assessments.
+    await expect(page.getByRole('row', { name: new RegExp(`^${fixtureName} thor_log 9 5 3 `) })).toBeVisible();
+    await page.getByRole('button', { name: 'Open Timeline' }).click();
+    await expect(page.getByRole('button', { name: `Current case ${caseName}. Show case actions` })).toBeVisible();
+  });
+
+  const rows = page.getByRole('table', { name: 'Evidence' }).getByRole('rowgroup').nth(1).getByRole('row');
+
+  await test.step('the timeline lists the rows and a filter narrows them', async () => {
+    await expect(rows).toHaveCount(11);
+    await expect(page.getByText('11 table results', { exact: true })).toBeVisible();
+
+    await page.getByRole('button', { name: 'Minimum score 60+: Warning and above' }).click();
+    await expect(rows).toHaveCount(1);
+    await expect(page.getByText('1 table result', { exact: true })).toBeVisible();
+    await expect(rows.first()).toContainText(hotfixTitle);
+  });
+
+  await test.step('the inspector opens on a row and bookmarks it', async () => {
+    await rows.filter({ hasText: hotfixTitle }).click();
+    await expect(page.getByRole('button', { name: 'Close evidence details' })).toBeVisible();
+    await expect(page.getByRole('tabpanel', { name: 'Overview' })).toContainText(`${fixtureName}:3`);
+
+    await page.getByRole('button', { name: 'Add human bookmark' }).click();
+    await expect(page.getByRole('button', { name: 'Remove human bookmark' })).toBeVisible();
+  });
+
+  await test.step('the case view shows the bookmarked point', async () => {
+    await page.getByRole('button', { name: 'Case', exact: true }).click();
+    await expect(page.getByRole('radio', { name: 'Actionable (1)' })).toBeChecked();
+    await expect(page.getByText('1 timeline point', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: `Open case event ${hotfixTitle}` })).toBeVisible();
+  });
+
+  await test.step('the agents page lists the built-in scenarios', async () => {
+    await page.getByRole('button', { name: 'Agents', exact: true }).click();
+    await expect(page.getByRole('tabpanel', { name: 'Active 0' })).toContainText('No agents are running');
+
+    await page.getByRole('tab', { name: 'Scenarios' }).click();
+    const scenarios = page.getByRole('tabpanel', { name: 'Scenarios' });
+    await expect(scenarios.getByText(`${builtInScenarios.length} valid`, { exact: true })).toBeVisible();
+    for (const name of builtInScenarios) {
+      await expect(scenarios.getByRole('button', { name: new RegExp(`^${name} Valid `) })).toBeVisible();
+    }
+  });
+
+  await test.step('operations shows the open case', async () => {
+    await page.getByRole('button', { name: 'Operations', exact: true }).click();
+    const operations = page.getByRole('main', { name: 'Operations' });
+    await expect(operations.getByText(`Operational health and capacity for ${caseName}.`)).toBeVisible();
+    // The MCP card names the case it serves under its details, which start closed.
+    const mcp = operations.getByRole('region', { name: 'MCP for AI clients' });
+    await mcp.getByRole('button', { name: 'Details' }).click();
+    await expect(mcp.getByText(caseName, { exact: true })).toBeVisible();
+    // The case's storage figures, which the page shows only for this case.
+    await expect(operations.getByText(/^Source input /)).toBeVisible();
+    await expect(operations.getByRole('region', { name: 'Storage volume' }).getByRole('progressbar')).toBeVisible();
+  });
+
+  expect(pageErrors).toEqual([]);
+});

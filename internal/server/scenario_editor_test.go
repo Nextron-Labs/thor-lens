@@ -120,7 +120,7 @@ func TestScenarioEditorRejectsInvalidYAMLWithoutChangingFile(t *testing.T) {
 	}
 	service := &AgentService{scenarioDir: root}
 
-	if _, err := service.SaveScenario(path, "name: missing id and mission\n"); err == nil {
+	if _, err := service.SaveScenario(path, "name: missing id and mission\n", ""); err == nil {
 		t.Fatal("SaveScenario() accepted an invalid scenario")
 	}
 	saved, err := os.ReadFile(path)
@@ -148,7 +148,7 @@ func TestScenarioEditorFailedSaveLeavesTheDirectoryUnchanged(t *testing.T) {
 	}
 	service := &AgentService{scenarioDir: root}
 
-	if _, err := service.SaveScenario("editable.yaml", editableScenarioYAML); err == nil {
+	if _, err := service.SaveScenario("editable.yaml", editableScenarioYAML, ""); err == nil {
 		t.Fatal("SaveScenario() replaced a directory")
 	}
 	if got, err := os.ReadFile(kept); err != nil || string(got) != "old" {

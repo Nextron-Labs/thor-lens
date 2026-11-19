@@ -96,22 +96,26 @@ func (c *OpenAIClient) complete(ctx context.Context, systemPrompt, userMessage s
 	}
 
 	var chatResp chatResponse
-	if err := c.postJSON(ctx, "/chat/completions", req, &chatResp, c.setBearerToken); err != nil {
+	if err := c.postJSON(ctx, "/chat/completions", req, &chatResp, maxTokens, c.setBearerToken); err != nil {
 		return chatCompletion{}, err
 	}
+	var inputTokens, outputTokens, totalTokens int64
 	if chatResp.Usage != nil {
-		inputTokens := chatResp.Usage.PromptTokens
+		inputTokens = chatResp.Usage.PromptTokens
 		if inputTokens == 0 {
 			inputTokens = chatResp.Usage.InputTokens
 		}
-		outputTokens := chatResp.Usage.CompletionTokens
+		outputTokens = chatResp.Usage.CompletionTokens
 		if outputTokens == 0 {
 			outputTokens = chatResp.Usage.OutputTokens
 		}
-		c.telemetry.recordUsage(chatResp.Model, inputTokens, outputTokens, chatResp.Usage.TotalTokens)
-	} else if chatResp.Model != "" {
-		c.telemetry.recordUsage(chatResp.Model, 0, 0, 0)
+		totalTokens = chatResp.Usage.TotalTokens
 	}
+	answerBytes := 0
+	if len(chatResp.Choices) > 0 {
+		answerBytes = len(chatResp.Choices[0].Message.Content)
+	}
+	c.recordUsage(chatResp.Model, inputTokens, outputTokens, totalTokens, len(systemPrompt)+len(userMessage), answerBytes)
 
 	if chatResp.Error != nil {
 		return chatCompletion{}, fmt.Errorf("API error: %s", chatResp.Error.Message)

@@ -79,21 +79,24 @@ func (c *AnthropicClient) complete(ctx context.Context, systemPrompt, userMessag
 	}
 
 	var anthropicResp anthropicResponse
-	if err := c.postJSON(ctx, "/v1/messages", req, &anthropicResp, func(req *http.Request) {
+	if err := c.postJSON(ctx, "/v1/messages", req, &anthropicResp, maxTokens, func(req *http.Request) {
 		req.Header.Set("x-api-key", c.apiKey)
 		req.Header.Set("anthropic-version", anthropicAPIVersion)
 	}); err != nil {
 		return chatCompletion{}, err
 	}
+	var inputTokens, outputTokens int64
 	if anthropicResp.Usage != nil {
-		inputTokens := anthropicResp.Usage.InputTokens +
+		inputTokens = anthropicResp.Usage.InputTokens +
 			anthropicResp.Usage.CacheCreationInputTokens +
 			anthropicResp.Usage.CacheReadInputTokens
-		anthropicRespUsage := anthropicResp.Usage
-		c.telemetry.recordUsage(anthropicResp.Model, inputTokens, anthropicRespUsage.OutputTokens, 0)
-	} else if anthropicResp.Model != "" {
-		c.telemetry.recordUsage(anthropicResp.Model, 0, 0, 0)
+		outputTokens = anthropicResp.Usage.OutputTokens
 	}
+	answerBytes := 0
+	for _, part := range anthropicResp.Content {
+		answerBytes += len(part.Text)
+	}
+	c.recordUsage(anthropicResp.Model, inputTokens, outputTokens, 0, len(systemPrompt)+len(userMessage), answerBytes)
 
 	if anthropicResp.Error != nil {
 		return chatCompletion{}, fmt.Errorf("API error: %s", anthropicResp.Error.Message)

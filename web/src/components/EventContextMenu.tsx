@@ -17,7 +17,8 @@ import {
 import type { EventSummary } from '../api/types';
 import { SHORTCUTS, shortcutKeyName, type KeyboardHandlers } from '../hooks/shortcuts';
 import { extractParentPath } from '../hooks/useKeyboard';
-import { entityPath } from '../utils/entityPath';
+import { entityPath, onlyArguments } from '../utils/entityPath';
+import { getEventTimeState } from '../utils/eventTime';
 import { AnchoredMenu } from './AnchoredMenu';
 
 type RelatedElementType = 'username' | 'filename' | 'registryKey';
@@ -77,6 +78,17 @@ function looksLikeRegistryKey(value: string): boolean {
   return REGISTRY_PREFIXES.some((prefix) => upper.startsWith(prefix));
 }
 
+// The name of a process whose command line THOR kept without its program
+// (ctfmon.exe's `/QuitInfo:…`): its title, when that is one word. A process
+// without a name is titled by its type, a standard log's finding by its
+// message.
+function nameOfProcessWithoutProgram(event: EventSummary): string {
+  const lowerType = event.object_type.toLowerCase();
+  const title = event.title.trim();
+  if (!lowerType.includes('process') || !onlyArguments(event.entity)) return '';
+  return /^\S+$/.test(title) && title.toLowerCase() !== lowerType ? title : '';
+}
+
 function buildRelatedElements(event: EventSummary): RelatedElementOption[] {
   const elements: RelatedElementOption[] = [];
   const entity = event.entity?.trim();
@@ -105,9 +117,12 @@ function buildRelatedElements(event: EventSummary): RelatedElementOption[] {
         icon: <IconFile size={14} />,
       });
     }
-  } else if (looksLikePath(entity)) {
-    // The program or file a command line or detection summary names.
-    const filename = getBasename(entityPath(entity));
+  } else {
+    // The program or file a command line or detection summary names, or the
+    // name of a process whose command line names neither.
+    const filename = getBasename(
+      (looksLikePath(entity) ? entityPath(entity) : '') || nameOfProcessWithoutProgram(event),
+    );
     if (filename) {
       elements.push({
         type: 'filename',
@@ -196,6 +211,8 @@ function OpenEventContextMenu({
   const parentPath = isPath ? extractParentPath(event.entity) : '';
   const canShowLocation = Boolean(parentPath && parentPath !== event.entity);
   const relatedElements = buildRelatedElements(event);
+  // As the details' ±30 min: an untimed event's ts is no time.
+  const hasTimestamp = getEventTimeState(event) === 'timed';
   const bookmarked = event.bookmark_categories?.includes('human') || false;
 
   // The analyst's actions, each with the key that does it to the selected
@@ -289,9 +306,12 @@ function OpenEventContextMenu({
       </Menu.Item>
       <Menu.Item
         leftSection={<IconClock size={14} />}
+        disabled={!hasTimestamp}
         onClick={() => {
-          onShowRelatedTime(event.ts);
-          close();
+          if (hasTimestamp) {
+            onShowRelatedTime(event.ts);
+            close();
+          }
         }}
       >
         Based on time

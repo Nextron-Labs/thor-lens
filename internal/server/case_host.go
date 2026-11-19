@@ -48,8 +48,13 @@ type caseHost struct {
 
 	removalTokensMu sync.Mutex
 	removalTokens   map[string]caseRemovalToken
-	removeCaseTree  func(*os.Root, string) error
-	ingestion       *ingestionService
+
+	// caseWork keeps the saved work counted for the case list (see
+	// addSavedWork), by case directory.
+	caseWorkMu     sync.Mutex
+	caseWork       map[string]cachedCaseWork
+	removeCaseTree func(*os.Root, string) error
+	ingestion      *ingestionService
 
 	// runImporter runs the importer of a browser import: importer.Run,
 	// unless a test replaces it.
@@ -181,6 +186,7 @@ func (h *caseHost) cancelActiveCaseRequests() {
 func (h *caseHost) registerRoutes(mux *http.ServeMux) {
 	// Launcher and import APIs are available before a case exists.
 	mux.HandleFunc("GET /api/app-state", h.handleAppState)
+	mux.HandleFunc("GET /api/access-token", h.handleAccessToken)
 	mux.HandleFunc("GET /api/cases", h.handleListCases)
 	mux.HandleFunc("GET /api/cases/{name}/system-info", h.handleCaseSystemInfo)
 	mux.HandleFunc("GET /api/cases/{name}/removal-preview", h.handleCaseRemovalPreview)
@@ -197,6 +203,7 @@ func (h *caseHost) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/ingest/scans/{scanRef}", h.handleRemoveIngestionScan)
 	mux.HandleFunc("POST /api/ingest/stop", h.handleStopIngestion)
 	mux.HandleFunc("POST /api/ingest/health/acknowledge", h.handleAcknowledgeIngestionHealth)
+	mux.HandleFunc("/healthz", h.handleHealth)
 
 	// Everything else is delegated to the active case. Returning a structured
 	// conflict keeps clients from mistaking the SPA document for API data.
@@ -213,8 +220,8 @@ func (h *caseHost) registerRoutes(mux *http.ServeMux) {
 	if err != nil {
 		// getStaticHandler only fails for an invalid embedded filesystem, which is
 		// a build error. Preserve Run's error-returning API through this handler.
-		mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
-			writeError(w, http.StatusInternalServerError, "web interface is not available")
+		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			writeInternalError(w, r, "web interface is not available", err)
 		})
 		log.Error().Err(err).Msg("Failed to setup static file handler")
 		return
@@ -259,7 +266,7 @@ func (h *caseHost) handleCaseAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if expectedActivationID := strings.TrimSpace(r.Header.Get(mcpprotocol.CaseActivationIDHeader)); expectedActivationID != "" && expectedActivationID != runtime.activationID {
 		h.runtimeMu.RUnlock()
-		writeError(w, http.StatusConflict, "the current case changed; return to Operations and reopen the intended case")
+		writeError(w, http.StatusConflict, "this case was closed or replaced, for example in another browser tab; the request was not carried out")
 		return
 	}
 	request, release, acquired := runtime.acquireRequest(w, r)

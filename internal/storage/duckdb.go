@@ -194,10 +194,19 @@ func (lease *QueryGenerationLease) Release() {
 	lease.once.Do(lease.release)
 }
 
-// NewDuckDBEngine creates a new DuckDB query engine
+// NewDuckDBEngine creates a new DuckDB query engine with the default options.
 func NewDuckDBEngine(caseDir string) (*DuckDBEngine, error) {
+	return NewDuckDBEngineWithOptions(caseDir, DuckDBOptions{})
+}
+
+// NewDuckDBEngineWithOptions creates a DuckDB query engine with options.
+func NewDuckDBEngineWithOptions(caseDir string, options DuckDBOptions) (*DuckDBEngine, error) {
+	dsn, err := duckDBDSN(options)
+	if err != nil {
+		return nil, err
+	}
 	// Open in-memory DuckDB
-	db, err := sql.Open("duckdb", "")
+	db, err := sql.Open("duckdb", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open DuckDB: %w", err)
 	}
@@ -1029,19 +1038,17 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 	if requestedLimit <= 0 {
 		requestedLimit = 100
 	}
-	// Use CAST for timestamp comparison to handle various ISO 8601 formats.
-	query := `
-		SELECT event_id, ts
-		FROM events
-		WHERE 1=1
-	`
+	// listed holds the time window of the list; query, from WHERE on, every
+	// other filter. Use CAST for timestamp comparison to handle various ISO
+	// 8601 formats.
+	listed := "TRUE"
 	args := []interface{}{}
 	argNum := 1
-
-	query, args, argNum = appendConfiguredTimeBounds(
-		query, args, argNum, f.MinDate, f.MaxDate, f.IncludeUntimed,
+	listed, args, argNum = appendConfiguredTimeBounds(
+		listed, args, argNum, f.MinDate, f.MaxDate, f.IncludeUntimed,
 	)
-	query, args, argNum = appendExplicitTimeBounds(query, args, argNum, f.From, f.To, f.IncludeUntimedInRange)
+	listed, args, argNum = appendExplicitTimeBounds(listed, args, argNum, f.From, f.To, f.IncludeUntimedInRange)
+	query := " WHERE 1=1"
 	if f.PartitionMonth != "" {
 		query += fmt.Sprintf(
 			" AND event_month = CAST(date_trunc('month', CAST($%d AS TIMESTAMP)) AS DATE)",
@@ -1142,6 +1149,14 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 	}
 	query, args, argNum = appendScanFilter(query, args, argNum, f.Scan)
 
+	// A search also counts the rows it finds outside the configured window. A
+	// point lookup (PartitionMonth) counts none: nobody reads them.
+	hidden := "FALSE"
+	countHidden := f.Search != "" && (f.MinDate != "" || f.MaxDate != "") && f.PartitionMonth == ""
+	if countHidden {
+		hidden, args, argNum = outsideTimeWindowPredicate(args, argNum, f.MinDate, f.MaxDate)
+	}
+
 	pageOffset := f.Offset
 	sortBy := strings.ToLower(f.SortBy)
 	sortTimedPredicate := timedEventsPredicate
@@ -1151,33 +1166,24 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 		// retain their original year. Both must remain outside chronology.
 		sortTimedPredicate = "(" + timedEventsPredicate + " AND EXTRACT(YEAR FROM CAST(ts AS TIMESTAMP)) > 1677)"
 	}
-	if f.AnchorEventID != "" && !f.AnchorTimestamp.IsZero() &&
-		(sortBy == "" || sortBy == "timestamp") && !f.SortDescending {
-		anchoredOffset, err := e.timestampAnchorOffset(
-			ctx,
-			query,
-			args,
-			argNum,
-			f.AnchorEventID,
-			f.AnchorTimestamp,
-			f.AnchorUntimed,
-			requestedLimit,
+	// The page centred as closely as possible on the anchor starts half a page
+	// before it, and no later than a full last page.
+	anchored := f.AnchorEventID != "" && !f.AnchorTimestamp.IsZero() &&
+		(sortBy == "" || sortBy == "timestamp") && !f.SortDescending
+	anchorOffset := "0"
+	if anchored {
+		anchorOffset = fmt.Sprintf(
+			"LEAST(GREATEST(COUNT(*) FILTER (WHERE %s) - $%d, 0), GREATEST(COUNT(*) - $%d, 0))",
+			anchorPrecedesPredicate(argNum, f.AnchorUntimed), argNum+2, argNum+3,
 		)
-		if err != nil {
-			return nil, err
-		}
-		pageOffset = anchoredOffset
+		args = append(args, f.AnchorTimestamp.UTC().Format(time.RFC3339Nano), f.AnchorEventID, requestedLimit/2, requestedLimit)
+		argNum += 4
+		pageOffset = 0
 	}
 
-	// Include the exact filtered result count with the page. This avoids a
-	// second count query while giving the UI trustworthy scope information.
-	query = strings.Replace(
-		query,
-		"SELECT event_id, ts",
-		"SELECT event_id, ts, COUNT(*) OVER() AS total",
-		1,
-	)
-
+	// The columns that the order of the list reads.
+	columns := "event_id, ts, time_kind, ts_precision"
+	orderBy := ""
 	switch sortBy {
 	case "discovery":
 		// Deterministic scenario sweeps must diversify hosts and prefer useful
@@ -1196,7 +1202,8 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 			"ELSE 1 END"
 		hostKey := "LOWER(COALESCE(NULLIF(TRIM(hostname), ''), '(unknown host)'))"
 		withinHostOrder := unscoredRank + ", score DESC, " + timeKindRank + ", ts DESC, event_id"
-		query += " ORDER BY ROW_NUMBER() OVER (PARTITION BY " + hostKey + " ORDER BY " + withinHostOrder + "), " +
+		columns += ", score, hostname"
+		orderBy = " ORDER BY ROW_NUMBER() OVER (PARTITION BY " + hostKey + " ORDER BY " + withinHostOrder + "), " +
 			withinHostOrder + ", " + hostKey
 	case "score":
 		direction := "ASC"
@@ -1208,22 +1215,49 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 		// A zero score means that no detection score was assigned. Treat it as
 		// the lowest value for ascending order, but keep it after scored evidence
 		// when showing the highest scores first.
-		query += " ORDER BY " + unscoredRank + ", score " + direction + ", CASE WHEN " + sortTimedPredicate + " THEN 0 ELSE 1 END, ts " + direction + ", event_id"
+		columns += ", score"
+		orderBy = " ORDER BY " + unscoredRank + ", score " + direction + ", CASE WHEN " + sortTimedPredicate + " THEN 0 ELSE 1 END, ts " + direction + ", event_id"
 	case "observation":
 		direction := "ASC"
 		if f.SortDescending {
 			direction = "DESC"
 		}
-		query += " ORDER BY observed_at " + direction + " NULLS LAST, event_id"
+		columns += ", observed_at"
+		orderBy = " ORDER BY observed_at " + direction + " NULLS LAST, event_id"
 	default:
 		direction := "ASC"
 		if f.SortDescending {
 			direction = "DESC"
 		}
-		query += " ORDER BY CASE WHEN " + sortTimedPredicate + " THEN 0 ELSE 1 END, ts " + direction + ", event_id"
+		orderBy = " ORDER BY CASE WHEN " + sortTimedPredicate + " THEN 0 ELSE 1 END, ts " + direction + ", event_id"
 	}
-	query += fmt.Sprintf(" LIMIT $%d OFFSET $%d", argNum, argNum+1)
-	args = append(args, requestedLimit+1, pageOffset)
+
+	// One pass over the events finds the rows of the list and, for a search,
+	// those outside the configured window. The page, the total, the anchor's
+	// offset and the hidden count are read from what it kept. A window count
+	// (COUNT(*) OVER ()) would make DuckDB run the scan and the search on one
+	// thread, about ten times as long on a large case.
+	query = `WITH scanned AS MATERIALIZED (
+			SELECT ` + columns + `, ` + listed + ` AS listed, ` + hidden + ` AS outside_window
+			FROM events` + query + ` AND ((` + listed + `) OR (` + hidden + `))
+		),
+		filtered AS (SELECT * FROM scanned WHERE listed),
+		summary AS (
+			SELECT COUNT(*) AS total,
+			       (SELECT COUNT(*) FROM scanned WHERE outside_window) AS hidden,
+			       ` + anchorOffset + ` AS anchor_offset
+			FROM filtered
+		)
+		SELECT event_id, ts, total, hidden, anchor_offset
+		FROM filtered, summary` + orderBy + fmt.Sprintf(" LIMIT $%d", argNum)
+	args = append(args, requestedLimit+1)
+	if anchored {
+		query += " OFFSET (SELECT anchor_offset FROM summary)"
+	} else {
+		// A constant offset keeps the top-N sort of the page.
+		query += fmt.Sprintf(" OFFSET $%d", argNum+1)
+		args = append(args, pageOffset)
+	}
 
 	rows, err := e.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -1232,10 +1266,10 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 	defer rows.Close()
 
 	pageKeys := make([]eventPageKey, 0, requestedLimit+1)
-	var total int64
+	var total, hiddenCount, anchoredOffset int64
 	for rows.Next() {
 		var key eventPageKey
-		if err := rows.Scan(&key.eventID, &key.ts, &total); err != nil {
+		if err := rows.Scan(&key.eventID, &key.ts, &total, &hiddenCount, &anchoredOffset); err != nil {
 			return nil, err
 		}
 		pageKeys = append(pageKeys, key)
@@ -1243,6 +1277,9 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	if anchored {
+		pageOffset = int(anchoredOffset)
 	}
 	hasMore := len(pageKeys) > requestedLimit
 	if hasMore {
@@ -1253,9 +1290,9 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 		return nil, err
 	}
 
-	// Count events that match filters but are outside time range
-	hiddenCount := int64(0)
-	if f.Search != "" && (f.MinDate != "" || f.MaxDate != "") {
+	// An empty page has no row to carry the count of the matching events
+	// outside the time range.
+	if countHidden && len(pageKeys) == 0 {
 		hiddenCount, err = e.countHiddenEvents(ctx, f)
 		if err != nil {
 			return nil, err
@@ -1271,65 +1308,39 @@ func (e *DuckDBEngine) GetEventsContext(ctx context.Context, f EventsFilter) (*E
 	}, nil
 }
 
-// timestampAnchorOffset returns an offset for a full page centered as closely
-// as possible on the selected event. filteredQuery must contain the complete
-// event WHERE clause but no ORDER BY or LIMIT.
-func (e *DuckDBEngine) timestampAnchorOffset(
-	ctx context.Context,
-	filteredQuery string,
-	filterArgs []interface{},
-	nextArg int,
-	anchorEventID string,
-	anchorTimestamp time.Time,
-	anchorUntimed bool,
-	limit int,
-) (int, error) {
-	anchorSource := strings.Replace(
-		filteredQuery,
-		"SELECT event_id, ts",
-		"SELECT event_id, ts, "+timedEventsPredicate+" AS is_timed",
-		1,
-	)
-	timestampArg := fmt.Sprintf("$%d", nextArg)
-	eventIDArg := fmt.Sprintf("$%d", nextArg+1)
+// anchorPrecedesPredicate is true for the rows that come before the anchor
+// in timestamp order: the anchor's timestamp is bound at timestampArg and its
+// event ID after it. Untimed rows come after the timed ones.
+func anchorPrecedesPredicate(timestampArg int, anchorUntimed bool) string {
 	withinGroupPrecedes := fmt.Sprintf(
-		"(ts < CAST(%s AS TIMESTAMP_NS) OR (ts = CAST(%s AS TIMESTAMP_NS) AND event_id < %s))",
-		timestampArg,
-		timestampArg,
-		eventIDArg,
+		"(ts < CAST($%d AS TIMESTAMP_NS) OR (ts = CAST($%d AS TIMESTAMP_NS) AND event_id < $%d))",
+		timestampArg, timestampArg, timestampArg+1,
 	)
-	precedesAnchor := "(is_timed AND " + withinGroupPrecedes + ")"
+	isTimed := "(" + timedEventsPredicate + ")"
 	if anchorUntimed {
-		precedesAnchor = "(is_timed OR (NOT is_timed AND " + withinGroupPrecedes + "))"
+		return "(" + isTimed + " OR (NOT " + isTimed + " AND " + withinGroupPrecedes + "))"
 	}
+	return "(" + isTimed + " AND " + withinGroupPrecedes + ")"
+}
 
-	query := `
-		SELECT
-			COUNT(*) AS total,
-			COUNT(*) FILTER (WHERE ` + precedesAnchor + `) AS preceding
-		FROM (` + anchorSource + `) AS filtered_events
-	`
-	args := append([]interface{}{}, filterArgs...)
-	args = append(args, anchorTimestamp.UTC().Format(time.RFC3339Nano), anchorEventID)
-
-	var total int64
-	var preceding int64
-	if err := e.db.QueryRowContext(ctx, query, args...).Scan(&total, &preceding); err != nil {
-		return 0, err
+// outsideTimeWindowPredicate is true for the rows before minDate or after
+// maxDate, the configured window of the Timeline.
+func outsideTimeWindowPredicate(args []interface{}, argNum int, minDate, maxDate string) (string, []interface{}, int) {
+	var conditions []string
+	if minDate != "" {
+		conditions = append(conditions, fmt.Sprintf("ts < CAST($%d AS TIMESTAMP_NS)", argNum))
+		args = append(args, minDate)
+		argNum++
 	}
-
-	offset := int(preceding) - limit/2
-	if offset < 0 {
-		offset = 0
+	if maxDate != "" {
+		conditions = append(conditions, fmt.Sprintf("ts > CAST($%d AS TIMESTAMP_NS)", argNum))
+		args = append(args, maxDate)
+		argNum++
 	}
-	maxOffset := int(total) - limit
-	if maxOffset < 0 {
-		maxOffset = 0
+	if len(conditions) == 0 {
+		return "FALSE", args, argNum
 	}
-	if offset > maxOffset {
-		offset = maxOffset
-	}
-	return offset, nil
+	return "(" + strings.Join(conditions, " OR ") + ")", args, argNum
 }
 
 // loadEventSummaries fetches the display columns only after the inexpensive
@@ -1565,35 +1576,13 @@ func (e *DuckDBEngine) countHiddenEvents(ctx context.Context, f EventsFilter) (i
 		FROM events
 		WHERE 1=1
 	`
-	args := []interface{}{}
-	argNum := 1
-
-	// We want events that match the search but are OUTSIDE the time range
-	// So: (ts < minDate OR ts > maxDate) AND matches other filters
-	var timeConditions []string
-
-	if f.MinDate != "" {
-		timeConditions = append(timeConditions, fmt.Sprintf("ts < CAST($%d AS TIMESTAMP_NS)", argNum))
-		args = append(args, f.MinDate)
-		argNum++
-	}
-
-	if f.MaxDate != "" {
-		timeConditions = append(timeConditions, fmt.Sprintf("ts > CAST($%d AS TIMESTAMP_NS)", argNum))
-		args = append(args, f.MaxDate)
-		argNum++
-	}
-
-	if len(timeConditions) == 0 {
+	if f.MinDate == "" && f.MaxDate == "" {
 		return 0, nil
 	}
-
-	// Events outside the global time range
-	query += " AND (" + timeConditions[0]
-	for i := 1; i < len(timeConditions); i++ {
-		query += " OR " + timeConditions[i]
-	}
-	query += ")"
+	// We want events that match the search but are OUTSIDE the time range
+	// So: (ts < minDate OR ts > maxDate) AND matches other filters
+	outside, args, argNum := outsideTimeWindowPredicate(nil, 1, f.MinDate, f.MaxDate)
+	query += " AND " + outside
 
 	// Apply other filters (object type, time kinds, search)
 	if f.ObjectType != "" {

@@ -88,6 +88,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -365,5 +366,70 @@ describe('AgentRunCard controls', () => {
 
     expect(await screen.findByRole('button', { name: 'Resume agent' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Stop agent' })).toBeTruthy();
+  });
+
+  // A stopped run cannot be resumed, so Stop asks first and names what the
+  // run has used. Pause, which can be undone, stays one click.
+  it('asks before it stops a run, naming its runtime and tokens', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: new Date('2026-08-05T10:12:30Z') });
+    answers.set('GET /api/agents/runs/run-1/thinking', () => jsonAnswer({ entries: [], count: 0 }));
+    answers.set('GET /api/agents/runs/run-1/progress', () => jsonAnswer(progress('running')));
+    answers.set('POST /api/agents/runs/run-1/stop', () => jsonAnswer({ status: 'ok' }));
+    answers.set('POST /api/agents/runs/run-1/pause', () => jsonAnswer({ status: 'ok' }));
+    const onStop = vi.fn();
+    renderCard({
+      run: {
+        ...activeRun,
+        stats: { events_analyzed: 12, tags_applied: 3, comments_added: 1, bookmarks_set: 0, llm_calls: 9, total_tokens: 48_200 },
+      },
+      onStop,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop agent' }));
+    const dialog = screen.getByRole('dialog', { name: 'Stop this agent run?' });
+    expect(within(dialog).getByText('Triage')).toBeTruthy();
+    expect(within(dialog).getByText('Runtime so far: 12 min 30 s · 48 k tokens · 9 LLM calls')).toBeTruthy();
+    expect(within(dialog).getByText(
+      'A stopped run cannot be resumed. To continue it later, pause it instead.',
+    )).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Keep running' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(requests.filter((request) => request.startsWith('POST'))).toEqual([]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop agent' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Stop this agent run?' }))
+      .getByRole('button', { name: 'Stop run' }));
+    await waitFor(() => expect(onStop).toHaveBeenCalledTimes(1));
+    expect(requests.filter((request) => request.startsWith('POST'))).toEqual(['POST /api/agents/runs/run-1/stop']);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Pause agent' }));
+    await waitFor(() => expect(requests.filter((request) => request.startsWith('POST')))
+      .toEqual(['POST /api/agents/runs/run-1/stop', 'POST /api/agents/runs/run-1/pause']));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('does not show a paused run that was stopped as paused', async () => {
+    answers.set('GET /api/agents/runs/run-1/thinking', () => jsonAnswer({ entries: [], count: 0 }));
+    answers.set('GET /api/agents/runs/run-1/progress', () => jsonAnswer(progress('paused')));
+    const { rerender } = render(
+      <MantineProvider theme={theme} env="test">
+        <AgentRunCard run={activeRun} />
+      </MantineProvider>,
+    );
+    expect(await screen.findByRole('button', { name: 'Resume agent' })).toBeTruthy();
+    expect(screen.getByText('paused')).toBeTruthy();
+
+    // Stopped elsewhere while paused: the run list now has it cancelled.
+    rerender(
+      <MantineProvider theme={theme} env="test">
+        <AgentRunCard run={{ ...activeRun, status: 'cancelled', completed_at: '2026-08-05T10:20:00Z' }} />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByText('cancelled')).toBeTruthy();
+    expect(screen.queryByText('paused')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Resume agent' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Stop agent' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Delete run' })).toBeTruthy();
   });
 });
