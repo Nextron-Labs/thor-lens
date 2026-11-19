@@ -1412,6 +1412,35 @@ describe('SetupPage case list search, sort and cards', () => {
     const list = screen.getByRole('list', { name: 'Available cases' });
     expect(list.closest('.mantine-ScrollArea-root')).toBeNull();
   });
+
+  // A case nobody worked on reads differently from one with annotations, and
+  // from one whose work the server did not count.
+  it('says on each card how much the case was annotated', async () => {
+    const work = { tags: 0, comments: 0, verdicts: 0, bookmarks: 0, agent_runs: 0 };
+    route('GET /api/cases', () => json([
+      { ...cases[0], saved_work: { tags: 1_190, comments: 12, verdicts: 2, bookmarks: 1, agent_runs: 3 } },
+      { ...cases[1], saved_work: work },
+      { ...cases[2], saved_work: { ...work, agent_runs: 2 } },
+      { name: 'open-elsewhere', removal_token: 'token-open', import_time: '2026-07-01T10:00:00Z', source_records: 5 },
+    ]));
+    renderSetupPage({ initialTab: 'cases' });
+    await screen.findByRole('list', { name: 'Available cases' });
+
+    const badge = (name: string) => within(rowOf(name)).queryByLabelText(/annotations?/i);
+    expect({
+      annotated: badge('live-network')?.getAttribute('aria-label'),
+      untouched: badge('windows-001')?.getAttribute('aria-label'),
+      runsOnly: badge('audit-small')?.getAttribute('aria-label'),
+      notCounted: badge('open-elsewhere'),
+    }).toEqual({
+      annotated: '1,205 annotations: 1,190 tags · 12 comments · 2 verdicts · 1 bookmark · 3 agent runs',
+      untouched: 'No annotations: Nobody has tagged, commented, bookmarked or assessed anything in this case, and no agent has run on it.',
+      runsOnly: 'No annotations · 2 agent runs: No tags, comments, verdicts or bookmarks, but agents ran on this case: 2 agent runs.',
+      notCounted: null,
+    });
+    expect(badge('live-network')?.textContent).toBe('1,205 annotations');
+    expect(badge('windows-001')?.textContent).toBe('No annotations');
+  });
 });
 
 describe('SetupPage header', () => {

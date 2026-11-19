@@ -28,7 +28,8 @@ type caseRemovalPreview struct {
 }
 
 // handleCaseRemovalPreview answers GET /api/cases/{name}/removal-preview. The
-// dialog asks for it when it opens, so listing the cases reads no databases.
+// dialog asks for it when it opens: the case list's counts may be minutes old
+// by then, and a deletion is decided on current ones.
 // The saved work is read from the case's SQLite files read-only (see
 // storage.ReadCaseWorkCounts), and not at all while another THOR Lens process
 // has the case open: its databases are that process's to write. Whether it

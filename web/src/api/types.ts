@@ -287,6 +287,10 @@ export interface CaseSummary {
   ingestion?: CaseIngestionMeta;
   // When a service last opened the case; only GET /api/cases sends it.
   last_opened?: string;
+  // The tags, comments, verdicts, bookmarks and agent runs in the case; only
+  // GET /api/cases sends it. Missing while a THOR Lens process has the case
+  // open, when the work could not be counted, and from an older server.
+  saved_work?: CaseWorkCounts;
 }
 
 // What the delete-case dialog shows besides the facts of the case card.

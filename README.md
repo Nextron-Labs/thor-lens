@@ -995,6 +995,15 @@ its records, its hosts when the metadata lists them, when it was created, and
 when it was last opened if THOR Lens has recorded that, in UTC. Long case names
 are shortened visually without changing the stored name.
 
+A badge on each card says whether the case was worked on. **No annotations**
+marks a case that was imported or received and that nobody has tagged,
+commented, bookmarked or assessed since, and on which no agent has run. A case
+with work shows the number of its annotations (tags, comments, verdicts and
+bookmarks together), and the badge's tooltip lists each count and the agent
+runs. A case on which agents ran without leaving an annotation says so. The
+badge is missing while a THOR Lens process has the case open, because its
+work is then not counted.
+
 | Action | Where | Result |
 |--------|-------|--------|
 | Open | **Open** beside a saved case | Opens the case and its timeline. A case that another THOR Lens process has open is refused. |
@@ -1885,6 +1894,16 @@ time of its `.thorlens.lock`, which every service writes when it opens the case.
 It is absent for a case that no service which locks cases has opened. An open
 that fails after taking the lock, and `import --replace` of the case, which locks
 it too, also set it. `GET /api/app-state` does not send it.
+
+Each case's `saved_work` counts what was left on its evidence: `tags`,
+`comments`, `verdicts`, `bookmarks`, and `agent_runs`, as the
+[removal preview](#managing-cases) counts them (deleted comments, and the tag
+and comment that record a verdict, are not counted). A case that was imported
+and never worked on has all five at `0`. The counts are read from the case's
+databases read-only and kept until one of those files changes. `saved_work` is
+absent for a case that this service or another THOR Lens process has open, and
+when the work could not be counted; `GET /api/app-state` does not send it.
+Earlier versions sent no `saved_work`.
 
 Closing a case is guarded against stale clients. Read the current
 `mcp.case_activation_id` from `GET /api/app-state`, then send it quoted in the

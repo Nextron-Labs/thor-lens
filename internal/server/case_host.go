@@ -48,8 +48,13 @@ type caseHost struct {
 
 	removalTokensMu sync.Mutex
 	removalTokens   map[string]caseRemovalToken
-	removeCaseTree  func(*os.Root, string) error
-	ingestion       *ingestionService
+
+	// caseWork keeps the saved work counted for the case list (see
+	// addSavedWork), by case directory.
+	caseWorkMu     sync.Mutex
+	caseWork       map[string]cachedCaseWork
+	removeCaseTree func(*os.Root, string) error
+	ingestion      *ingestionService
 
 	// runImporter runs the importer of a browser import: importer.Run,
 	// unless a test replaces it.

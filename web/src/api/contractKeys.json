@@ -104,6 +104,7 @@
     "name",
     "observation_only_rows",
     "removal_token",
+    "saved_work",
     "source_files",
     "source_records",
     "timed_assessment_records",
