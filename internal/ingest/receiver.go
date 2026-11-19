@@ -73,6 +73,12 @@ type Receiver struct {
 	appendsMu   sync.RWMutex
 	appendLocks map[string]*sync.Mutex
 	newSources  map[string]*manifestSource
+	// services holds the scan ID and host name of each Thunderstorm service
+	// the session knows (see thunderstorm.go), guarded by mu. thunderstorm is
+	// set while it holds one, so that a session without a service does not
+	// take mu to look.
+	services     map[string]string
+	thunderstorm atomic.Bool
 
 	deniedConnections atomic.Int64
 	transportErrors   atomic.Int64
@@ -189,10 +195,13 @@ func Open(cfg Config) (*Receiver, error) {
 	}
 	receiver.deniedConnections.Store(state.DeniedConnections)
 	receiver.transportErrors.Store(state.TransportErrors)
+	receiver.indexThunderstormServices()
 	spoolsValid, err := receiver.recoverSpools()
 	if err != nil {
 		return nil, err
 	}
+	// A failed recovery put the manifest back.
+	receiver.indexThunderstormServices()
 	// A removal that stopped, or failed, before it discarded its scans'
 	// spools left them behind; no removal is in progress yet.
 	if err := receiver.DiscardPendingRemovedScanSources(); err != nil {
@@ -791,6 +800,15 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 	r.appendsMu.RLock()
 	defer r.appendsMu.RUnlock()
 	key, hostname, scanID, ambiguous := canonicalIdentity(envelope.Meta.Hostname, envelope.Meta.ScanID)
+	sampleScanID := false
+	if !ambiguous && r.thunderstorm.Load() {
+		// A sample of a Thunderstorm service belongs to the collection of
+		// its host, which has the service's scan ID.
+		if base, known := r.sampleScanBase(scanID); known {
+			key, hostname, scanID, _ = canonicalIdentity(hostname, base)
+			sampleScanID = true
+		}
+	}
 	source, appendLock, refusal := r.recordSource(connection, key, hostname, scanID, ambiguous)
 	if refusal != "" {
 		r.refuseRecord(frame, refusal)
@@ -838,6 +856,7 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 	now := time.Now().UTC()
 	source.Records++
 	source.Bytes += written
+	source.SampleScanIDs = source.SampleScanIDs || sampleScanID
 	r.state.Records++
 	r.state.Bytes += written
 	if r.state.FirstReceivedAt == nil {
@@ -934,7 +953,8 @@ func (r *Receiver) recordSource(connection net.Conn, key, hostname, scanID strin
 
 func (r *Receiver) updateScanLocked(key, hostname, scanID string, envelope recordEnvelope, receivedAt time.Time) {
 	scan := r.state.Scans[key]
-	if scan == nil {
+	created := scan == nil
+	if created {
 		scan = &manifestScan{
 			Key: key, ScanRef: stableScanRef(r.state.SessionID, key), ScanEvidence: timeline.ScanEvidence{
 				Hostname: hostname, ScanID: scanID,
@@ -943,6 +963,7 @@ func (r *Receiver) updateScanLocked(key, hostname, scanID string, envelope recor
 		}
 		r.state.Scans[key] = scan
 	}
+	r.classifyThunderstormLocked(scan, created, envelope)
 	// An empty count map is omitted from the manifest (omitempty), so a scan that
 	// was loaded from it or copied by cloneManifest can have nil maps, which
 	// appendCount would silently skip.

@@ -285,8 +285,13 @@ type PopulationRepresentative struct {
 // PopulationScanSummary is a metadata-backed scan list primitive. A scan is
 // identified by the normalized (hostname, scan_id) pair.
 type PopulationScanSummary struct {
-	Hostname                      string     `json:"hostname"`
-	ScanID                        string     `json:"scan_id"`
+	Hostname string `json:"hostname"`
+	ScanID   string `json:"scan_id"`
+	// Kind is empty for the scan of a host, and otherwise names what a
+	// Thunderstorm service sent (see timeline.ScanEvidence.Kind).
+	// ServiceHostname is the host of the service of a collection.
+	Kind                          string     `json:"kind,omitempty"`
+	ServiceHostname               string     `json:"service_hostname,omitempty"`
 	Tracked                       bool       `json:"tracked"`
 	ScanState                     string     `json:"scan_state"`
 	CompletionEvidence            string     `json:"completion_evidence"`
@@ -1847,6 +1852,7 @@ func ListPopulationScans(meta *timeline.IngestionMeta) []PopulationScanSummary {
 		}
 		result = append(result, PopulationScanSummary{
 			Hostname: strings.TrimSpace(scan.Hostname), ScanID: strings.TrimSpace(scan.ScanID),
+			Kind: status.kind, ServiceHostname: status.serviceHostname,
 			Tracked:   true,
 			ScanState: string(status.state), CompletionEvidence: status.completionEvidence,
 			Coverage: status.coverage, PopulationEligible: status.populationEligible,

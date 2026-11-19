@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { IngestScanSummary } from '../api/types';
 import {
   scanCompletion,
+  scanKindDescription,
+  scanKindLabel,
   scanIsComplete,
   scanIsConnected,
   scanRowKey,
@@ -106,5 +108,26 @@ describe('stableScanOrder', () => {
       { scan_id: 'y', scan_ref: 'ref-2' },
       { scan_id: 'x', scan_ref: 'ref-1' },
     ])).toEqual(['x', 'y']);
+  });
+});
+
+describe('Thunderstorm kinds', () => {
+  const collection: IngestScanSummary = { hostname: 'web-01', kind: 'thunderstorm_collection', service_hostname: 'storm' };
+  const service: IngestScanSummary = { hostname: 'storm', kind: 'thunderstorm_service' };
+
+  it('labels what a Thunderstorm service sent and nothing else', () => {
+    expect(scanKindLabel(collection)).toBe('Thunderstorm collection');
+    expect(scanKindLabel(service)).toBe('Thunderstorm service');
+    expect(scanKindLabel({ hostname: 'ws01' })).toBeUndefined();
+    expect(scanKindLabel({ hostname: 'ws01', kind: 'something-newer' })).toBeUndefined();
+    expect(scanKindDescription(collection)).toContain('Thunderstorm service storm');
+    expect(scanKindDescription({ hostname: 'ws01' })).toBeUndefined();
+  });
+
+  it('does not promise a completion that a Thunderstorm stream never reports', () => {
+    expect(scanCompletion(collection).label).toBe('End not observable');
+    expect(scanCompletion(service).label).toBe('End not observable');
+    expect(scanCompletion({ ...collection, connected: true }).label).toBe('Receiving');
+    expect(scanCompletion({ hostname: 'ws01' }).label).toBe('Completion not observed');
   });
 });

@@ -215,6 +215,7 @@
     "first_peer",
     "first_received_at",
     "hostname",
+    "kind",
     "last_error_at",
     "last_error_message",
     "last_error_time_basis",
@@ -229,6 +230,7 @@
     "reported_messages",
     "scan_id",
     "scan_ref",
+    "service_hostname",
     "several_peers",
     "startup_observed_at",
     "startup_time_basis"
@@ -240,6 +242,7 @@
     "hostname",
     "name",
     "records",
+    "sample_scan_ids",
     "scan_id"
   ],
   "MCPInfo": [

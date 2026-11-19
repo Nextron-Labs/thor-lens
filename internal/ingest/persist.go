@@ -1033,6 +1033,15 @@ func (r *Receiver) unlistedSpoolSource(relative string) (source *manifestSource,
 		return nil, torn, torn
 	}
 	key, hostname, scanID, ambiguous := canonicalIdentity(hostname, scanID)
+	if folded, ok := foldedSampleIdentity(hostname, scanID); ok && !ambiguous && folded.RelativePath == relative {
+		// The spool of a Thunderstorm collection starts with a sample, whose
+		// scan ID has the sample counter (see thunderstorm.go).
+		folded.SampleScanIDs = true
+		if r.state.RemovedScans[folded.Key] != nil || r.state.Sources[folded.Key] != nil {
+			return nil, false, r.state.RemovedScans[folded.Key] != nil
+		}
+		return folded, false, true
+	}
 	if r.state.RemovedScans[key] != nil {
 		return nil, false, true
 	}
@@ -1193,6 +1202,14 @@ func (r *Receiver) replayRecoveredLine(source *manifestSource, line []byte, diag
 		return
 	}
 	key, hostname, scanID, ambiguous := canonicalIdentity(envelope.Meta.Hostname, envelope.Meta.ScanID)
+	if key != source.Key && !ambiguous {
+		// A sample of a Thunderstorm service is in the spool of its host's
+		// collection (see thunderstorm.go).
+		if folded, ok := foldedSampleIdentity(hostname, scanID); ok && folded.Key == source.Key {
+			key, hostname, scanID = folded.Key, folded.Hostname, folded.ScanID
+			source.SampleScanIDs = true
+		}
+	}
 	if key != source.Key {
 		r.markRecoveryDiagnostic(source)
 		return
@@ -1305,6 +1322,22 @@ const legacySpoolDigestBytes = 8
 func spoolName(key, hostname, scanID string, digestBytes int) string {
 	digest := sha256.Sum256([]byte(key))
 	return safeSourceComponent(hostname) + "_" + safeSourceComponent(scanID) + "_" + hex.EncodeToString(digest[:digestBytes]) + ".jsonl"
+}
+
+// foldedSampleIdentity returns the source of the collection that a record
+// with this host name and scan ID belongs to if the scan ID is one of a
+// Thunderstorm sample: the source of the same host and the scan ID without
+// its sample counter. Recovery compares it with the spool the record is in.
+func foldedSampleIdentity(hostname, scanID string) (*manifestSource, bool) {
+	base, _, ok := timeline.SplitSampleScanID(scanID)
+	if !ok {
+		return nil, false
+	}
+	key, hostname, base, ambiguous := canonicalIdentity(hostname, base)
+	if ambiguous {
+		return nil, false
+	}
+	return sourceForIdentity(key, hostname, base, false), true
 }
 
 func sourceNamed(key, hostname, scanID, name string) *manifestSource {
