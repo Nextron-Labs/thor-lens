@@ -1,5 +1,5 @@
 import type { IngestScanSummary } from '../api/types';
-import { scanIsComplete } from './ingestScan';
+import { scanIsComplete, scanIsThunderstormService } from './ingestScan';
 
 export type HostCoverageState = 'complete' | 'partial' | 'unknown';
 
@@ -60,9 +60,21 @@ export function deriveHostCoverage(
   let failedAttemptCount = 0;
   let hasUnidentifiedAttempt = false;
 
+  // A Thunderstorm service scanned the files others submitted, not its own
+  // host: a host that shows nothing but a service is not a host to cover.
+  const serviceOnlyHostKeys = new Set<string>();
+  scans.forEach((scan) => {
+    const key = normalizeHostname(scan.hostname);
+    if (key && scanIsThunderstormService(scan)) serviceOnlyHostKeys.add(key);
+  });
+  scans.forEach((scan) => {
+    if (!scanIsThunderstormService(scan)) serviceOnlyHostKeys.delete(normalizeHostname(scan.hostname));
+  });
+
   scans.forEach((scan) => {
     const hostname = scan.hostname?.trim() ?? '';
     const key = normalizeHostname(hostname);
+    if (serviceOnlyHostKeys.has(key)) return;
     const providesCoverage = scanProvidesHostCoverage(scan);
     if (key) {
       if (!observedHosts.has(key)) observedHosts.set(key, hostname);
@@ -90,7 +102,7 @@ export function deriveHostCoverage(
     additionalHostnames.forEach((hostname) => {
       const trimmed = hostname.trim();
       const key = normalizeHostname(trimmed);
-      if (key && !observedHosts.has(key)) observedHosts.set(key, trimmed);
+      if (key && !observedHosts.has(key) && !serviceOnlyHostKeys.has(key)) observedHosts.set(key, trimmed);
     });
   }
 

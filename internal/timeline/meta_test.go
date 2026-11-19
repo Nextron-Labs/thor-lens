@@ -52,3 +52,43 @@ func TestCaseMetaNormalizedSourceCounts(t *testing.T) {
 		})
 	}
 }
+
+func TestSplitSampleScanID(t *testing.T) {
+	for _, test := range []struct {
+		scanID, base, sample string
+		ok                   bool
+	}{
+		{"S-e6Zf4XwENfo-3", "S-e6Zf4XwENfo", "3", true},
+		{"S-e6Zf4XwENfo-1002", "S-e6Zf4XwENfo", "1002", true},
+		// The split is at the last hyphen, so a base may hold one.
+		{"S-abc-12-7", "S-abc-12", "7", true},
+		{"S-e6Zf4XwENfo", "", "", false},
+		{"S-e6Zf4XwENfo-", "", "", false},
+		{"S-e6Zf4XwENfo-3a", "", "", false},
+		{"S-e6Zf4XwENfo--3", "S-e6Zf4XwENfo-", "3", true},
+		{"-3", "", "", false},
+		{"S-1234567890123456789", "", "", false},
+		{"", "", "", false},
+	} {
+		base, sample, ok := SplitSampleScanID(test.scanID)
+		if base != test.base || sample != test.sample || ok != test.ok {
+			t.Errorf("SplitSampleScanID(%q) = %q, %q, %t; want %q, %q, %t",
+				test.scanID, base, sample, ok, test.base, test.sample, test.ok)
+		}
+	}
+}
+
+func TestSampleScanIDSources(t *testing.T) {
+	var none *IngestionMeta
+	if got := none.SampleScanIDSources(); got != nil {
+		t.Errorf("no metadata: %v, want nil", got)
+	}
+	meta := &IngestionMeta{Sources: []IngestionSourceMeta{
+		{SourceEvidence: SourceEvidence{Name: "web-01_S-a.jsonl", ScanID: "S-a", SampleScanIDs: true}},
+		{SourceEvidence: SourceEvidence{Name: "host_scan.jsonl", ScanID: "scan"}},
+	}}
+	got := meta.SampleScanIDSources()
+	if len(got) != 1 || got["web-01_S-a.jsonl"] != "S-a" {
+		t.Errorf("sources = %v, want only the one with sample scan IDs", got)
+	}
+}

@@ -24,9 +24,13 @@ import (
 type plannedLiveRange struct {
 	source LiveSource
 	range_ liveSourceRange
+	// sampleScanID is the scan ID the events of the source's Thunderstorm
+	// samples get; see foldSampleScanIDs.
+	sampleScanID string
 }
 
 func (l *LiveCase) planRanges(checkpoint LiveCheckpoint) ([]plannedLiveRange, bool, error) {
+	sampleScanIDs := checkpoint.Ingestion.SampleScanIDSources()
 	if checkpoint.SessionID != l.cfg.SessionID || checkpoint.Ingestion == nil ||
 		(checkpoint.Ingestion.SessionID != "" && checkpoint.Ingestion.SessionID != l.cfg.SessionID) {
 		return nil, false, ErrLiveCaseConflict
@@ -90,7 +94,7 @@ func (l *LiveCase) planRanges(checkpoint LiveCheckpoint) ([]plannedLiveRange, bo
 			receiverRecords = source.CommittedRecords
 		}
 		planned = append(planned, plannedLiveRange{
-			source: source,
+			source: source, sampleScanID: sampleScanIDs[source.Name],
 			range_: liveSourceRange{
 				Name: source.Name, StartByte: cursor.Bytes, EndByte: end,
 				StartLine: cursor.Lines, ReceiverRecordsAfter: receiverRecords,
@@ -284,6 +288,7 @@ func (l *LiveCase) readLiveRanges(ctx context.Context, planned []plannedLiveRang
 				work: lineWork{
 					lineNum: lineNumber, line: line, sourceFile: item.source.Path,
 					sourceIdentity: item.source.Name, sourceProvenance: item.source.Name,
+					sampleScanID: item.sampleScanID,
 				},
 				format: format, source: item.source.Name,
 			})

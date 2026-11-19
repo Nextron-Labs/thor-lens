@@ -101,7 +101,8 @@ type Config struct {
 	// MaxScans bounds the scans one session identifies, and
 	// MaxScansPerConnection the scans one connection carries; zero means the
 	// default. A record of a scan past either limit is refused: it is kept as
-	// a receiver diagnostic and counted in Limits.RefusedRecords.
+	// a receiver diagnostic and counted in Limits.RefusedRecords. The
+	// connection of a Thunderstorm service is bound by MaxScans alone.
 	MaxScans              int
 	MaxScansPerConnection int
 	// MaxDiagnosticBytes bounds the diagnostic spool; zero means the default.

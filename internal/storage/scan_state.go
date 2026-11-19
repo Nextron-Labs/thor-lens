@@ -19,9 +19,13 @@ const (
 	ScanStateUnknown   ScanState = "unknown"
 )
 
+// ScanCompletionNotObservable is the completion evidence of what a
+// Thunderstorm service sent while it shows no finish: the stream of a service
+// names no end of a collection, so that none was observed says nothing.
 const (
-	ScanCompletionReported    = "reported_complete"
-	ScanCompletionNotObserved = "completion_not_observed"
+	ScanCompletionReported      = "reported_complete"
+	ScanCompletionNotObserved   = "completion_not_observed"
+	ScanCompletionNotObservable = "completion_not_observable"
 )
 
 // ScanIdentity is a composite identity. Scan IDs are not assumed to be unique
@@ -49,8 +53,11 @@ type scanStatus struct {
 	completionEvidence string
 	coverage           string
 	populationEligible bool
-	firstReceivedAt    *time.Time
-	lastReceivedAt     *time.Time
+	// kind and serviceHostname are those of timeline.ScanEvidence.
+	kind            string
+	serviceHostname string
+	firstReceivedAt *time.Time
+	lastReceivedAt  *time.Time
 }
 
 // ScanStateResolver derives event-facing scan state from one immutable metadata
@@ -77,11 +84,17 @@ func NewScanStateResolver(meta *timeline.IngestionMeta) *ScanStateResolver {
 		}
 		state := ScanStatePartial
 		completion := ScanCompletionNotObserved
+		kind := strings.TrimSpace(scan.Kind)
 		if scan.FinishObserved {
 			state = ScanStateComplete
 			completion = ScanCompletionReported
-		} else if open {
-			state = ScanStateReceiving
+		} else {
+			if open {
+				state = ScanStateReceiving
+			}
+			if kind != "" {
+				completion = ScanCompletionNotObservable
+			}
 		}
 		status := scanStatus{
 			identity:           identity,
@@ -92,7 +105,11 @@ func NewScanStateResolver(meta *timeline.IngestionMeta) *ScanStateResolver {
 			// bounded live Apply may have materialized only a prefix. Positive
 			// evidence in that prefix is valid, but non-matches cannot enter a
 			// completed denominator until the queryable projection catches up.
-			populationEligible: scan.PopulationEligible && populationMaterialized,
+			// Neither a Thunderstorm service nor a collection is a scan of
+			// a host, whatever the metadata says of its eligibility.
+			populationEligible: scan.PopulationEligible && populationMaterialized && kind == "",
+			kind:               kind,
+			serviceHostname:    strings.TrimSpace(scan.ServiceHostname),
 			firstReceivedAt:    cloneScanTime(scan.FirstReceivedAt),
 			lastReceivedAt:     cloneScanTime(scan.LastReceivedAt),
 		}

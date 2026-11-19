@@ -1119,6 +1119,22 @@ projected. While a network receiver reports global `materialized_records` below
 its non-matches are not negative evidence until the queryable projection catches
 up.
 
+A scan row with a `kind` is not the scan of a host. `thunderstorm_collection`
+is the findings of the files one host submitted to a THOR Thunderstorm
+service, whose host is `service_hostname`; `thunderstorm_service` is that
+service's own records. A collection covers the submitted files and not the
+host, a file without a finding leaves no record in it, and the stream names no
+end of it: its `completion_evidence` is `completion_not_observable`, its
+`state_basis` `ingestion_open_completion_not_observable` or
+`sealed_completion_not_observable`, and it is never population eligible.
+`population_context` counts them in `thunderstorm_collections` and
+`thunderstorm_services`; `observed_hosts` leaves out the
+`thunderstorm_service_hosts`, which hold nothing but a service. A THOR 11
+service logs each sample under its scan ID with a counter appended
+(`S-e6Zf4XwENfo-3`): the events of a collection carry the service's scan ID in
+`scan_id`, while the raw record keeps the ID it was sent with. See
+[THOR Thunderstorm](network-ingestion.md#thor-thunderstorm).
+
 All six population tools advertise typed output schemas and return the same
 payload as both MCP `structuredContent` and a JSON text fallback. Like every
 read tool, they are annotated read-only and closed-world; see

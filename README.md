@@ -221,6 +221,11 @@ a file import and on the [network receiver](#network-ingestion).
 | Syslog in `DEFAULT`, `CEF` or `SYSLOGKV` format, or over UDP | `--syslog` (THOR 10) or `--remote-log` (THOR 11) with one of these formats | — | Not supported |
 | HTML report, hash list and statistics CSV | written next to the logs by THOR 10 and THOR 11 | Not supported | Not supported |
 
+The network receiver also takes the log of a THOR Thunderstorm service, in
+either JSON version. It lists the findings of each host that submitted files
+as a Thunderstorm collection, which is not a scan of that host; see
+[THOR Thunderstorm](docs/network-ingestion.md#thor-thunderstorm).
+
 JSON log v2 is the format to use with THOR 10. Lens reads its records as scan
 output rather than as a forensic timeline:
 
@@ -608,7 +613,7 @@ Serve options:
 | `--ingest-max-connections` | Maximum concurrent THOR sender connections. Default: `1024`; accepted range: `1`–`65536`. |
 | `--ingest-max-connections-per-source` | Maximum concurrent THOR sender connections from one source IP address, so that one host or relay cannot take every connection. Default: half of `--ingest-max-connections` (`512`); accepted range: `1` to `--ingest-max-connections`. |
 | `--ingest-max-scans` | Maximum THOR scans one receive session holds. Records of further scans are refused, kept as receiver diagnostics and counted. Default: `10000`; accepted range: `1`–`1000000`. |
-| `--ingest-max-scans-per-connection` | Maximum THOR scans one sender connection carries, as a Syslog relay may. Records of further scans are refused like those past `--ingest-max-scans`. Default: `1000`; at most `--ingest-max-scans`. |
+| `--ingest-max-scans-per-connection` | Maximum THOR scans one sender connection carries, as a Syslog relay may. The connection of a THOR Thunderstorm service, which carries the collections of all submitting hosts, is exempt and bound by `--ingest-max-scans` alone. Records of further scans are refused like those past `--ingest-max-scans`. Default: `1000`; at most `--ingest-max-scans`. |
 | `--ingest-max-diagnostics-mib` | MiB of rejected frames a receive session keeps as diagnostics; later ones are counted but not kept. Default: `64`. |
 | `--ingest-max-session-mib` | MiB a receive session may store before receiving pauses until scans are removed. Default: `0`, no limit. |
 | `--ingest-min-free-mib` | Free MiB to leave on the disk of the cases directory; below it receiving pauses until there is room again. Default: `1024`; `0` turns the check off. |
