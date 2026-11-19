@@ -661,6 +661,12 @@ session becomes degraded. The refusal is not remembered: once there is room,
 for example after a scan was removed, the scan's next record is received.
 Removed scans do not count.
 
+A connection whose first line is an HTTP request, as from a browser that
+opened the receiver port, is not a sender. The receiver answers it with
+`400 Bad Request` and a sentence that names the port's purpose, closes it,
+counts one transport error and logs the peer; none of its lines is kept, so a
+stray browser does not open a receiver case that holds only its header lines.
+
 Rejected frames are kept in `receiver-diagnostics.jsonl` up to 64 MiB
 (`--ingest-max-diagnostics-mib`). Past that, a rejected frame is still counted
 and charged, but its bytes are not kept; `limits.unstored_diagnostics`
