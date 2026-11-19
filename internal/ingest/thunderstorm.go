@@ -1,6 +1,8 @@
 package ingest
 
 import (
+	"net"
+
 	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
 
@@ -97,4 +99,22 @@ func (r *Receiver) classifyThunderstormLocked(scan *manifestScan, created bool, 
 	if service, known := r.services[scan.ScanID]; known {
 		scan.Kind, scan.ServiceHostname = timeline.ScanKindThunderstormCollection, service
 	}
+}
+
+// markThunderstormConnectionLocked notes that connection is one of a
+// Thunderstorm service once it carried a record of the scan key that is a
+// service or a collection. The scan limit per connection then no longer
+// applies to it (see scanLimitRefusalLocked). The caller holds r.mu.
+func (r *Receiver) markThunderstormConnectionLocked(connection net.Conn, key string) {
+	if connection == nil || !r.thunderstorm.Load() {
+		return
+	}
+	if scan := r.state.Scans[key]; scan == nil || scan.Kind == "" {
+		return
+	}
+	r.connectionsMu.Lock()
+	if state := r.connections[connection]; state != nil {
+		state.thunderstorm = true
+	}
+	r.connectionsMu.Unlock()
 }

@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -258,5 +259,62 @@ func TestThunderstormCollectionsSurviveRestartAndCrash(t *testing.T) {
 		if want := source.Hostname != "storm.example"; source.SampleScanIDs != want {
 			t.Errorf("source %s: sample scan IDs = %t, want %t", source.Name, source.SampleScanIDs, want)
 		}
+	}
+}
+
+// A Thunderstorm service sends the collections of every submitting host over
+// one connection, so the scan limit per connection does not apply to it. The
+// session limit does, and so does the connection limit for any other sender.
+func TestThunderstormConnectionIsBoundBySessionLimitOnly(t *testing.T) {
+	receiver, cancel, serveDone := startTestReceiver(t, Config{
+		CasesDir: t.TempDir(), CaseName: "thunderstorm-limits", ListenAddress: "127.0.0.1:0",
+		MaxScans: 7, MaxScansPerConnection: 2,
+	})
+	defer func() {
+		cancel()
+		_ = receiver.Close()
+		<-serveDone
+	}()
+	const scanID = "S-2Szf9wVyXQk"
+	service := dialReceiver(t, receiver)
+	defer service.Close()
+	sent := 0
+	send := func(connection io.Writer, records ...string) Snapshot {
+		for _, record := range records {
+			fmt.Fprintln(connection, record)
+		}
+		sent += len(records)
+		return waitSnapshot(t, receiver, func(snapshot Snapshot) bool { return snapshot.Records+snapshot.Rejected == int64(sent) })
+	}
+	send(service, thunderstormV2Service("storm.example", scanID)...)
+	snapshot := send(service,
+		thunderstormV2Finding("host-1", scanID), thunderstormV2Finding("host-2", scanID),
+		thunderstormV2Finding("host-3", scanID), thunderstormV2Finding("host-4", scanID))
+	if snapshot.IdentifiedScans != 5 || snapshot.Limits.RefusedRecords != 0 || snapshot.Health != HealthHealthy {
+		t.Fatalf("scans=%d refused=%d health=%s, want the service and 4 collections past the connection limit of 2, nothing refused",
+			snapshot.IdentifiedScans, snapshot.Limits.RefusedRecords, snapshot.Health)
+	}
+
+	// Another sender keeps its limit of 2 scans.
+	other := dialReceiver(t, receiver)
+	defer other.Close()
+	snapshot = send(other,
+		v3Record("THOR message", "Info", "Startup", "HOST-A", "scan-a", "started", `{}`),
+		v3Record("THOR assessment", "Notice", "Files", "host-1", scanID+"x", "found", `{}`),
+		v3Record("THOR message", "Info", "Startup", "HOST-C", "scan-c", "started", `{}`))
+	if snapshot.IdentifiedScans != 7 || snapshot.Limits.RefusedRecords != 1 || scanByID(snapshot, "scan-c") != nil {
+		t.Fatalf("scans=%d refused=%d, want 7 scans and the third scan of the other connection refused",
+			snapshot.IdentifiedScans, snapshot.Limits.RefusedRecords)
+	}
+
+	// The session is full: a further collection is refused on the service's
+	// connection too.
+	snapshot = send(service, thunderstormV2Finding("host-5", scanID), thunderstormV2Finding("host-1", scanID))
+	if snapshot.IdentifiedScans != 7 || snapshot.Limits.RefusedRecords != 2 || scanOf(snapshot, "host-5", scanID) != nil {
+		t.Errorf("scans=%d refused=%d, want the collection past the session limit of 7 refused",
+			snapshot.IdentifiedScans, snapshot.Limits.RefusedRecords)
+	}
+	if scan := scanOf(snapshot, "host-1", scanID); scan == nil || scan.Records != 2 {
+		t.Errorf("host-1: %+v, want the record of a collection the session holds taken", scan)
 	}
 }

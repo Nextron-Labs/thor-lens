@@ -393,10 +393,11 @@ neither the start nor the end of a collection. Therefore:
 
 Limits and boundaries:
 
-- A collection counts as a scan for the scan limits, and a service sends
-  everything over one connection. With the defaults, one service can therefore
-  report at most 1,000 submitting hosts; raise
-  `--ingest-max-scans-per-connection` (and `--ingest-max-scans`) for more.
+- A collection counts as a scan of the session, which holds 10,000 by default
+  (`--ingest-max-scans`). The limit per connection does not apply to the
+  connection of a service: it sends the collections of every submitting host
+  over one connection, as its normal load. The receiver takes a connection for
+  one of a service once it carried a record of a service or of a collection.
 - The stream does not separate collection runs. Every run of one host, for as
   long as the service keeps its scan ID, is the same collection.
 - A host that submits files under the service's own host name shares the
@@ -724,8 +725,10 @@ population the receiver's cost tests cover, and one connection carries at most
 scan over a connection of its own; the per-connection limit leaves room for a
 Syslog relay that forwards many hosts, while one connection cannot fill more
 than a tenth of a session. A [Thunderstorm service](#thor-thunderstorm) sends
-the collections of all submitting hosts over one connection, and each counts
-as a scan. A record of a scan beyond either limit is refused:
+the collections of all submitting hosts over one connection; its connection is
+bound by the session limit alone. The limit per connection guards against a
+sender that invents scans by mistake, not against one that means to: such a
+sender can open several connections, and can send what a service sends. A record of a scan beyond either limit is refused:
 it is kept as a receiver diagnostic whose reason names the limit, counted as a
 rejected frame and in `limits.refused_records` of `GET /api/ingest`, and the
 session becomes degraded. The refusal is not remembered: once there is room,

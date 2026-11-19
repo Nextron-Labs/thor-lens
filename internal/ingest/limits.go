@@ -186,7 +186,9 @@ func (r *Receiver) resumeForSpaceLocked() {
 // is refused, or "" when it is not: the connection carries as many other
 // scans as it may, or the scan would be one more than the session may hold.
 // A record of a scan the session holds, or that the connection carried, is
-// always taken. The caller holds r.mu.
+// always taken. The connection of a Thunderstorm service has no limit of its
+// own: it carries the collections of every host that submits files, as its
+// normal load, and only the session limit bounds them. The caller holds r.mu.
 func (r *Receiver) scanLimitRefusalLocked(connection net.Conn, key string) string {
 	if connection != nil {
 		r.connectionsMu.Lock()
@@ -194,7 +196,7 @@ func (r *Receiver) scanLimitRefusalLocked(connection net.Conn, key string) strin
 		full := false
 		if state != nil {
 			_, carried := state.scanKeys[key]
-			full = !carried && len(state.scanKeys) >= r.cfg.MaxScansPerConnection
+			full = !carried && !state.thunderstorm && len(state.scanKeys) >= r.cfg.MaxScansPerConnection
 		}
 		r.connectionsMu.Unlock()
 		if full {

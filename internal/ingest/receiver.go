@@ -132,6 +132,10 @@ type Receiver struct {
 type connectionState struct {
 	scanKeys map[string]struct{}
 	source   string
+	// thunderstorm is set once the connection carried a record of a
+	// Thunderstorm service or of one of its collections (see
+	// markThunderstormConnectionLocked), guarded by connectionsMu.
+	thunderstorm bool
 	// inFrame is set while a frame is read or processed, and lastFrame holds
 	// when the connection was taken or its latest frame began or ended, in
 	// Unix nanoseconds (see idle).
@@ -870,6 +874,7 @@ func (r *Receiver) processFrameFrom(connection net.Conn, frame []byte) {
 	} else {
 		r.updateScanLocked(key, hostname, scanID, envelope, now)
 		r.recordPeerLocked(connection, key)
+		r.markThunderstormConnectionLocked(connection, key)
 	}
 	r.checkSessionBytesLocked()
 	if r.markDirtyLocked(source) {
