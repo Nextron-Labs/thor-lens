@@ -9,6 +9,7 @@ const fixtureName = 'standard-log-seeds.jsonl';
 const hotfixTitle = 'Suspicious hotfix summary found';
 const builtInScenarios = [
   'Highlights and rabbit hole investigation',
+  'Multi-host outlier triage',
   'Persistence sweep triage',
   'Score shadow correlation',
   'Top score neighborhood triage',
