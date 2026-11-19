@@ -169,8 +169,8 @@ func TestToolsListPublishesTheRegisteredCatalogue(t *testing.T) {
 // catalogue in every prompt of its model, and a self-hosted model with a small
 // context window has little room beside it, so a tool, an argument or a
 // sentence that grows the catalogue past this bound must be a deliberate
-// change. The response is 98,296 bytes; -v prints its size per tool.
-const maxToolsListBytes = 100_000
+// change. The response is 105,091 bytes; -v prints its size per tool.
+const maxToolsListBytes = 106_000
 
 func TestToolsListStaysWithinItsSize(t *testing.T) {
 	handler := newContractHandler(t)

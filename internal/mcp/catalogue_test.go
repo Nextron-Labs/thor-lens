@@ -16,10 +16,10 @@ import (
 
 // maxReadCatalogueBytes and maxTriageCatalogueBytes bound the tools/list
 // response of the two shorter catalogues, as maxToolsListBytes bounds the
-// full one. The responses are 48,906 and 31,339 bytes.
+// full one. The responses are 50,605 and 33,038 bytes.
 const (
-	maxReadCatalogueBytes   = 50_000
-	maxTriageCatalogueBytes = 32_000
+	maxReadCatalogueBytes   = 51_000
+	maxTriageCatalogueBytes = 34_000
 )
 
 // listCatalogue opens a session at endpoint and returns the tools of its
@@ -60,8 +60,8 @@ func TestFullCatalogueIsTheDefault(t *testing.T) {
 				schemas++
 			}
 		}
-		if len(tools) != RegisteredToolCount || schemas != 5 {
-			t.Errorf("/mcp%s lists %d tools, %d of them with an output schema; want %d and 5", query, len(tools), schemas, RegisteredToolCount)
+		if len(tools) != RegisteredToolCount || schemas != 6 {
+			t.Errorf("/mcp%s lists %d tools, %d of them with an output schema; want %d and 6", query, len(tools), schemas, RegisteredToolCount)
 		}
 	}
 }

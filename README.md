@@ -1399,9 +1399,9 @@ Configure `.mcp.json`:
 }
 ```
 
-The 50 tools take about 98 KB of every prompt. A client whose model has a
+The 51 tools take about 105 KB of every prompt. A client whose model has a
 small context window, such as a self-hosted model, appends `?catalogue=read`
-(the 35 read tools, 49 KB) or `?catalogue=triage` (18 of them, 31 KB) to the
+(the 36 read tools, 51 KB) or `?catalogue=triage` (19 of them, 33 KB) to the
 URL; see [Shorter catalogues](docs/MCP.md#shorter-catalogues).
 
 ### Remote access through SSH

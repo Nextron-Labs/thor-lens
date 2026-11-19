@@ -748,10 +748,10 @@ before.
 ### Catalogue size
 
 A client holds the whole `tools/list` response in every prompt of its model,
-before the first reply arrives. The response is about 98 KB for the 50 tools:
-14 KB of tool descriptions, 47 KB of input schemas, of which the three budget
-arguments above take 10 KB, and 29 KB of output schemas, all of them of the
-five population tools. The 15 tools that write take 20 KB of it.
+before the first reply arrives. The response is about 105 KB for the 51 tools:
+14 KB of tool descriptions, 48 KB of input schemas, of which the three budget
+arguments above take 10 KB, and 34 KB of output schemas, all of them of the
+six population tools. The 15 tools that write take 20 KB of it.
 
 Descriptions therefore do not repeat what the schema beside them says, and a
 text is not repeated per tool. `max_bytes` leaves its range, and an enumerated
@@ -761,12 +761,12 @@ groups: `condition.exclude` takes the same groups, and each condition of
 `bulk_add_tag` and `apply_agent_annotation_bundle` point to `add_tag` for the
 [canonical form](#canonical-tags). The schemas themselves are complete for
 every tool, because a tool checks its arguments against the schema it
-publishes. A test bounds the response at 100,000 bytes, so the catalogue does
+publishes. A test bounds the response at 106,000 bytes, so the catalogue does
 not grow unnoticed.
 
 #### Shorter catalogues
 
-That leaves 98 KB, which is most of a small context window. A client whose
+That leaves 105 KB, which is most of a small context window. A client whose
 model has one names a shorter catalogue in the URL of the endpoint it
 configures, as it names `max_bytes` in a call: only the client knows its
 window, and one service answers a small model and a large one side by side.
@@ -784,17 +784,17 @@ window, and one service answers a small model and a large one side by side.
 
 | `catalogue` | `tools/list` publishes | Tools | Size |
 |---|---|--:|--:|
-| `full`, or no parameter | Every tool, the population tools with their output schemas | 50 | 98 KB |
-| `read` | The tools that change nothing, without output schemas | 35 | 49 KB |
-| `triage` | The read tools for a first pass over a case, without output schemas | 18 | 31 KB |
+| `full`, or no parameter | Every tool, the population tools with their output schemas | 51 | 105 KB |
+| `read` | The tools that change nothing, without output schemas | 36 | 51 KB |
+| `triage` | The read tools for a first pass over a case, without output schemas | 19 | 33 KB |
 
 The `triage` catalogue lists `get_case_info` and `get_schema`; the event
 queries `search_events`, `get_high_score_events`, `get_event`,
 `get_events_by_ids`, `get_events_around_time`, `find_related_events` and
 `get_log_line_neighborhood`; the population tools `get_event_statistics`,
-`count_conditions`, `find_hosts`, `get_host` and `list_scans`; and the counts
-`get_hostname_counts`, `get_object_type_counts`, `get_time_buckets` and
-`get_top_entities`. No description in it names a tool outside it.
+`count_conditions`, `find_hosts`, `get_hosts`, `get_host` and `list_scans`; and
+the counts `get_hostname_counts`, `get_object_type_counts`, `get_time_buckets`
+and `get_top_entities`. No description in it names a tool outside it.
 
 A catalogue is a listing, not access control. It changes what `tools/list`
 publishes and nothing else: every tool keeps answering `tools/call` with the

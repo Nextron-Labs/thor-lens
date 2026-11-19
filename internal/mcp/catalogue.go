@@ -54,6 +54,7 @@ var triageCatalogue = map[string]bool{
 	"get_event_statistics": true,
 	"count_conditions":     true,
 	"find_hosts":           true,
+	"get_hosts":            true,
 	"get_host":             true,
 	"list_scans":           true,
 
