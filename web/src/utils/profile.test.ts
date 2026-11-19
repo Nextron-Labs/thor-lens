@@ -1,0 +1,74 @@
+import { describe, expect, it } from 'vitest';
+import type { MCPInfo, NetworkIngestResponse } from '../api/types';
+import { PROFILES, profileAccent, profileFacts, resolveProfile } from './profile';
+
+const mcp = (overrides: Partial<MCPInfo>): MCPInfo => ({
+  enabled: true,
+  available: false,
+  endpoint: 'http://127.0.0.1:8080/mcp',
+  transport: 'streamable_http',
+  local_only: true,
+  authentication: 'none',
+  server_name: 'thor-lens',
+  version: '0.7',
+  tool_count: 49,
+  resource_count: 1,
+  active_case: '',
+  ...overrides,
+});
+const receiver = (enabled: boolean): NetworkIngestResponse => ({ enabled });
+
+describe('resolveProfile', () => {
+  it('takes the profile the service reports', () => {
+    expect(resolveProfile('service', mcp({ local_only: true }))).toBe('service');
+    expect(resolveProfile('workstation', mcp({ local_only: false }))).toBe('workstation');
+  });
+
+  it('reads an earlier service, which reports none, from where MCP is reached', () => {
+    expect(resolveProfile(undefined, mcp({ local_only: false }))).toBe('service');
+    expect(resolveProfile(undefined, mcp({ local_only: true }))).toBe('workstation');
+    expect(resolveProfile('something else', undefined)).toBe('workstation');
+  });
+});
+
+describe('profile colors', () => {
+  it('gives each profile a color of its own', () => {
+    expect(PROFILES.workstation.color).toBe('forensicBlue');
+    expect(PROFILES.service.color).toBe('forensicGreen');
+    expect(profileAccent('workstation')).toBe('var(--mantine-color-forensicBlue-5)');
+    expect(profileAccent('service')).toBe('var(--mantine-color-forensicGreen-5)');
+  });
+});
+
+describe('profileFacts', () => {
+  const values = (...args: Parameters<typeof profileFacts>) => profileFacts(...args).map((fact) => fact.value);
+
+  it('describes a workstation', () => {
+    expect(values('workstation', mcp({}), receiver(false))).toEqual([
+      'This system only',
+      'None',
+      'File import; the receiver is off',
+    ]);
+    expect(values('workstation', mcp({}), receiver(true))[2]).toBe('File import and network receiver');
+  });
+
+  it('describes a service with its access token and receiver', () => {
+    expect(values('service', mcp({ local_only: false, authentication: 'token' }), receiver(true))).toEqual([
+      'Other systems on the network',
+      'Access token',
+      'Network receiver and file import',
+    ]);
+  });
+
+  it('says what a service without a token still answers', () => {
+    expect(values('service', mcp({ local_only: false }), receiver(false))).toEqual([
+      'Other systems on the network',
+      'None; answers local requests only',
+      'File import; the receiver is off',
+    ]);
+  });
+
+  it('names a token on a workstation that was given one', () => {
+    expect(values('workstation', mcp({ authentication: 'token' }), undefined)[1]).toBe('Access token');
+  });
+});

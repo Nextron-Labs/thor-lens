@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"path/filepath"
+	"strings"
 	"time"
 
 	thormcp "github.com/NextronSystems/thor-lens/internal/mcp"
@@ -20,7 +21,9 @@ const (
 )
 
 type serverAppState struct {
-	Mode         string              `json:"mode"`
+	Mode string `json:"mode"`
+	// Profile is ProfileWorkstation or ProfileService, see Config.Profile.
+	Profile      string              `json:"profile"`
 	ActiveCase   *caseSummary        `json:"active_case,omitempty"`
 	ActiveImport *importJobDTO       `json:"active_import,omitempty"`
 	Ingestion    ingestionServiceDTO `json:"ingestion"`
@@ -68,6 +71,7 @@ func (h *caseHost) appState() serverAppState {
 func (h *caseHost) appStateWithLists(lists ingestionLists) serverAppState {
 	state := serverAppState{
 		Mode:      "setup",
+		Profile:   h.cfg.Profile(),
 		Ingestion: lists.applyToReceiver(h.ingestionState()),
 		MCP:       mcpSetupState(h.cfg),
 	}
@@ -141,13 +145,22 @@ func mcpSetupState(cfg Config) mcpSetupDTO {
 		Enabled:        enabled,
 		Endpoint:       endpoint,
 		Transport:      "streamable_http",
-		LocalOnly:      true,
-		Authentication: "none",
+		LocalOnly:      !cfg.listensBeyondLoopback(),
+		Authentication: mcpAuthentication(cfg),
 		ServerName:     thormcp.ServerName,
 		Version:        version.Version,
 		ToolCount:      thormcp.RegisteredToolCount,
 		ResourceCount:  thormcp.RegisteredResourceCount,
 	}
+}
+
+// mcpAuthentication names what an MCP client must send: "none", or "token"
+// for the access token as a bearer token. It never returns the token.
+func mcpAuthentication(cfg Config) string {
+	if strings.TrimSpace(cfg.AuthToken) == "" {
+		return "none"
+	}
+	return "token"
 }
 
 func requireSetupRequest(w http.ResponseWriter, r *http.Request) bool {

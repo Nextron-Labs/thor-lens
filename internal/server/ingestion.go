@@ -40,6 +40,22 @@ const liveProjectionPollInterval = 250 * time.Millisecond
 // held back first.
 const (
 	liveProjectionBacklogBytes = 4 << 20
+
+	// A case that receives for hours still collects thousands of batches:
+	// one every liveProjectionBacklogDelay while records trickle in. A seal
+	// compacts them, but until then every query opens every file. The
+	// projection loop therefore compacts an open case as well, once it has
+	// liveCompactionBatches batches more than a compaction leaves.
+	//
+	// A compaction projects the whole receive session again, so its cost
+	// grows with the case. The next one waits liveCompactionCostFactor times
+	// as long as the last one took, and liveCompactionMinInterval at least,
+	// which bounds the share of time the loop spends compacting to about a
+	// tenth. While a compaction is staged, queries go on and records are
+	// received; the records received meanwhile become queryable after it.
+	liveCompactionBatches      = 64
+	liveCompactionMinInterval  = time.Minute
+	liveCompactionCostFactor   = 10
 	liveProjectionBacklogDelay = 5 * time.Second
 	// liveProjectionShutdownTimeout bounds how long Close projects them.
 	liveProjectionShutdownTimeout = 10 * time.Second
@@ -135,6 +151,12 @@ type ingestionService struct {
 	// generation of the last tick that left them.
 	heldSince      time.Time
 	heldGeneration uint64
+	// Guarded by projectionMu: the tick of the last compaction of the open
+	// case and how long it took, and how many batches beyond a compaction's
+	// start the next one (liveCompactionBatches; tests lower it).
+	compactedAt       time.Time
+	compactionTook    time.Duration
+	compactionBatches int64
 
 	scanRemovalTokensMu sync.Mutex
 	scanRemovalTokens   map[string]scanRemovalToken
@@ -204,7 +226,8 @@ func newIngestionService(
 		receiver: receiver, host: host, caseName: caseName, caseDir: caseDir,
 		listenAddress: listenAddress, senderAddress: senderAddress,
 		transport: transport, liveConfig: config,
-		projectionStatus: "waiting",
+		projectionStatus:  "waiting",
+		compactionBatches: liveCompactionBatches,
 	}
 	live, err := importer.OpenLive(config)
 	if err != nil {
@@ -404,7 +427,15 @@ func (s *ingestionService) projectDueLocked(ctx context.Context, now time.Time) 
 		return nil
 	}
 	s.heldSince = time.Time{}
-	return s.applyCheckpointLocked(ctx, liveCheckpoint, checkpointID)
+	if err := s.applyCheckpointLocked(ctx, liveCheckpoint, checkpointID); err != nil {
+		return err
+	}
+	// Only the loop's own ticks compact: a seal compacts itself, and a
+	// removal preview or Close must not wait for a compaction.
+	if !now.IsZero() {
+		s.compactWhileOpenLocked(ctx, liveCheckpoint, now)
+	}
+	return nil
 }
 
 // applyCheckpointLocked projects checkpoint, one batch at a time, until the
@@ -1070,6 +1101,29 @@ func (s *ingestionService) finalizeLive(ctx context.Context, request ingest.Fina
 	return nil
 }
 
+// compactWhileOpenLocked compacts the open case when it has collected enough
+// batches and the last compaction is long enough ago (see
+// liveCompactionBatches). The case has just caught up with checkpoint. A
+// compaction that fails, for example for lack of disk space, leaves the case
+// as it is and is tried again after the same wait. Call only under
+// projectionMu.
+func (s *ingestionService) compactWhileOpenLocked(ctx context.Context, checkpoint importer.LiveCheckpoint, now time.Time) {
+	if s.live.ExcessBatches() < s.compactionBatches {
+		return
+	}
+	wait := max(liveCompactionMinInterval, liveCompactionCostFactor*s.compactionTook)
+	if !s.compactedAt.IsZero() && now.Sub(s.compactedAt) < wait {
+		return
+	}
+	started := time.Now()
+	err := s.compactLocked(ctx, checkpoint, "Live case compacted while it receives")
+	s.compactedAt, s.compactionTook = now, time.Since(started)
+	if err != nil && ctx.Err() == nil {
+		log.Warn().Err(err).Str("case", s.caseName).Dur("retry_after", max(liveCompactionMinInterval, liveCompactionCostFactor*s.compactionTook)).
+			Msg("The live case could not be compacted while it receives; queries read its many small batches until a later attempt or the seal")
+	}
+}
+
 // compactForSealLocked replaces the many small batches of a long receipt
 // with as few as a fresh projection of the case writes, before the seal
 // publishes it (importer.LiveCompaction). The compaction is staged without
@@ -1078,6 +1132,12 @@ func (s *ingestionService) finalizeLive(ctx context.Context, request ingest.Fina
 // that fails is recovered like any failed publication (publishRecovering).
 // Call only under projectionMu.
 func (s *ingestionService) compactForSealLocked(ctx context.Context, checkpoint importer.LiveCheckpoint) error {
+	return s.compactLocked(ctx, checkpoint, "Live case compacted for its seal")
+}
+
+// compactLocked is the compaction of compactForSealLocked and
+// compactWhileOpenLocked; done is what the log says once it has happened.
+func (s *ingestionService) compactLocked(ctx context.Context, checkpoint importer.LiveCheckpoint, done string) error {
 	before := s.live.Snapshot().Revision
 	compaction, err := s.live.StageCompaction(ctx, checkpoint)
 	if err != nil || compaction == nil {
@@ -1092,7 +1152,7 @@ func (s *ingestionService) compactForSealLocked(ctx context.Context, checkpoint 
 	s.liveSnapshot = snapshot
 	s.statusMu.Unlock()
 	log.Info().Str("case", s.caseName).Int64("batches_before", before).Int64("batches_after", snapshot.Revision).
-		Msg("Live case compacted for its seal")
+		Msg(done)
 	return nil
 }
 

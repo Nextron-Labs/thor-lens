@@ -110,14 +110,22 @@ func referenceParseRecord(frame []byte) ([]byte, recordEnvelope, error) {
 	}
 	var envelope recordEnvelope
 	decoder := json.NewDecoder(bytes.NewReader(payload))
-	if err := decoder.Decode(&envelope); err != nil {
-		return nil, recordEnvelope{}, fmt.Errorf("decode JSON object: %w", err)
-	}
-	if !isV3Major(envelope.LogVersion) {
-		return nil, recordEnvelope{}, fmt.Errorf("unsupported THOR JSON Log version")
-	}
-	if !strings.HasPrefix(envelope.Type, "THOR ") {
-		return nil, recordEnvelope{}, fmt.Errorf("unsupported JSON object type")
+	decodeErr := decoder.Decode(&envelope)
+	if version := strings.ToLower(strings.TrimSpace(envelope.LogVersion)); version == "v2" || strings.HasPrefix(version, "v2.") {
+		var err error
+		if envelope, err = referenceV2Envelope(payload, envelope.LogVersion); err != nil {
+			return nil, recordEnvelope{}, err
+		}
+	} else {
+		if decodeErr != nil {
+			return nil, recordEnvelope{}, fmt.Errorf("decode JSON object: %w", decodeErr)
+		}
+		if !isV3Major(envelope.LogVersion) {
+			return nil, recordEnvelope{}, fmt.Errorf("unsupported THOR JSON Log version")
+		}
+		if !strings.HasPrefix(envelope.Type, "THOR ") {
+			return nil, recordEnvelope{}, fmt.Errorf("unsupported JSON object type")
+		}
 	}
 	if !validIdentityField(envelope.Meta.Hostname, 255) || !validIdentityField(envelope.Meta.ScanID, 512) {
 		return nil, recordEnvelope{}, fmt.Errorf("THOR record identity exceeds receiver limits or contains control or format characters")
@@ -191,6 +199,74 @@ func errorText(err error) string {
 		return "<nil>"
 	}
 	return err.Error()
+}
+
+// referenceV2Envelope reads a JSON log v2 record field by field from a map,
+// independently of v2Envelope: the top-level time, hostname, level, module,
+// message and scanid, and on a Report record the end time and the totals.
+func referenceV2Envelope(payload []byte, logVersion string) (recordEnvelope, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		return recordEnvelope{}, fmt.Errorf("decode JSON object: %w", err)
+	}
+	// encoding/json matches a field name whatever its case, and the last
+	// duplicate wins.
+	folded := map[string]json.RawMessage{}
+	var compact bytes.Buffer
+	_ = json.Compact(&compact, payload)
+	decoder := json.NewDecoder(bytes.NewReader(compact.Bytes()))
+	_, _ = decoder.Token()
+	for decoder.More() {
+		key, _ := decoder.Token()
+		var value json.RawMessage
+		if decoder.Decode(&value) != nil {
+			break
+		}
+		folded[strings.ToLower(key.(string))] = value
+	}
+	text := func(name string) string {
+		var value string
+		_ = json.Unmarshal(folded[name], &value)
+		return value
+	}
+	envelope := recordEnvelope{LogVersion: logVersion, Type: "THOR message", Message: text("message"), v2: &v2Report{}}
+	envelope.Meta.Time, envelope.Meta.Level, envelope.Meta.Module = text("time"), text("level"), text("module")
+	envelope.Meta.ScanID, envelope.Meta.Hostname = text("scanid"), text("hostname")
+	if strings.TrimSpace(envelope.Meta.Module) == "" {
+		return recordEnvelope{}, fmt.Errorf("THOR JSON Log v2 record names no module")
+	}
+	switch strings.ToLower(strings.TrimSpace(envelope.Meta.Level)) {
+	case "alert", "alerts", "warning", "warnings", "notice", "notices":
+		envelope.Type = "THOR finding"
+	}
+	if envelope.Meta.Module != "Report" {
+		return envelope, nil
+	}
+	var endTime string
+	if raw, ok := folded["end_time"]; ok && json.Unmarshal(raw, &endTime) == nil {
+		envelope.v2.endTime = &endTime
+	}
+	totals := map[string]int64{}
+	for _, level := range []string{"alerts", "warnings", "notices", "errors"} {
+		var count int64
+		raw, ok := folded[level]
+		if !ok || json.Unmarshal(raw, &count) != nil || count < 0 {
+			return envelope, nil
+		}
+		totals[level] = count
+	}
+	envelope.v2.totals = totals
+	return envelope, nil
+}
+
+// v2TestRecord is a THOR JSON log v2 record with the extra top-level fields
+// of extra, such as `"score":80,"file":{"path":"/tmp/x"}`.
+func v2TestRecord(level, module, hostname, scanID, message, extra string) string {
+	if extra != "" {
+		extra = "," + extra
+	}
+	return fmt.Sprintf(`{"time":"2026-08-22T12:00:00Z","hostname":%q,"level":%q,"module":%q,"message":%q,"scanid":%q%s,"log_version":"v2.0.0"}`,
+		hostname, level, module, message, scanID, extra)
 }
 
 // compactOrSelf returns value without insignificant space, or value itself
@@ -290,6 +366,15 @@ func thorRecords(t testing.TB) []string {
 		`{"log_version":"v3.0.0","type":"THOR message","meta":"not an object"}`,
 		`{"log_version":"v2.0.0","type":"THOR message"}`,
 		`{}`,
+		v2TestRecord("Info", "Startup", "HOST", "scan", "Thor Version: 10.7.20", ""),
+		v2TestRecord("Alert", "Filescan", " HOST ", "scan", "Malware file found", `"score":91,"file":{"path":"C:\\Temp\\a.exe"},"reasons":[{"name":"YARA rule X","score":85}]`),
+		v2TestRecord("Info", "Report", "HOST", "scan", "Results", `"alerts":6,"warnings":10,"notices":7,"errors":2`),
+		v2TestRecord("Info", "Report", "HOST", "scan", "Thor Scan finished", `"end_time":"2026-08-22T14:00:00.5+02:00","alerts":6,"warnings":10,"notices":7,"errors":2`),
+		v2TestRecord("Info", "Report", "HOST", "scan", "Thor Scan finished", `"end_time":"2026-08-22T14:00:00Z","alerts":"many","warnings":1,"notices":0,"errors":0`),
+		// A module field with the name and not the type of a v3 envelope field.
+		v2TestRecord("Notice", "ProcessCheck", "HOST", "scan", "Suspicious process", `"type":7,"meta":"text","fields":[1],"errors":{"a":1}`),
+		`{"Log_Version":"V2.0.0","TIME":"2026-08-22T12:00:00Z","HostName":"H","Level":"Warning","Module":"Filescan","Message":"m","ScanID":"S"}`,
+		`{"log_version":"v2.0.0","time":"2026-08-22T12:00:00Z","hostname":"H\u0001","level":"Info","module":"Startup","message":"m","scanid":"S"}`,
 	}
 	for _, path := range paths {
 		file, err := os.Open(path)

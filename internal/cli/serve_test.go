@@ -390,7 +390,7 @@ func TestServeFlagDefaults(t *testing.T) {
 			t.Fatalf("serve flag --%s = %+v, want the default %s", name, flag, want)
 		}
 	}
-	if usage := serveCmd.Flags().Lookup("mcp-port").Usage; !strings.Contains(usage, "separate loopback-only port") ||
+	if usage := serveCmd.Flags().Lookup("mcp-port").Usage; !strings.Contains(usage, "separate port on --bind-address") ||
 		!strings.Contains(usage, "/mcp") {
 		t.Fatalf("serve --mcp-port help does not explain the preferred endpoint and listener scope: %q", usage)
 	}
@@ -451,13 +451,16 @@ func TestHelpTextsDescribeTheCommands(t *testing.T) {
 			want: []string{
 				"audit trails and standard THOR JSON logs",
 				"network receiver",
+				"two profiles", "Workstation:", "Service:",
+				"thorlens serve --bind-address 0.0.0.0 --ingest-listen 0.0.0.0:9443",
 				"Exit status: 0 on success, 1 when the command fails, 2 when the command line is wrong",
 			},
 		},
 		{
 			name: "serve",
 			text: serveCmd.Long,
-			want: []string{"/mcp (preferred)", "--mcp-legacy-sse", "/mcp/sse and /mcp/message", "off by default", "separate loopback-only port", "--ingest-listen"},
+			want: []string{"/mcp (preferred)", "--mcp-legacy-sse", "/mcp/sse and /mcp/message", "off by default", "separate port of --bind-address", "--ingest-listen", "--bind-address 0.0.0.0", "THORLENS_AUTH_TOKEN", "--auth-token-file", "not encrypted",
+				"Profiles:", "Workstation, the default", "Service: --bind-address and --ingest-listen"},
 		},
 		{
 			name: "import --log-timezone",
@@ -490,6 +493,7 @@ func captureServeFlags() func() {
 	oldScenarioDir := serveScenarioDir
 	oldDataDir := serveDataDir
 	oldQueryMemoryMiB, oldQueryTempDir := serveQueryMemoryMiB, serveQueryTempDir
+	oldBindAddress, oldAuthTokenFile, oldNoAuth := serveBindAddress, serveAuthTokenFile, serveNoAuth
 	oldIngestListen := serveIngestListen
 	oldIngestSenderAddress := serveIngestSenderAddress
 	oldIngestCase := serveIngestCase
@@ -508,6 +512,7 @@ func captureServeFlags() func() {
 		serveScenarioDir = oldScenarioDir
 		serveDataDir = oldDataDir
 		serveQueryMemoryMiB, serveQueryTempDir = oldQueryMemoryMiB, oldQueryTempDir
+		serveBindAddress, serveAuthTokenFile, serveNoAuth = oldBindAddress, oldAuthTokenFile, oldNoAuth
 		serveIngestListen = oldIngestListen
 		serveIngestSenderAddress = oldIngestSenderAddress
 		serveIngestCase = oldIngestCase

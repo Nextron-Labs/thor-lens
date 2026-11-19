@@ -21,7 +21,7 @@ type thorLogLine struct {
 	Reasons    json.RawMessage `json:"reasons"`
 	Score      int             `json:"score"`
 
-	// v1/v2: flat fields
+	// v2: flat fields
 	Time     string `json:"time"`
 	Hostname string `json:"hostname"`
 	Level    string `json:"level"`
@@ -56,6 +56,11 @@ func processThorLogLineDetailed(caseName, line string, registry *types.Registry)
 	}
 	if tl.LogVersion == "" && tl.Module == "" && !isRecognizedV3Line(tl) {
 		return nil, nil, fmt.Errorf("%w: JSON object is not a recognized THOR log record", errUnsupportedRecordSchema)
+	}
+	// DetectFormat rejects a file that starts with a v1 record. One between
+	// the records of another version is preserved as an unparsed record.
+	if tl.Meta == nil && isJSONLogV1(tl.LogVersion) {
+		return nil, nil, fmt.Errorf("%w: THOR JSON log v1 record is not supported", errUnsupportedRecordSchema)
 	}
 
 	if registry == nil {
@@ -94,7 +99,7 @@ func processThorLogLineDetailed(caseName, line string, registry *types.Registry)
 			}
 		}
 	} else {
-		// v1/v2 format: flat fields
+		// v2 format: flat fields
 		hostname = tl.Hostname
 		level = tl.Level
 		module = tl.Module
@@ -170,7 +175,7 @@ func processThorLogLineDetailed(caseName, line string, registry *types.Registry)
 	// Store raw reasons
 	rawReasons := string(tl.Reasons)
 
-	// For v3 findings, store subject as raw_object; for v1/v2, store the whole line
+	// For v3 findings, store subject as raw_object; for v2, store the whole line
 	rawObject := line
 	if tl.Subject != nil {
 		rawObject = string(tl.Subject)
@@ -243,7 +248,7 @@ func processThorLogLineDetailed(caseName, line string, registry *types.Registry)
 		return events, diagnostic, nil
 	}
 
-	// V1/V2 retain their legacy top-level log-time behavior. The semantic split
+	// V2 retains its legacy top-level log-time behavior. The semantic split
 	// between observation time and evidence time is defined by the strict v3
 	// schema and its nested metadata envelope.
 	timeKind := "LOGGED"

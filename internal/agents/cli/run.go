@@ -47,7 +47,7 @@ var (
 )
 
 func init() {
-	runCmd.Flags().StringVar(&runServer, "server", "http://127.0.0.1:8080/mcp", "MCP server URL")
+	runCmd.Flags().StringVar(&runServer, "server", "http://127.0.0.1:8080/mcp", "MCP server URL; a service that asks for an access token gets it from the environment variable "+mcpclient.AuthTokenEnv)
 	runCmd.Flags().StringVar(&runConfig, "config", "", "Path to agent config YAML (default: ./config/agent_config.yaml)")
 	runCmd.Flags().StringVar(&runScenario, "scenario", "", "Path to scenario YAML file (required)")
 	runCmd.Flags().BoolVar(&runDryRun, "dry-run", false, "Run the investigation without applying annotations")
@@ -205,6 +205,7 @@ func registerRun(ctx context.Context, scenarioID string) (cliRun, error) {
 		return cliRun{id: fmt.Sprintf("cli-run-%d", time.Now().UnixNano())}, nil
 	}
 	client := mcpclient.NewClient(runServer)
+	client.SetAuthToken(os.Getenv(mcpclient.AuthTokenEnv))
 	raw, err := client.CallTool(ctx, "begin_agent_run", map[string]interface{}{"scenario_id": scenarioID})
 	if err != nil {
 		return cliRun{}, fmt.Errorf("failed to register the run with the MCP server: %w", err)
@@ -417,6 +418,7 @@ func newRunEngine(ctx context.Context, cfg *agentconfig.Config, sc *scenario.Sce
 	// No AssessmentRecorder: the assessment store is not reachable over MCP.
 	engineCfg := agentruntime.BuildEngineConfig(cfg, provider, limits, agentruntime.EngineOptions{
 		MCPServerURL: runServer,
+		MCPAuthToken: os.Getenv(mcpclient.AuthTokenEnv),
 		RunToken:     run.token,
 		DryRun:       runDryRun,
 		Debug:        runDebug,

@@ -5,11 +5,47 @@ THOR audit logs. It imports or receives THOR evidence, serves a fast web UI for
 timeline and assessment-aware case review, and keeps analyst decisions and AI
 work separate from the immutable evidence.
 
+## Two Profiles
+
+THOR Lens is one program that runs in two profiles. They share the importer,
+the receiver, the storage and the MCP tools and differ only in the options of
+`thorlens serve`:
+
+| | Workstation | Service |
+|---|---|---|
+| For | An analyst who examines THOR logs on their own system | A team or AI agents that work on the scans of many systems |
+| Start | `./thorlens serve` | The [container image](#container-image), or `./thorlens serve --bind-address 0.0.0.0 --ingest-listen 0.0.0.0:9443` |
+| Evidence comes from | Files, imported in the browser or with `thorlens import` | THOR scans that send their log to the [network receiver](#network-ingestion); files as well |
+| Web interface and MCP | On `127.0.0.1`, without a login | On the network, with the [access token](#serving-on-a-network) |
+| Main interface | The web interface | MCP for AI clients; the web interface shows the receiver and the case |
+
+![The two profiles of THOR Lens: a workstation in blue, a service in green, on one shared core](images/profiles.svg)
+
+Nothing else separates them: a workstation can turn the receiver on, and a
+service imports files. The rest of this document describes the options one by
+one.
+
+THOR Lens says which profile it runs in, in the color of the diagram: **blue**
+for a workstation, **green** for a service.
+
+- The start banner of `thorlens serve` prints `Profile: workstation` or
+  `Profile: service`.
+- The web interface carries the color on the upper edge of its header and
+  names the profile in a badge next to the logo, on every view.
+- The start page opens with the profile, what reaches this service, whether it
+  asks for the access token, and how evidence arrives. A service lists the
+  network receiver and **Connect AI** first, a workstation the importer.
+
+The profile follows from one option: THOR Lens is a service when the web
+interface and MCP listen beyond loopback (`--bind-address`), and a workstation
+otherwise. `GET /api/app-state` reports it as `profile`.
+
 ## What It Does
 
-- Imports THOR v11 audit trail JSONL and standard THOR JSON logs.
+- Imports THOR v11 audit trail JSONL and THOR JSON logs v3 and v2; see
+  [Supported log formats](#supported-log-formats).
 - Supports single files, multiple files, directories, and Gzip (`.gz`) or Zstandard (`.zst`, `.zstd`) compressed logs.
-- Receives THOR JSON Log v3 streams over TCP or TLS and tracks each host/scan
+- Receives THOR JSON Log v3 and v2 streams over TCP or TLS and tracks each host/scan
   attempt independently through receiving, complete, partial, or unknown
   states while retaining reported THOR errors separately.
 - Starts without an open case so audit trails can be imported and saved cases can be opened directly in the browser.
@@ -141,12 +177,56 @@ with read access to the private repository and
 It downloads the whole module, the 65 MB test log in `testdata/audit/`
 included, and builds the binary without its web interface.
 
+## Supported Log Formats
+
+THOR Lens reads newline-delimited JSON written by THOR, plain or compressed
+with Gzip (`.gz`) or Zstandard (`.zst`, `.zstd`), and detects the format from
+the content. The table names every THOR output and whether Lens accepts it as
+a file import and on the [network receiver](#network-ingestion).
+
+| Format | How THOR produces it | File import | Network receiver |
+|---|---|---|---|
+| THOR 11 audit trail | THOR 11 with `--audit-trail`; default name `<hostname>_thor_audit_<time>.jsonl.zst` | **Supported**: full timeline from the timestamps of every object | Not supported: THOR writes it to a file only |
+| THOR JSON log v3 | THOR 11 default output, `<hostname>_thor_<time>.jsonl`; sent with `--remote-log <host>:<port>:JSON:TCP` | **Supported**: full timeline from the timestamps of the assessed objects | **Supported** (`JSON` and `SYSLOGJSON`, over `TCP` or `TCPTLS`) |
+| THOR JSON log v2 | THOR 10 with `--jsonfile --jsonv2`; sent with `--syslog <host>:<port>:JSON:TCP --jsonv2` | **Supported with limits**, see below | **Supported with the same limits** (`JSON` and `SYSLOGJSON`, over `TCP` or `TCPTLS`) |
+| THOR JSON log v1 | THOR 10 with `--jsonfile` alone; the default JSON schema of THOR 10 | **Not supported** | Not supported |
+| THOR 10 audit trail | THOR 10 with `--audit-trail` (experimental, another schema) | Not supported | Not supported |
+| THOR text log | THOR 10 default output (`.txt`); THOR 11 with `--text` | Not supported | Not supported |
+| Syslog in `DEFAULT`, `CEF` or `SYSLOGKV` format, or over UDP | `--syslog` (THOR 10) or `--remote-log` (THOR 11) with one of these formats | — | Not supported |
+| HTML report, hash list and statistics CSV | written next to the logs by THOR 10 and THOR 11 | Not supported | Not supported |
+
+JSON log v2 is the format to use with THOR 10. Lens reads its records as scan
+output rather than as a forensic timeline:
+
+- every record becomes one event at the time THOR logged it (`LOGGED`); the
+  timestamps of the assessed file, process, or registry key do not position it;
+- the object type is the THOR module, such as `Filescan` or `ProcessCheck`, so
+  the views and MCP tools that select `file`, `process`, or `registry` objects
+  do not find these events;
+- a file import does not track v2 scans for completion, so population
+  analysis has no denominator for them. The network receiver does: it reads
+  the `Thor Scan finished` record and compares THOR's totals of alerts,
+  warnings, notices and errors with the records it received.
+
+Search, scores, levels, hostnames, and scan IDs work as for v3, and the
+reasons are kept with each record.
+
+These statements come from v2 logs that THOR 11 wrote in its legacy formats.
+Lens has not been tested with logs of a THOR 10 installation.
+
+JSON log v1 holds a finding's object and its reasons as numbered top-level
+fields (`file`, `md5`, `reason_1`, `subscore_1`, …). Lens does not map that
+layout. A record without `log_version` and without the v3 `meta` envelope is
+read as v1, because v2 and v3 records always name their version. An import
+that includes a v1 file fails and names the file; see
+[Import rejects a THOR JSON log v1](#import-rejects-a-thor-json-log-v1).
+
 ## Importing Logs
 
-The importer auto-detects supported newline-delimited formats:
+The importer auto-detects the [supported formats](#supported-log-formats):
 
 - THOR v11 audit trail JSONL: records with `id`, `object`, timestamps, reasons, and references.
-- Standard THOR JSON logs: v1/v2/v3 records with hostname, level, module, and message fields. For v3, `meta.time` is retained as observation time while schema-defined subject timestamps position evidence on the timeline.
+- THOR JSON logs v2 and v3: records with hostname, level, module, and message fields. For v3, `meta.time` is retained as observation time while schema-defined subject timestamps position evidence on the timeline.
 
 For standard JSON log v3, THOR Lens never treats `meta.time` as proof that the
 assessed object changed at scan time. It retains that value as `observed_at` and
@@ -450,8 +530,9 @@ The server listens on the fixed loopback address `127.0.0.1` and HTTP port
 cases, scenarios and agent configuration below its working directory, or below
 `--data-dir` when that is given, and prints their absolute paths at start (see
 [Operations](docs/operations.md#where-the-files-are)). The port and
-cases directory can be changed explicitly; the HTTP bind address remains
-loopback-only:
+cases directory can be changed explicitly. The web interface and MCP stay on
+loopback unless `--bind-address` names another address; see
+[Serving on a network](#serving-on-a-network):
 
 ```bash
 ./thorlens serve --port 9090 --cases-dir ./investigations
@@ -471,6 +552,9 @@ To bypass the start page and open one case immediately, use the existing form:
 
 For `serve`, `--case` is the path to an imported case directory. If you imported with `--case investigation1`, serve it with `--case ./cases/investigation1`.
 
+Every serve option can also be set in the environment as `THORLENS_<OPTION>`,
+such as `THORLENS_PORT=9090`; see [Container image](#container-image).
+
 Serve options:
 
 | Option | Description |
@@ -478,13 +562,16 @@ Serve options:
 | `--case, -c` | Optional path to an imported case directory to open immediately. |
 | `--cases-dir` | Directory containing saved cases and receiving browser imports. Default: `<data-dir>/cases`. |
 | `--port, -p` | Local HTTP server port. Default: `8080`. |
+| `--bind-address` | IP address the web interface and MCP listen on. Default: `127.0.0.1`. `0.0.0.0` or `::` listens on every interface, as a container needs it. Any address beyond loopback needs the access token; see [Serving on a network](#serving-on-a-network). |
+| `--auth-token-file` | File with the access token every request must carry (at least 16 characters, no blanks). The environment variable `THORLENS_AUTH_TOKEN` sets the token too and wins over the file. Default beyond loopback: `<data-dir>/config/auth-token`, written with a new token when it is missing. A token given this way is required on loopback as well. |
+| `--no-auth` | Serve a `--bind-address` beyond loopback without the access token. The service then answers only requests addressed to `127.0.0.1`, `localhost` or `[::1]`, as through `docker run -p 127.0.0.1:8080:8080` or an SSH tunnel. Cannot be combined with a token. |
 | `--scenario-dir` | Path to scenarios for the agent UI. Default: `<data-dir>/scenarios`. Missing built-in scenarios are written there at start; existing files are never replaced. |
 | `--data-dir` | Directory for the agent configuration (`config/agent_config.yaml`), the scenarios (`scenarios/`) and the cases (`cases/`). Default: the working directory. |
 | `--query-memory-mib` | MiB of memory each query engine may hold before it spills to disk. Default: `0`, half of the machine's memory. |
 | `--query-temp-dir` | Directory below which query engines spill, each in a directory of its own that is removed when it closes. Default: the operating system's temporary directory. |
 | `--max-agent-runs` | Agent runs that may be active at once (pending, running, paused, or stopping). A start beyond it answers `429`. Default: `4`; accepted range: `1`–`64`. |
 | `--mcp-stdio` | Run MCP over stdio only; no web server is started. Requires `--case`. |
-| `--mcp-port` | MCP HTTP port. Default: same as the web UI; `0` disables MCP, and with it the start of built-in agent runs; a positive different port starts a separate loopback-only MCP listener. Preferred endpoint: `/mcp`. |
+| `--mcp-port` | MCP HTTP port. Default: same as the web UI; `0` disables MCP, and with it the start of built-in agent runs; a positive different port starts a separate MCP listener on `--bind-address`. Preferred endpoint: `/mcp`. |
 | `--mcp-legacy-sse` | Also serve the legacy SSE transport at `/mcp/sse` and `/mcp/message` for clients that cannot use `/mcp`. Off by default; without it those routes answer `404`. Cannot be combined with `--mcp-stdio` or `--mcp-port 0`. |
 | `--ingest-listen` | Enable the separate TCP/TLS receiver at this address. Without an explicit `--case`, THOR Lens opens its destination case after the first queryable batch. If no source CIDR is supplied, any source that can reach this listener may connect. The web UI remains bound to loopback. |
 | `--ingest-sender-address` | Reachable `host:port` shown in THOR sender instructions when it differs from the bind address, especially for wildcard binds, containers, or NAT. |
@@ -520,6 +607,187 @@ other than `GET`, `HEAD` or `OPTIONS`) and every `4xx` and `5xx` answer, at
 Query strings and bodies are never logged: they can hold search terms and
 evidence. Earlier versions logged times as `3:04PM` in local time, wrote color
 codes into redirected logs and logged a request only when it failed with `500`.
+
+### Serving on a network
+
+By default only this system reaches the web interface and MCP, and they ask
+for no credentials. `--bind-address` makes them reachable from other systems,
+which a container or a shared analysis server needs:
+
+```bash
+./thorlens serve --bind-address 0.0.0.0 --ingest-listen 0.0.0.0:9443 \
+  --ingest-sender-address lens.example.org:9443
+```
+
+The network receiver keeps its own address and port (`--ingest-listen`), so
+THOR senders can be admitted from a wider network than analysts and AI clients.
+
+On any address beyond loopback every request needs the **access token**, one
+shared secret without user accounts:
+
+- **Where it comes from.** `THORLENS_AUTH_TOKEN` in the environment, or the
+  file named by `--auth-token-file`. Without either, `serve` reads
+  `<data-dir>/config/auth-token` and, when that file does not exist, writes a
+  new random token there (readable by its owner only) and prints it once in
+  the start banner. Later starts read the same file, so configured clients
+  keep working; delete the file to get a new token. A token you supply needs
+  at least 16 characters and no blanks.
+- **Browser.** The service answers with its sign-in page, which has one field
+  for the token; there is no user name. The browser then holds a cookie that
+  stands for the token until it is closed or until **Sign out** in the header
+  of the web interface. The cookie is derived from the token and is not the
+  token itself.
+- **MCP clients and scripts.** Send `Authorization: Bearer <token>`. The
+  **Connect AI** tab shows the setup command for Codex, Claude Code and other
+  clients; they read the token from `THORLENS_AUTH_TOKEN` in their own
+  environment, so neither the page nor the command holds it:
+
+  ```bash
+  curl -H "Authorization: Bearer $THORLENS_AUTH_TOKEN" http://lens.example.org:8080/api/app-state
+  ```
+
+  A tool that can only send HTTP Basic authentication, such as `curl -u`, may
+  send the token as the password, with any user name.
+
+- **Built-in AI workers** get the token from the service. `thorlens-agents run
+  --server http://lens.example.org:8080/mcp` reads it from
+  `THORLENS_AUTH_TOKEN`.
+- **`GET /healthz`** answers without the token, so a container health check
+  needs none; it holds no case data.
+
+The start banner ends with the token and how to present it. The start that
+writes a new token shows it, on a line of its own:
+
+```text
+   URL:  http://<address of this system>:8080 (listening on every interface, 0.0.0.0:8080)
+   Profile: service (the web interface and MCP are reachable from other systems)
+   Access: the web interface, the API and MCP need the access token (see below)
+   …
+
+   Access token (new, shown only this once):
+
+       kT3v…the token…9wQ
+
+   The access token is the password of this service. There is no user name.
+     Browser:   open the URL and paste the token on the sign-in page
+     MCP, API:  send the header "Authorization: Bearer <token>"
+     Later:     it is kept in /data/config/auth-token; delete that file and restart for a new token
+```
+
+A later start does not show the token again. It names the file and the command
+that reads it (`cat <file>`, in a container
+`docker exec <container> cat /data/config/auth-token`), or
+`THORLENS_AUTH_TOKEN`.
+
+The token is the only protection of the cases: whoever has it can read every
+case, change annotations and delete cases. Lens does not count or slow down
+failed attempts, which is why a supplied token must be long. **The connection
+is not encrypted**, so the token and the evidence cross the network in clear
+text. On a network that is not trusted, keep the service on loopback and put a
+reverse proxy that terminates TLS in front of it, or use an
+[SSH tunnel](#remote-access-through-ssh).
+
+`--no-auth` turns the token off for an address beyond loopback. It is meant
+for a container whose port is published on the host's loopback only
+(`docker run -p 127.0.0.1:8080:8080`): the service must listen on `0.0.0.0`
+inside the container, but only the host reaches it. Without the token the
+service answers only requests addressed to `127.0.0.1`, `localhost` or `[::1]`,
+as before. That check is not authentication: do not combine `--no-auth` with a
+port that other systems can reach.
+
+### Container image
+
+The `Dockerfile` builds THOR Lens as a service: the network receiver for THOR
+scans, MCP for AI clients and the web interface in one container. The image is
+not published to a registry yet; build it from a checkout:
+
+```bash
+docker build -t thor-lens .
+docker run -d --name thor-lens -p 8080:8080 -p 9443:9443 -v thor-lens-data:/data thor-lens
+docker logs thor-lens
+```
+
+The start banner in the log shows the new [access token](#serving-on-a-network)
+once. Later, read it with `docker exec thor-lens cat /data/config/auth-token`,
+or set your own with `-e THORLENS_AUTH_TOKEN=<token>`. Open
+`http://<docker host>:8080`, paste the token on the sign-in page, and connect AI clients to `http://<docker host>:8080/mcp` as the **Connect AI**
+tab shows.
+
+| Port | Purpose | Who needs it |
+|------|---------|--------------|
+| `8080` | Web interface, API and MCP, with the access token, not encrypted | Analysts and AI clients |
+| `9443` | Network receiver for THOR JSON Log v3 and v2 over TCP | The systems that THOR scans |
+
+Send a scan to the container with
+`--remote-log <docker host>:9443:JSON:TCP` on the THOR 11 command line, or
+`--syslog <docker host>:9443:JSON:TCP --jsonv2` with THOR 10 (see
+[Network ingestion](#network-ingestion)). The received records become one
+case, which opens for the web interface and MCP after its first batch.
+
+In the container, `serve` runs as the unprivileged user `10001` with these
+defaults, which make it a service rather than a workstation tool:
+
+| Variable | Default in the image | Meaning |
+|----------|----------------------|---------|
+| `THORLENS_DATA_DIR` | `/data` | Cases, scenarios, agent configuration and the access token; mount a volume here |
+| `THORLENS_BIND_ADDRESS` | `0.0.0.0` | A published port reaches the web interface and MCP, which then ask for the access token |
+| `THORLENS_INGEST_LISTEN` | `0.0.0.0:9443` | The network receiver is on |
+
+Every `serve` option can be set this way: `THORLENS_` and the option's name in
+capitals with underscores, such as `THORLENS_INGEST_SENDER_ADDRESS` for
+`--ingest-sender-address` or `THORLENS_LOG_FORMAT=json`. An option on the
+command line wins over its variable, a repeatable option takes a
+comma-separated list, and an empty variable is ignored. This works outside a
+container too. Options after the image name replace the default command, not
+the variables:
+
+```bash
+docker run -d --name thor-lens -p 8080:8080 -p 9443:9443 -v thor-lens-data:/data \
+  -e THORLENS_INGEST_SENDER_ADDRESS=lens.example.org:9443 \
+  -e THORLENS_INGEST_CASE=incident-2026-11 \
+  thor-lens
+```
+
+- **Without the receiver.** An empty `-e THORLENS_INGEST_LISTEN=` turns the
+  network receiver off, for a container that only serves imported cases.
+- **Sender address.** The setup page shows a copy-ready THOR command. The
+  container cannot know the name under which senders reach the Docker host, so
+  give it with `THORLENS_INGEST_SENDER_ADDRESS`.
+- **Only this host.** To reach the web interface and MCP from the Docker host
+  alone, without a token, publish the port on loopback and turn the token off:
+  `-p 127.0.0.1:8080:8080 -e THORLENS_NO_AUTH=true`. The receiver port can
+  still be published to the network.
+- **Sender addresses.** With Docker Desktop and some network modes the
+  receiver sees the address of Docker's gateway instead of the sender's, so
+  `THORLENS_INGEST_ALLOW_CIDR` cannot tell senders apart there; restrict the
+  published port with the host's firewall instead. Lens attributes records to
+  hosts and scans by the hostname and scan ID in the records, not by the
+  sender's address.
+- **Importing files.** Mount the logs and import them into the data volume;
+  the case then appears under **Open a case**:
+
+  ```bash
+  docker run -d --name thor-lens -p 8080:8080 -v thor-lens-data:/data -v "$PWD/logs:/import:ro" thor-lens
+  docker exec thor-lens thorlens import --log /import/host1_thor_audit.jsonl.zst --case incident-1
+  ```
+
+- **AI workers.** `thorlens-agents` and the built-in AI workers are in the
+  image. Their configuration is `/data/config/agent_config.yaml`, which
+  **Agents** in the web interface writes; the model runs elsewhere.
+- **Bind mounts.** A host directory mounted at `/data` must be writable by
+  user `10001`. A named volume needs nothing.
+- **Encryption.** Neither port is encrypted by default. Put a TLS reverse
+  proxy in front of port 8080 on a network that is not trusted, and give the
+  receiver a certificate with `THORLENS_INGEST_TLS_CERT` and
+  `THORLENS_INGEST_TLS_KEY` (see [Network ingestion](#network-ingestion)).
+- **Health.** The image's health check asks `/healthz`, which needs no token.
+
+`docker build --build-arg THORLENS_VERSION=0.7.0 -t thor-lens:0.7.0 .` sets the
+version that the binaries and the web interface show. The build needs access
+to the Go module proxy and the npm registry. The **Container image** workflow
+(`.github/workflows/container.yml`) builds the image and runs
+`.github/scripts/container-smoke-test.sh` against it on pushes to master and
+on pull requests that change the image or the pinned dependencies.
 
 ### Browser imports
 
@@ -649,7 +917,7 @@ limit are retained as diagnostics, while oversized frames are counted and
 discarded. Either makes the scans of its connection ineligible for clean
 population statistics; on a connection that carried no scan, such as a port
 probe, it is counted as noise and changes nothing. A sender that constructs
-valid THOR JSON Log v3 records can still submit them, under any host name and
+valid THOR JSON Log records can still submit them, under any host name and
 scan ID, so restrict the listener with `--ingest-allow-cidr`, host firewall
 rules, or both when the network is not trusted. Lens records the address of
 each scan's first and last sender, flags a scan fed by several addresses, and
@@ -1133,9 +1401,11 @@ Configure `.mcp.json`:
 
 ### Remote access through SSH
 
-The web server and MCP endpoint are intentionally bound to loopback. To connect
-an AI client running on another system, open an SSH tunnel from that client
-system to the machine running THOR Lens:
+The web server and MCP endpoint are bound to loopback by default. To connect
+an AI client running on another system without changing that, open an SSH
+tunnel from that client system to the machine running THOR Lens. The other way
+is [`--bind-address` with the access token](#serving-on-a-network); the tunnel
+also encrypts the connection, which the token does not:
 
 ```bash
 ssh -N -o ExitOnForwardFailure=yes \
@@ -1173,10 +1443,9 @@ tunnel port; it offers them for copying once the user and host are filled in,
 and shows the client setup command for the tunnel's local endpoint. It does
 not guess a LAN address when the browser uses loopback;
 Docker, VPN, NAT, and multi-interface systems make such guesses unreliable.
-The repository does not yet ship a Docker image or Compose configuration. A
-future container deployment must publish the web port on the Docker host before
-this tunnel can target it; the SSH destination is then the Docker host, not a
-container-internal address.
+For the [container image](#container-image), the SSH destination is the Docker
+host, not a container-internal address, and the tunnel targets the port that
+is published there.
 
 See [the complete MCP guide](docs/MCP.md#remote-access-through-ssh) for separate
 MCP-port examples and security notes.
@@ -1632,9 +1901,10 @@ MCP requests are not affected: a stale activation there keeps its own answers
 
 ### Request checks
 
-THOR Lens has no authentication and listens on loopback only. Both listeners,
-the web port and a separate `--mcp-port`, refuse the requests that a web page
-open in the analyst's browser could send by itself:
+Without an access token THOR Lens has no authentication and is reached on
+loopback only. Both listeners, the web port and a separate `--mcp-port`,
+refuse the requests that a web page open in the analyst's browser could send
+by itself:
 
 - The `Host` header must name `127.0.0.1`, `localhost` or `[::1]`. The port is
   not checked, so an SSH tunnel to another local port keeps working. Any other
@@ -1660,7 +1930,31 @@ curl -X POST -H 'X-THOR-Lens-Request: 1' -H 'Content-Type: application/json' \
 These checks are not authentication. Any user or process on the THOR Lens host
 can send these headers, so it can still call the loopback API and the MCP
 endpoint, read every case, change annotations and delete cases. Run THOR Lens
-on a host whose local users you trust.
+on a host whose local users you trust, or give it an access token.
+
+With an [access token](#serving-on-a-network) the checks change in three
+points:
+
+- Every request needs the token: as `Authorization: Bearer <token>`, as the
+  cookie `thorlens_access` of the sign-in page, or as the password of HTTP
+  Basic authentication. Without it the answer is `401` with
+  `WWW-Authenticate: Bearer` and `X-THOR-Lens-Access: token`: the sign-in page
+  for a browser that asks for a page, a JSON error on `/api` and `/mcp`. No
+  answer carries a `Basic` challenge, so a browser never shows its own login
+  dialog. `GET` and `HEAD` `/healthz` need no token.
+- `POST /sign-in` takes the token from the form of the sign-in page
+  (`token`, and `next` for the path to return to) and sets the cookie:
+  `HttpOnly`, `SameSite=Lax`, without a lifetime, and `Secure` when a reverse
+  proxy reports `X-Forwarded-Proto: https`. `POST /sign-out` removes it. Both
+  refuse a form on another site.
+- The `Host` header may name any host, because the service is reached under
+  the names of its system; a request without a `Host` still answers `403`. A
+  page on another site has no token to send.
+- An `Origin` must name the request's host under `http` or `https`, so that the
+  web interface also works behind a reverse proxy that terminates TLS.
+
+The `Sec-Fetch-Site` rule and the `X-THOR-Lens-Request` and content type rules
+apply unchanged.
 
 The web interface comes with a Content Security Policy that allows only its
 own scripts and keeps it out of other pages' frames, and every answer carries
@@ -1677,7 +1971,7 @@ Import
 THOR JSONL/JSON/LOG (plain, .gz, .zst, .zstd) -> importer -> partitioned Parquet + meta.json
 
 Receive
-THOR JSON Log v3 -> durable receive spools -> live Parquet generations
+THOR JSON Log v3 or v2 -> durable receive spools -> live Parquet generations
 
 Serve
 Parquet -> DuckDB -> HTTP API / MCP -> Web UI / LLM tools
@@ -1742,7 +2036,8 @@ different one:
 service runs. It needs no case and no request header, answers while a case
 opens or closes, and passes the same Host check as every route, so probe
 `http://127.0.0.1:8080/healthz` or `localhost`, directly or through an SSH
-tunnel. It answers `200` with a small JSON object: `status` (`ok`), `version`,
+tunnel. A service with an [access token](#serving-on-a-network) answers it
+without the token and under any host name. It answers `200` with a small JSON object: `status` (`ok`), `version`,
 `case_active`, and, when the service runs a receiver, `receiver` with its
 `lifecycle`, `health`, `transport`, `active_connections`, `receipt_paused`,
 `receipt_stopped` and `projection_status`:
@@ -1811,6 +2106,17 @@ No line of the selected files is a THOR audit trail or THOR JSON log record,
 for example a THOR text log, an HTML report, or a CSV export. The error lists
 each file with its number of lines and the detected format. Import the JSON or
 JSONL output of THOR instead.
+
+### Import rejects a THOR JSON log v1
+
+`detect format for <file>: THOR JSON log v1 is not supported: write JSON log v2
+with THOR 10 (--jsonfile --jsonv2) or scan with THOR 11` means that the file is
+a THOR 10 JSON log in the flat v1 schema: its records name `"log_version":"v1.0.0"`
+or no `log_version` at all. The import fails also when other files are imported
+with it. Scan again with THOR 10 and `--jsonfile --jsonv2`, or with THOR 11,
+and import that log; see [Supported log formats](#supported-log-formats). A v1
+record between the records of a v2 or v3 log does not fail the import: it is
+kept as an unparsed record and listed in the import diagnostics.
 
 ### Import rejects a UTF-16 file
 

@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 640" width="1200" height="640" role="img" aria-labelledby="title desc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title id="title">The two profiles of THOR Lens</title>
+  <desc id="desc">Workstation profile, in blue: an analyst imports THOR log files into THOR Lens on their own system and reaches it on 127.0.0.1 without a login, in the browser or with a local AI client. Service profile, in green: many scanned systems send their THOR logs over TCP port 9443 to THOR Lens in a container, and AI agents and browsers reach it over the network on port 8080 with the access token. Both share one core: importer, network receiver, storage and MCP tools.</desc>
+
+  <!--
+    The colors are those of the web interface (web/src/theme.ts and
+    web/src/utils/profile.ts): workstation forensicBlue, service forensicGreen.
+  -->
+  <defs>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#12cdf4"/>
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#42e925"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1200" height="640" rx="14" fill="#0b1115"/>
+
+  <text x="36" y="50" fill="#f1f5f7" font-size="24" font-weight="700">THOR Lens: two profiles, one program</text>
+  <text x="36" y="76" fill="#9fb0ba" font-size="14">A profile is what the options of thorlens serve amount to. The web interface shows it in its color.</text>
+
+  <!-- Workstation -->
+  <g>
+    <rect x="36" y="104" width="552" height="398" rx="10" fill="#111a20" stroke="#22303a"/>
+    <rect x="36" y="104" width="552" height="5" rx="2.5" fill="#12cdf4"/>
+    <rect x="60" y="130" width="132" height="26" rx="13" fill="#12cdf4" fill-opacity="0.16"/>
+    <text x="126" y="148" fill="#3ddcff" font-size="12" font-weight="700" letter-spacing="1.2" text-anchor="middle">WORKSTATION</text>
+    <text x="60" y="188" fill="#f1f5f7" font-size="18" font-weight="700">An analyst examines THOR logs</text>
+    <text x="60" y="210" fill="#9fb0ba" font-size="13">on their own system</text>
+    <text x="60" y="238" fill="#3ddcff" font-size="13" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">thorlens serve</text>
+
+    <rect x="60" y="292" width="138" height="76" rx="8" fill="#0b1115" stroke="#33434e"/>
+    <text x="129" y="322" fill="#f1f5f7" font-size="14" font-weight="600" text-anchor="middle">THOR log files</text>
+    <text x="129" y="342" fill="#9fb0ba" font-size="11.5" text-anchor="middle">audit trail, JSON v3, v2</text>
+
+    <line x1="204" y1="330" x2="246" y2="330" stroke="#12cdf4" stroke-width="2" marker-end="url(#arrow-blue)"/>
+    <text x="225" y="320" fill="#9fb0ba" font-size="11" text-anchor="middle">import</text>
+
+    <rect x="252" y="272" width="150" height="116" rx="8" fill="#12cdf4" fill-opacity="0.08" stroke="#12cdf4" stroke-width="1.5"/>
+    <text x="327" y="308" fill="#f1f5f7" font-size="16" font-weight="700" text-anchor="middle">THOR Lens</text>
+    <text x="327" y="332" fill="#3ddcff" font-size="12.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" text-anchor="middle">127.0.0.1:8080</text>
+    <text x="327" y="356" fill="#9fb0ba" font-size="12" text-anchor="middle">this system only</text>
+    <text x="327" y="373" fill="#9fb0ba" font-size="12" text-anchor="middle">no login</text>
+
+    <line x1="408" y1="306" x2="446" y2="286" stroke="#12cdf4" stroke-width="2" marker-end="url(#arrow-blue)"/>
+    <line x1="408" y1="354" x2="446" y2="374" stroke="#12cdf4" stroke-width="2" marker-end="url(#arrow-blue)"/>
+
+    <rect x="452" y="250" width="114" height="62" rx="8" fill="#0b1115" stroke="#33434e"/>
+    <text x="509" y="276" fill="#f1f5f7" font-size="14" font-weight="600" text-anchor="middle">Browser</text>
+    <text x="509" y="295" fill="#9fb0ba" font-size="11.5" text-anchor="middle">timeline, cases</text>
+
+    <rect x="452" y="348" width="114" height="62" rx="8" fill="#0b1115" stroke="#33434e"/>
+    <text x="509" y="374" fill="#f1f5f7" font-size="14" font-weight="600" text-anchor="middle">AI client</text>
+    <text x="509" y="393" fill="#9fb0ba" font-size="11.5" text-anchor="middle">MCP, same system</text>
+
+    <line x1="60" y1="436" x2="564" y2="436" stroke="#22303a"/>
+    <text x="60" y="462" fill="#9fb0ba" font-size="11.5">Evidence arrives by</text>
+    <text x="60" y="482" fill="#f1f5f7" font-size="13" font-weight="600">file import</text>
+    <text x="236" y="462" fill="#9fb0ba" font-size="11.5">Reached from</text>
+    <text x="236" y="482" fill="#f1f5f7" font-size="13" font-weight="600">this system only</text>
+    <text x="420" y="462" fill="#9fb0ba" font-size="11.5">Sign-in</text>
+    <text x="420" y="482" fill="#f1f5f7" font-size="13" font-weight="600">none</text>
+  </g>
+
+  <!-- Service -->
+  <g>
+    <rect x="612" y="104" width="552" height="398" rx="10" fill="#111a20" stroke="#22303a"/>
+    <rect x="612" y="104" width="552" height="5" rx="2.5" fill="#42e925"/>
+    <rect x="636" y="130" width="96" height="26" rx="13" fill="#42e925" fill-opacity="0.16"/>
+    <text x="684" y="148" fill="#74f54b" font-size="12" font-weight="700" letter-spacing="1.2" text-anchor="middle">SERVICE</text>
+    <text x="636" y="188" fill="#f1f5f7" font-size="18" font-weight="700">A team and AI agents work on the scans</text>
+    <text x="636" y="210" fill="#9fb0ba" font-size="13">of many systems</text>
+    <text x="636" y="238" fill="#74f54b" font-size="13" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">docker run -p 8080:8080 -p 9443:9443 thor-lens</text>
+
+    <rect x="648" y="280" width="138" height="76" rx="8" fill="#0b1115" stroke="#33434e"/>
+    <rect x="642" y="286" width="138" height="76" rx="8" fill="#0b1115" stroke="#33434e"/>
+    <rect x="636" y="292" width="138" height="76" rx="8" fill="#0b1115" stroke="#33434e"/>
+    <text x="705" y="322" fill="#f1f5f7" font-size="14" font-weight="600" text-anchor="middle">Scanned systems</text>
+    <text x="705" y="342" fill="#9fb0ba" font-size="11.5" text-anchor="middle">THOR 11, THOR 10</text>
+
+    <line x1="792" y1="330" x2="822" y2="330" stroke="#42e925" stroke-width="2" marker-end="url(#arrow-green)"/>
+    <text x="807" y="316" fill="#9fb0ba" font-size="11" text-anchor="middle">TCP</text>
+    <text x="807" y="350" fill="#74f54b" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" text-anchor="middle">9443</text>
+
+    <rect x="828" y="272" width="150" height="116" rx="8" fill="#42e925" fill-opacity="0.08" stroke="#42e925" stroke-width="1.5"/>
+    <text x="903" y="308" fill="#f1f5f7" font-size="16" font-weight="700" text-anchor="middle">THOR Lens</text>
+    <text x="903" y="332" fill="#74f54b" font-size="12.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" text-anchor="middle">receiver, one case</text>
+    <text x="903" y="356" fill="#9fb0ba" font-size="12" text-anchor="middle">port 8080</text>
+    <text x="903" y="373" fill="#9fb0ba" font-size="12" text-anchor="middle">access token</text>
+
+    <line x1="984" y1="306" x2="1022" y2="286" stroke="#42e925" stroke-width="2" marker-end="url(#arrow-green)"/>
+    <line x1="984" y1="354" x2="1022" y2="374" stroke="#42e925" stroke-width="2" marker-end="url(#arrow-green)"/>
+
+    <rect x="1028" y="250" width="114" height="62" rx="8" fill="#0b1115" stroke="#33434e"/>
+    <text x="1085" y="276" fill="#f1f5f7" font-size="14" font-weight="600" text-anchor="middle">AI agents</text>
+    <text x="1085" y="295" fill="#9fb0ba" font-size="11.5" text-anchor="middle">MCP over the net</text>
+
+    <rect x="1028" y="348" width="114" height="62" rx="8" fill="#0b1115" stroke="#33434e"/>
+    <text x="1085" y="374" fill="#f1f5f7" font-size="14" font-weight="600" text-anchor="middle">Browser</text>
+    <text x="1085" y="393" fill="#9fb0ba" font-size="11.5" text-anchor="middle">receiver, cases</text>
+
+    <line x1="636" y1="436" x2="1140" y2="436" stroke="#22303a"/>
+    <text x="636" y="462" fill="#9fb0ba" font-size="11.5">Evidence arrives by</text>
+    <text x="636" y="482" fill="#f1f5f7" font-size="13" font-weight="600">network receiver, files</text>
+    <text x="832" y="462" fill="#9fb0ba" font-size="11.5">Reached from</text>
+    <text x="832" y="482" fill="#f1f5f7" font-size="13" font-weight="600">other systems</text>
+    <text x="996" y="462" fill="#9fb0ba" font-size="11.5">Sign-in</text>
+    <text x="996" y="482" fill="#f1f5f7" font-size="13" font-weight="600">access token</text>
+  </g>
+
+  <!-- Shared core -->
+  <line x1="312" y1="502" x2="312" y2="536" stroke="#33434e" stroke-width="1.5"/>
+  <line x1="888" y1="502" x2="888" y2="536" stroke="#33434e" stroke-width="1.5"/>
+  <rect x="36" y="536" width="1128" height="68" rx="10" fill="#111a20" stroke="#33434e"/>
+  <text x="60" y="566" fill="#9fb0ba" font-size="11.5" font-weight="700" letter-spacing="1.2">SHARED CORE</text>
+  <text x="60" y="588" fill="#f1f5f7" font-size="14">Importer  ·  network receiver  ·  Parquet and DuckDB storage  ·  MCP tools  ·  web interface  ·  AI workers</text>
+  <text x="1140" y="588" fill="#9fb0ba" font-size="12.5" text-anchor="end">The same code in both profiles</text>
+</svg>

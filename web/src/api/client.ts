@@ -39,10 +39,13 @@ const DOWNLOAD_URL_LIFETIME_MS = 40_000;
 // this header, which a page on another site cannot send.
 const SETUP_REQUEST_HEADER = 'X-THOR-Lens-Request';
 const CASE_ACTIVATION_HEADER = 'Thor-Lens-Case-Activation-ID';
+// The service marks an answer it refused for the missing access token.
+const ACCESS_REQUIRED_HEADER = 'X-THOR-Lens-Access';
 
 let caseAPIBinding: { caseName: string; activationID: string } | null = null;
 const caseAPIBindingListeners = new Set<() => void>();
 const caseAPIConflictListeners = new Set<() => void>();
+const accessRequiredListeners = new Set<() => void>();
 
 export function bindCaseAPIToAppState(appState: ServerAppState): void {
   const caseName = appState.active_case?.name?.trim() || '';
@@ -76,6 +79,27 @@ export function onCaseAPIConflict(listener: () => void): () => void {
   };
 }
 
+// Calls listener when the service refuses a request for the missing access
+// token: the browser signed out in another tab, or the service was restarted
+// with another token. The root component then loads the page again, which the
+// service answers with its sign-in page.
+export function onAccessRequired(listener: () => void): () => void {
+  accessRequiredListeners.add(listener);
+  return () => {
+    accessRequiredListeners.delete(listener);
+  };
+}
+
+// Makes the service take back the cookie of its sign-in page. A form would be
+// refused: under the no-referrer policy of this page a browser posts it with
+// "Origin: null", while fetch names the origin.
+export async function signOut(): Promise<void> {
+  const response = await fetch('/sign-out', { method: 'POST', redirect: 'manual' });
+  if (response.type !== 'opaqueredirect' && !response.ok) {
+    throw new Error(`Sign out failed: ${response.status} ${response.statusText}`);
+  }
+}
+
 export async function fetchWithCaseBinding(input: RequestInfo | URL, options?: RequestInit): Promise<Response> {
   const headers = new Headers(options?.headers);
   const bound = caseAPIBinding !== null;
@@ -87,6 +111,9 @@ export async function fetchWithCaseBinding(input: RequestInfo | URL, options?: R
     headers.set(SETUP_REQUEST_HEADER, '1');
   }
   const response = await fetch(input, { ...options, headers });
+  if (response.status === 401 && response.headers.get(ACCESS_REQUIRED_HEADER)) {
+    accessRequiredListeners.forEach((listener) => listener());
+  }
   if (bound && response.status === 409) caseAPIConflictListeners.forEach((listener) => listener());
   return response;
 }

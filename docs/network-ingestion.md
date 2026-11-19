@@ -1,13 +1,16 @@
 # Network ingestion
 
-THOR Lens can receive THOR 11 JSON Log v3 records directly from THOR over a
-separate Syslog TCP or TCP-TLS listener. The receiver is optional and disabled
+THOR Lens can receive THOR 11 JSON Log v3 records, and the JSON Log v2 records
+that THOR 10 sends with `--jsonv2`, directly from THOR over a separate Syslog
+TCP or TCP-TLS listener. The receiver is optional and disabled
 when `--ingest-listen` is omitted. With no receiver configured, the setup page
 reports network receiving as disabled while file import and existing-case
-workflows continue to work normally. The browser and MCP HTTP endpoints remain
-bound to loopback. Exposing the receiver does not expose case data or MCP. An
-AI client on another system can reach MCP through the separate
-[SSH-tunnel workflow](MCP.md#remote-access-through-ssh).
+workflows continue to work normally. The browser and MCP HTTP endpoints have
+their own address, loopback unless `--bind-address` names another one.
+Exposing the receiver does not expose case data or MCP. An AI client on
+another system can reach MCP through the separate
+[SSH-tunnel workflow](MCP.md#remote-access-through-ssh), or directly at a
+service that [listens on the network with its access token](../README.md#serving-on-a-network).
 
 The receiver stores accepted records in a durable, append-only receive session
 and incrementally projects committed records into a queryable case. As soon as
@@ -118,7 +121,7 @@ is not sender authentication. Malformed or unsupported traffic is not imported
 as evidence: rejected frames within the 4 MiB record limit are retained in
 diagnostic envelopes, and oversized frames are counted and discarded (see
 [Sender provenance](#sender-provenance) for what they change). A sender that
-constructs valid THOR JSON Log v3 records can still submit them, under any host
+constructs valid THOR JSON Log records can still submit them, under any host
 name and scan ID, including the finish marker and Report totals that make a
 scan look complete. Received records can also contain sensitive host, file,
 process, account, and detection data. Use source CIDRs, host firewall rules, or
@@ -247,6 +250,17 @@ executable path and other scan options can stay as usual. `-s` and `--syslog`
 are aliases for `--remote-log`, so the equivalent target option is
 `--syslog lens.example.org:9443:JSON:TCPTLS`.
 
+THOR 10 names the option `--syslog` and sends the flat JSON Log v1 unless
+`--jsonv2` is given, which the receiver rejects; send v2:
+
+```bash
+sudo ./thor-linux-64 --syslog 192.168.178.36:9443:JSON:TCP --jsonv2
+```
+
+A receiver takes THOR 10 and THOR 11 scans side by side in one case. See
+[JSON Log v2](#json-log-v2) for what differs. The setup page shows the THOR 11
+command only.
+
 `SYSLOGJSON` is accepted as well. THOR Lens handles newline-delimited TCP
 framing and RFC 6587 octet-counted frames. Digits are an RFC 6587 length only
 when a space follows them. A line of digits alone is a newline-delimited frame,
@@ -266,10 +280,11 @@ The setup page keeps four questions separate:
 - **Connection and record activity**: whether a sender is connected, and
   separately whether Lens received a record recently. A quiet connection is
   never presented as proof that data or scan work is progressing.
-- **Completion evidence**: THOR Lens observed the exact structured THOR 11
-  `Thor Scan finished` message for every identified scan.
+- **Completion evidence**: THOR Lens observed the exact structured
+  `Thor Scan finished` message, with its end time, for every identified scan.
 - **Coverage**: THOR's reported Assessment and pre-footer Message totals match
-  the records received by Lens.
+  the records received by Lens. For a v2 scan these are THOR's totals of
+  alerts, warnings, notices and errors.
 - **Receiver health**: Lens recorded no warning that no single scan carries,
   or the analyst acknowledged it. A warning that a scan carries, such as a
   rejected frame on its connection, shows on that scan and makes only it
@@ -306,12 +321,43 @@ attempt rather than as partial host coverage. A host with no successful complete
 scan still produces a prominent partial-host warning. In either case, missing
 findings from the incomplete attempt itself are not negative evidence.
 
+## JSON Log v2
+
+THOR 10 sends JSON Log v2 with `--jsonv2`. A v2 record has no `type` and no
+`meta` object: `time`, `hostname`, `level`, `module`, `message` and `scanid`
+are top-level fields, next to the fields of the module that wrote the record.
+The receiver reads it this way:
+
+- **Identity.** `hostname` and `scanid` name the scan. A record with
+  `log_version` `v2.x` and no `module` is rejected like any other frame that
+  holds no THOR record.
+- **Findings and messages.** A record at the level `Alert`, `Warning` or
+  `Notice` counts as a finding, with or without a score, because THOR's own
+  totals count it so. Every other record is a message.
+- **Completion evidence.** The `Report` record `Thor Scan finished` at level
+  `Info` with a readable `end_time` and `time`, as for v3.
+- **Coverage.** The `Report` records `Results` and `Thor Scan finished` name
+  the totals `alerts`, `warnings`, `notices` and `errors`. Lens compares them
+  with the records it received at these levels; the errors are counted up to
+  the `Results` record. A report whose totals cannot be read leaves the
+  coverage unknown.
+
+A received v2 scan therefore reaches the same states as a v3 scan, and a
+complete one is eligible for population analysis. What the events hold is
+limited as for a v2 file import: one event per record at the time THOR logged
+it, with the module as its object type (see
+[Supported log formats](../README.md#supported-log-formats)).
+
+This follows the v2 logs that THOR 11 writes in its legacy format. It has not
+been tested against a THOR 10 installation; if THOR 10 counts its totals
+differently, its scans show **count mismatch** and need a partial seal.
+
 ## Session and storage model
 
 One configured receiver represents one future case and can contain many hosts,
 connections, and scan IDs. Records are grouped by the v3 `meta.hostname` and
-`meta.scan_id`, so a reconnect continues the same logical source while a new
-scan ID creates a new source.
+`meta.scan_id`, or the v2 top-level `hostname` and `scanid`, so a reconnect
+continues the same logical source while a new scan ID creates a new source.
 
 The destination case is fixed when the service starts. If `--ingest-case` is
 omitted, Lens resumes one unfinished automatically managed receive session,
@@ -482,7 +528,18 @@ Lens collects committed records into larger batches instead of publishing one
 per checkpoint: it publishes the waiting records once they amount to 4 MiB, or
 5 seconds after it first found them waiting, whichever comes first. Each batch
 writes one Parquet file per month its events fall into, and every query reads
-every file, so fewer, larger batches keep a long-running case fast. A record
+every file, so fewer, larger batches keep a long-running case fast. A case
+that receives a trickle for hours still collects a batch every few seconds.
+Lens therefore compacts an open case while it receives: once the case has 64
+batches more than a compaction leaves, it projects the receive session again
+into as few batches as one projection writes and swaps them in at once, as a
+seal does. Queries and receipt go on meanwhile; records received during a
+compaction become queryable after it. Because a compaction reads the whole
+session, the next one waits ten times as long as the last one took, and a
+minute at least. It needs free disk space for a second copy of the case's
+events; one that fails is logged and tried again later, and the case stays as
+it is. See [Sizing a receiver case](operations.md#sizing-a-receiver-case) for
+what this means for query times. A record
 therefore becomes queryable up to about 5 seconds after its checkpoint, plus
 the time to normalize the batch; until then the **Network receiver** tab counts
 it as processing. The first batch of a case is published at once, so the case
@@ -785,7 +842,8 @@ the separate TCP/TLS listener, not to the HTTP API.
 
 ## Current boundaries
 
-- Input is limited to THOR JSON Log v3 (`v3.x`) records.
+- Input is limited to THOR JSON Log v3 (`v3.x`) and v2 (`v2.x`) records.
+  JSON Log v1, text, CEF and key-value Syslog are rejected.
 - Records become queryable after their durable receive checkpoint has been
   normalized into an immutable live batch, up to about 5 seconds after the
   checkpoint (see above). They are not exposed from an uncommitted socket

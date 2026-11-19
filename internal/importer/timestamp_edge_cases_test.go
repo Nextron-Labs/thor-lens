@@ -33,7 +33,7 @@ var edgeCaseStructuredForms = []edgeCaseForm{
 		return `{"log_version":"v3.0.0","type":"THOR assessment","meta":{"time":"2026-10-04T08:01:00Z","hostname":"HOST1","module":"Filescan","scan_id":"scan-1"},"message":"File assessment","subject":{"type":"file","path":"C:\\a.txt","file_times":{"modified":"` + value + `"}}}`
 	}},
 	{"standard v2", FormatThorLog, "LOGGED", func(value string) string {
-		return `{"time":"` + value + `","hostname":"HOST1","level":"Info","module":"Filescan","message":"File assessment"}`
+		return `{"time":"` + value + `","hostname":"HOST1","level":"Info","module":"Filescan","message":"File assessment","log_version":"v2.0.0"}`
 	}},
 	{"log line object time", FormatAuditTrail, "LOG_TIME", func(value string) string {
 		return `{"id":"l","object":{"type":"log line","line_index":1,"time":"` + value + `","line":"no time here"},"timestamps":{},"reasons":null,"references":null}`
