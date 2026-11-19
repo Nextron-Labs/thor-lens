@@ -105,6 +105,10 @@ Example project-level `.mcp.json`:
 }
 ```
 
+A client whose model has a small context window adds `?catalogue=read` or
+`?catalogue=triage` to this URL and is then listed fewer tools; see
+[Shorter catalogues](#shorter-catalogues).
+
 A positive `--mcp-port <port>` that differs from the web port moves all MCP
 routes to a real, separate HTTP listener on that port, on loopback unless
 `--bind-address` names another address. The routes
@@ -343,6 +347,10 @@ absolute `http://127.0.0.1:<server port>/mcp/message?...`, which sent a client
 behind such a tunnel to the wrong port; the MCP SDKs, and mcp-go's client,
 refuse an endpoint whose host or port differs from the stream's, so such a
 client, or one that connected to `localhost`, could not start a session.
+
+The stream URL takes the `catalogue` parameter of
+[Shorter catalogues](#shorter-catalogues), `/mcp/sse?catalogue=triage`; the
+`endpoint` event then carries it, after the session ID, to every message.
 
 Prefer `/mcp` for new client configurations.
 
@@ -755,6 +763,61 @@ groups: `condition.exclude` takes the same groups, and each condition of
 every tool, because a tool checks its arguments against the schema it
 publishes. A test bounds the response at 100,000 bytes, so the catalogue does
 not grow unnoticed.
+
+#### Shorter catalogues
+
+That leaves 98 KB, which is most of a small context window. A client whose
+model has one names a shorter catalogue in the URL of the endpoint it
+configures, as it names `max_bytes` in a call: only the client knows its
+window, and one service answers a small model and a large one side by side.
+
+```json
+{
+  "mcpServers": {
+    "thor-lens": {
+      "type": "http",
+      "url": "http://127.0.0.1:8080/mcp?catalogue=triage"
+    }
+  }
+}
+```
+
+| `catalogue` | `tools/list` publishes | Tools | Size |
+|---|---|--:|--:|
+| `full`, or no parameter | Every tool, the population tools with their output schemas | 50 | 98 KB |
+| `read` | The tools that change nothing, without output schemas | 35 | 49 KB |
+| `triage` | The read tools for a first pass over a case, without output schemas | 18 | 31 KB |
+
+The `triage` catalogue lists `get_case_info` and `get_schema`; the event
+queries `search_events`, `get_high_score_events`, `get_event`,
+`get_events_by_ids`, `get_events_around_time`, `find_related_events` and
+`get_log_line_neighborhood`; the population tools `get_event_statistics`,
+`count_conditions`, `find_hosts`, `get_host` and `list_scans`; and the counts
+`get_hostname_counts`, `get_object_type_counts`, `get_time_buckets` and
+`get_top_entities`. No description in it names a tool outside it.
+
+A catalogue is a listing, not access control. It changes what `tools/list`
+publishes and nothing else: every tool keeps answering `tools/call` with the
+same arguments and the same result, whatever the URL says. The built-in agents
+call tools by name and are not affected. A client that must not write needs
+its own approval rules, which read the [tool annotations](#tool-annotations).
+
+Without an output schema the population tools return the same payload, as JSON
+text and as `structuredContent`; a client that was given no schema does not
+validate it. A client that hands its model only the name, the description and
+the input schema of each tool, the form of a function definition, never put
+the output schemas into the prompt. For it the saving is that of the shorter
+list alone: those three parts take 64 KB for `full`, 45 KB for `read` and
+29 KB for `triage`.
+
+The value matches without regard to case, and an empty one means `full`. Any
+other value, or two different ones, is refused with HTTP 400 and the message
+`the catalogue parameter of the MCP endpoint URL must be one of full, read,
+triage`, before a session starts, so a misspelled URL does not quietly get the
+full catalogue. The parameter is read from every request, so a client sends
+every request of a session to the URL it configured, as MCP clients do. The
+legacy SSE transport takes it on the stream URL. Stdio has no URL and
+publishes the full catalogue.
 
 ### Case and schema
 
