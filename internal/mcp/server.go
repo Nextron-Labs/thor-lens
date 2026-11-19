@@ -118,6 +118,8 @@ func NewHandlerWithCaseActivationID(
 		server.WithToolCapabilities(false),
 		server.WithResourceCapabilities(false, false),
 		server.WithInstructions(serverInstructions),
+		// A request whose URL names a catalogue gets a shorter tools/list.
+		server.WithToolFilter(publishCatalogue),
 		// The first registered middleware is the outermost one. Recovery goes
 		// first so a panic anywhere below it, including the lifecycle wrapper
 		// and addTool, becomes a JSON-RPC error after the deferred lease and
@@ -239,8 +241,11 @@ func (h *Handler) ServeSSE() http.Handler {
 		server.WithSSEEndpoint("/sse"),
 		server.WithMessageEndpoint("/message"),
 		server.WithUseFullURLForMessageEndpoint(false),
+		// The catalogue parameter of the stream's URL reaches the messages of
+		// the session, which the client posts to the endpoint it is sent.
+		server.WithAppendQueryToMessageEndpoint(),
 	)
-	limited := limitRequestBody(transport)
+	limited := limitRequestBody(selectCatalogue(transport))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w = sameOriginResponseWriter{w}
 		if r.Method == http.MethodPost {
@@ -327,12 +332,14 @@ func writeTransportError(w http.ResponseWriter, status int, message string) {
 
 // ServeHTTP returns the Streamable HTTP transport. Its sessions last as long
 // as the handler's case activation (requireSession). A request body may take
-// at most maxRequestBodyBytes.
+// at most maxRequestBodyBytes. The catalogue parameter of the URL selects what
+// tools/list publishes (selectCatalogue); it is checked before a session
+// starts.
 func (h *Handler) ServeHTTP() http.Handler {
-	return limitRequestBody(h.requireSession(server.NewStreamableHTTPServer(h.server,
+	return limitRequestBody(selectCatalogue(h.requireSession(server.NewStreamableHTTPServer(h.server,
 		server.WithStateLess(true), // requireSession checks the sessions; mcp-go keeps none
 		server.WithEndpointPath("/mcp"),
-	)))
+	))))
 }
 
 // RunStdio runs the MCP server in stdio mode (blocking)

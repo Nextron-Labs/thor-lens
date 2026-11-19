@@ -40,7 +40,7 @@ func (h *Handler) analystWindow(now time.Time) analystWindowInfo {
 // tools.
 func countWindowArgument() mcp.ToolOption {
 	return mcp.WithString("window",
-		mcp.Description(`Date window: "all" (default) counts every row; "analyst" counts only the untimed rows and the rows dated inside the analyst's Timeline window (get_case_info analyst_window), as the web UI's default view does`),
+		mcp.Description("all (default) counts every row; analyst only the untimed rows and those dated inside the analyst's Timeline window (get_case_info analyst_window), as the web UI's default view does"),
 		mcp.Enum(windowAll, windowAnalyst))
 }
 

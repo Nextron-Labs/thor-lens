@@ -149,7 +149,8 @@ type responseBudgetCut struct {
 
 // declareBudgetArguments adds max_bytes to a read tool, on_overflow when the
 // tool can return less, and detail when it lists event summaries. The
-// descriptions are short because tools/list repeats them for every tool.
+// descriptions are short because tools/list repeats them for every tool: they
+// leave the range and the values to the schema beside them.
 func declareBudgetArguments(tool *mcpgo.Tool) {
 	if toolClassByName[tool.Name] != readClass {
 		return
@@ -160,16 +161,16 @@ func declareBudgetArguments(tool *mcpgo.Tool) {
 		overflow = "see on_overflow"
 	}
 	mcpgo.WithNumber("max_bytes",
-		mcpgo.Description(fmt.Sprintf("Largest reply in bytes (%d-%d); %s.", minResponseBudgetBytes, maxResponseBudgetBytes, overflow)),
+		mcpgo.Description("Largest reply in bytes; "+overflow+"."),
 		integerArgument(), mcpgo.Min(minResponseBudgetBytes), mcpgo.Max(maxResponseBudgetBytes))(tool)
 	if plan.partial() {
 		mcpgo.WithString("on_overflow",
-			mcpgo.Description("partial (default): a reply over max_bytes is cut and response_budget says how; reject: it is refused with a hint."),
+			mcpgo.Description("partial (default) cuts a reply over max_bytes and says how in response_budget; reject refuses it."),
 			mcpgo.Enum(overflowPartial, overflowReject))(tool)
 	}
 	if plan.detail {
 		mcpgo.WithString("detail",
-			mcpgo.Description("compact leaves scan and source metadata out of each event and cuts long titles; full is the default."),
+			mcpgo.Description("compact omits the scan and source metadata of each event and cuts long titles (default full)."),
 			mcpgo.Enum(detailFull, detailCompact))(tool)
 	}
 }
