@@ -29,6 +29,7 @@ import { profileAccent, type ServiceProfile } from '../utils/profile';
 import { useProfile } from '../utils/profileContext';
 import { CaseCloseImpact } from './CaseCloseImpact';
 import { ProfileBadge } from './ProfileBadge';
+import { SignOutButton } from './SignOutButton';
 import { SwitchCaseModal } from './SwitchCaseModal';
 
 interface HeaderProps {
@@ -277,6 +278,7 @@ export function Header({
           >
             <IconSettings size={16} />
           </ActionIcon>
+          <SignOutButton />
         </Group>
       </Group>
 

@@ -92,8 +92,8 @@ Profiles:
 Network access:
   - --bind-address 0.0.0.0 makes the web interface and MCP reachable from
     other systems, as a container needs it. Every request then needs the
-    access token: a browser asks for it as the password of its login dialog,
-    MCP clients send "Authorization: Bearer <token>"
+    access token: a browser asks for it on a sign-in page, MCP clients send
+    "Authorization: Bearer <token>"
   - The token comes from THORLENS_AUTH_TOKEN, from --auth-token-file, or
     from <data-dir>/config/auth-token, which serve writes with a new token
     and prints once when the file is missing
@@ -123,7 +123,7 @@ func init() {
 	serveCmd.Flags().StringVar(&serveCasesDir, "cases-dir", "", "Directory containing cases and receiving browser imports (default: <data-dir>/cases)")
 	serveCmd.Flags().IntVarP(&servePort, "port", "p", 8080, "HTTP server port")
 	serveCmd.Flags().StringVar(&serveBindAddress, "bind-address", "127.0.0.1", "IP address the web interface and MCP listen on; 0.0.0.0 or :: for every interface, as in a container. Any address beyond loopback needs the access token")
-	serveCmd.Flags().StringVar(&serveAuthTokenFile, "auth-token-file", "", "File with the access token every request must carry, as a bearer token or as the password of the browser's login dialog (at least 16 characters; "+server.AccessTokenEnv+" in the environment sets it too). Default beyond loopback: <data-dir>/config/auth-token, written with a new token when it is missing")
+	serveCmd.Flags().StringVar(&serveAuthTokenFile, "auth-token-file", "", "File with the access token every request must carry, as a bearer token or from the sign-in page of the web interface (at least 16 characters; "+server.AccessTokenEnv+" in the environment sets it too). Default beyond loopback: <data-dir>/config/auth-token, written with a new token when it is missing")
 	serveCmd.Flags().BoolVar(&serveNoAuth, "no-auth", false, "Serve a --bind-address beyond loopback without the access token. Only requests addressed to 127.0.0.1 or localhost are answered, as through a published container port (-p 127.0.0.1:8080:8080) or an SSH tunnel")
 	serveCmd.Flags().BoolVar(&serveMCPStdio, "mcp-stdio", false, "Enable MCP server over stdio for compatible MCP clients. When enabled, only MCP is available, no HTTP server.")
 	serveCmd.Flags().IntVar(&serveMCPPort, "mcp-port", -1, "MCP HTTP port (default=same as the web UI, 0=disabled, N=separate port on --bind-address). Preferred endpoint: http://127.0.0.1:<port>/mcp")
@@ -361,12 +361,12 @@ func printServeBanner(stdout, stderr io.Writer, cfg server.Config, receiver *ser
 			fmt.Fprintf(stdout, "   MCP legacy SSE: %s/sse\n", endpoint)
 		}
 	}
+	printAccessToken(stdout, cfg)
 	fmt.Fprintln(stdout)
 }
 
-// printServeAddress prints where the web interface listens and what a
-// request needs. It shows a newly written access token, once, and otherwise
-// only where the token comes from.
+// printServeAddress prints where the web interface listens, the profile and
+// whether a request needs the access token; printAccessToken explains it.
 func printServeAddress(stdout io.Writer, cfg server.Config) {
 	bind := strings.TrimSpace(cfg.BindAddress)
 	if bind == "" {
@@ -392,17 +392,37 @@ func printServeAddress(stdout io.Writer, cfg server.Config) {
 
 	switch {
 	case cfg.Access.Required:
-		fmt.Fprintln(stdout, "   Access: token required. Browser: any user name, the token as password. MCP and API: Authorization: Bearer <token>")
-		switch {
-		case cfg.Access.Generated:
-			fmt.Fprintf(stdout, "   Access token: %s (new, saved in %s)\n", cfg.AuthToken, cfg.Access.TokenFile)
-		case cfg.Access.TokenFile != "":
-			fmt.Fprintf(stdout, "   Access token: in %s\n", cfg.Access.TokenFile)
-		default:
-			fmt.Fprintf(stdout, "   Access token: from %s\n", server.AccessTokenEnv)
-		}
+		fmt.Fprintln(stdout, "   Access: the web interface, the API and MCP need the access token (see below)")
 	case beyondLoopback:
 		fmt.Fprintln(stdout, "   Access: no token (--no-auth). Only requests addressed to 127.0.0.1 or localhost are answered")
+	}
+}
+
+// printAccessToken ends the banner of a service with an access token with
+// what the token is and how a browser and a client present it. It shows the
+// token itself only when this start wrote it, once, and otherwise where it
+// is kept.
+func printAccessToken(stdout io.Writer, cfg server.Config) {
+	if !cfg.Access.Required {
+		return
+	}
+	fmt.Fprintln(stdout)
+	switch {
+	case cfg.Access.Generated:
+		fmt.Fprintln(stdout, "   Access token (new, shown only this once):")
+		fmt.Fprintln(stdout)
+		fmt.Fprintf(stdout, "       %s\n", cfg.AuthToken)
+		fmt.Fprintln(stdout)
+	case cfg.Access.TokenFile != "":
+		fmt.Fprintf(stdout, "   Access token: not shown again, it is kept in %s\n", cfg.Access.TokenFile)
+	default:
+		fmt.Fprintf(stdout, "   Access token: the one set in %s\n", server.AccessTokenEnv)
+	}
+	fmt.Fprintln(stdout, "   The access token is the password of this service. There is no user name.")
+	fmt.Fprintln(stdout, "     Browser:   open the URL and paste the token on the sign-in page")
+	fmt.Fprintln(stdout, "     MCP, API:  send the header \"Authorization: Bearer <token>\"")
+	if cfg.Access.Generated {
+		fmt.Fprintf(stdout, "     Later:     it is kept in %s; delete that file and restart for a new token\n", cfg.Access.TokenFile)
 	}
 }
 

@@ -9,3 +9,11 @@ export const ProfileContext = createContext<ServiceProfile>('workstation');
 export function useProfile(): ServiceProfile {
   return useContext(ProfileContext);
 }
+
+// Whether this THOR Lens asks for its access token. A browser then holds the
+// cookie of the sign-in page, which the page can give back by signing out.
+export const TokenAccessContext = createContext(false);
+
+export function useTokenAccess(): boolean {
+  return useContext(TokenAccessContext);
+}

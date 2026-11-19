@@ -75,14 +75,31 @@ docker exec "${name}" thorlens-agents --version | grep --fixed-strings 'thorlens
 # The first start writes the access token and shows it once.
 token="$(docker exec "${name}" cat /data/config/auth-token)"
 [[ "${#token}" -ge 40 ]] || fail "the generated access token is shorter than 40 characters"
-docker logs "${name}" 2>&1 | grep --fixed-strings "Access token: ${token} (new, saved in /data/config/auth-token)" >/dev/null ||
-  fail "the start banner does not show the new access token"
+banner="$(docker logs "${name}" 2>&1)"
+grep --fixed-strings --line-regexp "       ${token}" <<<"${banner}" >/dev/null ||
+  fail "the start banner does not show the new access token on a line of its own"
+grep --fixed-strings "Access token (new, shown only this once):" <<<"${banner}" >/dev/null ||
+  fail "the start banner does not say that the token is new"
+grep --fixed-strings "Browser:   open the URL and paste the token on the sign-in page" <<<"${banner}" >/dev/null ||
+  fail "the start banner does not say how a browser presents the token"
 
 [[ "$(http_status "${base}/")" == 401 ]] || fail "the web interface answers without the access token"
 [[ "$(http_status "${base}/api/app-state")" == 401 ]] || fail "the API answers without the access token"
 [[ "$(http_status --request POST "${base}/mcp")" == 401 ]] || fail "MCP answers without the access token"
 [[ "$(http_status --user "analyst:${token}" "${base}/")" == 200 ]] ||
   fail "the web interface refuses the access token as the password"
+
+# A browser gets the sign-in page and, for the token, a cookie.
+curl --silent --header 'Accept: text/html' "${base}/" | grep --fixed-strings 'Sign in with the access token' >/dev/null ||
+  fail "a browser without the token does not get the sign-in page"
+cookies="$(mktemp)"
+[[ "$(http_status --cookie-jar "${cookies}" --data-urlencode 'token=not-the-token-0000000' "${base}/sign-in")" == 401 ]] ||
+  fail "the sign-in page accepts a wrong token"
+[[ "$(http_status --cookie-jar "${cookies}" --data-urlencode "token=${token}" --data-urlencode 'next=/' "${base}/sign-in")" == 303 ]] ||
+  fail "the sign-in page refuses the access token"
+[[ "$(http_status --cookie "${cookies}" "${base}/api/app-state")" == 200 ]] ||
+  fail "the API refuses the cookie of the sign-in page"
+rm -f "${cookies}"
 
 authorization="Authorization: Bearer ${token}"
 app_state="$(curl --silent --fail --header "${authorization}" "${base}/api/app-state")"

@@ -49,9 +49,10 @@ func guardRequests(next http.Handler) http.Handler {
 //
 //   - the Host may be any name or address at which the service is reached,
 //     because a DNS-rebinding page has no token to send;
-//   - every request needs the token, as a bearer token or as the password of
-//     HTTP Basic authentication, except GET and HEAD /healthz, which holds no
-//     case data and which a container health check asks without one;
+//   - every request needs the token: as a bearer token, as the cookie that a
+//     browser gets for it on the sign-in page (/sign-in, see serveSignIn), or
+//     as the password of HTTP Basic authentication. GET and HEAD /healthz
+//     need none: it holds no case data and a container health check asks it;
 //   - an Origin must name the request's Host under either scheme, so that
 //     the UI also works behind a reverse proxy that terminates TLS.
 //
@@ -94,6 +95,10 @@ func guardRequestsFor(access accessPolicy, next http.Handler) http.Handler {
 				writeError(w, http.StatusForbidden, "requests from another site are not accepted")
 				return
 			}
+		}
+		if access.requiresToken() && (r.URL.Path == signInPath || r.URL.Path == signOutPath) {
+			access.serveSignIn(w, r)
+			return
 		}
 		if !access.authorized(r) && !isHealthProbe(r) {
 			access.challenge(w, r)

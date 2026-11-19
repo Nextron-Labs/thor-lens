@@ -632,8 +632,11 @@ shared secret without user accounts:
   the start banner. Later starts read the same file, so configured clients
   keep working; delete the file to get a new token. A token you supply needs
   at least 16 characters and no blanks.
-- **Browser.** The browser shows its login dialog. Enter any user name and the
-  token as the password.
+- **Browser.** The service answers with its sign-in page, which has one field
+  for the token; there is no user name. The browser then holds a cookie that
+  stands for the token until it is closed or until **Sign out** in the header
+  of the web interface. The cookie is derived from the token and is not the
+  token itself.
 - **MCP clients and scripts.** Send `Authorization: Bearer <token>`. The
   **Connect AI** tab shows the setup command for Codex, Claude Code and other
   clients; they read the token from `THORLENS_AUTH_TOKEN` in their own
@@ -643,19 +646,36 @@ shared secret without user accounts:
   curl -H "Authorization: Bearer $THORLENS_AUTH_TOKEN" http://lens.example.org:8080/api/app-state
   ```
 
+  A tool that can only send HTTP Basic authentication, such as `curl -u`, may
+  send the token as the password, with any user name.
+
 - **Built-in AI workers** get the token from the service. `thorlens-agents run
   --server http://lens.example.org:8080/mcp` reads it from
   `THORLENS_AUTH_TOKEN`.
 - **`GET /healthz`** answers without the token, so a container health check
   needs none; it holds no case data.
 
-The start banner says which of these applies, for example:
+The start banner ends with the token and how to present it. The start that
+writes a new token shows it, on a line of its own:
 
 ```text
    URL:  http://<address of this system>:8080 (listening on every interface, 0.0.0.0:8080)
-   Access: token required. Browser: any user name, the token as password. MCP and API: Authorization: Bearer <token>
-   Access token: in /data/config/auth-token
+   Profile: service (the web interface and MCP are reachable from other systems)
+   Access: the web interface, the API and MCP need the access token (see below)
+   …
+
+   Access token (new, shown only this once):
+
+       kT3v…the token…9wQ
+
+   The access token is the password of this service. There is no user name.
+     Browser:   open the URL and paste the token on the sign-in page
+     MCP, API:  send the header "Authorization: Bearer <token>"
+     Later:     it is kept in /data/config/auth-token; delete that file and restart for a new token
 ```
+
+A later start names only the file, or `THORLENS_AUTH_TOKEN`, in place of the
+token.
 
 The token is the only protection of the cases: whoever has it can read every
 case, change annotations and delete cases. Lens does not count or slow down
@@ -688,8 +708,7 @@ docker logs thor-lens
 The start banner in the log shows the new [access token](#serving-on-a-network)
 once. Later, read it with `docker exec thor-lens cat /data/config/auth-token`,
 or set your own with `-e THORLENS_AUTH_TOKEN=<token>`. Open
-`http://<docker host>:8080`, enter any user name and the token as the password,
-and connect AI clients to `http://<docker host>:8080/mcp` as the **Connect AI**
+`http://<docker host>:8080`, paste the token on the sign-in page, and connect AI clients to `http://<docker host>:8080/mcp` as the **Connect AI**
 tab shows.
 
 | Port | Purpose | Who needs it |
@@ -1914,10 +1933,18 @@ on a host whose local users you trust, or give it an access token.
 With an [access token](#serving-on-a-network) the checks change in three
 points:
 
-- Every request needs the token, as `Authorization: Bearer <token>` or as the
-  password of HTTP Basic authentication; without it the answer is `401` with a
-  `WWW-Authenticate` challenge (`Basic`, on `/mcp` `Bearer`). `GET` and `HEAD`
-  `/healthz` need none.
+- Every request needs the token: as `Authorization: Bearer <token>`, as the
+  cookie `thorlens_access` of the sign-in page, or as the password of HTTP
+  Basic authentication. Without it the answer is `401` with
+  `WWW-Authenticate: Bearer` and `X-THOR-Lens-Access: token`: the sign-in page
+  for a browser that asks for a page, a JSON error on `/api` and `/mcp`. No
+  answer carries a `Basic` challenge, so a browser never shows its own login
+  dialog. `GET` and `HEAD` `/healthz` need no token.
+- `POST /sign-in` takes the token from the form of the sign-in page
+  (`token`, and `next` for the path to return to) and sets the cookie:
+  `HttpOnly`, `SameSite=Lax`, without a lifetime, and `Secure` when a reverse
+  proxy reports `X-Forwarded-Proto: https`. `POST /sign-out` removes it. Both
+  refuse a form on another site.
 - The `Host` header may name any host, because the service is reached under
   the names of its system; a request without a `Host` still answers `403`. A
   page on another site has no token to send.

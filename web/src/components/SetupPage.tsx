@@ -54,6 +54,7 @@ import { RemoveCaseModal } from './RemoveCaseModal';
 import { ConnectAIPanel } from './ConnectAIPanel';
 import { CaseList, type CaseRemovalNotice } from './CaseList';
 import { ProfileBadge } from './ProfileBadge';
+import { SignOutButton } from './SignOutButton';
 import { RoleAlert } from './RoleAlert';
 
 export type SetupTab = 'import' | 'cases' | 'receiver' | 'mcp';
@@ -538,7 +539,10 @@ export function SetupPage({
               />
               <Badge variant="outline" size="xs" color="gray">v{APP_VERSION}</Badge>
             </Group>
-            <ProfileBadge profile={profile} size="md" />
+            <Group gap="xs" wrap="nowrap">
+              <ProfileBadge profile={profile} size="md" />
+              <SignOutButton />
+            </Group>
           </Group>
         </Container>
       </Box>

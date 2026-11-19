@@ -4,12 +4,12 @@ import { IconAlertCircle, IconRefresh } from '@tabler/icons-react';
 import App, { type ViewMode } from './App';
 import { SetupPage, type SetupTab } from './components/SetupPage';
 import type { CaseRemovalNotice } from './components/CaseList';
-import { activateCase, bindCaseAPIToAppState, closeCase, getAppState } from './api/client';
+import { activateCase, bindCaseAPIToAppState, closeCase, getAppState, onAccessRequired } from './api/client';
 import type { ServerAppState } from './api/types';
 import { createDetailsMemories, DetailsMemoryContext } from './hooks/useAnnotationDrafts';
 import { useUnloadGuard } from './hooks/useUnloadGuard';
 import { resolveProfile } from './utils/profile';
-import { ProfileContext } from './utils/profileContext';
+import { ProfileContext, TokenAccessContext } from './utils/profileContext';
 import { readableError } from './utils/setupImport';
 import { parseUrlState, type UrlState } from './utils/urlState';
 
@@ -243,27 +243,32 @@ export default function RootApp() {
     return () => controller.abort();
   }, [reloadVersion, showAppState]);
 
+  // The service asks for its access token again: show its sign-in page.
+  useEffect(() => onAccessRequired(() => window.location.reload()), []);
+
   if (bootstrap.status === 'ready') {
     const caseName = bootstrap.appState.active_case?.name || bootstrap.caseKey;
     return (
       <ProfileContext.Provider value={resolveProfile(bootstrap.appState.profile, bootstrap.appState.mcp)}>
-        <DetailsMemoryContext.Provider value={detailsMemories.of(caseName)}>
-          <App
-            key={`${bootstrap.caseKey}:${bootstrap.appState.mcp?.case_activation_id || 'unbound'}`}
-            activeCaseName={caseName}
-            caseActivationID={bootstrap.appState.mcp?.case_activation_id || ''}
-            initialView={bootstrap.initialView}
-            initialUrlState={bootstrap.initialUrlState}
-            notice={bootstrap.notice}
-            onCloseCase={(caseActivationID) => handleCloseCase(caseActivationID, caseName, 'cases')}
-            onSwitchCase={(caseActivationID, targetCaseName) => handleSwitchCase(
-              caseActivationID,
-              caseName,
-              targetCaseName,
-            )}
-            onServiceCaseChanged={(appState) => handleServiceCaseChanged(appState, caseName)}
-          />
-        </DetailsMemoryContext.Provider>
+        <TokenAccessContext.Provider value={bootstrap.appState.mcp?.authentication === 'token'}>
+          <DetailsMemoryContext.Provider value={detailsMemories.of(caseName)}>
+            <App
+              key={`${bootstrap.caseKey}:${bootstrap.appState.mcp?.case_activation_id || 'unbound'}`}
+              activeCaseName={caseName}
+              caseActivationID={bootstrap.appState.mcp?.case_activation_id || ''}
+              initialView={bootstrap.initialView}
+              initialUrlState={bootstrap.initialUrlState}
+              notice={bootstrap.notice}
+              onCloseCase={(caseActivationID) => handleCloseCase(caseActivationID, caseName, 'cases')}
+              onSwitchCase={(caseActivationID, targetCaseName) => handleSwitchCase(
+                caseActivationID,
+                caseName,
+                targetCaseName,
+              )}
+              onServiceCaseChanged={(appState) => handleServiceCaseChanged(appState, caseName)}
+            />
+          </DetailsMemoryContext.Provider>
+        </TokenAccessContext.Provider>
       </ProfileContext.Provider>
     );
   }
@@ -271,15 +276,17 @@ export default function RootApp() {
   if (bootstrap.status === 'setup') {
     return (
       <ProfileContext.Provider value={resolveProfile(bootstrap.appState.profile, bootstrap.appState.mcp)}>
-        <SetupPage
-          initialImport={bootstrap.appState.active_import}
-          initialIngestion={bootstrap.appState.ingestion}
-          initialMCP={bootstrap.appState.mcp}
-          initialActiveCase={bootstrap.appState.active_case}
-          initialTab={setupInitialTab}
-          initialCaseNotice={setupCaseNotice}
-          onReady={handleOpenAnalysis}
-        />
+        <TokenAccessContext.Provider value={bootstrap.appState.mcp?.authentication === 'token'}>
+          <SetupPage
+            initialImport={bootstrap.appState.active_import}
+            initialIngestion={bootstrap.appState.ingestion}
+            initialMCP={bootstrap.appState.mcp}
+            initialActiveCase={bootstrap.appState.active_case}
+            initialTab={setupInitialTab}
+            initialCaseNotice={setupCaseNotice}
+            onReady={handleOpenAnalysis}
+          />
+        </TokenAccessContext.Provider>
       </ProfileContext.Provider>
     );
   }

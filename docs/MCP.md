@@ -163,7 +163,8 @@ Authorization: Bearer <token>
 ```
 
 Without it the endpoint answers `401` with `WWW-Authenticate: Bearer` and a
-JSON error, before any MCP message is read. With the token, the `Host` may be
+JSON error, before any MCP message is read. The sign-in page of the web
+interface is for browsers; an MCP client does not use it. With the token, the `Host` may be
 any name under which the service is reached; the `Origin` and `Sec-Fetch-Site`
 rules above stay in force. Clients read the token from their environment, so
 that it is not written into a shared configuration file:

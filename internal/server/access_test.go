@@ -206,13 +206,18 @@ func TestServiceWithAccessTokenAsksEveryRequestForIt(t *testing.T) {
 		if strings.HasPrefix(path, "/api") {
 			requireJSONError(t, "GET "+path+" without the token", response, http.StatusUnauthorized)
 		} else if response.status != http.StatusUnauthorized || !strings.HasPrefix(response.header.Get("Content-Type"), "text/plain") ||
-			!strings.Contains(response.body, "enter any user name and the access token as the password") {
-			// The person who dismissed the login dialog reads this page.
-			t.Errorf("GET %s without the token = %d %q, want 401 with a sentence on how to log in; body=%s",
+			!strings.Contains(response.body, "Open this address in a browser to sign in with the token") {
+			// A command-line client reads this sentence.
+			t.Errorf("GET %s without the token = %d %q, want 401 with a sentence on how to present the token; body=%s",
 				path, response.status, response.header.Get("Content-Type"), response.body)
 		}
-		if challenge := response.header.Get("WWW-Authenticate"); !strings.HasPrefix(challenge, "Basic realm=") {
-			t.Errorf("GET %s WWW-Authenticate = %q, want a Basic challenge for the browser", path, challenge)
+		// A Basic challenge would make a browser show its own dialog, which
+		// asks for a user name that Lens does not have.
+		if challenge := response.header.Get("WWW-Authenticate"); !strings.HasPrefix(challenge, "Bearer realm=") {
+			t.Errorf("GET %s WWW-Authenticate = %q, want a Bearer challenge", path, challenge)
+		}
+		if marker := response.header.Get("X-THOR-Lens-Access"); marker != "token" {
+			t.Errorf("GET %s X-THOR-Lens-Access = %q, want token", path, marker)
 		}
 		if strings.Contains(response.body, accessTestToken) {
 			t.Errorf("GET %s without the token answered with the token", path)
@@ -241,6 +246,7 @@ func TestServiceWithAccessTokenAsksEveryRequestForIt(t *testing.T) {
 		"the bearer token":                  bearer(accessTestToken),
 		"a lower-case bearer scheme":        func(request *http.Request) { request.Header.Set("Authorization", "bearer "+accessTestToken) },
 		"the token as Basic password":       func(request *http.Request) { request.SetBasicAuth("analyst", accessTestToken) },
+		"a Basic password with a line end":  func(request *http.Request) { request.SetBasicAuth("analyst", accessTestToken+"\n") },
 		"the token with an empty user name": func(request *http.Request) { request.SetBasicAuth("", accessTestToken) },
 	} {
 		if response := sendGuardRequest(t, http.MethodGet, service.webURL+"/api/app-state", "", configure); response.status != http.StatusOK {

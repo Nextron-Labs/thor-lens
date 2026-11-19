@@ -30,6 +30,16 @@ const (
 	// generated token, so that clients stay configured across restarts.
 	accessTokenFileName = "auth-token"
 	accessRealm         = "THOR Lens"
+	// accessCookieName names the cookie of the sign-in page.
+	accessCookieName = "thorlens_access"
+	// accessRequiredHeader marks an answer that was refused for the missing
+	// access token, so that the web interface can tell it from a 401 that a
+	// handler passes on, and show the sign-in page.
+	accessRequiredHeader = "X-THOR-Lens-Access"
+	// signInPath is where the sign-in page posts the token.
+	signInPath = "/sign-in"
+	// signOutPath forgets the browser's cookie.
+	signOutPath = "/sign-out"
 )
 
 // AccessSetup says how ResolveAccess settled the access token of a service.
@@ -213,34 +223,34 @@ func writeNewAccessToken(path string) (string, error) {
 type accessPolicy struct {
 	// tokenHash is the SHA-256 of the access token, nil without one.
 	tokenHash []byte
+	// session is the value of the cookie a browser gets for the token on the
+	// sign-in page. It is derived from the token, so it holds as long as the
+	// token does, across restarts, and does not reveal it.
+	session string
+	// profile colors the sign-in page as the web interface is colored.
+	profile string
 }
 
-func newAccessPolicy(token string) accessPolicy {
+func newAccessPolicy(token, profile string) accessPolicy {
 	if token == "" {
 		return accessPolicy{}
 	}
 	hash := sha256.Sum256([]byte(token))
-	return accessPolicy{tokenHash: hash[:]}
+	session := sha256.Sum256([]byte("THOR Lens browser session\n" + token))
+	return accessPolicy{
+		tokenHash: hash[:],
+		session:   base64.RawURLEncoding.EncodeToString(session[:]),
+		profile:   profile,
+	}
 }
 
 func (p accessPolicy) requiresToken() bool {
 	return p.tokenHash != nil
 }
 
-// authorized reports whether r carries the access token: as a bearer token,
-// which MCP clients send, or as the password of HTTP Basic authentication,
-// which a browser asks its user for. The user name is not read.
-func (p accessPolicy) authorized(r *http.Request) bool {
-	if !p.requiresToken() {
-		return true
-	}
-	presented := ""
-	if scheme, credentials, found := strings.Cut(r.Header.Get("Authorization"), " "); found && strings.EqualFold(scheme, "Bearer") {
-		presented = strings.TrimSpace(credentials)
-	} else if _, password, ok := r.BasicAuth(); ok {
-		presented = password
-	}
-	if presented == "" {
+// isToken reports whether presented is the access token.
+func (p accessPolicy) isToken(presented string) bool {
+	if presented == "" || !p.requiresToken() {
 		return false
 	}
 	// Comparing hashes takes the same time whatever the presented length.
@@ -248,22 +258,55 @@ func (p accessPolicy) authorized(r *http.Request) bool {
 	return subtle.ConstantTimeCompare(hash[:], p.tokenHash) == 1
 }
 
-// challenge answers a request without the token. A browser shows its login
-// dialog for the Basic challenge; MCP clients are configured with the header.
-// The API and MCP answer with a JSON error, a page with a sentence for the
-// person who dismissed the dialog.
+// authorized reports whether r carries the access token: as a bearer token,
+// which MCP clients and scripts send, as the cookie of the sign-in page, which
+// a browser sends, or as the password of HTTP Basic authentication, which
+// tools such as curl -u send. The Basic user name is not read.
+func (p accessPolicy) authorized(r *http.Request) bool {
+	if !p.requiresToken() {
+		return true
+	}
+	if scheme, credentials, found := strings.Cut(r.Header.Get("Authorization"), " "); found && strings.EqualFold(scheme, "Bearer") {
+		return p.isToken(strings.TrimSpace(credentials))
+	}
+	if _, password, ok := r.BasicAuth(); ok {
+		return p.isToken(strings.TrimSpace(password))
+	}
+	if cookie, err := r.Cookie(accessCookieName); err == nil {
+		return subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(p.session)) == 1
+	}
+	return false
+}
+
+// challenge answers a request without the token. A browser that asks for a
+// page gets the sign-in page; the API and MCP answer with a JSON error, any
+// other request with a sentence. No answer carries a Basic challenge, which
+// would make a browser show its own dialog with a user name that Lens does
+// not have.
 func (p accessPolicy) challenge(w http.ResponseWriter, r *http.Request) {
-	scheme := "Basic"
-	if isUnderPath(r.URL.Path, "/mcp") {
-		scheme = "Bearer"
+	w.Header().Set("WWW-Authenticate", fmt.Sprintf("Bearer realm=%q", accessRealm))
+	w.Header().Set(accessRequiredHeader, "token")
+	switch {
+	case isUnderPath(r.URL.Path, "/api") || isUnderPath(r.URL.Path, "/mcp"):
+		writeError(w, http.StatusUnauthorized, "this THOR Lens service needs its access token: send Authorization: Bearer <token>, or sign in on the page of the service in a browser")
+	case asksForPage(r):
+		p.writeSignInPage(w, r, http.StatusUnauthorized, r.URL.RequestURI(), "")
+	default:
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte("THOR Lens needs its access token.\n\nOpen this address in a browser to sign in with the token, or send the header Authorization: Bearer <token>.\n" +
+			"The person who runs this service finds the token in its start output or in config/auth-token of its data directory.\n"))
 	}
-	w.Header().Set("WWW-Authenticate", fmt.Sprintf(`%s realm=%q, charset="UTF-8"`, scheme, accessRealm))
-	if isUnderPath(r.URL.Path, "/api") || isUnderPath(r.URL.Path, "/mcp") {
-		writeError(w, http.StatusUnauthorized, "this THOR Lens service needs its access token: send Authorization: Bearer <token>, or enter the token as the password in the browser's login dialog")
-		return
+}
+
+// asksForPage reports whether r is a browser navigating to a page, as opposed
+// to a script, a stylesheet or a command-line client.
+func asksForPage(r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
 	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.WriteHeader(http.StatusUnauthorized)
-	_, _ = w.Write([]byte("THOR Lens needs its access token.\n\nReload this page and enter any user name and the access token as the password.\n" +
-		"The person who runs this service finds the token in its start output or in config/auth-token of its data directory.\n"))
+	if destination := r.Header.Get("Sec-Fetch-Dest"); destination != "" {
+		return destination == "document"
+	}
+	return strings.Contains(r.Header.Get("Accept"), "text/html")
 }

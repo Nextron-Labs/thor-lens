@@ -411,7 +411,7 @@ func run(ctx context.Context, cfg Config) error {
 	// another address, also when the independent Syslog receiver is exposed
 	// on a network interface. Beyond loopback it asks for the access token.
 	addr := listeners.web.Addr().String()
-	access := newAccessPolicy(cfg.AuthToken)
+	access := newAccessPolicy(cfg.AuthToken, cfg.Profile())
 	log.Info().Str("addr", addr).Bool("access_token", access.requiresToken()).Msg("Server listening")
 
 	httpServer := &http.Server{
@@ -498,7 +498,7 @@ func newSeparateMCPHTTPServer(cfg Config, host *caseHost) *http.Server {
 	host.registerMCPRoutes(mux)
 	return &http.Server{
 		Addr:              net.JoinHostPort(cfg.bindHost(), strconv.Itoa(mcpPort)),
-		Handler:           logRequests(guardRequestsFor(newAccessPolicy(cfg.AuthToken), mux)),
+		Handler:           logRequests(guardRequestsFor(newAccessPolicy(cfg.AuthToken, cfg.Profile()), mux)),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    1 << 20,
