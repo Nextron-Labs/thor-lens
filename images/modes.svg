@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 640" width="1200" height="640" role="img" aria-labelledby="title desc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
-  <title id="title">The two profiles of THOR Lens</title>
-  <desc id="desc">Workstation profile, in blue: an analyst imports THOR log files into THOR Lens on their own system and reaches it on 127.0.0.1 without a login, in the browser or with a local AI client. Service profile, in green: many scanned systems send their THOR logs over TCP port 9443 to THOR Lens in a container, and AI agents and browsers reach it over the network on port 8080 with the access token. Both share one core: importer, network receiver, storage and MCP tools.</desc>
+  <title id="title">The two modes of THOR Lens</title>
+  <desc id="desc">Workstation mode, in blue: an analyst imports THOR log files into THOR Lens on their own system and reaches it on 127.0.0.1 without a login, in the browser or with a local AI client. Service mode, in green: many scanned systems send their THOR logs over TCP port 9443 to THOR Lens in a container, and AI agents and browsers reach it over the network on port 8080 with the access token. Both share one core: importer, network receiver, storage and MCP tools.</desc>
 
   <!--
     The colors are those of the web interface (web/src/theme.ts and
-    web/src/utils/profile.ts): workstation forensicBlue, service forensicGreen.
+    web/src/utils/operatingMode.ts): workstation forensicBlue, service forensicGreen.
   -->
   <defs>
     <marker id="arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -17,8 +17,8 @@
 
   <rect x="0" y="0" width="1200" height="640" rx="14" fill="#0b1115"/>
 
-  <text x="36" y="50" fill="#f1f5f7" font-size="24" font-weight="700">THOR Lens: two profiles, one program</text>
-  <text x="36" y="76" fill="#9fb0ba" font-size="14">A profile is what the options of thorlens serve amount to. The web interface shows it in its color.</text>
+  <text x="36" y="50" fill="#f1f5f7" font-size="24" font-weight="700">THOR Lens: two modes, one program</text>
+  <text x="36" y="76" fill="#9fb0ba" font-size="14">A mode is what the options of thorlens serve amount to. The web interface shows it in its color.</text>
 
   <!-- Workstation -->
   <g>
@@ -115,5 +115,5 @@
   <rect x="36" y="536" width="1128" height="68" rx="10" fill="#111a20" stroke="#33434e"/>
   <text x="60" y="566" fill="#9fb0ba" font-size="11.5" font-weight="700" letter-spacing="1.2">SHARED CORE</text>
   <text x="60" y="588" fill="#f1f5f7" font-size="14">Importer  ·  network receiver  ·  Parquet and DuckDB storage  ·  MCP tools  ·  web interface  ·  AI workers</text>
-  <text x="1140" y="588" fill="#9fb0ba" font-size="12.5" text-anchor="end">The same code in both profiles</text>
+  <text x="1140" y="588" fill="#9fb0ba" font-size="12.5" text-anchor="end">The same code in both modes</text>
 </svg>

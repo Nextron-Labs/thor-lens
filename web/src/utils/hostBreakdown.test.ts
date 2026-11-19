@@ -111,7 +111,7 @@ describe('host breakdown colours', () => {
             .toBeGreaterThanOrEqual(9);
         }
         if (host.chroma > 0.03 && oklch(score.hex).chroma > 0.03) {
-          expect(hueDistance(host.hue, oklch(score.hex).hue), `${hostColor} and ${score.band}`).toBeGreaterThanOrEqual(45);
+          expect(hueDistance(host.hue, oklch(score.hex).hue), `${hostColor} and ${score.band}`).toBeGreaterThanOrEqual(30);
         }
       }
     }

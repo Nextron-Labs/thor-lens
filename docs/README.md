@@ -5,8 +5,8 @@ These documents describe the current application behavior. The project-level
 and day-to-day use; the pages here cover individual subsystems in more detail.
 Its [Supported log formats](../README.md#supported-log-formats) table names
 every THOR output and whether THOR Lens reads it as a file or over the network,
-and [Two profiles](../README.md#two-profiles) compares the workstation and the
-service profile.
+and [Two modes](../README.md#two-modes) compares the workstation and the
+service mode.
 
 - [Product vision](product-vision.md): the investigative value of the complete
   audit timeline, score-guided triage, structured verdicts, and high- and

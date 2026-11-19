@@ -3,7 +3,7 @@
 //
 //   - core: the evidence pipeline and what serves it to a client, which are
 //     the importer, the network receiver (ingest), storage, the MCP tools and
-//     the types they share. The workstation and the service profile, the web
+//     the types they share. The workstation and the service mode, the web
 //     interface and any other front end are built on it, so it imports
 //     nothing but itself.
 //   - agents: the AI workers and the standalone thorlens-agents command. They

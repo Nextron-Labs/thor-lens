@@ -21,7 +21,10 @@ at which the already received evidence first becomes visible.
 
 ## Start a receiver
 
-On a workstation, the normal local-network command is intentionally short:
+Turning the receiver on makes THOR Lens a service (see
+[Two modes](../README.md#two-modes)): a workstation works on imported
+files and has no receiver. On a single system, the normal local-network
+command is intentionally short:
 
 ```bash
 ./thorlens serve --ingest-listen 192.168.178.36:9443
@@ -33,7 +36,7 @@ uses these receiver defaults:
 - the web interface remains at `http://127.0.0.1:8080`;
 - cases remain below `./cases/`;
 - the preferred destination is `live-thor-network-YYYY-MM-DD`, using the
-  workstation's local calendar date;
+  local calendar date of the system THOR Lens runs on;
 - zone-less timestamps embedded in received log lines are interpreted as UTC;
 - transmission uses TCP without TLS encryption when no TLS certificate and key were supplied; and
 - any source that can reach the selected address and port may connect unless a
@@ -734,6 +737,12 @@ rejected frame and in `limits.refused_records` of `GET /api/ingest`, and the
 session becomes degraded. The refusal is not remembered: once there is room,
 for example after a scan was removed, the scan's next record is received.
 Removed scans do not count.
+
+A connection whose first line is an HTTP request, as from a browser that
+opened the receiver port, is not a sender. The receiver answers it with
+`400 Bad Request` and a sentence that names the port's purpose, closes it,
+counts one transport error and logs the peer; none of its lines is kept, so a
+stray browser does not open a receiver case that holds only its header lines.
 
 Rejected frames are kept in `receiver-diagnostics.jsonl` up to 64 MiB
 (`--ingest-max-diagnostics-mib`). Past that, a rejected frame is still counted

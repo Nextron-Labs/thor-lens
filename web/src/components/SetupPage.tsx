@@ -35,8 +35,8 @@ import { useImportSelection } from '../hooks/useImportSelection';
 import { useLauncherState } from '../hooks/useLauncherState';
 import { formatCount } from '../utils/format';
 import { mcpStatus } from '../utils/mcpStatus';
-import { PROFILES, profileAccent, profileFacts } from '../utils/profile';
-import { useProfile } from '../utils/profileContext';
+import { OPERATING_MODES, modeAccent, modeFacts } from '../utils/operatingMode';
+import { useOperatingMode } from '../utils/operatingModeContext';
 import {
   ACTIVE_IMPORT_STATUSES,
   isActiveCaseConflict,
@@ -53,7 +53,7 @@ import { DeactivateServiceCaseModal, type ServiceCaseCloseTarget } from './Deact
 import { RemoveCaseModal } from './RemoveCaseModal';
 import { ConnectAIPanel } from './ConnectAIPanel';
 import { CaseList, type CaseRemovalNotice } from './CaseList';
-import { ProfileBadge } from './ProfileBadge';
+import { ModeBadge } from './ModeBadge';
 import { SignOutButton } from './SignOutButton';
 import { RoleAlert } from './RoleAlert';
 
@@ -81,8 +81,8 @@ export function SetupPage({
   onReady,
 }: SetupPageProps) {
   const pageRef = useRef<HTMLDivElement>(null);
-  const profile = useProfile();
-  const profileInfo = PROFILES[profile];
+  const mode = useOperatingMode();
+  const modeInfo = OPERATING_MODES[mode];
   const [activeTab, setActiveTab] = useState<SetupTab>(initialTab);
   const [cases, setCases] = useState<CaseSummary[]>([]);
   const [casesLoading, setCasesLoading] = useState(true);
@@ -466,9 +466,14 @@ export function SetupPage({
   const mcpTabStatus = mcpStatus(mcpInfo, activeServiceCase?.name);
   // A service leads with what it is for, the receiver and AI access; a
   // workstation with the importer.
-  const tabOrder: SetupTab[] = profile === 'service'
+  // A workstation works on imported files and has no receiver to show. Only
+  // an earlier version of the service reports a receiver on a workstation.
+  const tabOrder: SetupTab[] = mode === 'service'
     ? ['receiver', 'mcp', 'cases', 'import']
-    : ['import', 'cases', 'receiver', 'mcp'];
+    : ingestionInfo?.enabled
+      ? ['import', 'cases', 'receiver', 'mcp']
+      : ['import', 'cases', 'mcp'];
+  const shownTab = tabOrder.includes(activeTab) ? activeTab : tabOrder[0];
   const tabs: Record<SetupTab, React.ReactNode> = {
     import: (
       <Tabs.Tab key="import" value="import" leftSection={<IconFileImport size={16} />}>
@@ -519,11 +524,11 @@ export function SetupPage({
 
   return (
     <Box ref={pageRef} className="setup-page">
-      {/* The edge carries the profile's color, as the header of a case does. */}
+      {/* The edge carries the mode's color, as the header of a case does. */}
       <Box
         className="setup-header"
         component="header"
-        style={{ boxShadow: `inset 0 2px 0 ${profileAccent(profile)}` }}
+        style={{ boxShadow: `inset 0 2px 0 ${modeAccent(mode)}` }}
       >
         <Container size="xl" h="100%">
           {/* The page names itself below; the header carries only the brand. */}
@@ -540,7 +545,7 @@ export function SetupPage({
               <Badge variant="outline" size="xs" color="gray">v{APP_VERSION}</Badge>
             </Group>
             <Group gap="xs" wrap="nowrap">
-              <ProfileBadge profile={profile} size="md" />
+              <ModeBadge mode={mode} size="md" />
               <SignOutButton />
             </Group>
           </Group>
@@ -550,50 +555,50 @@ export function SetupPage({
       <Container component="main" size="xl" py={{ base: 'xl', sm: 48 }}>
         <Stack gap="xl">
           <Box maw={720}>
-            <Text tt="uppercase" size="xs" fw={700} c={`${profileInfo.color}.3`} lts="0.08em">
-              {profileInfo.label} profile
+            <Text tt="uppercase" size="xs" fw={700} c={`${modeInfo.color}.3`} lts="0.08em">
+              {modeInfo.label} mode
             </Text>
             <Title order={1} mt={6}>
               {activeServiceCase
                 ? 'Monitor this THOR Lens service'
-                : profile === 'service'
+                : mode === 'service'
                   ? 'Collect THOR scans and serve them to AI clients'
                   : 'Start or continue an investigation'}
             </Title>
             <Text c="dimmed" size="md" mt="xs">
               {activeServiceCase
                 ? 'Monitor receiver operations and AI access without closing the case.'
-                : profile === 'service'
+                : mode === 'service'
                   ? 'Point THOR scans at the network receiver and connect an AI client over MCP. Logs can also be imported from files, and saved cases reopened.'
-                  : 'Import THOR logs, reopen a saved case, or receive scans over the network. Connect an AI assistant after opening a case.'}
+                  : 'Import THOR logs or reopen a saved case. Connect an AI assistant after opening a case.'}
             </Text>
           </Box>
           <Paper
             component="section"
-            aria-label={`${profileInfo.label} profile`}
+            aria-label={`${modeInfo.label} mode`}
             p="md"
             withBorder
             bg="dark.8"
-            style={{ borderLeft: `3px solid ${profileAccent(profile)}` }}
+            style={{ borderLeft: `3px solid ${modeAccent(mode)}` }}
           >
             <Group justify="space-between" align="flex-start" gap="md" wrap="wrap">
               <Box maw={520}>
                 <Group gap="xs">
-                  <ProfileBadge profile={profile} />
+                  <ModeBadge mode={mode} />
                   <Text size="sm" fw={700}>
-                    {profile === 'service'
+                    {mode === 'service'
                       ? 'This THOR Lens runs as a service'
                       : 'This THOR Lens runs on a workstation'}
                   </Text>
                 </Group>
                 <Text size="xs" c="dimmed" mt={6}>
-                  {profile === 'service'
-                    ? 'Started for other systems, as the container image starts it. A workstation is the same program started with thorlens serve alone.'
-                    : 'Started for the analyst on this system. For a service that other systems reach, start the container image, or thorlens serve with --bind-address and --ingest-listen.'}
+                  {mode === 'service'
+                    ? 'Started for other systems, which send it THOR scans or reach its web interface and MCP, as the container image starts it. A workstation is the same program started with thorlens serve alone.'
+                    : 'Started for the analyst on this system, to work on imported THOR logs. To receive scans over the network or to serve other systems, start THOR Lens as a service: the container image, or thorlens serve with --ingest-listen or --bind-address.'}
                 </Text>
               </Box>
               <SimpleGrid cols={{ base: 1, xs: 3 }} spacing="lg" verticalSpacing="xs" style={{ flex: '1 1 420px' }}>
-                {profileFacts(profile, mcpInfo, ingestionInfo).map((fact) => (
+                {modeFacts(mode, mcpInfo, ingestionInfo).map((fact) => (
                   <Box key={fact.label}>
                     <Text size="xs" c="dimmed">{fact.label}</Text>
                     <Text size="sm" fw={600} mt={2}>{fact.value}</Text>
@@ -670,7 +675,7 @@ export function SetupPage({
           ) : null}
           <Tabs
             className="setup-task-tabs"
-            value={activeTab}
+            value={shownTab}
             onChange={(value) => {
               if (value) setActiveTab(value as SetupTab);
             }}
@@ -693,16 +698,18 @@ export function SetupPage({
             <Tabs.Panel value="cases" pt="lg">
               {casesContent}
             </Tabs.Panel>
-            <Tabs.Panel value="receiver" pt="lg">
-              <NetworkIngestPanel
-                active={activeTab === 'receiver'}
-                initialState={ingestionInfo}
-                activeServiceCaseName={activeServiceCase?.name}
-                mcpInfo={mcpInfo}
-                onCasesChanged={refreshCasesAfterIngest}
-                onOpenCase={activateCaseByName}
-              />
-            </Tabs.Panel>
+            {tabOrder.includes('receiver') ? (
+              <Tabs.Panel value="receiver" pt="lg">
+                <NetworkIngestPanel
+                  active={shownTab === 'receiver'}
+                  initialState={ingestionInfo}
+                  activeServiceCaseName={activeServiceCase?.name}
+                  mcpInfo={mcpInfo}
+                  onCasesChanged={refreshCasesAfterIngest}
+                  onOpenCase={activateCaseByName}
+                />
+              </Tabs.Panel>
+            ) : null}
             <Tabs.Panel value="mcp" pt="lg">
               <ConnectAIPanel info={mcpInfo} activeCaseName={activeServiceCase?.name} />
             </Tabs.Panel>

@@ -298,6 +298,10 @@ export interface CaseSummary {
   ingestion?: CaseIngestionMeta;
   // When a service last opened the case; only GET /api/cases sends it.
   last_opened?: string;
+  // The tags, comments, verdicts, bookmarks and agent runs in the case; only
+  // GET /api/cases sends it. Missing while a THOR Lens process has the case
+  // open, when the work could not be counted, and from an older server.
+  saved_work?: CaseWorkCounts;
 }
 
 // What the delete-case dialog shows besides the facts of the case card.
@@ -476,9 +480,9 @@ export interface MCPInfo {
 
 export interface ServerAppState {
   mode: 'setup' | 'ready';
-  // 'workstation' or 'service'; see utils/profile.ts. Earlier services
+  // 'workstation' or 'service'; see utils/operatingMode.ts. Earlier services
   // report none.
-  profile?: string;
+  operating_mode?: string;
   // Without hostnames, source_files, ingestion.scans and ingestion.sources,
   // and ingestion below without session.scans and session.sources, unless
   // include on GET /api/app-state asks for them.

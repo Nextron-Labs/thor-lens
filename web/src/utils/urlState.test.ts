@@ -10,6 +10,7 @@ function state(overrides: Partial<UrlState> = {}, filters: Partial<Filters> = {}
     view: 'timeline',
     eventId: null,
     lane: null,
+    operationsTab: null,
     filters: { ...DEFAULT_FILTERS, ...filters },
     fullCase: false,
     ...overrides,
@@ -17,6 +18,16 @@ function state(overrides: Partial<UrlState> = {}, filters: Partial<Filters> = {}
 }
 
 describe('urlState', () => {
+  it('keeps the open section of Operations, and only there', () => {
+    expect(formatUrlState(state({ view: 'operations', operationsTab: 'connect' })))
+      .toBe('?case=case1&view=operations&tab=connect');
+    // The overview is the default, and other views have no sections.
+    expect(formatUrlState(state({ view: 'operations', operationsTab: 'overview' }))).toBe('?case=case1&view=operations');
+    expect(formatUrlState(state({ view: 'timeline', operationsTab: 'connect' }))).toBe('?case=case1&view=timeline');
+    expect(parseUrlState('?case=case1&view=operations&tab=senders').operationsTab).toBe('senders');
+    expect(parseUrlState('?case=case1&view=operations&tab=nowhere').operationsTab).toBeNull();
+  });
+
   it('writes only what differs from the defaults, in a fixed order', () => {
     expect(formatUrlState(state())).toBe('?case=case1&view=timeline');
     expect(formatUrlState(state({ lane: 'actionable' }))).toBe('?case=case1&view=timeline');

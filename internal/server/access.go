@@ -227,11 +227,11 @@ type accessPolicy struct {
 	// sign-in page. It is derived from the token, so it holds as long as the
 	// token does, across restarts, and does not reveal it.
 	session string
-	// profile colors the sign-in page as the web interface is colored.
-	profile string
+	// mode colors the sign-in page as the web interface is colored.
+	mode string
 }
 
-func newAccessPolicy(token, profile string) accessPolicy {
+func newAccessPolicy(token, mode string) accessPolicy {
 	if token == "" {
 		return accessPolicy{}
 	}
@@ -240,7 +240,7 @@ func newAccessPolicy(token, profile string) accessPolicy {
 	return accessPolicy{
 		tokenHash: hash[:],
 		session:   base64.RawURLEncoding.EncodeToString(session[:]),
-		profile:   profile,
+		mode:      mode,
 	}
 }
 

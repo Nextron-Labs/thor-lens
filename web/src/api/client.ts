@@ -194,6 +194,21 @@ export async function getAppState(signal?: AbortSignal): Promise<ServerAppState>
   });
 }
 
+// The access token of a service that asks for one, and the environment
+// variable from which AI clients read it. The service shows it to whoever
+// presented it; a service without a token answers 404.
+export interface AccessToken {
+  token: string;
+  variable: string;
+}
+
+export async function getAccessToken(signal?: AbortSignal): Promise<AccessToken> {
+  return fetchJSON<AccessToken>(`${API_BASE}/access-token`, {
+    cache: 'no-store',
+    signal,
+  });
+}
+
 export async function getCases(signal?: AbortSignal): Promise<CaseSummary[]> {
   return fetchJSON<CaseSummary[]>(`${API_BASE}/cases`, {
     cache: 'no-store',

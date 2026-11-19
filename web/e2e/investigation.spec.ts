@@ -9,6 +9,7 @@ const fixtureName = 'standard-log-seeds.jsonl';
 const hotfixTitle = 'Suspicious hotfix summary found';
 const builtInScenarios = [
   'Highlights and rabbit hole investigation',
+  'Multi-host outlier triage',
   'Persistence sweep triage',
   'Score shadow correlation',
   'Top score neighborhood triage',
@@ -79,7 +80,10 @@ test('imports a log and opens the timeline, case, agents and operations views', 
     await page.getByRole('button', { name: 'Operations', exact: true }).click();
     const operations = page.getByRole('main', { name: 'Operations' });
     await expect(operations.getByText(`Operational health and capacity for ${caseName}.`)).toBeVisible();
-    await expect(operations.getByRole('region', { name: 'MCP & AI workers' })).toContainText(caseName);
+    // The MCP card names the case it serves under its details, which start closed.
+    const mcp = operations.getByRole('region', { name: 'MCP for AI clients' });
+    await mcp.getByRole('button', { name: 'Details' }).click();
+    await expect(mcp.getByText(caseName, { exact: true })).toBeVisible();
     // The case's storage figures, which the page shows only for this case.
     await expect(operations.getByText(/^Source input /)).toBeVisible();
     await expect(operations.getByRole('region', { name: 'Storage volume' }).getByRole('progressbar')).toBeVisible();

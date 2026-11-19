@@ -200,14 +200,18 @@ describe('ConnectAIPanel with an access token', () => {
       "claude mcp add --transport http --scope project thor-lens http://127.0.0.1:8080/mcp --header 'Authorization: Bearer ${THORLENS_AUTH_TOKEN}'",
     ).length).toBeGreaterThan(0);
 
-    fireEvent.click(screen.getByRole('radio', { name: 'Generic' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Other client' }));
     const generic = JSON.parse(screen.getAllByText(/"mcpServers"/)[0].textContent!);
     expect(generic.mcpServers['thor-lens']).toEqual({
       type: 'http',
       url: 'http://127.0.0.1:8080/mcp',
       headers: { Authorization: 'Bearer ${THORLENS_AUTH_TOKEN}' },
     });
-    expect(screen.getAllByText(/Set the environment variable/).length).toBeGreaterThan(0);
+    // Step 1 says where the token comes from and shows the command that sets it.
+    expect(screen.getByRole('region', { name: 'Step 1: Put the access token into your terminal' }).textContent)
+      .toContain("export THORLENS_AUTH_TOKEN='<access token>'");
+    expect(screen.getByRole('region', { name: 'Step 3: Check the connection' }).textContent)
+      .toContain('run the command of step 1 there and start the client again');
   });
 
   it('sends no header and shows no token note without a token', () => {

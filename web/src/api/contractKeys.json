@@ -104,6 +104,7 @@
     "name",
     "observation_only_rows",
     "removal_token",
+    "saved_work",
     "source_files",
     "source_records",
     "timed_assessment_records",
@@ -329,7 +330,7 @@
     "ingestion",
     "mcp",
     "mode",
-    "profile"
+    "operating_mode"
   ],
   "TagOriginCounts": [
     "agent",

@@ -13,8 +13,8 @@ const maxSignInBody = 8 << 10
 // signInPage is the page a browser gets instead of a page of the service
 // while it has not presented the access token. It has no script and loads no
 // file, so it needs nothing that the token protects. Its colors are those of
-// the web interface (web/src/theme.ts) and its accent that of the profile
-// (web/src/utils/profile.ts).
+// the web interface (web/src/theme.ts) and its accent that of the mode
+// (web/src/utils/operatingMode.ts).
 var signInPage = template.Must(template.New("sign-in").Parse(`<!doctype html>
 <html lang="en">
 <head>
@@ -32,7 +32,7 @@ var signInPage = template.Must(template.New("sign-in").Parse(`<!doctype html>
     border-radius: 10px; padding: 28px 28px 24px; }
   .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 20px; }
   .brand strong { font-size: 17px; letter-spacing: 0.2px; }
-  .profile { font-size: 11px; font-weight: 700; letter-spacing: 1.2px; text-transform: uppercase; color: var(--accent);
+  .mode { font-size: 11px; font-weight: 700; letter-spacing: 1.2px; text-transform: uppercase; color: var(--accent);
     border: 1px solid var(--accent); border-radius: 999px; padding: 1px 9px; }
   h1 { font-size: 21px; line-height: 1.3; margin: 0 0 8px; }
   p { margin: 0 0 14px; color: #9fb0ba; }
@@ -54,7 +54,7 @@ var signInPage = template.Must(template.New("sign-in").Parse(`<!doctype html>
 </head>
 <body>
 <main>
-  <div class="brand"><strong>THOR Lens</strong><span class="profile">{{.Profile}}</span></div>
+  <div class="brand"><strong>THOR Lens</strong><span class="mode">{{.Mode}}</span></div>
   <h1>Sign in with the access token</h1>
   <p>This THOR Lens can be reached from other systems, so it asks for its access token. The token is the only credential: there is no user name and no account.</p>
   <form method="post" action="{{.Action}}">
@@ -87,7 +87,7 @@ const (
 )
 
 type signInPageData struct {
-	Profile string
+	Mode string
 	// Accent is typed as CSS because the template writes it into the style
 	// sheet; it is one of the two constants above.
 	Accent template.CSS
@@ -99,12 +99,12 @@ type signInPageData struct {
 // writeSignInPage answers with the sign-in page. next is the path the browser
 // asked for and is sent on to after the token was accepted.
 func (p accessPolicy) writeSignInPage(w http.ResponseWriter, r *http.Request, status int, next, problem string) {
-	data := signInPageData{Profile: p.profile, Accent: signInAccentWorkstation, Action: signInPath, Next: localRedirectTarget(next), Error: problem}
-	if p.profile == ProfileService {
+	data := signInPageData{Mode: p.mode, Accent: signInAccentWorkstation, Action: signInPath, Next: localRedirectTarget(next), Error: problem}
+	if p.mode == ModeService {
 		data.Accent = signInAccentService
 	}
-	if data.Profile == "" {
-		data.Profile = ProfileWorkstation
+	if data.Mode == "" {
+		data.Mode = ModeWorkstation
 	}
 	var page bytes.Buffer
 	if err := signInPage.Execute(&page, data); err != nil {
@@ -206,4 +206,29 @@ func localRedirectTarget(target string) string {
 		return "/"
 	}
 	return target
+}
+
+// accessTokenResponse is the answer of GET /api/access-token.
+type accessTokenResponse struct {
+	// Token is the access token of this service.
+	Token string `json:"token"`
+	// Variable names the environment variable from which MCP clients, as the
+	// web interface sets them up, and thorlens-agents read the token.
+	Variable string `json:"variable"`
+}
+
+// handleAccessToken shows the access token to someone who presented it, so
+// that the web interface can hand it to the person who sets up an AI client
+// and who otherwise finds it only in the start output and the token file.
+// guardRequestsFor let the request pass, so its sender has the token already,
+// or the cookie that the sign-in page gave for it: the answer reveals nothing
+// to a stranger, but it does turn a signed-in browser into the token. A
+// service without an access token answers 404.
+func (h *caseHost) handleAccessToken(w http.ResponseWriter, _ *http.Request) {
+	token := strings.TrimSpace(h.cfg.AuthToken)
+	if token == "" {
+		writeError(w, http.StatusNotFound, "this THOR Lens service has no access token")
+		return
+	}
+	writeJSON(w, accessTokenResponse{Token: token, Variable: AccessTokenEnv})
 }

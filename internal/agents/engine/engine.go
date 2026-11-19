@@ -1677,7 +1677,8 @@ func (e *Engine) applyMutations(ctx context.Context, todo *TodoItem, event *mcpc
 }
 
 // expandBranch queues the context events and model follow-ups that continue
-// the event's branch, unless a score-shadow analysis cleared the event.
+// the event's branch, unless a score-shadow or population-triage analysis
+// cleared the event.
 func (e *Engine) expandBranch(todo *TodoItem, event *mcpclient.Event, analyzed *eventAnalysis) {
 	eventID := todo.EventID
 	contextEvents, contextData := analyzed.contextEvents, analyzed.contextData
@@ -1686,6 +1687,10 @@ func (e *Engine) expandBranch(todo *TodoItem, event *mcpclient.Event, analyzed *
 	if e.scoreShadowBenignEndsBranch(event, analysis) {
 		e.thinkingLog.AddWithContext(PhaseSkipping, "Score-shadow branch expansion stopped",
 			fmt.Sprintf("The analysis concluded with a benign verdict on an event scored below %d.", timeline.WarningScore),
+			eventID, todo.ID)
+	} else if e.populationBenignEndsBranch(analysis) {
+		e.thinkingLog.AddWithContext(PhaseSkipping, "Branch expansion stopped",
+			"The analysis concluded with a benign verdict; a population-triage run does not follow up a finding it judged benign.",
 			eventID, todo.ID)
 	} else {
 		// Context remains read-only evidence until its exact event ID becomes a
@@ -1777,7 +1782,7 @@ func (e *Engine) queueModelFollowUps(todo *TodoItem, event *mcpclient.Event, ana
 			return
 		}
 	}
-	if e.scoreShadowBenignEndsBranch(event, analysis) {
+	if e.scoreShadowBenignEndsBranch(event, analysis) || e.populationBenignEndsBranch(analysis) {
 		return
 	}
 	rootSeed := e.isScoreShadowRootSeed(todo, event)
@@ -2246,7 +2251,7 @@ func (e *Engine) promoteContextEvents(todo *TodoItem, primary *mcpclient.Event, 
 	if todo == nil || primary == nil || todo.Depth >= e.limits.maxDepth || len(contextData) == 0 {
 		return
 	}
-	if e.scoreShadowBenignEndsBranch(primary, analysis) {
+	if e.scoreShadowBenignEndsBranch(primary, analysis) || e.populationBenignEndsBranch(analysis) {
 		return
 	}
 

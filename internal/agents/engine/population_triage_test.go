@@ -335,6 +335,55 @@ func TestPopulationContextReachesTheModel(t *testing.T) {
 	}
 }
 
+// A finding the model judged benign is not followed up: neither its context
+// events nor the model's follow-up requests are queued. Any other verdict
+// expands the branch, and so does a benign verdict without the policy.
+func TestPopulationTriageEndsTheBranchOfABenignFinding(t *testing.T) {
+	tests := []struct {
+		name       string
+		policy     *scenario.PopulationTriageConfig
+		verdict    string
+		wantQueued int
+	}{
+		{name: "benign", policy: &scenario.PopulationTriageConfig{SeedMinScore: 60}, verdict: "benign"},
+		{name: "suspicious", policy: &scenario.PopulationTriageConfig{SeedMinScore: 60}, verdict: "suspicious", wantQueued: 2},
+		{name: "unknown", policy: &scenario.PopulationTriageConfig{SeedMinScore: 60}, verdict: "unknown", wantQueued: 2},
+		{name: "benign without the policy", verdict: "benign", wantQueued: 2},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			engine := newPopulationTriageEngine(newPopulationCase(), &lineageRecordingLLM{}, test.policy)
+			todo := &TodoItem{ID: "todo", EventID: "rule-1", Lineage: Lineage{SeedEventID: "rule-1"}}
+			event := &mcpclient.Event{EventID: "rule-1", ObjectType: "file", Entity: "/opt/rules/webshells.yar", Hostname: "WS-001", Score: 94}
+			engine.expandBranch(todo, event, &eventAnalysis{
+				contextEvents: []mcpclient.Event{{EventID: "rule-2", ObjectType: "file", Entity: "/opt/rules/exploits.yar", Hostname: "WS-001", Score: 93}},
+				contextData:   []llm.EventData{{EventID: "rule-2"}},
+				analysis: &llm.Analysis{
+					Summary: "A rule file of a signature repository.", Severity: "low", Disposition: test.verdict, Confidence: 0.9,
+					FollowUpRequests: []llm.ToolRequest{{
+						Tool: "search_events", Arguments: map[string]interface{}{"query": "/opt/rules"},
+					}},
+				},
+				actionPlan: &llm.ActionPlan{},
+			})
+			queued := 0
+			for next := engine.state.PopTodo(); next != nil; next = engine.state.PopTodo() {
+				queued++
+			}
+			if queued != test.wantQueued {
+				t.Errorf("verdict %q queued %d follow-ups, want %d", test.verdict, queued, test.wantQueued)
+			}
+			stopped := false
+			for _, entry := range engine.thinkingLog.GetAll() {
+				stopped = stopped || entry.Summary == "Branch expansion stopped"
+			}
+			if stopped != (test.wantQueued == 0) {
+				t.Errorf("verdict %q: the trace says the branch stopped = %v", test.verdict, stopped)
+			}
+		})
+	}
+}
+
 // A scenario without the policy sends no population context and counts
 // nothing, whatever the client can do.
 func TestOtherScenariosCountNoPopulation(t *testing.T) {

@@ -341,7 +341,8 @@ The model is told that a high score says the detection logic is strong, not
 that the event is malicious in this environment; that a common finding is not
 proof of benign and a rare one not proof of compromise; and to state the
 numbers when they shaped its assessment. A finding the investigation reaches
-later is counted when it is assessed.
+later is counted when it is assessed. A finding the model judges benign is not
+followed up, so the run reaches the remaining findings sooner.
 
 A case with fewer than three hosts has no population to compare against. The
 run then assesses the findings in order of score without prevalence, and its
