@@ -48,10 +48,14 @@ export function CollectionSetupCard({
   ingestResponse,
   destinationCase,
   onAnnounce,
+  showAddress = true,
 }: {
   ingestResponse: NetworkIngestResponse;
   destinationCase?: string;
   onAnnounce: (message: string) => void;
+  // The receiver's address, transmission and source access above the
+  // command. The start page shows them on its connection card instead.
+  showAddress?: boolean;
 }) {
   const [copyFeedback, setCopyFeedback] = useState<CopyFeedback>(null);
   const [receiverSettingsOpen, setReceiverSettingsOpen] = useState(false);
@@ -117,21 +121,19 @@ export function CollectionSetupCard({
       <Stack gap="md">
         <Group justify="space-between" align="flex-start" gap="md" wrap="wrap">
           <Box style={{ minWidth: 0 }}>
-            <Text tt="uppercase" size="xs" fw={700} c="forensicBlue.3" lts="0.06em">
-              Collection setup
-            </Text>
-            <Text id="network-collection-setup-heading" size="sm" fw={700} mt={2}>
+            <Text id="network-collection-setup-heading" size="sm" fw={700}>
               Send THOR scans to this receiver
             </Text>
-            <Text size="xs" c="dimmed" mt={3}>
-              {state === 'published'
-                ? 'This receiver is stopped. These are the collection settings used for the sealed case.'
-                : 'Use these details on each source system. Incoming scans are added to the destination case.'}
-            </Text>
+            {state === 'published' ? (
+              <Text size="xs" c="dimmed" mt={3}>
+                This receiver is stopped. These are the collection settings used for the sealed case.
+              </Text>
+            ) : null}
           </Box>
           <Badge color="gray" variant="light" size="sm">Configured at startup</Badge>
         </Group>
 
+        {showAddress ? (
         <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="sm">
           <Box style={{ minWidth: 0 }}>
             <Text size="xs" c="dimmed">Receiver address</Text>
@@ -184,6 +186,7 @@ export function CollectionSetupCard({
             </Text>
           </Box>
         </SimpleGrid>
+        ) : null}
 
         {senderInstructions?.usesPlaceholder ? (
           <Group gap={6} wrap="nowrap" align="flex-start" mt={-8}>
@@ -199,8 +202,10 @@ export function CollectionSetupCard({
         ) : null}
         {senderInstructions ? (
           <Box>
-            <Text size="xs" fw={700}>THOR sender command</Text>
-            <Text size="xs" c={state === 'published' ? 'orange.3' : 'dimmed'} mt={2}>
+            {/* With the address above, the command has a heading of its
+                own; without it the card's heading is the command's. */}
+            {showAddress ? <Text size="xs" fw={700}>THOR sender command</Text> : null}
+            <Text size="xs" c={state === 'published' ? 'orange.3' : 'dimmed'} mt={showAddress ? 2 : 0}>
               {state === 'published'
                 ? 'This receiver is stopped. Restart it before using one of these commands.'
                 : 'Choose the source operating system and run the command from the THOR installation directory.'}

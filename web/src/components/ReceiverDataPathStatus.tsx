@@ -9,7 +9,6 @@ import {
 } from '@mantine/core';
 import {
   IconAlertTriangle,
-  IconCheck,
   IconDatabase,
   IconInfoCircle,
   IconNetwork,
@@ -22,7 +21,9 @@ import { Disclosure } from './Disclosure';
 import { RoleAlert } from './RoleAlert';
 
 // Where the Receiver panel's incoming records go and whether MCP queries the
-// same case.
+// same case. It is shown when the two differ or something waits or failed.
+// While MCP serves the receiver's case, or waits for the first scan, the
+// start page's connection cards say so and this stays out of the way.
 
 type ReceiverDataPathState = 'checking' | 'disabled' | 'deactivated' | 'waiting' | 'mismatch' | 'ready' | 'error';
 
@@ -81,7 +82,7 @@ export function ReceiverDataPathStatus({
       label: 'Waiting',
       color: 'blue',
       message: statusReason === 'waiting_for_first_batch'
-        ? 'Waiting for the first committed receiver batch. MCP will become ready automatically; no browser action is required.'
+        ? 'Waiting for the first scan. MCP becomes ready by itself once it has arrived.'
         : statusReason === 'blocked_by_active_import'
           ? 'Opening the receiver case automatically waits for the current import to finish.'
           : statusReason === 'blocked_by_service_operation'
@@ -109,6 +110,11 @@ export function ReceiverDataPathStatus({
     },
   }[state];
 
+  if (state === 'checking' || state === 'ready'
+    || (state === 'waiting' && statusReason === 'waiting_for_first_batch')) {
+    return null;
+  }
+
   const bindingLabel = statusReason === 'deactivated' && mcpInfo?.binding_mode === 'receiver'
     ? 'Automatic receiver binding is paused until THOR Lens restarts'
     : mcpInfo?.binding_mode === 'receiver'
@@ -129,14 +135,9 @@ export function ReceiverDataPathStatus({
     >
       <Stack gap="sm">
         <Group justify="space-between" align="flex-start" gap="md" wrap="wrap">
-          <Box>
-            <Text tt="uppercase" size="xs" fw={700} c="dimmed" lts="0.06em">
-              Service data path
-            </Text>
-            <Text id="receiver-data-path-heading" size="sm" fw={700} mt={2}>
-              Receiver and AI access
-            </Text>
-          </Box>
+          <Text id="receiver-data-path-heading" size="sm" fw={700}>
+            Receiver and AI access
+          </Text>
           <Badge color={presentation.color} variant="light" size="sm">
             {presentation.label}
           </Badge>
@@ -145,7 +146,7 @@ export function ReceiverDataPathStatus({
         <RoleAlert
           color={presentation.color}
           variant="light"
-          icon={state === 'ready' ? <IconCheck size={16} /> : state === 'error' || state === 'mismatch' ? <IconAlertTriangle size={16} /> : <IconInfoCircle size={16} />}
+          icon={state === 'error' || state === 'mismatch' ? <IconAlertTriangle size={16} /> : <IconInfoCircle size={16} />}
           role={state === 'error' ? 'alert' : 'status'}
           p="xs"
         >

@@ -485,7 +485,8 @@ describe('NetworkIngestPanel copy feedback timing', () => {
       configurable: true,
       value: { writeText: vi.fn(async () => { if (fail) throw new Error('denied'); }) },
     });
-    render(panel());
+    // The section of Operations that shows the address above the command.
+    render(panel({ section: 'setup' }));
     await settle();
     fireEvent.click(screen.getByRole('button', { name: 'Copy Linux THOR sender command' }));
     await settle();

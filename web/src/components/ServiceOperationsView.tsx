@@ -48,7 +48,7 @@ import {
   formatRelativeTime,
 } from '../utils/format';
 import { shareUnchangedScans } from '../utils/ingestScanSharing';
-import { receiverAccess } from '../utils/ingestView';
+import { receiverAccess, receiverPresentation } from '../utils/ingestView';
 import { displayTransport, mcpConnection } from '../utils/mcpEndpoint';
 import { mcpBindingLabel, mcpStatus } from '../utils/mcpStatus';
 import { DEFAULT_OPERATIONS_TAB, type OperationsTab } from '../utils/operationsTabs';
@@ -105,22 +105,6 @@ function snapshotCaseName(
   snapshot: NetworkIngestSnapshot | undefined,
 ): string | undefined {
   return snapshot?.case_name ?? response?.case_name;
-}
-
-function receiverPresentation(
-  response: NetworkIngestResponse | null,
-  snapshot: NetworkIngestSnapshot | undefined,
-): StatusPresentation {
-  if (!response) return { color: 'gray', label: 'Unavailable' };
-  if (!response.enabled) return { color: 'gray', label: 'Off' };
-  const lifecycle = snapshot?.lifecycle;
-  if (lifecycle === 'finalizing') return { color: 'blue', label: 'Finalizing' };
-  if (lifecycle === 'published') return { color: 'green', label: 'Sealed' };
-  if (lifecycle === 'finalization_failed') return { color: 'red', label: 'Error' };
-  if (lifecycle === 'receive_failed') return { color: 'red', label: 'Receiving stopped' };
-  if ((snapshot?.active_connections ?? 0) > 0) return { color: 'blue', label: 'Receiving' };
-  if (response.accepting === false) return { color: 'orange', label: 'Not accepting' };
-  return { color: 'green', label: 'Listening' };
 }
 
 function readableError(error: unknown): string {

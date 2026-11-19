@@ -233,6 +233,12 @@ export function NetworkIngestPanel({
     publishedCaseName,
     partialReasons,
   } = view;
+  // An open receiver that has received nothing and rejected nothing.
+  // Counts the receiver does not report are not zero.
+  const receiverIdle = state === 'open' && snapshot !== undefined
+    && snapshot.records === 0 && snapshot.scans?.length === 0
+    && (snapshot.rejected ?? 0) === 0 && (snapshot.diagnostics ?? 0) === 0
+    && !snapshot.error && !actionError;
   // Every seal asks first. A session that would be sealed as partial is
   // reviewed; a complete one is only confirmed.
   const requestFinalize = () => {
@@ -262,30 +268,14 @@ export function NetworkIngestPanel({
     <Paper component="section" p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
       <VisuallyHidden aria-live="polite">{announcement}</VisuallyHidden>
       <Stack gap="lg">
-        {section === 'all' ? (
-          <>
-            <Group gap="sm" wrap="nowrap">
-              <ThemeIcon variant="light" color="forensicBlue" size="lg">
-                <IconNetwork size={18} />
-              </ThemeIcon>
-              <Box>
-                <Text tt="uppercase" size="xs" fw={700} c="dimmed" lts="0.06em">
-                  Main input method
-                </Text>
-                <Title order={2} size="h3" mt={2}>Network receiving</Title>
-                <Text size="xs" c="dimmed" mt={2}>
-                  Receive THOR evidence directly over TCP or TCP-TLS.
-                </Text>
-              </Box>
-            </Group>
-          </>
-        ) : null}
-
+        {/* The start page (section "all") names the receiver on its tab and
+            shows its address on the connection card above the tabs. */}
         {section !== 'scans' ? (
           <CollectionSetupCard
             ingestResponse={ingestResponse}
             destinationCase={destinationCase}
             onAnnounce={setAnnouncement}
+            showAddress={section !== 'all'}
           />
         ) : null}
 
@@ -299,7 +289,7 @@ export function NetworkIngestPanel({
 
         {section === 'setup' ? null : (
           <>
-            {automaticSessionResumed && state !== 'published' && state !== 'finalizing' ? (
+            {automaticSessionResumed && !receiverIdle && state !== 'published' && state !== 'finalizing' ? (
               <Alert color="blue" variant="light" icon={<IconInfoCircle size={16} />} p="xs">
                 <Text size="sm">
                   <Text span inherit fw={700}>Receive case resumed after service restart.</Text>{' '}
@@ -352,6 +342,17 @@ export function NetworkIngestPanel({
                   </>
                 )}
               </Group>
+            ) : receiverIdle ? (
+              // Nothing has arrived: one line says so. The case with its
+              // figures, checks and scan list appears with the first record.
+              <Box py="md" ta="center" role="status">
+                <Text fw={600}>No scans received yet</Text>
+                <Text size="sm" c="dimmed" mt={4}>
+                  {destinationCase
+                    ? <>Scans arrive in case <Text component="code" inherit>{destinationCase}</Text> and appear here.</>
+                    : 'Received scans appear here.'}
+                </Text>
+              </Box>
             ) : (
               <ReceivedCaseCard
                 view={view}

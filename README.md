@@ -56,10 +56,12 @@ for a workstation, **green** for a service.
   `Mode: service`, with what makes it one.
 - The web interface carries the color on the upper edge of its header and
   names the mode in a badge next to the logo, on every view.
-- The start page opens with the mode, what reaches the web interface and
-  MCP, whether it asks for the access token, and how evidence arrives. A
-  service lists the network receiver and **Connect AI** first, a workstation
-  the importer.
+- The start page names the mode on one row, with what reaches the web
+  interface and MCP, whether it asks for the access token, and how evidence
+  arrives; **About this mode** says what the mode is. A service then shows
+  where to connect, on two cards: the address THOR sends scans to and the MCP
+  endpoint for AI clients, each with its status. Its tabs list the network
+  receiver and **Connect AI** first, a workstation's the importer.
 - The address of a service (`http://<host>:8080/`) shows the start page, also
   while a case is open, such as the receiver's: the page names the open case,
   and **Return to active analysis** opens it. A workstation with an open case
