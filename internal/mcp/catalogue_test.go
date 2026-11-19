@@ -16,7 +16,7 @@ import (
 
 // maxReadCatalogueBytes and maxTriageCatalogueBytes bound the tools/list
 // response of the two shorter catalogues, as maxToolsListBytes bounds the
-// full one. The responses are 50,605 and 33,038 bytes.
+// full one. The responses are 50,939 and 33,372 bytes.
 const (
 	maxReadCatalogueBytes   = 51_000
 	maxTriageCatalogueBytes = 34_000

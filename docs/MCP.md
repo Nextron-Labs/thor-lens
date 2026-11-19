@@ -748,9 +748,9 @@ before.
 ### Catalogue size
 
 A client holds the whole `tools/list` response in every prompt of its model,
-before the first reply arrives. The response is about 105 KB for the 51 tools:
-14 KB of tool descriptions, 48 KB of input schemas, of which the three budget
-arguments above take 10 KB, and 34 KB of output schemas, all of them of the
+before the first reply arrives. The response is about 106 KB for the 51 tools:
+15 KB of tool descriptions, 48 KB of input schemas, of which the three budget
+arguments above take 10 KB, and 35 KB of output schemas, all of them of the
 six population tools. The 15 tools that write take 20 KB of it.
 
 Descriptions therefore do not repeat what the schema beside them says, and a
@@ -761,7 +761,7 @@ groups: `condition.exclude` takes the same groups, and each condition of
 `bulk_add_tag` and `apply_agent_annotation_bundle` point to `add_tag` for the
 [canonical form](#canonical-tags). The schemas themselves are complete for
 every tool, because a tool checks its arguments against the schema it
-publishes. A test bounds the response at 106,000 bytes, so the catalogue does
+publishes. A test bounds the response at 107,000 bytes, so the catalogue does
 not grow unnoticed.
 
 #### Shorter catalogues
