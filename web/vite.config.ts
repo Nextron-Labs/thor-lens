@@ -35,6 +35,10 @@ export default defineConfig({
     // that a binary built without the UI serves.
     outDir: '../internal/server/static/dist',
     emptyOutDir: true,
+    // Every asset is a file. Vite would write a small one, such as a font
+    // subset of 2 kB, into the stylesheet as a data: URI, which the page's
+    // Content-Security-Policy (default-src 'self') refuses to load.
+    assetsInlineLimit: 0,
     rollupOptions: {
       output: {
         // Rolldown (used by Vite 8) only supports the function form of
