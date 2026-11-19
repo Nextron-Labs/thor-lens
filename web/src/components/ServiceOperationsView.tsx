@@ -3,12 +3,14 @@ import {
   Alert,
   Badge,
   Box,
+  Button,
   Group,
   Loader,
   Paper,
   Progress,
   SimpleGrid,
   Stack,
+  Tabs,
   Text,
   ThemeIcon,
   Title,
@@ -19,9 +21,13 @@ import {
   IconAlertTriangle,
   IconCheck,
   IconDatabase,
+  IconLayoutDashboard,
+  IconListDetails,
   IconNetwork,
+  IconPlugConnected,
   IconRefresh,
   IconRobot,
+  IconSend,
   IconServer,
 } from '@tabler/icons-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -43,6 +49,8 @@ import {
 } from '../utils/format';
 import { shareUnchangedScans } from '../utils/ingestScanSharing';
 import { mcpBindingLabel, mcpStatus } from '../utils/mcpStatus';
+import { DEFAULT_OPERATIONS_TAB, type OperationsTab } from '../utils/operationsTabs';
+import { ConnectAIPanel } from './ConnectAIPanel';
 import { Metric } from './Metric';
 import { NetworkIngestPanel } from './NetworkIngestPanel';
 import { ReceivedScansTable } from './ReceivedScansTable';
@@ -64,6 +72,10 @@ export interface ServiceOperationsViewProps {
   onRefreshServiceState?: () => Promise<void>;
   // Shows the Timeline: the receiver controls' Return to analysis.
   onShowTimeline?: () => void;
+  // The open section and what opens another. The address keeps it; without
+  // both the view keeps the section itself.
+  tab?: OperationsTab;
+  onTabChange?: (tab: OperationsTab) => void;
 }
 
 // The open case's figures follow from the case's own refresh and this view's
@@ -208,7 +220,15 @@ export function ServiceOperationsView({
   observedHostCount,
   onRefreshServiceState,
   onShowTimeline,
+  tab,
+  onTabChange,
 }: ServiceOperationsViewProps) {
+  const [ownTab, setOwnTab] = useState<OperationsTab>(DEFAULT_OPERATIONS_TAB);
+  const requestedTab = tab ?? ownTab;
+  const selectTab = useCallback((next: OperationsTab) => {
+    setOwnTab(next);
+    onTabChange?.(next);
+  }, [onTabChange]);
   const [operations, setOperations] = useState<OperationsResponse | null>(null);
   const [ingestResponse, setIngestResponse] = useState<NetworkIngestResponse | null>(null);
   const [initialLoading, setInitialLoading] = useState(true);
@@ -354,6 +374,14 @@ export function ServiceOperationsView({
     ? currentOperations.case_storage_bytes / currentOperations.input_bytes
     : undefined;
   const measuredAt = currentOperations?.measured_at;
+  // A case without receiver data has no scans to list, and only the case the
+  // receiver writes to has senders to set up. An address that names such a
+  // section shows the overview.
+  const showScansTab = receiverMatchesActiveCase || receiverHasCaseData;
+  const shownTab: OperationsTab = (requestedTab === 'scans' && !showScansTab)
+    || (requestedTab === 'senders' && !receiverMatchesActiveCase)
+    ? DEFAULT_OPERATIONS_TAB
+    : requestedTab;
   const refreshTime = measuredAt
     ? formatAbsoluteTime(measuredAt)
     : lastRefreshAt
@@ -422,92 +450,133 @@ export function ServiceOperationsView({
             {initialLoading ? 'Loading case status…' : 'No case metadata is available.'}
           </Alert>
         ) : (
-          <>
-            <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="sm" aria-label="Case summary">
-              <Metric
-                size="lg"
-                label="Case storage"
-                value={formatBytes(currentOperations?.case_storage_bytes)}
-                detail={currentOperations
-                  ? `Source input ${formatBytes(currentOperations.input_bytes)}${storageGrowth !== undefined ? ` · ${storageGrowth.toFixed(1)}× on disk` : ''}`
-                  : initialLoading ? 'Measuring case files…' : 'Capacity unavailable'}
-              />
-              <Metric size="lg" label="Source records" value={formatCount(sourceRecords)} />
-              <Metric size="lg" label="Timeline points" value={formatCount(timelinePoints)} />
-              <Metric
-                size="lg"
-                label={isNetworkCase ? 'Hosts / scans' : 'Hosts'}
-                value={isNetworkCase
-                  ? `${formatCount(displayedHostCount)} / ${formatCount(scanCount)}`
-                  : formatCount(displayedHostCount)}
-                detail={isNetworkCase ? 'Observed hosts / receiver scans' : fileHostDetail}
-              />
-            </SimpleGrid>
+          <Tabs
+            value={shownTab}
+            onChange={(value) => { if (value) selectTab(value as OperationsTab); }}
+            keepMounted={false}
+            variant="outline"
+          >
+            <Tabs.List aria-label="Operations sections" mb="md">
+              <Tabs.Tab value="overview" leftSection={<IconLayoutDashboard size={15} />}>
+                Overview
+              </Tabs.Tab>
+              {showScansTab ? (
+                <Tabs.Tab
+                  value="scans"
+                  leftSection={<IconListDetails size={15} />}
+                  rightSection={scanCount !== undefined
+                    ? <Badge size="xs" variant="light" color="gray">{formatCount(scanCount)}</Badge>
+                    : undefined}
+                >
+                  Received scans
+                </Tabs.Tab>
+              ) : null}
+              {receiverMatchesActiveCase ? (
+                <Tabs.Tab value="senders" leftSection={<IconSend size={15} />}>
+                  Send scans
+                </Tabs.Tab>
+              ) : null}
+              <Tabs.Tab
+                value="connect"
+                leftSection={<IconRobot size={15} />}
+                rightSection={(
+                  <Badge size="xs" variant="light" color={mcpPresentation.color}>{mcpPresentation.label}</Badge>
+                )}
+              >
+                Connect AI
+              </Tabs.Tab>
+            </Tabs.List>
 
-            <SimpleGrid cols={{ base: 1, lg: 2 }} spacing="md">
-              <StorageVolumeCard operations={currentOperations} />
-
-              <Paper component="section" p="md" bg="dark.7" withBorder aria-labelledby="mcp-operations-heading">
-                <Stack gap="md">
-                  <ServiceSectionHeader
-                    icon={<IconRobot size={18} />}
-                    title="MCP & AI workers"
-                    description="Access to this case from connected AI clients."
-                    status={mcpPresentation}
-                    headingId="mcp-operations-heading"
+            <Tabs.Panel value="overview">
+              <Stack gap="md">
+                <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="sm" aria-label="Case summary">
+                  <Metric
+                    size="lg"
+                    label="Case storage"
+                    value={formatBytes(currentOperations?.case_storage_bytes)}
+                    detail={currentOperations
+                      ? `Source input ${formatBytes(currentOperations.input_bytes)}${storageGrowth !== undefined ? ` · ${storageGrowth.toFixed(1)}× on disk` : ''}`
+                      : initialLoading ? 'Measuring case files…' : 'Capacity unavailable'}
                   />
-                  <SimpleGrid cols={{ base: 2, sm: 3 }} spacing="sm">
-                    <Metric
-                      framed={false}
-                      size="sm"
-                      label="Case binding"
-                      value={mcpBindingLabel(mcpInfo)}
-                      detail={mcpInfo?.active_case || 'No MCP data source'}
-                    />
-                    <Metric
-                      framed={false}
-                      size="sm"
-                      label="Active MCP requests"
-                      value={formatCount(mcpInfo?.active_requests)}
-                    />
-                    <Metric
-                      framed={false}
-                      size="sm"
-                      label="Running AI workers"
-                      value={formatCount(mcpInfo?.active_agent_runs)}
-                    />
-                  </SimpleGrid>
-                </Stack>
-              </Paper>
-            </SimpleGrid>
+                  <Metric size="lg" label="Source records" value={formatCount(sourceRecords)} />
+                  <Metric size="lg" label="Timeline points" value={formatCount(timelinePoints)} />
+                  <Metric
+                    size="lg"
+                    label={isNetworkCase ? 'Hosts / scans' : 'Hosts'}
+                    value={isNetworkCase
+                      ? `${formatCount(displayedHostCount)} / ${formatCount(scanCount)}`
+                      : formatCount(displayedHostCount)}
+                    detail={isNetworkCase ? 'Observed hosts / receiver scans' : fileHostDetail}
+                  />
+                </SimpleGrid>
 
-            {receiverMatchesActiveCase ? (
-              // The receiver writes to this case: its controls, as on the
-              // start page's Network receiver tab, replace the read-only
-              // receiver figures and scan list.
-              <NetworkIngestPanel
-                initialState={ingestResponse ?? undefined}
-                activeServiceCaseName={meta.case_name}
-                mcpInfo={mcpInfo}
-                onCasesChanged={ignoreCasesChanged}
-                onOpenCase={showTimeline}
-              />
-            ) : (
-              <>
+                <SimpleGrid cols={{ base: 1, lg: 2 }} spacing="md">
+                  <Paper component="section" p="md" bg="dark.7" withBorder aria-labelledby="mcp-operations-heading">
+                    <Stack gap="md">
+                      <ServiceSectionHeader
+                        icon={<IconRobot size={18} />}
+                        title="MCP & AI workers"
+                        description="Access to this case from connected AI clients."
+                        status={mcpPresentation}
+                        headingId="mcp-operations-heading"
+                      />
+                      <SimpleGrid cols={{ base: 2, sm: 3 }} spacing="sm">
+                        <Metric
+                          framed={false}
+                          size="sm"
+                          label="Case binding"
+                          value={mcpBindingLabel(mcpInfo)}
+                          detail={mcpInfo?.active_case || 'No MCP data source'}
+                        />
+                        <Metric
+                          framed={false}
+                          size="sm"
+                          label="Active MCP requests"
+                          value={formatCount(mcpInfo?.active_requests)}
+                        />
+                        <Metric
+                          framed={false}
+                          size="sm"
+                          label="Running AI workers"
+                          value={formatCount(mcpInfo?.active_agent_runs)}
+                        />
+                      </SimpleGrid>
+                      <Group gap="sm" wrap="wrap">
+                        <Button
+                          size="xs"
+                          variant="light"
+                          color="forensicPurple"
+                          leftSection={<IconPlugConnected size={14} />}
+                          onClick={() => selectTab('connect')}
+                        >
+                          Connect an AI client
+                        </Button>
+                        <Text size="xs" c="dimmed">
+                          Endpoint, access token and the setup command for Codex, Claude Code and other MCP clients.
+                        </Text>
+                      </Group>
+                    </Stack>
+                  </Paper>
+
+                  <StorageVolumeCard operations={currentOperations} />
+                </SimpleGrid>
+
                 <Paper component="section" p="md" bg="dark.7" withBorder aria-labelledby="receiver-operations-heading">
                   <Stack gap="md">
                     <ServiceSectionHeader
                       icon={<IconNetwork size={18} />}
                       title="Network receiver"
-                      description={receiverCase
-                        ? `Service receiver destination · ${receiverCase} (not this case)`
-                        : historicalIngestion
-                          ? 'Historical receiver data for this case; no receiver destination is currently configured.'
-                          : 'No receiver destination is currently reported.'}
+                      description={receiverMatchesActiveCase
+                        ? 'Scans sent to this service are added to this case.'
+                        : receiverCase
+                          ? `Service receiver destination · ${receiverCase} (not this case)`
+                          : historicalIngestion
+                            ? 'Historical receiver data for this case; no receiver destination is currently configured.'
+                            : 'No receiver destination is currently reported.'}
                       status={receiverStatus}
                       headingId="receiver-operations-heading"
                     />
-                    {receiverCase && snapshot?.lifecycle !== 'published' ? (
+                    {!receiverMatchesActiveCase && receiverCase && snapshot?.lifecycle !== 'published' ? (
                       <Text size="xs" c="dimmed">
                         The receiver's controls (seal, scan deletion, sender instructions) are in
                         Operations while {receiverCase} is open, and on the start page's Network
@@ -533,10 +602,51 @@ export function ServiceOperationsView({
                         detail={receiverErrorDetail || snapshot?.error}
                       />
                     </SimpleGrid>
+                    {showScansTab || receiverMatchesActiveCase ? (
+                      <Group gap="sm" wrap="wrap">
+                        {showScansTab ? (
+                          <Button
+                            size="xs"
+                            variant="light"
+                            color="forensicBlue"
+                            leftSection={<IconListDetails size={14} />}
+                            onClick={() => selectTab('scans')}
+                          >
+                            {receiverMatchesActiveCase ? 'Received scans and case controls' : 'Received scans'}
+                          </Button>
+                        ) : null}
+                        {receiverMatchesActiveCase ? (
+                          <Button
+                            size="xs"
+                            variant="subtle"
+                            color="gray"
+                            leftSection={<IconSend size={14} />}
+                            onClick={() => selectTab('senders')}
+                          >
+                            How to send a THOR scan here
+                          </Button>
+                        ) : null}
+                      </Group>
+                    ) : null}
                   </Stack>
                 </Paper>
+              </Stack>
+            </Tabs.Panel>
 
-                {receiverHasCaseData ? (
+            {showScansTab ? (
+              <Tabs.Panel value="scans">
+                {receiverMatchesActiveCase ? (
+                  // The receiver writes to this case: the received case with
+                  // its scans and the controls to seal it or to stop receiving.
+                  <NetworkIngestPanel
+                    section="scans"
+                    initialState={ingestResponse ?? undefined}
+                    activeServiceCaseName={meta.case_name}
+                    mcpInfo={mcpInfo}
+                    onCasesChanged={ignoreCasesChanged}
+                    onOpenCase={showTimeline}
+                  />
+                ) : (
                   <ReceivedScansTable
                     scans={caseScans}
                     columns={CASE_SCAN_COLUMNS}
@@ -547,10 +657,27 @@ export function ServiceOperationsView({
                     scrollLabel="Received scans in this case"
                     minWidth={760}
                   />
-                ) : null}
-              </>
-            )}
-          </>
+                )}
+              </Tabs.Panel>
+            ) : null}
+
+            {receiverMatchesActiveCase ? (
+              <Tabs.Panel value="senders">
+                <NetworkIngestPanel
+                  section="setup"
+                  initialState={ingestResponse ?? undefined}
+                  activeServiceCaseName={meta.case_name}
+                  mcpInfo={mcpInfo}
+                  onCasesChanged={ignoreCasesChanged}
+                  onOpenCase={showTimeline}
+                />
+              </Tabs.Panel>
+            ) : null}
+
+            <Tabs.Panel value="connect">
+              <ConnectAIPanel info={mcpInfo} activeCaseName={meta.case_name} />
+            </Tabs.Panel>
+          </Tabs>
         )}
       </Stack>
     </Box>

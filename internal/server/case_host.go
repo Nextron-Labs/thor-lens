@@ -181,6 +181,7 @@ func (h *caseHost) cancelActiveCaseRequests() {
 func (h *caseHost) registerRoutes(mux *http.ServeMux) {
 	// Launcher and import APIs are available before a case exists.
 	mux.HandleFunc("GET /api/app-state", h.handleAppState)
+	mux.HandleFunc("GET /api/access-token", h.handleAccessToken)
 	mux.HandleFunc("GET /api/cases", h.handleListCases)
 	mux.HandleFunc("GET /api/cases/{name}/system-info", h.handleCaseSystemInfo)
 	mux.HandleFunc("GET /api/cases/{name}/removal-preview", h.handleCaseRemovalPreview)

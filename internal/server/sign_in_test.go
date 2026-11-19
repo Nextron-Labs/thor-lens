@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strings"
@@ -236,4 +237,50 @@ func TestSignInPageWearsTheColorOfTheProfile(t *testing.T) {
 			t.Errorf("sign-in page of a workstation lacks %q", want)
 		}
 	}
+}
+
+// The web interface shows the access token to whoever presented it, and to
+// nobody else.
+func TestAccessTokenIsShownOnlyToWhoPresentedIt(t *testing.T) {
+	service := startAccessTestService(t, func(cfg *Config) { cfg.AuthToken = accessTestToken })
+
+	stranger := sendGuardRequest(t, http.MethodGet, service.webURL+"/api/access-token", "", nil)
+	requireJSONError(t, "GET /api/access-token without the token", stranger, http.StatusUnauthorized)
+	if strings.Contains(stranger.body, accessTestToken) {
+		t.Fatal("GET /api/access-token without the token answered with the token")
+	}
+
+	body, configure := signInForm(accessTestToken, "/")
+	signedIn := sendGuardRequest(t, http.MethodPost, service.webURL+signInPath, body, configure)
+	cookie := sessionCookieOf(t, signedIn)
+	if cookie == nil {
+		t.Fatal("signing in set no cookie")
+	}
+	for name, present := range map[string]func(*http.Request){
+		"the session cookie": func(request *http.Request) {
+			request.AddCookie(&http.Cookie{Name: accessCookieName, Value: cookie.Value})
+		},
+		"the bearer token": func(request *http.Request) { request.Header.Set("Authorization", "Bearer "+accessTestToken) },
+	} {
+		response := sendGuardRequest(t, http.MethodGet, service.webURL+"/api/access-token", "", present)
+		if response.status != http.StatusOK {
+			t.Fatalf("GET /api/access-token with %s = %d, want 200; body=%s", name, response.status, response.body)
+		}
+		var answer accessTokenResponse
+		if err := json.Unmarshal([]byte(response.body), &answer); err != nil {
+			t.Fatalf("GET /api/access-token with %s: %v; body=%s", name, err, response.body)
+		}
+		if answer.Token != accessTestToken || answer.Variable != AccessTokenEnv {
+			t.Errorf("GET /api/access-token with %s = %+v, want the token and %s", name, answer, AccessTokenEnv)
+		}
+		if response.header.Get("Cache-Control") != "no-store" {
+			t.Errorf("GET /api/access-token with %s Cache-Control = %q, want no-store", name, response.header.Get("Cache-Control"))
+		}
+	}
+}
+
+func TestServiceWithoutTokenHasNoAccessTokenToShow(t *testing.T) {
+	service := startAccessTestService(t, func(*Config) {})
+	response := sendGuardRequest(t, http.MethodGet, service.webURL+"/api/access-token", "", nil)
+	requireJSONError(t, "GET /api/access-token without a token configured", response, http.StatusNotFound)
 }

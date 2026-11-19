@@ -11,10 +11,17 @@ in one step, and **Close case…**, which closes the case for the whole service
 without deleting it. Both say what closing stops: MCP requests, AI workers, and
 the analysis in other tabs.
 
-The **Operations** view is the operator dashboard for the open case. It shows
-case and source size, source records, timed timeline points, observed hosts and
-scans, free capacity on the volume containing the case, receiver activity,
-received scans, MCP binding, active MCP requests, and running AI workers.
+The **Operations** view is the operator dashboard for the open case. It has
+up to four sections, as tabs, and the address keeps the open one
+(`&tab=connect`), so that a link leads straight to it:
+
+| Section | What it holds |
+|---------|---------------|
+| **Overview** | Case and source size, source records, timed timeline points, observed hosts and scans, MCP binding with active MCP requests and running AI workers, free capacity on the volume containing the case, and the receiver's status and figures. Fits on one screen. |
+| **Received scans** | The scans of the case. Shown when the case holds receiver data. |
+| **Send scans** | The THOR sender command and the receiver's address and settings. Shown when the receiver writes to the open case. |
+| **Connect AI** | How to connect Codex, Claude Code or another MCP client, with the access token; see [Connect AI](#connect-ai). |
+
 For file imports, the host total comes from THOR log metadata. Audit-trail
 imports, whose envelope has no hostname field, show an inferred total only when
 each source file contains one consistent `COMPUTERNAME` or `HOSTNAME` value;
@@ -22,13 +29,13 @@ otherwise the host total remains unknown rather than displaying a misleading
 zero. Like the Timeline, Operations, Agents, and the receiver show times in UTC
 and name the zone: `2026-08-24 12:33:17 UTC`.
 
-When the open case is the network receiver's destination, Operations shows the
-receiver's controls in place of its read-only receiver figures, as the start
-page's **Network receiver** tab does: the receiver's status, the THOR sender
-instructions, **Received scans** with **Delete scan**, and **Stop receiving and
-seal case**, which always asks for confirmation. When the receiver writes to
-another case, Operations shows only the receiver's status and says where its
-controls are.
+When the open case is the network receiver's destination, **Received scans**
+holds the receiver's controls, as the start page's **Network receiver** tab
+does: the received case with its status, the scans with **Delete scan**, and
+**Stop receiving and seal case**, which always asks for confirmation; **Send
+scans** holds the sender instructions. When the receiver writes to another
+case, the overview shows the receiver's status and says where its controls
+are, and **Received scans** lists only the scans this case holds.
 
 ## Case setup
 
@@ -82,11 +89,24 @@ See
 
 ### Connect AI
 
-The **Connect AI** tab reports the open case, transport, authentication,
-reachability, MCP endpoint, and current tool/resource counts. Codex, Claude
-Code, and generic client selectors produce copy-ready setup commands or
-configuration. Clients discover the current tool definitions after connecting;
-the operator does not need to paste a static tool list into an agent prompt.
+**Connect AI** is a tab of the start page and a section of **Operations**
+while a case is open; the settings dialog shows it too. It leads through the
+setup in numbered steps:
+
+1. **Get the access token**, on a THOR Lens that asks for one. **Show access
+   token** loads the token into the page, to copy it or the command that sets
+   `THORLENS_AUTH_TOKEN` in the shell that starts the client (macOS and Linux,
+   or PowerShell); **Hide** takes it out again. The AI workers that run inside
+   THOR Lens need none of this: the service hands them the token.
+2. **Add THOR Lens to your client.** The Codex, Claude Code and **Other
+   client** selectors produce a copy-ready setup command or configuration and
+   the MCP endpoint. Any client that speaks Streamable HTTP can connect.
+3. **Check the connection** by asking the client which case is open.
+
+Below the steps, **Connection details** reports the open case, transport,
+authentication, reachability and the current tool and resource counts. Clients
+discover the current tool definitions after connecting; the operator does not
+need to paste a static tool list into an agent prompt.
 
 For an AI client on another machine, expand **Connect from another system**.
 The panel generates either a one-time SSH tunnel command or a reusable
@@ -144,7 +164,8 @@ an MCP client or an agent run while Agents is not open, wait for the refresh
 button.
 
 The page's address holds the open case, the view, the event whose details are
-shown, the Case view's lane, and the Timeline's filters: the search text, the
+shown, the Case view's lane, the section of Operations, and the Timeline's
+filters: the search text, the
 minimum score, the time range and **Show full case**, object types, hosts, tags,
 time kinds and bases, record roles, annotation authors and scan states, for
 example `/?case=host-a&view=timeline&event=<event ID>&q=svchost&host=WS-01`. A

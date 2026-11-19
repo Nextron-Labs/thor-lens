@@ -29,6 +29,7 @@ import {
 import { useState } from 'react';
 import type { MCPInfo } from '../api/types';
 import { mcpActivity, mcpBindingLabel, mcpStatus } from '../utils/mcpStatus';
+import { AccessTokenField } from './AccessTokenField';
 import { CopyField } from './CopyField';
 import { RoleAlert } from './RoleAlert';
 
@@ -147,6 +148,36 @@ function clientSnippet(client: MCPClient, endpoint: string, needsToken: boolean)
         },
       }, null, 2);
   }
+}
+
+interface SetupStepProps {
+  number: number;
+  title: string;
+  description: React.ReactNode;
+  // A control that belongs to the step's heading, such as a choice.
+  aside?: React.ReactNode;
+  children?: React.ReactNode;
+}
+
+// One numbered step of connecting a client.
+function SetupStep({ number, title, description, aside, children }: SetupStepProps) {
+  return (
+    <Group component="section" gap="md" wrap="nowrap" align="flex-start" aria-label={`Step ${number}: ${title}`}>
+      <ThemeIcon size={28} radius="xl" variant="light" color="forensicPurple" style={{ flexShrink: 0 }}>
+        <Text size="sm" fw={700} aria-hidden="true">{number}</Text>
+      </ThemeIcon>
+      <Box style={{ flex: 1, minWidth: 0 }}>
+        <Group justify="space-between" align="flex-end" gap="sm" mb={children ? 'xs' : 0} wrap="wrap">
+          <Box>
+            <Text size="sm" fw={700}>{title}</Text>
+            <Text size="xs" c="dimmed" mt={2}>{description}</Text>
+          </Box>
+          {aside}
+        </Group>
+        {children}
+      </Box>
+    </Group>
+  );
 }
 
 function CapabilityGroup({ icon, title, description }: CapabilityGroupProps) {
@@ -312,52 +343,32 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
           </Alert>
         ) : null}
 
-        <SimpleGrid
-          type="container"
-          cols={{ base: 1, '360px': 2, '560px': 3, '820px': 5 }}
-          spacing="sm"
-        >
-          <Paper p="sm" bg="dark.8" withBorder>
-            <Text size="xs" c="dimmed">MCP data source</Text>
-            <Text size="sm" fw={700} mt={4} truncate title={activeCase || 'No case open'}>
-              {activeCase || 'No case open'}
+        {needsToken ? (
+          <SetupStep
+            number={1}
+            title="Get the access token"
+            description={(
+              <>
+                This THOR Lens asks every AI client for its access token. The client reads it from the
+                environment variable <Text span ff="monospace">{ACCESS_TOKEN_VARIABLE}</Text>, so the setup
+                command below does not hold the token itself.
+              </>
+            )}
+          >
+            <AccessTokenField variable={ACCESS_TOKEN_VARIABLE} />
+            <Text size="xs" c="dimmed" mt="xs">
+              The token is also in the start output of the service and in{' '}
+              <Text span ff="monospace">config/auth-token</Text> of its data directory. The AI workers that
+              run inside THOR Lens (Agents) need no setup: the service hands them the token.
             </Text>
-            {activity ? <Text size="xs" c="dimmed" mt={3}>{activity}</Text> : null}
-          </Paper>
-          <Paper p="sm" bg="dark.8" withBorder>
-            <Text size="xs" c="dimmed">Case binding</Text>
-            <Text size="sm" fw={700} mt={4}>{bindingLabel}</Text>
-          </Paper>
-          <Paper p="sm" bg="dark.8" withBorder>
-            <Text size="xs" c="dimmed">Transport</Text>
-            <Text size="sm" fw={700} mt={4}>{displayTransport(info?.transport)}</Text>
-          </Paper>
-          <Paper p="sm" bg="dark.8" withBorder>
-            <Text size="xs" c="dimmed">Authentication</Text>
-            <Text size="sm" fw={700} mt={4}>{displayAuthentication(info?.authentication)}</Text>
-          </Paper>
-          <Paper p="sm" bg="dark.8" withBorder>
-            <Text size="xs" c="dimmed">Reachability</Text>
-            <Text size="sm" fw={700} mt={4}>{localOnly ? 'This system only' : 'Network reachable'}</Text>
-          </Paper>
-        </SimpleGrid>
+          </SetupStep>
+        ) : null}
 
-        <Box>
-          <Text size="sm" fw={700} mb={6}>MCP endpoint</Text>
-          <CopyField value={endpoint} label="MCP endpoint" />
-          {localOnly ? (
-            <Text size="xs" c="dimmed" mt={6}>
-              This address is intended for an AI client running on the same system as THOR Lens.
-            </Text>
-          ) : null}
-        </Box>
-
-        <Box>
-          <Group justify="space-between" align="flex-end" gap="sm" mb="xs" wrap="wrap">
-            <Box>
-              <Text size="sm" fw={700}>Add THOR Lens to your client</Text>
-              <Text size="xs" c="dimmed" mt={2}>Choose a client, then copy its setup command or configuration.</Text>
-            </Box>
+        <SetupStep
+          number={needsToken ? 2 : 1}
+          title="Add THOR Lens to your client"
+          description="Choose a client, then run its setup command or add the configuration."
+          aside={(
             <SegmentedControl
               size="xs"
               value={client}
@@ -365,22 +376,45 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
               data={[
                 { label: 'Codex', value: 'codex' },
                 { label: 'Claude Code', value: 'claude' },
-                { label: 'Generic', value: 'generic' },
+                { label: 'Other client', value: 'generic' },
               ]}
               aria-label="AI client"
             />
-          </Group>
+          )}
+        >
           <CopyField value={snippet} label={snippetLabel} block />
-          {needsToken ? (
+          {client === 'generic' ? (
             <Text size="xs" c="dimmed" mt={6}>
-              This service asks for its access token. Set the environment variable{' '}
-              <Text span ff="monospace">{ACCESS_TOKEN_VARIABLE}</Text> to the token where the AI client runs; the
-              client sends it as <Text span ff="monospace">Authorization: Bearer</Text>. THOR Lens prints a new
-              token once when it starts and keeps it in <Text span ff="monospace">config/auth-token</Text> of its
-              data directory.
+              Any MCP client that speaks Streamable HTTP can connect. It needs the endpoint below
+              {needsToken ? (
+                <>
+                  {' '}and the request header{' '}
+                  <Text span ff="monospace">Authorization: Bearer &lt;access token&gt;</Text>
+                </>
+              ) : null}
+              ; where a client does not expand <Text span ff="monospace">{'${…}'}</Text> in its
+              configuration, write the value in its place.
             </Text>
           ) : null}
-        </Box>
+          <Text size="xs" fw={700} mt="sm" mb={5}>MCP endpoint</Text>
+          <CopyField value={endpoint} label="MCP endpoint" p="xs" />
+          {localOnly ? (
+            <Text size="xs" c="dimmed" mt={6}>
+              This address is intended for an AI client running on the same system as THOR Lens.
+            </Text>
+          ) : null}
+        </SetupStep>
+
+        <SetupStep
+          number={needsToken ? 3 : 2}
+          title="Check the connection"
+          description={(
+            <>
+              Start the client and ask it, for example: <Text span fs="italic">“Use the THOR Lens tools and tell
+              me which case is open.”</Text> The client discovers the tools itself.
+            </>
+          )}
+        />
 
         <Box>
           <Button
@@ -498,6 +532,39 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
               </Stack>
             </Paper>
           </Collapse>
+        </Box>
+
+        <Box>
+          <Text size="sm" fw={700} mb="xs">Connection details</Text>
+          <SimpleGrid
+            type="container"
+            cols={{ base: 1, '360px': 2, '560px': 3, '820px': 5 }}
+            spacing="sm"
+          >
+            <Paper p="sm" bg="dark.8" withBorder>
+              <Text size="xs" c="dimmed">MCP data source</Text>
+              <Text size="sm" fw={700} mt={4} truncate title={activeCase || 'No case open'}>
+                {activeCase || 'No case open'}
+              </Text>
+              {activity ? <Text size="xs" c="dimmed" mt={3}>{activity}</Text> : null}
+            </Paper>
+            <Paper p="sm" bg="dark.8" withBorder>
+              <Text size="xs" c="dimmed">Case binding</Text>
+              <Text size="sm" fw={700} mt={4}>{bindingLabel}</Text>
+            </Paper>
+            <Paper p="sm" bg="dark.8" withBorder>
+              <Text size="xs" c="dimmed">Transport</Text>
+              <Text size="sm" fw={700} mt={4}>{displayTransport(info?.transport)}</Text>
+            </Paper>
+            <Paper p="sm" bg="dark.8" withBorder>
+              <Text size="xs" c="dimmed">Authentication</Text>
+              <Text size="sm" fw={700} mt={4}>{displayAuthentication(info?.authentication)}</Text>
+            </Paper>
+            <Paper p="sm" bg="dark.8" withBorder>
+              <Text size="xs" c="dimmed">Reachability</Text>
+              <Text size="sm" fw={700} mt={4}>{localOnly ? 'This system only' : 'Network reachable'}</Text>
+            </Paper>
+          </SimpleGrid>
         </Box>
 
         <Box>

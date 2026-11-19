@@ -207,3 +207,28 @@ func localRedirectTarget(target string) string {
 	}
 	return target
 }
+
+// accessTokenResponse is the answer of GET /api/access-token.
+type accessTokenResponse struct {
+	// Token is the access token of this service.
+	Token string `json:"token"`
+	// Variable names the environment variable from which MCP clients, as the
+	// web interface sets them up, and thorlens-agents read the token.
+	Variable string `json:"variable"`
+}
+
+// handleAccessToken shows the access token to someone who presented it, so
+// that the web interface can hand it to the person who sets up an AI client
+// and who otherwise finds it only in the start output and the token file.
+// guardRequestsFor let the request pass, so its sender has the token already,
+// or the cookie that the sign-in page gave for it: the answer reveals nothing
+// to a stranger, but it does turn a signed-in browser into the token. A
+// service without an access token answers 404.
+func (h *caseHost) handleAccessToken(w http.ResponseWriter, _ *http.Request) {
+	token := strings.TrimSpace(h.cfg.AuthToken)
+	if token == "" {
+		writeError(w, http.StatusNotFound, "this THOR Lens service has no access token")
+		return
+	}
+	writeJSON(w, accessTokenResponse{Token: token, Variable: AccessTokenEnv})
+}

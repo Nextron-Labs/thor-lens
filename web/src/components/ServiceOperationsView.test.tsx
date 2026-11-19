@@ -133,6 +133,12 @@ function renderView(mcpInfo?: MCPInfo) {
 
 const NOW = Date.parse('2026-08-24T12:00:00.000Z');
 
+// Opens a section of the view by the name of its tab.
+async function openSection(name: RegExp) {
+  fireEvent.click(screen.getByRole('tab', { name }));
+  await settle();
+}
+
 function ago(seconds: number): string {
   return new Date(NOW - seconds * 1_000).toISOString();
 }
@@ -371,22 +377,41 @@ describe('ServiceOperationsView receiver controls', () => {
     renderView();
     await settle();
 
+    // The overview names the receiver and leads to its two sections.
+    const summary = screen.getByRole('region', { name: 'Network receiver' });
+    expect({
+      description: within(summary).getByText('Scans sent to this service are added to this case.').tagName,
+      tabs: screen.getAllByRole('tab').map((tab) => tab.textContent),
+      // The controls are not on the overview.
+      seal: screen.queryByRole('button', { name: /seal/i }),
+      sender: screen.queryByText(/ --remote-log /),
+    }).toEqual({
+      description: 'P',
+      tabs: ['Overview', 'Received scans2', 'Send scans', 'Connect AIStatus unknown'],
+      seal: null,
+      sender: null,
+    });
+
+    fireEvent.click(within(summary).getByRole('button', { name: 'How to send a THOR scan here' }));
+    await settle();
+    expect(screen.getByText(/ --remote-log /).textContent)
+      .toBe('sudo ./thor-linux-64 --remote-log 127.0.0.1:9514:JSON:TCP');
+    expect(screen.queryByRole('button', { name: /seal/i })).toBeNull();
+
+    await openSection(/^Received scans/);
     const received = screen.getByRole('region', { name: 'Received scans' });
     expect({
       seal: screen.getByRole<HTMLButtonElement>('button', { name: 'Stop receiving and seal case case-a' }).disabled,
       deletes: within(received).getAllByRole('button', { name: /^Delete scan / })
         .map((element) => element.getAttribute('aria-label')),
-      sender: screen.getByText(/ --remote-log /).textContent,
-      // The panel replaces the read-only receiver figures and scan list.
-      readOnly: [
-        screen.queryByRole('region', { name: 'Network receiver' }),
-        screen.queryByRole('region', { name: 'Scans in this case' }),
-      ],
+      // The sender instructions have their own section.
+      sender: screen.queryByText(/ --remote-log /),
+      readOnly: screen.queryByRole('region', { name: 'Scans in this case' }),
     }).toEqual({
       seal: false,
       deletes: ['Delete scan scan-a from HOST-A', 'Delete scan scan-b from HOST-B'],
-      sender: 'sudo ./thor-linux-64 --remote-log 127.0.0.1:9514:JSON:TCP',
-      readOnly: [null, null],
+      sender: null,
+      readOnly: null,
     });
 
     // The seal asks first.
@@ -408,6 +433,8 @@ describe('ServiceOperationsView receiver controls', () => {
       seal: screen.queryByRole('button', { name: /seal/i }),
       received: screen.queryByRole('region', { name: 'Received scans' }),
       sender: screen.queryByText(/ --remote-log /),
+      // No section for scans this case does not hold, nor for its senders.
+      tabs: screen.getAllByRole('tab').map((tab) => tab.textContent),
     }).toEqual({
       description: 'Service receiver destination · live (not this case)',
       where: "The receiver's controls (seal, scan deletion, sender instructions) are in Operations "
@@ -415,6 +442,7 @@ describe('ServiceOperationsView receiver controls', () => {
       seal: null,
       received: null,
       sender: null,
+      tabs: ['Overview', 'Connect AIStatus unknown'],
     });
   });
 });
@@ -453,6 +481,7 @@ describe('ServiceOperationsView scans table', () => {
     vi.setSystemTime(NOW);
     renderCase(receivedCase(scans));
     await settle();
+    await openSection(/^Received scans/);
 
     const section = screen.getByRole('region', { name: 'Scans in this case' });
     const table = within(section).getByRole('table');
@@ -494,6 +523,7 @@ describe('ServiceOperationsView scans table', () => {
   it('says when no scan is identified yet', async () => {
     renderCase(receivedCase([]));
     await settle();
+    await openSection(/^Received scans/);
 
     const section = screen.getByRole('region', { name: 'Scans in this case' });
     expect({
@@ -514,6 +544,7 @@ describe('ServiceOperationsView scans table', () => {
     ];
     const view = renderCase(receivedCase(steady));
     await settle();
+    await openSection(/^Received scans/);
     expect(renderedHosts()).toEqual(['HOST-A', 'HOST-B', 'HOST-C']);
 
     // Five seconds later only the time of HOST-C reads differently.
@@ -635,6 +666,7 @@ describe('ServiceOperationsView times', () => {
       .toEqual(['11h ago', '2026-08-24 00:30:00 UTC']);
 
     // A scan's last record: how long ago in the table, the time on hover.
+    await openSection(/^Received scans/);
     const lastReceived = within(screen.getByRole('table')).getByText('11h ago');
     fireEvent.mouseEnter(lastReceived);
     await settle();
@@ -736,5 +768,87 @@ describe('ServiceOperationsView MCP status', () => {
       requests: [requests ?? '—'],
       workers: [workers ?? '—'],
     });
+  });
+});
+
+// The view has a section for each thing an operator comes for. The client
+// setup is one of them, not a tab of the settings dialog.
+describe('ServiceOperationsView sections', () => {
+  const tokenService: MCPInfo = {
+    enabled: true,
+    available: true,
+    endpoint: 'http://127.0.0.1:8080/mcp',
+    transport: 'streamable-http',
+    local_only: false,
+    authentication: 'token',
+    active_case: 'case-a',
+    server_name: 'THOR Lens MCP',
+    version: '1.0.0',
+    tool_count: 30,
+    resource_count: 2,
+  };
+
+  it('shows the client setup with the access token in Connect AI', async () => {
+    route('GET /api/access-token', () => ({ token: 'test-access-token-0001', variable: 'THORLENS_AUTH_TOKEN' }));
+    renderView(tokenService);
+    await settle();
+
+    // The overview leads there.
+    expect(screen.queryByRole('heading', { name: 'Connect an AI assistant' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Connect an AI client' }));
+    await settle();
+
+    expect(screen.getByRole('tab', { name: /^Connect AI/ }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('heading', { name: 'Connect an AI assistant' })).toBeTruthy();
+    expect(screen.getAllByRole('region', { name: /^Step \d/ }).map((step) => step.getAttribute('aria-label'))).toEqual([
+      'Step 1: Get the access token',
+      'Step 2: Add THOR Lens to your client',
+      'Step 3: Check the connection',
+    ]);
+    // The token is not in the page until it is asked for.
+    expect(requestsTo('GET /api/access-token')).toBe(0);
+    expect(document.body.textContent).not.toContain('test-access-token-0001');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show access token' }));
+    await settle();
+    expect(screen.getAllByText('test-access-token-0001').length).toBe(1);
+    expect(screen.getByText("export THORLENS_AUTH_TOKEN='test-access-token-0001'")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Hide' }));
+    await settle();
+    expect(document.body.textContent).not.toContain('test-access-token-0001');
+  });
+
+  it('opens the section its address names and reports a change', async () => {
+    const onTabChange = vi.fn();
+    render(
+      <MantineProvider theme={theme} env="test">
+        <ServiceOperationsView meta={meta} mcpInfo={{ ...tokenService, authentication: 'none' }} tab="connect" onTabChange={onTabChange} />
+      </MantineProvider>,
+    );
+    await settle();
+
+    expect(screen.getByRole('heading', { name: 'Connect an AI assistant' })).toBeTruthy();
+    // Without a token there is no step for one.
+    expect(screen.getAllByRole('region', { name: /^Step \d/ }).map((step) => step.getAttribute('aria-label'))).toEqual([
+      'Step 1: Add THOR Lens to your client',
+      'Step 2: Check the connection',
+    ]);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Overview' }));
+    expect(onTabChange).toHaveBeenCalledWith('overview');
+  });
+
+  it('shows the overview for a section the case does not have', async () => {
+    // No receiver data: there are no scans to list and no senders to set up.
+    render(
+      <MantineProvider theme={theme} env="test">
+        <ServiceOperationsView meta={meta} tab="scans" />
+      </MantineProvider>,
+    );
+    await settle();
+
+    expect(screen.getByRole('tab', { name: 'Overview' }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('region', { name: 'Network receiver' })).toBeTruthy();
   });
 });

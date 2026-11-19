@@ -637,10 +637,11 @@ shared secret without user accounts:
   stands for the token until it is closed or until **Sign out** in the header
   of the web interface. The cookie is derived from the token and is not the
   token itself.
-- **MCP clients and scripts.** Send `Authorization: Bearer <token>`. The
-  **Connect AI** tab shows the setup command for Codex, Claude Code and other
-  clients; they read the token from `THORLENS_AUTH_TOKEN` in their own
-  environment, so neither the page nor the command holds it:
+- **MCP clients and scripts.** Send `Authorization: Bearer <token>`.
+  **Connect AI**, a tab of the start page and a section of **Operations**,
+  shows the token on request and the setup command for Codex, Claude Code and
+  other clients. They read the token from `THORLENS_AUTH_TOKEN` in their own
+  environment, so the setup command does not hold it:
 
   ```bash
   curl -H "Authorization: Bearer $THORLENS_AUTH_TOKEN" http://lens.example.org:8080/api/app-state
@@ -1510,7 +1511,7 @@ The local HTTP API has these route groups; the web UI uses most of them:
 
 | Group | Routes |
 |-------|--------|
-| Setup and case lifecycle | `GET /api/app-state`, `GET /api/cases`, `GET /api/cases/{name}/system-info`, `GET /api/cases/{name}/removal-preview`, `POST /api/cases/{name}/activate`, `POST /api/case/close`, `DELETE /api/cases/{name}` |
+| Setup and case lifecycle | `GET /api/app-state`, `GET /api/access-token`, `GET /api/cases`, `GET /api/cases/{name}/system-info`, `GET /api/cases/{name}/removal-preview`, `POST /api/cases/{name}/activate`, `POST /api/case/close`, `DELETE /api/cases/{name}` |
 | Service operations | `GET /api/operations` |
 | Browser imports | `POST /api/imports`, `GET /api/imports/{id}`, `POST /api/imports/{id}/cancel`, `GET /api/imports/{id}/diagnostics` |
 | Network ingestion | `GET /api/ingest`, `POST /api/ingest/finalize`, `POST /api/ingest/stop`, `POST /api/ingest/scans/{scan_ref}/removal-preview`, `DELETE /api/ingest/scans/{scan_ref}` |
@@ -1947,6 +1948,11 @@ points:
   `HttpOnly`, `SameSite=Lax`, without a lifetime, and `Secure` when a reverse
   proxy reports `X-Forwarded-Proto: https`. `POST /sign-out` removes it. Both
   refuse a form on another site.
+- `GET /api/access-token` answers a request that carries the token or the
+  cookie with `{"token": "…", "variable": "THORLENS_AUTH_TOKEN"}`; **Connect
+  AI** asks it for **Show access token**. A browser that is signed in can
+  therefore read the token itself, so sign out on a system you share. A
+  service without a token answers `404`.
 - The `Host` header may name any host, because the service is reached under
   the names of its system; a request without a `Host` still answers `403`. A
   page on another site has no token to send.

@@ -65,7 +65,13 @@ function storeSetupDetailsOpen(open: boolean) {
   }
 }
 
+// What the panel shows. The start page shows all of it; Operations shows the
+// received case and the sender setup in sections of their own, without the
+// heading and the data path, which its overview holds.
+export type NetworkIngestSection = 'all' | 'scans' | 'setup';
+
 interface NetworkIngestPanelProps {
+  section?: NetworkIngestSection;
   // False while the panel's tab is hidden: the panel then stops polling and
   // follows initialState only to report new receiver data to onCasesChanged.
   active?: boolean;
@@ -77,6 +83,7 @@ interface NetworkIngestPanelProps {
 }
 
 export function NetworkIngestPanel({
+  section = 'all',
   active = true,
   initialState,
   activeServiceCaseName,
@@ -259,101 +266,111 @@ export function NetworkIngestPanel({
     <Paper component="section" p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
       <VisuallyHidden aria-live="polite">{announcement}</VisuallyHidden>
       <Stack gap="lg">
-        <Group gap="sm" wrap="nowrap">
-          <ThemeIcon variant="light" color="forensicBlue" size="lg">
-            <IconNetwork size={18} />
-          </ThemeIcon>
-          <Box>
-            <Text tt="uppercase" size="xs" fw={700} c="dimmed" lts="0.06em">
-              {receiverRole}
-            </Text>
-            <Title order={2} size="h3" mt={2}>Network receiving</Title>
-            <Text size="xs" c="dimmed" mt={2}>
-              {serviceProfile
-                ? 'Receive THOR evidence directly over TCP or TCP-TLS.'
-                : 'Receive additional THOR evidence directly over TCP or TCP-TLS.'}
-            </Text>
-          </Box>
-        </Group>
+        {section === 'all' ? (
+          <>
+            <Group gap="sm" wrap="nowrap">
+              <ThemeIcon variant="light" color="forensicBlue" size="lg">
+                <IconNetwork size={18} />
+              </ThemeIcon>
+              <Box>
+                <Text tt="uppercase" size="xs" fw={700} c="dimmed" lts="0.06em">
+                  {receiverRole}
+                </Text>
+                <Title order={2} size="h3" mt={2}>Network receiving</Title>
+                <Text size="xs" c="dimmed" mt={2}>
+                  {serviceProfile
+                    ? 'Receive THOR evidence directly over TCP or TCP-TLS.'
+                    : 'Receive additional THOR evidence directly over TCP or TCP-TLS.'}
+                </Text>
+              </Box>
+            </Group>
 
-        <ReceiverDataPathStatus
-          destinationCase={destinationCase}
-          activeServiceCaseName={activeServiceCaseName}
-          mcpInfo={mcpInfo}
-        />
-
-        <CollectionSetupCard
-          ingestResponse={ingestResponse}
-          destinationCase={destinationCase}
-          onAnnounce={setAnnouncement}
-        />
-
-        {automaticSessionResumed && state !== 'published' && state !== 'finalizing' ? (
-          <Alert color="blue" variant="light" icon={<IconInfoCircle size={16} />}>
-            <Text size="sm" fw={700}>Receive case resumed after service restart</Text>
-            <Text size="xs" mt={3}>
-              THOR Lens found the unfinished automatic receiver case{' '}
-              <Text component="code" inherit>{destinationCase || 'shown below'}</Text>{' '}
-              when this service started and continued receiving into it. To start a new dated
-              receiver case, stop receiving and seal this case, then restart THOR Lens with the
-              same service command.
-            </Text>
-            <Text size="xs" c="dimmed" mt={4}>
-              Advanced: use <Text component="code" inherit>--ingest-case &lt;name&gt;</Text> when you
-              deliberately want to select the destination case.
-            </Text>
-          </Alert>
+            <ReceiverDataPathStatus
+              destinationCase={destinationCase}
+              activeServiceCaseName={activeServiceCaseName}
+              mcpInfo={mcpInfo}
+            />
+          </>
         ) : null}
 
-        {statusOutOfDate ? (
-          <RoleAlert color="orange" icon={<IconAlertTriangle size={16} />} role="status">
-            Updates could not be refreshed. The information below is last known
-            {lastUpdatedAt ? ` from ${formatAbsoluteTime(lastUpdatedAt.toISOString())}` : ''}.
-            {' '}{refreshError}
-          </RoleAlert>
-        ) : null}
-
-        <ReceiverLimitsNotice limits={snapshot?.limits} />
-        <ReceiverHealthAcknowledgement snapshot={snapshot} onAcknowledged={triggerRefresh} />
-
-        {!snapshot ? (
-          <Box py="lg" ta="center">
-            <Text fw={600}>No receive session yet</Text>
-            <Text size="sm" c="dimmed" mt={4}>
-              A session will appear here after the first THOR record arrives.
-            </Text>
-          </Box>
-        ) : !snapshot.scans ? (
-          // The launcher's status from /api/app-state leaves out the scan
-          // list. The case is shown once the panel's own poll brings it.
-          <Group justify="center" py="lg" gap="xs" role="status">
-            {refreshError ? (
-              <Text size="sm" c="dimmed">The received case appears once THOR Lens can load its scans.</Text>
-            ) : (
-              <>
-                <Loader size="sm" />
-                <Text size="sm" c="dimmed">Loading the received case…</Text>
-              </>
-            )}
-          </Group>
-        ) : (
-          <ReceivedCaseCard
-            view={view}
-            snapshot={snapshot}
-            scans={currentScans}
-            activeServiceCaseName={activeServiceCaseName}
-            actionError={actionError}
-            finalizePending={finalizePending}
-            openingCase={openingCase}
-            refreshing={refreshing}
-            terminalStatusRef={terminalStatusRef}
-            openReceivedCase={openReceivedCase}
-            requestFinalize={requestFinalize}
-            requestScanRemoval={scanRemoval.requestScanRemoval}
-            triggerRefresh={triggerRefresh}
+        {section !== 'scans' ? (
+          <CollectionSetupCard
+            ingestResponse={ingestResponse}
+            destinationCase={destinationCase}
+            onAnnounce={setAnnouncement}
           />
+        ) : null}
+
+        {section === 'setup' ? null : (
+          <>
+            {automaticSessionResumed && state !== 'published' && state !== 'finalizing' ? (
+              <Alert color="blue" variant="light" icon={<IconInfoCircle size={16} />}>
+                <Text size="sm" fw={700}>Receive case resumed after service restart</Text>
+                <Text size="xs" mt={3}>
+                  THOR Lens found the unfinished automatic receiver case{' '}
+                  <Text component="code" inherit>{destinationCase || 'shown below'}</Text>{' '}
+                  when this service started and continued receiving into it. To start a new dated
+                  receiver case, stop receiving and seal this case, then restart THOR Lens with the
+                  same service command.
+                </Text>
+                <Text size="xs" c="dimmed" mt={4}>
+                  Advanced: use <Text component="code" inherit>--ingest-case &lt;name&gt;</Text> when you
+                  deliberately want to select the destination case.
+                </Text>
+              </Alert>
+            ) : null}
+
+            {statusOutOfDate ? (
+              <RoleAlert color="orange" icon={<IconAlertTriangle size={16} />} role="status">
+                Updates could not be refreshed. The information below is last known
+                {lastUpdatedAt ? ` from ${formatAbsoluteTime(lastUpdatedAt.toISOString())}` : ''}.
+                {' '}{refreshError}
+              </RoleAlert>
+            ) : null}
+
+            <ReceiverLimitsNotice limits={snapshot?.limits} />
+            <ReceiverHealthAcknowledgement snapshot={snapshot} onAcknowledged={triggerRefresh} />
+
+            {!snapshot ? (
+              <Box py="lg" ta="center">
+                <Text fw={600}>No receive session yet</Text>
+                <Text size="sm" c="dimmed" mt={4}>
+                  A session will appear here after the first THOR record arrives.
+                </Text>
+              </Box>
+            ) : !snapshot.scans ? (
+              // The launcher's status from /api/app-state leaves out the scan
+              // list. The case is shown once the panel's own poll brings it.
+              <Group justify="center" py="lg" gap="xs" role="status">
+                {refreshError ? (
+                  <Text size="sm" c="dimmed">The received case appears once THOR Lens can load its scans.</Text>
+                ) : (
+                  <>
+                    <Loader size="sm" />
+                    <Text size="sm" c="dimmed">Loading the received case…</Text>
+                  </>
+                )}
+              </Group>
+            ) : (
+              <ReceivedCaseCard
+                view={view}
+                snapshot={snapshot}
+                scans={currentScans}
+                activeServiceCaseName={activeServiceCaseName}
+                actionError={actionError}
+                finalizePending={finalizePending}
+                openingCase={openingCase}
+                refreshing={refreshing}
+                terminalStatusRef={terminalStatusRef}
+                openReceivedCase={openReceivedCase}
+                requestFinalize={requestFinalize}
+                requestScanRemoval={scanRemoval.requestScanRemoval}
+                triggerRefresh={triggerRefresh}
+              />
+            )}
+            <StopReceivingControl ingestResponse={ingestResponse} onStopped={triggerRefresh} announce={setAnnouncement} />
+          </>
         )}
-        <StopReceivingControl ingestResponse={ingestResponse} onStopped={triggerRefresh} announce={setAnnouncement} />
       </Stack>
 
       <ScanRemovalModal removal={scanRemoval} />
