@@ -48,6 +48,11 @@ type CaseInfoResponse struct {
 	PopulationContext             populationContext       `json:"population_context"`
 	ListBounds                    caseInfoListBounds      `json:"list_bounds"`
 	AnalystWindow                 analystWindowInfo       `json:"analyst_window"`
+	ResponseBudget                *responseBudgetNote     `json:"response_budget,omitempty"`
+
+	// sourceFileNamesAll records that source_file named every source file
+	// before the lists were cut.
+	sourceFileNamesAll bool
 }
 
 // get_case_info is the first call of an investigation, so it stays small in
@@ -142,42 +147,49 @@ func (h *Handler) buildCaseInfo(ctx context.Context) (CaseInfoResponse, error) {
 		PopulationContext:             h.populationContext(ctx),
 		AnalystWindow:                 h.analystWindow(time.Now()),
 	}
-	info.ListBounds = boundCaseInfoLists(&info)
+	boundCaseInfoLists(&info, maxCaseInfoNames, maxCaseInfoScans)
 	return info, nil
 }
 
-// boundCaseInfoLists cuts the growing lists of info to their first entries and
-// reports the total of each.
-func boundCaseInfoLists(info *CaseInfoResponse) caseInfoListBounds {
-	var bounds caseInfoListBounds
+// boundCaseInfoLists cuts the growing lists of info to their first names and
+// scans entries and reports the total of each in info.ListBounds. It may be
+// called again with lower limits: the totals of the first call stay.
+func boundCaseInfoLists(info *CaseInfoResponse, names, scans int) {
+	bounds := &info.ListBounds
 	// An import also names every source file in source_file.
-	if len(info.SourceFiles) > maxCaseInfoNames && info.SourceFile == strings.Join(info.SourceFiles, ", ") {
-		info.SourceFile = strings.Join(info.SourceFiles[:maxCaseInfoNames], ", ") +
-			fmt.Sprintf(" and %d more", len(info.SourceFiles)-maxCaseInfoNames)
+	info.sourceFileNamesAll = info.sourceFileNamesAll || info.SourceFile == strings.Join(info.SourceFiles, ", ")
+	info.Hostnames = firstCaseInfoEntries(info.Hostnames, names, &bounds.Hostnames)
+	info.SourceFiles = firstCaseInfoEntries(info.SourceFiles, names, &bounds.SourceFiles)
+	if left := bounds.SourceFiles.Total - bounds.SourceFiles.Returned; info.sourceFileNamesAll && left > 0 {
+		info.SourceFile = strings.Join(info.SourceFiles, ", ") + fmt.Sprintf(" and %d more", left)
+		if len(info.SourceFiles) == 0 {
+			info.SourceFile = fmt.Sprintf("%d source files", left)
+		}
 	}
-	info.Hostnames, bounds.Hostnames = firstCaseInfoEntries(info.Hostnames, maxCaseInfoNames)
-	info.SourceFiles, bounds.SourceFiles = firstCaseInfoEntries(info.SourceFiles, maxCaseInfoNames)
-	info.SkippedFiles, bounds.SkippedFiles = firstCaseInfoEntries(info.SkippedFiles, maxCaseInfoNames)
+	info.SkippedFiles = firstCaseInfoEntries(info.SkippedFiles, names, &bounds.SkippedFiles)
 	if info.Ingestion != nil {
-		info.Ingestion.Scans, bounds.IngestionScans = firstCaseInfoEntries(info.Ingestion.Scans, maxCaseInfoScans)
-		info.Ingestion.Sources, bounds.IngestionSources = firstCaseInfoEntries(info.Ingestion.Sources, maxCaseInfoScans)
+		info.Ingestion.Scans = firstCaseInfoEntries(info.Ingestion.Scans, scans, &bounds.IngestionScans)
+		info.Ingestion.Sources = firstCaseInfoEntries(info.Ingestion.Sources, scans, &bounds.IngestionSources)
 	}
+	bounds.Truncated = false
 	for _, count := range []caseInfoListCount{bounds.Hostnames, bounds.SourceFiles, bounds.SkippedFiles, bounds.IngestionScans, bounds.IngestionSources} {
 		bounds.Truncated = bounds.Truncated || count.Returned < count.Total
 	}
 	if bounds.Truncated {
 		bounds.Hint = "Lists are cut to their first entries; list_bounds gives each total. Use list_scans (hostname, scan_id, states, population_eligible, limit, offset) to page through every scan and its hostname."
 	}
-	return bounds
 }
 
-func firstCaseInfoEntries[T any](values []T, limit int) ([]T, caseInfoListCount) {
-	count := caseInfoListCount{Returned: len(values), Total: len(values)}
+// firstCaseInfoEntries returns the first limit values and records in count
+// how many it returned. The total is the length of the list when it is first
+// cut.
+func firstCaseInfoEntries[T any](values []T, limit int, count *caseInfoListCount) []T {
+	count.Total = max(count.Total, len(values))
 	if len(values) > limit {
 		values = values[:limit]
-		count.Returned = limit
 	}
-	return values, count
+	count.Returned = len(values)
+	return values
 }
 
 // handleGetCaseInfo handles the get_case_info tool
@@ -186,6 +198,31 @@ func (h *Handler) handleGetCaseInfo(ctx context.Context, request mcp.CallToolReq
 	if err != nil {
 		return toolError("Failed to get fresh case metadata"), nil
 	}
+	// Within a budget the growing lists are cut further; the counts, the time
+	// range and the population context always stay.
+	names, scans := maxCaseInfoNames, maxCaseInfoScans
+	fitResponseBudget(ctx, &result, func(_, maxBytes int) bool {
+		if names == 0 && scans == 0 {
+			return false
+		}
+		names, scans = halvedBudgetLimit(names), halvedBudgetLimit(scans)
+		boundCaseInfoLists(&result, names, scans)
+		bounds := result.ListBounds
+		note := &responseBudgetNote{MaxBytes: maxBytes, Cut: []responseBudgetCut{}, Hint: "Use list_scans to page through every scan and its hostname."}
+		for _, list := range []struct {
+			field string
+			count caseInfoListCount
+		}{
+			{"hostnames", bounds.Hostnames}, {"source_files", bounds.SourceFiles}, {"skipped_files", bounds.SkippedFiles},
+			{"ingestion.scans", bounds.IngestionScans}, {"ingestion.sources", bounds.IngestionSources},
+		} {
+			if list.count.Returned < list.count.Total {
+				note.Cut = append(note.Cut, responseBudgetCut{Field: list.field, Unit: budgetUnitEntries, Returned: list.count.Returned, Available: list.count.Total})
+			}
+		}
+		result.ResponseBudget = note
+		return true
+	})
 	return toolResult(result), nil
 }
 

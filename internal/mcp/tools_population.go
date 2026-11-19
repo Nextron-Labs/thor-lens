@@ -84,6 +84,7 @@ type eventStatisticsResponse struct {
 	OutputBounds          populationOutputBounds               `json:"output_bounds"`
 	PopulationContext     populationContext                    `json:"population_context"`
 	Warnings              []string                             `json:"warnings"`
+	ResponseBudget        *responseBudgetNote                  `json:"response_budget,omitempty"`
 }
 
 type findHostsResponse struct {
@@ -103,6 +104,7 @@ type findHostsResponse struct {
 	ExclusionsApplied bool                                 `json:"exclusions_applied"`
 	PopulationContext populationContext                    `json:"population_context"`
 	Warnings          []string                             `json:"warnings"`
+	ResponseBudget    *responseBudgetNote                  `json:"response_budget,omitempty"`
 }
 
 type populationScanResponse struct {
@@ -146,6 +148,7 @@ type listScansResponse struct {
 	Unattributed      storage.PopulationUnattributedCounts `json:"unattributed"`
 	PopulationContext populationContext                    `json:"population_context"`
 	Warnings          []string                             `json:"warnings"`
+	ResponseBudget    *responseBudgetNote                  `json:"response_budget,omitempty"`
 }
 
 type hostPopulationResponse struct {
@@ -167,6 +170,7 @@ type hostPopulationResponse struct {
 	OutputBounds             populationOutputBounds               `json:"output_bounds"`
 	PopulationContext        populationContext                    `json:"population_context"`
 	Warnings                 []string                             `json:"warnings"`
+	ResponseBudget           *responseBudgetNote                  `json:"response_budget,omitempty"`
 }
 
 func (h *Handler) registerPopulationTools() {
@@ -283,13 +287,96 @@ func (h *Handler) handleGetEventStatistics(ctx context.Context, request mcp.Call
 	selector.response.Exact = analysis.Condition.ExactPredicates
 	distributions, samples, outputBounds := boundPopulationEvidence(analysis.Distributions, analysis.RepresentativeSamples, "representative_samples[]")
 	warnings := populationOutputWarnings(analysis.Warnings, outputBounds)
-	return populationToolResult(eventStatisticsResponse{
+	response := eventStatisticsResponse{
 		DataVersion: analysis.DataVersion, Selector: selector.response, Condition: analysis.Condition,
 		CountBases: analysis.CountBases, Matches: analysis.Matches, Unattributed: analysis.Unattributed,
 		Cohorts: populationCohortResponses(analysis.Cohorts), Distributions: distributions,
 		RepresentativeSamples: samples, ExclusionsApplied: selector.exclusionsSet, OutputBounds: outputBounds,
 		PopulationContext: h.populationContext(ctx), Warnings: warnings,
-	}), nil
+	}
+	// Within a budget the lists get shorter; the counts, cohorts and warnings
+	// always stay.
+	var evidence populationEvidenceBudget
+	fitResponseBudget(ctx, &response, func(_, maxBytes int) bool {
+		var cut bool
+		response.RepresentativeSamples, response.ResponseBudget, cut = evidence.shrink(response.Distributions, response.RepresentativeSamples, "representative_samples", maxBytes)
+		return cut
+	})
+	return populationToolResult(response), nil
+}
+
+// populationEvidenceBudget cuts the lists of a population reply step by step
+// to fit max_bytes: each step halves the samples and the values of every
+// distribution, down to one dominant value and no samples, and the last step
+// drops the rare values.
+type populationEvidenceBudget struct {
+	started                     bool
+	values, samples             int
+	listedValues, listedSamples int
+	listedRare                  int
+	withoutRare                 bool
+}
+
+// shrink applies the next step to distributions, in place, and to samples. It
+// returns the shorter samples, the note that names every list it has cut, and
+// false when no step is left.
+func (budget *populationEvidenceBudget) shrink(distributions []storage.PopulationDistribution, samples []storage.PopulationRepresentative, sampleField string, maxBytes int) ([]storage.PopulationRepresentative, *responseBudgetNote, bool) {
+	if !budget.started {
+		budget.started = true
+		for _, distribution := range distributions {
+			budget.listedValues = max(budget.listedValues, len(distribution.Values))
+			budget.listedRare = max(budget.listedRare, len(distribution.RareValues))
+		}
+		budget.values, budget.samples = max(budget.listedValues, budget.listedRare), len(samples)
+		budget.listedSamples = len(samples)
+	}
+	switch {
+	case budget.values > 1 || budget.samples > 0:
+		budget.values, budget.samples = max(1, budget.values/2), halvedBudgetLimit(budget.samples)
+	case !budget.withoutRare && budget.listedRare > 0:
+		budget.withoutRare = true
+	default:
+		return samples, nil, false
+	}
+	rare := budget.values
+	if budget.withoutRare {
+		rare = 0
+	}
+	for index := range distributions {
+		distributions[index].Values = firstEntries(distributions[index].Values, budget.values)
+		distributions[index].RareValues = firstEntries(distributions[index].RareValues, rare)
+	}
+	samples = firstEntries(samples, budget.samples)
+
+	note := &responseBudgetNote{
+		MaxBytes: maxBytes, Cut: []responseBudgetCut{},
+		Hint: "Lists were shortened to fit max_bytes; the counts and cohorts are complete. Narrow the condition or raise max_bytes for more values.",
+	}
+	for _, list := range []struct {
+		field               string
+		returned, available int
+	}{
+		{"distributions[].dominant_values", min(budget.values, budget.listedValues), budget.listedValues},
+		{"distributions[].rare_values", min(rare, budget.listedRare), budget.listedRare},
+		{sampleField, len(samples), budget.listedSamples},
+	} {
+		if list.returned < list.available {
+			note.Cut = append(note.Cut, responseBudgetCut{Field: list.field, Unit: budgetUnitEntries, Returned: list.returned, Available: list.available})
+		}
+	}
+	return samples, note, true
+}
+
+// firstEntries returns the first limit entries of values, and an empty list
+// rather than nil for none: the output schemas declare arrays.
+func firstEntries[T any](values []T, limit int) []T {
+	if len(values) > limit {
+		values = values[:limit]
+	}
+	if values == nil {
+		return []T{}
+	}
+	return values
 }
 
 func (h *Handler) handleFindHosts(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -393,7 +480,7 @@ func (h *Handler) handleGetHost(ctx context.Context, request mcp.CallToolRequest
 	}
 	distributions, findings, outputBounds := boundPopulationEvidence(compactHostDistributions(analysis.Distributions), important.RepresentativeSamples, "important_findings[]")
 	warnings := populationOutputWarnings(analysis.Warnings, outputBounds)
-	return populationToolResult(hostPopulationResponse{
+	response := hostPopulationResponse{
 		DataVersion: analysis.DataVersion, Hostname: canonicalHostname, ScanID: scanID,
 		ScanCount: len(scans), HasMultipleScans: len(scans) > 1, Counts: analysis.Matches,
 		Unattributed: analysis.Unattributed, Scans: scans, Cohorts: populationCohortResponses(analysis.Cohorts),
@@ -401,7 +488,16 @@ func (h *Handler) handleGetHost(ctx context.Context, request mcp.CallToolRequest
 		ImportantFindingsMayMore: important.Matches.SourceRecords > int64(len(findings)),
 		CountBases:               analysis.CountBases, ExclusionsApplied: exclusionsSet, OutputBounds: outputBounds,
 		PopulationContext: populationContextFromScanList(snapshot, scanList), Warnings: warnings,
-	}), nil
+	}
+	var evidence populationEvidenceBudget
+	fitResponseBudget(ctx, &response, func(_, maxBytes int) bool {
+		listed := len(response.ImportantFindings)
+		var cut bool
+		response.ImportantFindings, response.ResponseBudget, cut = evidence.shrink(response.Distributions, response.ImportantFindings, "important_findings", maxBytes)
+		response.ImportantFindingsMayMore = response.ImportantFindingsMayMore || len(response.ImportantFindings) < listed
+		return cut
+	})
+	return populationToolResult(response), nil
 }
 
 func (h *Handler) handleListScans(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {

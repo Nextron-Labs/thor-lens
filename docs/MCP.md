@@ -653,6 +653,86 @@ field is exactly `max_raw_bytes` long, or the marker alone when
 JSON. `max_raw_bytes: 0` returns the complete fields. The `line` of a log-line
 event is not cut.
 
+### Response budget
+
+A client with a small context window, such as a self-hosted model, says how
+large a reply may be instead of finding out after an oversized one. Every read
+tool accepts these arguments; the write tools accept none of them, because
+their reply says what was written and is never cut or refused afterwards.
+
+| Argument | Tools | Meaning |
+|---|---|---|
+| `max_bytes` | Every read tool | Largest reply, in bytes of the JSON text: 4,096 to 262,144. Without it the reply is not fitted to a budget, and the rules above apply unchanged. |
+| `on_overflow` | The read tools that can return less (table below) | `partial` (default): a reply over `max_bytes` is cut, and `response_budget` says how. `reject`: it is refused with a small error. |
+| `detail` | The tools that list event summaries | `full` (default) or `compact`. Independent of `max_bytes`. |
+
+Pass the bytes the reply may take, not the size of the context window: the
+server does not know how much of the window is already used. Bytes are what the
+server can bound exactly; a token count depends on the client's tokenizer, and
+JSON with paths and hashes takes more tokens per byte than prose. `max_bytes`
+bounds the JSON text of the result. A tool with an output schema repeats that
+JSON as `structuredContent`; a client puts one of the two into the model's
+context. The result's `_meta` is not counted.
+
+A reply within its budget is exactly the reply without one. A reply that was
+cut carries `response_budget`:
+
+```json
+{
+  "response_budget": {
+    "max_bytes": 16384,
+    "cut": [{"field": "events", "unit": "entries", "returned": 14, "available": 100}],
+    "hint": "The page ends early; continue with next_offset."
+  }
+}
+```
+
+`cut` names each list or field that was shortened, in `entries` or `bytes`:
+`returned` of the `available` entries the reply would hold without the budget,
+or bytes of the complete field. A reply without `response_budget` is complete
+for its arguments. Counts, denominators, cohorts, warnings and paging fields
+are never cut; when they alone exceed the budget, the call is refused.
+
+A refusal, for `on_overflow: reject`, for a tool that cannot return less, or
+when the smallest partial reply is still too large, is a tool error:
+
+```json
+{
+  "error": "Reply exceeds max_bytes",
+  "tool": "search_events",
+  "response_bytes": 61250,
+  "max_bytes": 16384,
+  "hint": "Ask for less with limit, detail, from, to, object_type, min_score, hostname, query."
+}
+```
+
+How each read tool answers within `max_bytes`:
+
+| Tools | Partial reply |
+|---|---|
+| `search_events`, `get_high_score_events`, `get_events_by_tags`, `get_bookmarked_events`, `get_file_activity`, `get_process_activity`, `get_registry_activity`, `list_tags`, `list_selections`, `get_selection_events`, `list_bookmarks`, `find_hosts`, `list_scans` | The page ends early. `count`, `has_more` and `next_offset` are those of the shorter page, so the next call continues without a gap. |
+| `get_events_around_time`, `find_related_events`, `get_log_line_neighborhood` | The tool's own reply to a lower `limit`, because a neighborhood is selected for its limit. `cut` names `limit` and the value used; `has_more` says that entries were left out. |
+| `get_event` | Every field stays; the `raw_*` fields are cut below `max_raw_bytes`, each still ending with the marker of its complete length and SHA-256. |
+| `get_events_by_ids` | The first events, with the IDs of the others under `not_returned` for another call; if one event alone is too large, its `raw_*` fields are cut as for `get_event`. |
+| `get_event_statistics`, `get_host` | Fewer values per distribution and fewer samples or important findings; at the smallest step one dominant value, no rare values and no samples. |
+| `get_case_info` | Shorter lists of hostnames, source files, scans and sources; `list_bounds` keeps every total. |
+| `get_top_entities` | The first entities by count. |
+| Every other read tool | None: the reply is refused. The hint names the arguments that make it smaller, or for `get_hostname_counts` the paged `list_scans`. |
+
+`detail: compact` shortens every event of a list: it keeps `event_id`,
+`object_id`, `ts`, `ts_precision`, `time_kind`, `object_type`, `title`,
+`entity`, `score`, `hostname`, `level`, `module`, the tags with their name and
+category, `bookmarked`, `comment_count` and `case_disposition`. It leaves out
+the scan state fields, `scan_id`, `source_file`, `source_line`, `observed_at`,
+`time_basis`, `record_kind`, the bookmark categories and the tag provenance,
+and cuts a `title` or `entity` over 512 bytes with the truncation marker.
+`get_event` returns the complete event. The tools that accept it are the
+event pages of the first row above, `get_events_around_time` and
+`find_related_events`.
+
+The built-in agents pass no `max_bytes`, so their calls are answered as
+before.
+
 ### Case and schema
 
 | Tool | Parameters | Result |
