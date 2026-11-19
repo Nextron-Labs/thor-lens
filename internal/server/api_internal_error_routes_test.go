@@ -288,15 +288,12 @@ func TestInternalErrorsOfTheAgentAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Run("scenario files", func(t *testing.T) {
-		// Windows refuses to replace a folder with a file as access denied,
-		// which the answer names.
-		saveFailed := "Failed to save scenario"
-		if runtime.GOOS == "windows" {
-			saveFailed += ": permission denied"
-		}
+		// A save reads the file it replaces first, for the stale check and
+		// the backup. That fails for a folder on every system, before the
+		// replacement that Windows would refuse as access denied.
 		requireInternalErrors(t, routes, "", "folder.yaml", []internalErrorRoute{
 			{method: http.MethodGet, target: "/api/agents/scenarios/content?path=folder.yaml", want: "Failed to read scenario"},
-			{method: http.MethodPut, target: "/api/agents/scenarios/content?path=folder.yaml", body: string(content), want: saveFailed},
+			{method: http.MethodPut, target: "/api/agents/scenarios/content?path=folder.yaml", body: string(content), want: "Failed to save scenario"},
 		})
 	})
 
