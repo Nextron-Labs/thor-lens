@@ -199,7 +199,7 @@ function describeBar(cell: HTMLElement) {
   };
 }
 
-// Selection state only: opacity (selected 1, dimmed 0.3, none 0.8) and the
+// Selection state only: opacity (dimmed 0.3, otherwise 1) and the
 // outline of the colored bar.
 function selectionState() {
   return bucketCells().map((cell) => {
@@ -232,7 +232,7 @@ describe('TimelineHistogram bars', () => {
         label: '2024-03-01 UTC, 40 selected of 40 total timeline points, highest selected score 85, 3 hosts; largest contributor alpha with 20 timeline points, 50%',
         tabIndex: 0,
         width: '24px',
-        opacity: '0.8',
+        opacity: '1',
         transition: 'opacity 0.15s',
         baseline: { hidden: 'true', height: pct(40, 200), minHeight: '4px', background: BASELINE, opacity: '0' },
         bar: { height: pct(40, 200), minHeight: '4px', background: ALERT, outline: 'none' },
@@ -242,7 +242,7 @@ describe('TimelineHistogram bars', () => {
         label: '2024-03-02 UTC, 1 selected of 1 total timeline points, highest selected score 30, 1 host; largest contributor beta with 1 timeline point, 100%',
         tabIndex: -1,
         width: '24px',
-        opacity: '0.8',
+        opacity: '1',
         transition: 'opacity 0.15s',
         baseline: { hidden: 'true', height: pct(1, 200), minHeight: '4px', background: BASELINE, opacity: '0' },
         bar: { height: pct(1, 200), minHeight: '4px', background: INFO, outline: 'none' },
@@ -252,7 +252,7 @@ describe('TimelineHistogram bars', () => {
         label: '2024-03-03 UTC, 0 selected of 0 total timeline points, highest selected score 0, no host breakdown available',
         tabIndex: -1,
         width: '24px',
-        opacity: '0.8',
+        opacity: '1',
         transition: 'opacity 0.15s',
         baseline: { hidden: 'true', height: '0%', minHeight: '0px', background: BASELINE, opacity: '0' },
         bar: { height: '0%', minHeight: '0px', background: UNSCORED, outline: 'none' },
@@ -263,7 +263,7 @@ describe('TimelineHistogram bars', () => {
         label: '2024-03-04 UTC, 200 selected of 200 total timeline points, highest selected score 65, 2 hosts; largest contributor alpha with 100 timeline points, 50%',
         tabIndex: -1,
         width: '24px',
-        opacity: '0.8',
+        opacity: '1',
         transition: 'opacity 0.15s',
         baseline: { hidden: 'true', height: '100%', minHeight: '4px', background: BASELINE, opacity: '0' },
         bar: { height: '100%', minHeight: '4px', background: WARNING, outline: 'none' },
@@ -284,7 +284,7 @@ describe('TimelineHistogram bars', () => {
         label: '2024-03-01 UTC, 10 selected of 40 total timeline points, highest selected score 85, host breakdown: gamma 4 timeline points, 40%; alpha 5 timeline points, 50%; Other hosts 1 timeline point, 10%',
         tabIndex: 0,
         width: '24px',
-        opacity: '0.8',
+        opacity: '1',
         transition: 'opacity 0.15s',
         baseline: { hidden: 'true', height: pct(40, 200), minHeight: '4px', background: BASELINE, opacity: '0.28' },
         bar: { height: pct(10, 200), minHeight: '8px', background: ALERT, outline: 'none' },
@@ -299,7 +299,7 @@ describe('TimelineHistogram bars', () => {
         label: '2024-03-02 UTC, 0 selected of 1 total timeline points, highest selected score 0, no host breakdown available',
         tabIndex: -1,
         width: '24px',
-        opacity: '0.8',
+        opacity: '1',
         transition: 'opacity 0.15s',
         baseline: { hidden: 'true', height: pct(1, 200), minHeight: '4px', background: BASELINE, opacity: '0.28' },
         bar: { height: '0%', minHeight: '0px', background: UNSCORED, outline: 'none' },
@@ -309,7 +309,7 @@ describe('TimelineHistogram bars', () => {
         label: '2024-03-03 UTC, 0 selected of 0 total timeline points, highest selected score 0, no host breakdown available',
         tabIndex: -1,
         width: '24px',
-        opacity: '0.8',
+        opacity: '1',
         transition: 'opacity 0.15s',
         baseline: { hidden: 'true', height: '0%', minHeight: '0px', background: BASELINE, opacity: '0.28' },
         bar: { height: '0%', minHeight: '0px', background: UNSCORED, outline: 'none' },
@@ -320,7 +320,7 @@ describe('TimelineHistogram bars', () => {
         label: '2024-03-04 UTC, 120 selected of 200 total timeline points, highest selected score 45, host breakdown: gamma 70 timeline points, 58%; alpha 50 timeline points, 42%; Other hosts 0 timeline points, 0%',
         tabIndex: -1,
         width: '24px',
-        opacity: '0.8',
+        opacity: '1',
         transition: 'opacity 0.15s',
         baseline: { hidden: 'true', height: '100%', minHeight: '4px', background: BASELINE, opacity: '0.28' },
         bar: { height: pct(120, 200), minHeight: '8px', background: NOTICE, outline: 'none' },
@@ -380,7 +380,7 @@ describe('TimelineHistogram bars', () => {
         label: '2024-03-01 UTC, 10 selected of 40 total timeline points, selected score 250, highest selected score 85, host distribution is based on timeline-point counts, host breakdown: gamma 4 timeline points, 40%; alpha 5 timeline points, 50%; Other hosts 1 timeline point, 10%',
         tabIndex: 0,
         width: '24px',
-        opacity: '0.8',
+        opacity: '1',
         transition: 'opacity 0.15s',
         baseline: { hidden: 'true', height: pct(600, 900), minHeight: '4px', background: BASELINE, opacity: '0.28' },
         bar: { height: pct(250.4, 900), minHeight: '4px', background: ALERT, outline: 'none' },
@@ -390,7 +390,7 @@ describe('TimelineHistogram bars', () => {
         label: '2024-03-02 UTC, 0 selected of 1 total timeline points, selected score 0, highest selected score 0, host distribution is based on timeline-point counts, no host breakdown available',
         tabIndex: -1,
         width: '24px',
-        opacity: '0.8',
+        opacity: '1',
         transition: 'opacity 0.15s',
         baseline: { hidden: 'true', height: pct(30, 900), minHeight: '4px', background: BASELINE, opacity: '0.28' },
         bar: { height: '0%', minHeight: '0px', background: UNSCORED, outline: 'none' },
@@ -400,7 +400,7 @@ describe('TimelineHistogram bars', () => {
         label: '2024-03-03 UTC, 0 selected of 0 total timeline points, selected score 0, highest selected score 0, host distribution is based on timeline-point counts, no host breakdown available',
         tabIndex: -1,
         width: '24px',
-        opacity: '0.8',
+        opacity: '1',
         transition: 'opacity 0.15s',
         baseline: { hidden: 'true', height: '0%', minHeight: '0px', background: BASELINE, opacity: '0.28' },
         bar: { height: '0%', minHeight: '0px', background: UNSCORED, outline: 'none' },
@@ -410,7 +410,7 @@ describe('TimelineHistogram bars', () => {
         label: '2024-03-04 UTC, 120 selected of 200 total timeline points, selected score 540, highest selected score 45, host distribution is based on timeline-point counts, host breakdown: gamma 70 timeline points, 58%; alpha 50 timeline points, 42%; Other hosts 0 timeline points, 0%',
         tabIndex: -1,
         width: '24px',
-        opacity: '0.8',
+        opacity: '1',
         transition: 'opacity 0.15s',
         baseline: { hidden: 'true', height: '100%', minHeight: '4px', background: BASELINE, opacity: '0.28' },
         bar: { height: pct(540, 900), minHeight: '4px', background: NOTICE, outline: 'none' },
@@ -443,7 +443,7 @@ describe('TimelineHistogram bars', () => {
       brushSelection: { from: '2024-03-02T00:00:00', to: '2024-03-03T23:59:59.999999999' },
     });
 
-    expect(selectionState()).toEqual(['0.8 none', '0.8 none', '0.8 none', '0.8 none']);
+    expect(selectionState()).toEqual(['1 none', '1 none', '1 none', '1 none']);
   });
 
   it('marks the dragged bars while dragging and reports the range on release', () => {
@@ -474,7 +474,7 @@ describe('TimelineHistogram bars', () => {
       from: '2024-03-02T00:00:00',
       to: '2024-03-04T23:59:59.999999999',
     });
-    expect(selectionState()).toEqual(['0.8 none', '0.8 none', '0.8 none', '0.8 none']);
+    expect(selectionState()).toEqual(['1 none', '1 none', '1 none', '1 none']);
     expect(bucketCells().map((cell) => cell.style.transition)).toEqual([
       'opacity 0.15s', 'opacity 0.15s', 'opacity 0.15s', 'opacity 0.15s',
     ]);

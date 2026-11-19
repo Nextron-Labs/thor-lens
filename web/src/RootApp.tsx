@@ -8,8 +8,8 @@ import { activateCase, bindCaseAPIToAppState, closeCase, getAppState, onAccessRe
 import type { ServerAppState } from './api/types';
 import { createDetailsMemories, DetailsMemoryContext } from './hooks/useAnnotationDrafts';
 import { useUnloadGuard } from './hooks/useUnloadGuard';
-import { resolveProfile } from './utils/profile';
-import { ProfileContext, TokenAccessContext } from './utils/profileContext';
+import { resolveOperatingMode } from './utils/operatingMode';
+import { OperatingModeContext, TokenAccessContext } from './utils/operatingModeContext';
 import { readableError } from './utils/setupImport';
 import { parseUrlState, type UrlState } from './utils/urlState';
 
@@ -229,7 +229,7 @@ export default function RootApp() {
       .then((appState) => {
         // A service opens on its receiver, a workstation on the importer.
         const receiverFirst = appState.mcp?.binding_mode === 'receiver'
-          || (resolveProfile(appState.profile, appState.mcp) === 'service' && appState.ingestion?.enabled === true);
+          || (resolveOperatingMode(appState.operating_mode, appState.mcp) === 'service' && appState.ingestion?.enabled === true);
         showAppState(appState, {
           setupTab: receiverFirst ? 'receiver' : 'import',
           pageLoad: true,
@@ -249,7 +249,7 @@ export default function RootApp() {
   if (bootstrap.status === 'ready') {
     const caseName = bootstrap.appState.active_case?.name || bootstrap.caseKey;
     return (
-      <ProfileContext.Provider value={resolveProfile(bootstrap.appState.profile, bootstrap.appState.mcp)}>
+      <OperatingModeContext.Provider value={resolveOperatingMode(bootstrap.appState.operating_mode, bootstrap.appState.mcp)}>
         <TokenAccessContext.Provider value={bootstrap.appState.mcp?.authentication === 'token'}>
           <DetailsMemoryContext.Provider value={detailsMemories.of(caseName)}>
             <App
@@ -269,13 +269,13 @@ export default function RootApp() {
             />
           </DetailsMemoryContext.Provider>
         </TokenAccessContext.Provider>
-      </ProfileContext.Provider>
+      </OperatingModeContext.Provider>
     );
   }
 
   if (bootstrap.status === 'setup') {
     return (
-      <ProfileContext.Provider value={resolveProfile(bootstrap.appState.profile, bootstrap.appState.mcp)}>
+      <OperatingModeContext.Provider value={resolveOperatingMode(bootstrap.appState.operating_mode, bootstrap.appState.mcp)}>
         <TokenAccessContext.Provider value={bootstrap.appState.mcp?.authentication === 'token'}>
           <SetupPage
             initialImport={bootstrap.appState.active_import}
@@ -287,7 +287,7 @@ export default function RootApp() {
             onReady={handleOpenAnalysis}
           />
         </TokenAccessContext.Provider>
-      </ProfileContext.Provider>
+      </OperatingModeContext.Provider>
     );
   }
 

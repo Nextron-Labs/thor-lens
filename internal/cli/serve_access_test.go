@@ -36,8 +36,22 @@ func TestPrintServeBannerDescribesAddressAndAccess(t *testing.T) {
 		{
 			name:    "loopback without a token",
 			cfg:     server.Config{Port: 8080, MCPPort: -1},
-			want:    []string{"URL:  http://127.0.0.1:8080\n", "Profile: workstation (the web interface and MCP are reachable on this system only)"},
-			wantNot: []string{"Access", "Profile: service"},
+			want:    []string{"URL:  http://127.0.0.1:8080\n", "Mode: workstation (imported files; the web interface and MCP are reachable on this system only)"},
+			wantNot: []string{"Access", "Mode: service"},
+		},
+		{
+			// The receiver alone makes it a service, whoever reaches the web interface.
+			name:    "loopback with the receiver",
+			cfg:     server.Config{Port: 8080, MCPPort: -1, IngestListen: "0.0.0.0:9443"},
+			want:    []string{"URL:  http://127.0.0.1:8080\n", "Mode: service (receives THOR scans; the web interface and MCP are reachable on this system only)"},
+			wantNot: []string{"Access", "Mode: workstation"},
+		},
+		{
+			name: "every interface with the receiver",
+			cfg: server.Config{Port: 8080, MCPPort: -1, BindAddress: "0.0.0.0", IngestListen: "0.0.0.0:9443", AuthToken: token,
+				Access: server.AccessSetup{Resolved: true, Required: true, TokenFile: "/data/config/auth-token"}},
+			want:    []string{"Mode: service (receives THOR scans; the web interface and MCP are reachable from other systems)"},
+			wantNot: []string{"Mode: workstation"},
 		},
 		{
 			name: "every interface with a new token",
@@ -45,7 +59,7 @@ func TestPrintServeBannerDescribesAddressAndAccess(t *testing.T) {
 				Access: server.AccessSetup{Resolved: true, Required: true, Generated: true, TokenFile: "/data/config/auth-token"}},
 			want: []string{
 				"URL:  http://<address of this system>:8080 (listening on every interface, 0.0.0.0:8080)",
-				"Profile: service (the web interface and MCP are reachable from other systems)",
+				"Mode: service (the web interface and MCP are reachable from other systems)",
 				"Access: the web interface, the API and MCP need the access token (see below)",
 				"MCP:  http://127.0.0.1:8080/mcp",
 				// The token stands on a line of its own, so that it can be

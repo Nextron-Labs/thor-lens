@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MCPInfo, NetworkIngestResponse } from '../api/types';
-import { PROFILES, profileAccent, profileFacts, resolveProfile } from './profile';
+import { OPERATING_MODES, modeAccent, modeFacts, resolveOperatingMode } from './operatingMode';
 
 const mcp = (overrides: Partial<MCPInfo>): MCPInfo => ({
   enabled: true,
@@ -18,38 +18,47 @@ const mcp = (overrides: Partial<MCPInfo>): MCPInfo => ({
 });
 const receiver = (enabled: boolean): NetworkIngestResponse => ({ enabled });
 
-describe('resolveProfile', () => {
-  it('takes the profile the service reports', () => {
-    expect(resolveProfile('service', mcp({ local_only: true }))).toBe('service');
-    expect(resolveProfile('workstation', mcp({ local_only: false }))).toBe('workstation');
+describe('resolveOperatingMode', () => {
+  it('takes the mode the service reports', () => {
+    expect(resolveOperatingMode('service', mcp({ local_only: true }))).toBe('service');
+    expect(resolveOperatingMode('workstation', mcp({ local_only: false }))).toBe('workstation');
   });
 
   it('reads an earlier service, which reports none, from where MCP is reached', () => {
-    expect(resolveProfile(undefined, mcp({ local_only: false }))).toBe('service');
-    expect(resolveProfile(undefined, mcp({ local_only: true }))).toBe('workstation');
-    expect(resolveProfile('something else', undefined)).toBe('workstation');
+    expect(resolveOperatingMode(undefined, mcp({ local_only: false }))).toBe('service');
+    expect(resolveOperatingMode(undefined, mcp({ local_only: true }))).toBe('workstation');
+    expect(resolveOperatingMode('something else', undefined)).toBe('workstation');
   });
 });
 
-describe('profile colors', () => {
-  it('gives each profile a color of its own', () => {
-    expect(PROFILES.workstation.color).toBe('forensicBlue');
-    expect(PROFILES.service.color).toBe('forensicGreen');
-    expect(profileAccent('workstation')).toBe('var(--mantine-color-forensicBlue-5)');
-    expect(profileAccent('service')).toBe('var(--mantine-color-forensicGreen-5)');
+describe('mode colors', () => {
+  it('gives each mode a color of its own', () => {
+    expect(OPERATING_MODES.workstation.color).toBe('forensicBlue');
+    expect(OPERATING_MODES.service.color).toBe('forensicGreen');
+    expect(modeAccent('workstation')).toBe('var(--mantine-color-forensicBlue-5)');
+    expect(modeAccent('service')).toBe('var(--mantine-color-forensicGreen-5)');
   });
 });
 
-describe('profileFacts', () => {
-  const values = (...args: Parameters<typeof profileFacts>) => profileFacts(...args).map((fact) => fact.value);
+describe('modeFacts', () => {
+  const values = (...args: Parameters<typeof modeFacts>) => modeFacts(...args).map((fact) => fact.value);
 
   it('describes a workstation', () => {
     expect(values('workstation', mcp({}), receiver(false))).toEqual([
       'This system only',
       'None',
-      'File import; the receiver is off',
+      'File import',
     ]);
+    // Only an earlier version reports a receiver on a workstation.
     expect(values('workstation', mcp({}), receiver(true))[2]).toBe('File import and network receiver');
+  });
+
+  it('describes a service that only receives scans', () => {
+    expect(values('service', mcp({ local_only: true }), receiver(true))).toEqual([
+      'This system only',
+      'None',
+      'Network receiver and file import',
+    ]);
   });
 
   it('describes a service with its access token and receiver', () => {

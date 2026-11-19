@@ -107,6 +107,50 @@ export function thorSenderInstructions(
   };
 }
 
+// What a sender needs to know about the receiver, as the collection setup
+// and the Operations overview show it.
+export interface ReceiverAccess {
+  instructions: ThorSenderInstructions | null;
+  // "tcp://host:9443", or undefined when the receiver reports no address.
+  address?: string;
+  port?: string;
+  listenAddress?: string;
+  transmission: string;
+  // Who may connect, in a few words; `sourceAccessFull` lists every network.
+  sourceAccess: string;
+  sourceAccessFull: string;
+  unrestricted: boolean;
+}
+
+export function receiverAccess(response: NetworkIngestResponse): ReceiverAccess {
+  const snapshot = response.session;
+  const instructions = thorSenderInstructions(response, snapshot);
+  const listenAddress = response.listen_address || snapshot?.listen_address;
+  const tls = instructions?.protocol === 'TCPTLS' || response.transport?.toLowerCase() === 'tls';
+  const networks = response.allowed_sender_cidrs ?? [];
+  const sourceAccessFull = networks.length > 0
+    ? networks.join(', ')
+    : isLoopbackEndpoint(listenAddress)
+      ? 'Local machine only'
+      : 'Not reported';
+  const unrestricted = networks.some(isUnrestrictedSourceNetwork);
+  const sourceAccess = unrestricted
+    ? 'Any reachable source'
+    : networks.length > 0
+      ? `${networks[0]}${networks.length > 1 ? ` +${networks.length - 1}` : ''}`
+      : sourceAccessFull;
+  return {
+    instructions,
+    address: instructions ? `${tls ? 'tls' : 'tcp'}://${instructions.endpoint}` : undefined,
+    port: instructions?.endpoint.match(/:(\d+)$/)?.[1],
+    listenAddress,
+    transmission: tls ? 'TCP with TLS encryption' : 'TCP without TLS encryption',
+    sourceAccess,
+    sourceAccessFull,
+    unrestricted,
+  };
+}
+
 function finiteCount(...values: Array<number | undefined>): number | undefined {
   return values.find((value) => value !== undefined && Number.isFinite(value));
 }

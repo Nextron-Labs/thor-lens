@@ -134,6 +134,8 @@ type connectionState struct {
 	// peer is the sender's address (see peerAddress) once peerRead is set.
 	peer     string
 	peerRead bool
+	// frames counts the frames the connection's handler has read.
+	frames int
 }
 
 // Open validates the listener safety policy, recovers durable state, takes an
@@ -757,6 +759,11 @@ func (r *Receiver) receiveFrame(connection net.Conn, state *connectionState, rea
 		return false
 	case len(frame) == 0:
 		return true
+	}
+	state.frames++
+	if state.frames == 1 && err == nil && isHTTPRequestLine(frame) {
+		r.refuseHTTPRequest(connection)
+		return false
 	}
 	// The frame is read, in full or as far as its sender sent it, so a stop
 	// that begins now does not change what it is: wait for a permit even then.

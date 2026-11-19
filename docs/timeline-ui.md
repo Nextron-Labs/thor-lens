@@ -1,8 +1,10 @@
 # Web interface
 
 THOR Lens separates the case launcher from the four views of an open case.
-Without an open case, the launcher offers **Import logs**, **Open case**,
-**Network receiver**, and **Connect AI**. Once a case is open, the persistent
+Without an open case, the launcher offers **Import logs**, **Open case** and
+**Connect AI**, and in a service **Network receiver** as well: a workstation
+works on imported files and has no receiver (see
+[Two modes](../README.md#two-modes)). Once a case is open, the persistent
 case header names the **Current case** and switches between **Timeline**,
 **Case**, **Agents**, and **Operations** without leaving or closing that case.
 Its case-name menu has **Switch case…**, which lists the other stored cases,
@@ -11,10 +13,40 @@ in one step, and **Close case…**, which closes the case for the whole service
 without deleting it. Both say what closing stops: MCP requests, AI workers, and
 the analysis in other tabs.
 
-The **Operations** view is the operator dashboard for the open case. It shows
-case and source size, source records, timed timeline points, observed hosts and
-scans, free capacity on the volume containing the case, receiver activity,
-received scans, MCP binding, active MCP requests, and running AI workers.
+The **Operations** view is the operator dashboard for the open case. It has
+up to four sections, as tabs, and the address keeps the open one
+(`&tab=connect`), so that a link leads straight to it:
+
+| Section | What it holds |
+|---------|---------------|
+| **Overview** | Where to connect, first: the address THOR sends scans to and the MCP endpoint for AI clients, each with its status. Below them the case and source size, source records, timed timeline points, observed hosts and scans, and the free capacity of the volume containing the case. Fits on one screen. |
+| **Received scans** | The scans of the case. Shown when the case holds receiver data. |
+| **Send scans** | The THOR sender command and the receiver's address and settings. Shown when the receiver writes to the open case. |
+| **Connect AI** | How to connect Codex, Claude Code or another MCP client, with the access token; see [Connect AI](#connect-ai). |
+
+Every section shows first what its reader needs to act, and keeps the rest
+one click away. On the overview, the **Network receiver** card shows the
+receiver address with its port, the transmission, who may connect, how much
+arrived and when, and any receiver errors; the **MCP for AI clients** card
+shows the endpoint, the transport, whether an access token is needed and the
+number of tools. Either address can be copied. **Details** on a card opens its
+figures: connections, records, data, last input and errors of the receiver;
+the case binding, active MCP requests and running AI workers of MCP. The
+storage volume shows its free capacity and opens the remaining figures the
+same way.
+
+A workstation's overview has the MCP card alone, because nothing sends a
+workstation scans. The receiver card is there in a service, and for a case
+that a service received and a workstation opens: it then shows what the
+receiver recorded.
+
+A receiver that listens on every interface of its system (`0.0.0.0`, as in
+the container image) reports no address for senders unless
+`--ingest-sender-address` names one. The card then shows the port with
+`<THOR_LENS_HOST>` in the host's place and asks for the name or address under
+which the source systems reach the service; THOR Lens does not guess it (see
+[Network ingestion](network-ingestion.md)).
+
 For file imports, the host total comes from THOR log metadata. Audit-trail
 imports, whose envelope has no hostname field, show an inferred total only when
 each source file contains one consistent `COMPUTERNAME` or `HOSTNAME` value;
@@ -22,13 +54,13 @@ otherwise the host total remains unknown rather than displaying a misleading
 zero. Like the Timeline, Operations, Agents, and the receiver show times in UTC
 and name the zone: `2026-08-24 12:33:17 UTC`.
 
-When the open case is the network receiver's destination, Operations shows the
-receiver's controls in place of its read-only receiver figures, as the start
-page's **Network receiver** tab does: the receiver's status, the THOR sender
-instructions, **Received scans** with **Delete scan**, and **Stop receiving and
-seal case**, which always asks for confirmation. When the receiver writes to
-another case, Operations shows only the receiver's status and says where its
-controls are.
+When the open case is the network receiver's destination, **Received scans**
+holds the receiver's controls, as the start page's **Network receiver** tab
+does: the received case with its status, the scans with **Delete scan**, and
+**Stop receiving and seal case**, which always asks for confirmation; **Send
+scans** holds the sender instructions. When the receiver writes to another
+case, the overview shows the receiver's status and says where its controls
+are, and **Received scans** lists only the scans this case holds.
 
 ## Case setup
 
@@ -82,11 +114,35 @@ See
 
 ### Connect AI
 
-The **Connect AI** tab reports the open case, transport, authentication,
-reachability, MCP endpoint, and current tool/resource counts. Codex, Claude
-Code, and generic client selectors produce copy-ready setup commands or
-configuration. Clients discover the current tool definitions after connecting;
-the operator does not need to paste a static tool list into an agent prompt.
+**Connect AI** is a tab of the start page and a section of **Operations**
+while a case is open; the settings dialog shows it too. It starts with the MCP
+endpoint, to copy, and one line that says how to reach it: the transport,
+whether an access token is needed, and whether other systems can connect. Then
+it leads through the setup in numbered steps:
+
+1. **Put the access token into your terminal**, on a THOR Lens that asks for
+   one. The setup command of step 2 names only the environment variable
+   `THORLENS_AUTH_TOKEN`, from which the client reads the token each time it
+   starts. The step shows the command that sets the variable, for macOS and
+   Linux or for PowerShell, with `<access token>` in the token's place.
+   **Show access token** loads the token into the command, which can then be
+   copied, and shows the token alone for a client that takes it directly;
+   **Hide access token** takes it out of the page again. The variable lasts as
+   long as the terminal window, so the client starts in the same window; the
+   step says how to keep it in the shell profile. The AI workers that run
+   inside THOR Lens need none of this: the service hands them the token.
+2. **Add THOR Lens to your client.** The Codex, Claude Code and **Other
+   client** selectors produce a copy-ready setup command or configuration.
+   Any client that speaks Streamable HTTP can connect.
+3. **Check the connection** by asking the client which case is open. The
+   step says what to do when the client reports that the variable is not set
+   or THOR Lens refuses the request.
+
+Below the steps, **Connection details and what a client can do** opens the
+open case, case binding, transport, authentication and reachability, what an
+assistant can do with the tools, and the current tool and resource counts.
+Clients discover the current tool definitions after connecting; the operator
+does not need to paste a static tool list into an agent prompt.
 
 For an AI client on another machine, expand **Connect from another system**.
 The panel generates either a one-time SSH tunnel command or a reusable
@@ -144,7 +200,8 @@ an MCP client or an agent run while Agents is not open, wait for the refresh
 button.
 
 The page's address holds the open case, the view, the event whose details are
-shown, the Case view's lane, and the Timeline's filters: the search text, the
+shown, the Case view's lane, the section of Operations, and the Timeline's
+filters: the search text, the
 minimum score, the time range and **Show full case**, object types, hosts, tags,
 time kinds and bases, record roles, annotation authors and scan states, for
 example `/?case=host-a&view=timeline&event=<event ID>&q=svchost&host=WS-01`. A
@@ -303,8 +360,12 @@ the remainder instead of relying on color alone.
 
 Scores have the same color in every view, in the bands of the histogram
 legend: up to 20 no score (gray), then Info 21–39, Notice 40–59, Warning
-60–80, and Alert 81 or more, from pale yellow to red with falling lightness,
-so the bands stay apart for color-blind readers too. Notice, Warning, and
+60–80, and Alert 81 or more, in the colors of THOR's levels: green for Info,
+blue for Notice, amber for Warning, and red for Alert. Their shades are chosen
+so that the bands stay apart for color-blind readers too; the green and the
+amber, which fall together without red-green vision, differ in lightness. A
+filled score badge glows in its color, and a bar of the histogram has its
+color in full unless a selection dims it. Notice, Warning, and
 Alert start where THOR's levels of the same name start; THOR writes Info for
 every score below 40, including 1 to 20. Score badges have black text. The score card of
 the **Overview** tab names the band, and the **Level** column of a standard
@@ -312,15 +373,17 @@ log shows THOR's level in the color of its band. THOR writes an Alert only when
 one reason scores at least 80, so a record that weaker reasons score above 80
 is a Warning in the Level column and in the Alert band. The **Min score**
 shortcuts are the band starts; the slider moves one point at a time, and any
-other minimum works as before. The host strip and its legend use teal, aqua,
-blue, and lavender, with a light gray for **Other**, which no score color comes
-near. A host keeps its color when another host joins the breakdown.
+other minimum works as before. The host strip and its legend use magenta,
+lavender, mint, and pale yellow, with a light gray for **Other**: each sits
+between two score colors and none comes near one. A host keeps its color when
+another host joins the breakdown.
 
-Hosts and object types use no yellow, orange, red, or pink, so neither looks
-like a score. Outside the timeline, in **Operations**, the receiver panels, the
+Object types use no amber, red, or pink, so none looks like a high score; a
+type may be green or blue, as Info and Notice are, in its own column. Outside
+the timeline, in **Operations**, the receiver panels, the
 seal and scan deletion dialogs, and the case summary, a host's swatch comes from
 its name: the comparison color the host prefers in the timeline, or a deeper or
-lighter shade of it (deep teal, cerulean, pale periwinkle, or plum), so the host
+lighter shade of it (pale pink, mauve, pale aqua, or khaki), so the host
 has the same swatch in each of these views. The **Type** column, the bucket
 tooltip, and the Case view's item icons give each object type its own color from
 green through blue to violet, with black text on the Type badge: green for

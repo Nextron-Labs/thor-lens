@@ -1,4 +1,4 @@
-import type { CaseSummary } from '../api/types';
+import type { CaseSummary, CaseWorkCounts } from '../api/types';
 import { formatUtcDateTime } from './eventTime';
 import { formatCount } from './format';
 
@@ -100,4 +100,56 @@ export function caseFacts(summary: CaseSummary): string[] {
     caseCreated(summary),
     caseLastOpened(summary),
   ].filter((fact): fact is string => fact !== null);
+}
+
+// The work saved in a case, one count each: what the delete-case dialog lists
+// and the case card's annotation badge explains.
+export function savedWorkFacts(work: CaseWorkCounts): string[] {
+  return [
+    countOf(work.tags, 'tag', 'tags'),
+    countOf(work.comments, 'comment', 'comments'),
+    countOf(work.verdicts, 'verdict', 'verdicts'),
+    countOf(work.bookmarks, 'bookmark', 'bookmarks'),
+    countOf(work.agent_runs, 'agent run', 'agent runs'),
+  ];
+}
+
+// What an analyst or an agent left on the evidence of a case: its tags,
+// comments, verdicts and bookmarks. An agent run is work too, but it may
+// have annotated nothing.
+export function caseAnnotationCount(work: CaseWorkCounts): number {
+  return work.tags + work.comments + work.verdicts + work.bookmarks;
+}
+
+export interface CaseAnnotationStatus {
+  // The badge of the case card, such as "1,204 annotations".
+  label: string;
+  // Nobody annotated the case and no agent ran on it.
+  untouched: boolean;
+  // What the count is made of, for the badge's tooltip.
+  detail: string;
+}
+
+// Whether a case was worked on, as its card says it at a glance. Null when
+// the server sent no counts: the case is open in a THOR Lens process, or its
+// work could not be counted.
+export function caseAnnotationStatus(summary: CaseSummary): CaseAnnotationStatus | null {
+  const work = summary.saved_work;
+  if (!work) return null;
+  const annotations = caseAnnotationCount(work);
+  const runs = work.agent_runs > 0 ? countOf(work.agent_runs, 'agent run', 'agent runs') : null;
+  if (annotations === 0) {
+    return {
+      label: runs ? `No annotations · ${runs}` : 'No annotations',
+      untouched: runs === null,
+      detail: runs
+        ? `No tags, comments, verdicts or bookmarks, but agents ran on this case: ${runs}.`
+        : 'Nobody has tagged, commented, bookmarked or assessed anything in this case, and no agent has run on it.',
+    };
+  }
+  return {
+    label: countOf(annotations, 'annotation', 'annotations'),
+    untouched: false,
+    detail: savedWorkFacts(work).join(' · '),
+  };
 }

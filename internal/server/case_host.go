@@ -48,8 +48,13 @@ type caseHost struct {
 
 	removalTokensMu sync.Mutex
 	removalTokens   map[string]caseRemovalToken
-	removeCaseTree  func(*os.Root, string) error
-	ingestion       *ingestionService
+
+	// caseWork keeps the saved work counted for the case list (see
+	// addSavedWork), by case directory.
+	caseWorkMu     sync.Mutex
+	caseWork       map[string]cachedCaseWork
+	removeCaseTree func(*os.Root, string) error
+	ingestion      *ingestionService
 
 	// runImporter runs the importer of a browser import: importer.Run,
 	// unless a test replaces it.
@@ -181,6 +186,7 @@ func (h *caseHost) cancelActiveCaseRequests() {
 func (h *caseHost) registerRoutes(mux *http.ServeMux) {
 	// Launcher and import APIs are available before a case exists.
 	mux.HandleFunc("GET /api/app-state", h.handleAppState)
+	mux.HandleFunc("GET /api/access-token", h.handleAccessToken)
 	mux.HandleFunc("GET /api/cases", h.handleListCases)
 	mux.HandleFunc("GET /api/cases/{name}/system-info", h.handleCaseSystemInfo)
 	mux.HandleFunc("GET /api/cases/{name}/removal-preview", h.handleCaseRemovalPreview)

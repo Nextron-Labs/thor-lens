@@ -67,6 +67,7 @@ import {
   parseUrlState,
   type UrlState,
 } from './utils/urlState';
+import { DEFAULT_OPERATIONS_TAB, type OperationsTab } from './utils/operationsTabs';
 
 export type ViewMode = 'timeline' | 'case' | 'agents' | 'operations';
 
@@ -217,6 +218,9 @@ function App({
 }: AppProps) {
   const [viewMode, setViewMode] = useState<ViewMode>(initialUrlState?.view ?? initialView);
   const [caseLane, setCaseLane] = useState<CaseLane>(initialUrlState?.lane ?? DEFAULT_CASE_LANE);
+  const [operationsTab, setOperationsTab] = useState<OperationsTab>(
+    initialUrlState?.operationsTab ?? DEFAULT_OPERATIONS_TAB,
+  );
   const [notice, setNotice] = useState<CaseNotice | null>(
     initialNotice ? { id: 0, message: initialNotice } : null,
   );
@@ -401,6 +405,7 @@ function App({
     view: viewMode,
     eventId: addressedEventId ?? (showDetailPanel ? selectedEvent?.event_id ?? null : null),
     lane: caseLane,
+    operationsTab,
     filters: { ...filters, search: debouncedSearch },
     fullCase: forceIncludeOutliers,
   }), [
@@ -410,6 +415,7 @@ function App({
     debouncedSearch,
     filters,
     forceIncludeOutliers,
+    operationsTab,
     selectedEvent?.event_id,
     showDetailPanel,
     viewMode,
@@ -632,6 +638,11 @@ function App({
     setViewMode(view);
   }, [requestHistoryEntry, setShowDetailPanel, viewMode]);
   const showTimeline = useCallback(() => navigate('timeline'), [navigate]);
+  // A section of Operations is a place an analyst returns to with Back.
+  const showOperationsTab = useCallback((tab: OperationsTab) => {
+    requestHistoryEntry();
+    setOperationsTab(tab);
+  }, [requestHistoryEntry]);
 
   // The agent run whose items the Case view shows, until the analyst clears it.
   const [caseRunFilter, setCaseRunFilter] = useState<CaseRunFilter | null>(null);
@@ -704,6 +715,7 @@ function App({
     }
     setViewMode(address.view ?? initialView);
     setCaseLane(address.lane ?? DEFAULT_CASE_LANE);
+    setOperationsTab(address.operationsTab ?? DEFAULT_OPERATIONS_TAB);
     const shownFilters = filterParams({ ...filters, search: debouncedSearch }, forceIncludeOutliers).toString();
     if (filterParams(address.filters, address.fullCase).toString() !== shownFilters) {
       showAddressedFilters({ filters: address.filters, forceIncludeOutliers: address.fullCase });
@@ -1800,6 +1812,8 @@ function App({
             observedHostCount={observedHostCount}
             onRefreshServiceState={refreshMCPInfo}
             onShowTimeline={showTimeline}
+            tab={operationsTab}
+            onTabChange={showOperationsTab}
           />
         )}
       />
