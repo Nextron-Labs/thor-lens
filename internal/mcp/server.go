@@ -119,7 +119,7 @@ func NewHandlerWithCaseActivationID(
 		server.WithResourceCapabilities(false, false),
 		server.WithInstructions(serverInstructions),
 		// A request whose URL names a catalogue gets a shorter tools/list.
-		server.WithToolFilter(publishCatalogue),
+		server.WithHooks(catalogueHooks()),
 		// The first registered middleware is the outermost one. Recovery goes
 		// first so a panic anywhere below it, including the lifecycle wrapper
 		// and addTool, becomes a JSON-RPC error after the deferred lease and

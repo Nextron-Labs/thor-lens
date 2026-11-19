@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
+	"github.com/mark3labs/mcp-go/server"
 )
 
 // A client holds the whole tools/list response in every prompt of its model.
@@ -111,18 +112,22 @@ func selectCatalogue(next http.Handler) http.Handler {
 	})
 }
 
-// publishCatalogue is the tool filter of tools/list. For a catalogue other
+// publishCatalogue shortens the result of tools/list. For a catalogue other
 // than the full one it keeps the listed tools and leaves their output schemas
 // out: the population tools return the same JSON text and structuredContent,
 // which a client that was given no schema does not validate. A request
 // without a catalogue, as over stdio, gets every tool.
-func publishCatalogue(ctx context.Context, tools []mcpgo.Tool) []mcpgo.Tool {
+//
+// It runs as a hook after tools/list and not as a tool filter of mcp-go,
+// which the server would also apply to tools/call and so refuse every tool
+// that a catalogue leaves out.
+func publishCatalogue(ctx context.Context, _ any, _ *mcpgo.ListToolsRequest, result *mcpgo.ListToolsResult) {
 	catalogue, _ := ctx.Value(catalogueContextKey{}).(string)
-	if catalogue == "" || catalogue == catalogueFull {
-		return tools
+	if result == nil || catalogue == "" || catalogue == catalogueFull {
+		return
 	}
-	listed := make([]mcpgo.Tool, 0, len(tools))
-	for _, tool := range tools {
+	listed := make([]mcpgo.Tool, 0, len(result.Tools))
+	for _, tool := range result.Tools {
 		if !catalogueLists(catalogue, tool.Name) {
 			continue
 		}
@@ -130,5 +135,12 @@ func publishCatalogue(ctx context.Context, tools []mcpgo.Tool) []mcpgo.Tool {
 		tool.RawOutputSchema = nil
 		listed = append(listed, tool)
 	}
-	return listed
+	result.Tools = listed
+}
+
+// catalogueHooks are the server hooks that publish a catalogue.
+func catalogueHooks() *server.Hooks {
+	hooks := &server.Hooks{}
+	hooks.AddAfterListTools(publishCatalogue)
+	return hooks
 }
