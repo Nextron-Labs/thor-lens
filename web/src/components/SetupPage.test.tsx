@@ -3,7 +3,7 @@ import { MantineProvider } from '@mantine/core';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { ComponentProps } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CaseSummary, ImportJob, MCPInfo, ServerAppState } from '../api/types';
+import type { CaseSummary, ImportJob, MCPInfo, NetworkIngestResponse, ServerAppState } from '../api/types';
 import { theme } from '../theme';
 import { formatBytes, formatCount } from '../utils/format';
 import { SetupPage } from './SetupPage';
@@ -905,7 +905,7 @@ describe('SetupPage import flow', () => {
     expect({ alerts: alertTexts(), statuses: statusTexts() }).toEqual({
       alerts: [],
       statuses: [
-        expect.stringMatching(/^Current caseCase other stays open/),
+        expect.stringMatching(/^Current caseCase other is open/),
         expect.stringMatching(/^Import is paused while case other is open\. /),
       ],
     });
@@ -1459,7 +1459,7 @@ describe('SetupPage header', () => {
     // badge that is no control.
     const mode = within(header).getByText('Workstation');
     expect(mode.closest('button, a, [role="button"], [tabindex]')).toBeNull();
-    expect(screen.getByText('Workstation mode')).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Workstation mode' })).toBeTruthy();
   });
 
   it('puts the page under its header in one main region with the page heading', async () => {
@@ -1478,7 +1478,7 @@ describe('SetupPage header', () => {
     await settle();
     expect(within(screen.getByRole('banner')).queryByText(/workspace|service operations/i)).toBeNull();
     expect(screen.queryByText(/service operations/i)).toBeNull();
-    expect(screen.getByText('Workstation mode')).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Workstation mode' })).toBeTruthy();
   });
 });
 
@@ -1501,8 +1501,10 @@ describe('SetupPage mode', () => {
     expect(header.getAttribute('style')).toContain('forensicBlue');
     expect(screen.getByRole('heading', { level: 1, name: 'Start or continue an investigation' })).toBeTruthy();
 
+    // One row: the mode and its three facts. What a mode is opens on request.
     const card = screen.getByRole('region', { name: 'Workstation mode' });
-    expect(within(card).getByText('This THOR Lens runs on a workstation')).toBeTruthy();
+    expect(within(card).getByRole('button', { name: 'About this mode' }).getAttribute('aria-expanded')).toBe('false');
+    expect(within(card).getByText('This THOR Lens runs on a workstation.')).toBeTruthy();
     expect(within(card).getByText('This system only')).toBeTruthy();
     expect(card.getAttribute('style')).toContain('forensicBlue');
 
@@ -1515,6 +1517,11 @@ describe('SetupPage mode', () => {
     expect(screen.getByText('Import THOR logs or reopen a saved case. Connect an AI assistant after opening a case.')).toBeTruthy();
     expect(screen.queryByText(/receive scans over the network\. Connect/)).toBeNull();
     expect(screen.queryByText('Network receiving')).toBeNull();
+    // A workstation has nothing to connect to before a case is open.
+    expect(screen.queryByRole('region', { name: 'Network receiver' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'MCP for AI clients' })).toBeNull();
+    fireEvent.click(within(card).getByRole('button', { name: 'About this mode' }));
+    expect(within(card).getByRole('button', { name: 'About this mode' }).getAttribute('aria-expanded')).toBe('true');
     expect(within(card).getByText(/To receive scans over the network or to serve other systems, start THOR Lens as a service/))
       .toBeTruthy();
   });
@@ -1553,11 +1560,10 @@ describe('SetupPage mode', () => {
     const header = screen.getByRole('banner');
     expect(within(header).getByText('Service').closest('[data-mode]')?.getAttribute('data-mode')).toBe('service');
     expect(header.getAttribute('style')).toContain('forensicGreen');
-    expect(screen.getByText('Service mode')).toBeTruthy();
     expect(screen.getByRole('heading', { level: 1, name: 'Collect THOR scans and serve them to AI clients' })).toBeTruthy();
 
     const card = screen.getByRole('region', { name: 'Service mode' });
-    expect(within(card).getByText('This THOR Lens runs as a service')).toBeTruthy();
+    expect(within(card).getByText('This THOR Lens runs as a service.')).toBeTruthy();
     expect(within(card).getByText('Other systems on the network')).toBeTruthy();
     expect(within(card).getByText('Access token')).toBeTruthy();
     expect(within(card).getByText('Network receiver and file import')).toBeTruthy();
@@ -1567,6 +1573,47 @@ describe('SetupPage mode', () => {
     expect(order[0]).toContain('Network receiver');
     expect(order[1]).toContain('Connect AI');
     expect(order[3]).toContain('Import logs');
+    expect(screen.getByRole('tab', { name: /Network receiver/ }).getAttribute('aria-selected')).toBe('true');
+  });
+
+  // The two places where something connects to a service come before the
+  // tabs: where THOR sends scans, and where AI clients connect.
+  it('leads a service with where THOR and AI clients connect', async () => {
+    const serviceMCP = mcpInfo({
+      local_only: true, authentication: 'none', endpoint: 'http://127.0.0.1:8080/mcp',
+      status_reason: 'waiting_for_first_batch', binding_mode: 'receiver',
+    });
+    const ingestion = {
+      enabled: true,
+      accepting: true,
+      case_name: 'live',
+      transport: 'tcp',
+      listen_address: '127.0.0.1:9443',
+      display_address: 'tcp://127.0.0.1:9443',
+      session: { case_name: 'live', lifecycle: 'open', records: 0 },
+    } as NetworkIngestResponse;
+    route('GET /api/app-state', () => json({ mode: 'setup', operating_mode: 'service', mcp: serviceMCP, ingestion }));
+    route('GET /api/ingest', () => json(ingestion));
+    renderWithMode('service', { initialTab: 'receiver', initialMCP: serviceMCP, initialIngestion: ingestion });
+    await settle();
+
+    const receiver = screen.getByRole('region', { name: 'Network receiver' });
+    expect(within(receiver).getByText('tcp://127.0.0.1:9443')).toBeTruthy();
+    expect(within(receiver).getByText('Listening')).toBeTruthy();
+    expect(within(receiver).getByText('TCP without TLS encryption · Local machine only')).toBeTruthy();
+    expect(within(receiver).getByText('No scans received yet. They arrive in case live.')).toBeTruthy();
+    const mcp = screen.getByRole('region', { name: 'MCP for AI clients' });
+    expect(within(mcp).getByText('http://127.0.0.1:8080/mcp')).toBeTruthy();
+    expect(within(mcp).getByText('Waiting for receiver data')).toBeTruthy();
+    expect(within(mcp).getByText('Answers once the first scan has arrived.')).toBeTruthy();
+
+    // The cards come before the tabs, and their buttons open the tab with
+    // the command or the client setup.
+    const tabs = screen.getByRole('tablist', { name: 'Investigation workspace tasks' });
+    expect(receiver.compareDocumentPosition(tabs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(within(mcp).getByRole('button', { name: 'Connect an AI client' }));
+    expect(screen.getByRole('tab', { name: /Connect AI/ }).getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(within(receiver).getByRole('button', { name: 'THOR sender command' }));
     expect(screen.getByRole('tab', { name: /Network receiver/ }).getAttribute('aria-selected')).toBe('true');
   });
 });

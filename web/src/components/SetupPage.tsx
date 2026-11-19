@@ -6,7 +6,6 @@ import {
   Group,
   Paper,
   ScrollArea,
-  SimpleGrid,
   Stack,
   Tabs,
   Text,
@@ -56,6 +55,8 @@ import { CaseList, type CaseRemovalNotice } from './CaseList';
 import { ModeBadge } from './ModeBadge';
 import { SignOutButton } from './SignOutButton';
 import { RoleAlert } from './RoleAlert';
+import { Disclosure } from './Disclosure';
+import { StartConnections } from './StartConnections';
 
 export type SetupTab = 'import' | 'cases' | 'receiver' | 'mcp';
 
@@ -464,6 +465,13 @@ export function SetupPage({
       && mcpInfo?.case_activation_id === closeActiveCaseTarget.activationID,
   );
   const mcpTabStatus = mcpStatus(mcpInfo, activeServiceCase?.name);
+  // Opens a tab from a connection card above the tabs and brings it into view.
+  const showTab = (tab: SetupTab) => {
+    setActiveTab(tab);
+    window.requestAnimationFrame(() => {
+      document.getElementById('setup-tasks')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  };
   // A service leads with what it is for, the receiver and AI access; a
   // workstation with the importer.
   // A workstation works on imported files and has no receiver to show. Only
@@ -554,11 +562,10 @@ export function SetupPage({
 
       <Container component="main" size="xl" py={{ base: 'xl', sm: 48 }}>
         <Stack gap="xl">
-          <Box maw={720}>
-            <Text tt="uppercase" size="xs" fw={700} c={`${modeInfo.color}.3`} lts="0.08em">
-              {modeInfo.label} mode
-            </Text>
-            <Title order={1} mt={6}>
+          {/* What the page is for, in one line each: the mode is on the row
+              below, the places to connect on the cards under it. */}
+          <Box>
+            <Title order={1}>
               {activeServiceCase
                 ? 'Monitor this THOR Lens service'
                 : mode === 'service'
@@ -569,43 +576,46 @@ export function SetupPage({
               {activeServiceCase
                 ? 'Monitor receiver operations and AI access without closing the case.'
                 : mode === 'service'
-                  ? 'Point THOR scans at the network receiver and connect an AI client over MCP. Logs can also be imported from files, and saved cases reopened.'
+                  ? 'Point THOR at the receiver and connect an AI client. Logs can also be imported from files.'
                   : 'Import THOR logs or reopen a saved case. Connect an AI assistant after opening a case.'}
             </Text>
           </Box>
+          {/* The mode and what it means here, on one row; what a mode is opens
+              on request. */}
           <Paper
             component="section"
             aria-label={`${modeInfo.label} mode`}
-            p="md"
+            px="md"
+            py="xs"
             withBorder
             bg="dark.8"
             style={{ borderLeft: `3px solid ${modeAccent(mode)}` }}
           >
-            <Group justify="space-between" align="flex-start" gap="md" wrap="wrap">
-              <Box maw={520}>
-                <Group gap="xs">
+            <Disclosure
+              label="About this mode"
+              actions={(
+                <Group gap="lg" wrap="wrap" align="center" style={{ rowGap: 4 }}>
                   <ModeBadge mode={mode} />
-                  <Text size="sm" fw={700}>
-                    {mode === 'service'
-                      ? 'This THOR Lens runs as a service'
-                      : 'This THOR Lens runs on a workstation'}
-                  </Text>
+                  {modeFacts(mode, mcpInfo, ingestionInfo).map((fact) => (
+                    <Text key={fact.label} size="xs">
+                      <Text component="span" inherit c="dimmed">{fact.label}: </Text>
+                      <Text component="span" inherit fw={600}>{fact.value}</Text>
+                    </Text>
+                  ))}
                 </Group>
-                <Text size="xs" c="dimmed" mt={6}>
+              )}
+            >
+              <Text size="xs" c="dimmed" maw={760}>
+                <Text component="span" inherit fw={700} c="var(--mantine-color-text)">
                   {mode === 'service'
-                    ? 'Started for other systems, which send it THOR scans or reach its web interface and MCP, as the container image starts it. A workstation is the same program started with thorlens serve alone.'
-                    : 'Started for the analyst on this system, to work on imported THOR logs. To receive scans over the network or to serve other systems, start THOR Lens as a service: the container image, or thorlens serve with --ingest-listen or --bind-address.'}
-                </Text>
-              </Box>
-              <SimpleGrid cols={{ base: 1, xs: 3 }} spacing="lg" verticalSpacing="xs" style={{ flex: '1 1 420px' }}>
-                {modeFacts(mode, mcpInfo, ingestionInfo).map((fact) => (
-                  <Box key={fact.label}>
-                    <Text size="xs" c="dimmed">{fact.label}</Text>
-                    <Text size="sm" fw={600} mt={2}>{fact.value}</Text>
-                  </Box>
-                ))}
-              </SimpleGrid>
-            </Group>
+                    ? 'This THOR Lens runs as a service.'
+                    : 'This THOR Lens runs on a workstation.'}
+                </Text>{' '}
+                {mode === 'service'
+                  ? 'It was started for other systems, which send it THOR scans or reach its web interface and MCP, as the container image starts it. A workstation is the same program started with thorlens serve alone.'
+                  : 'It was started for the analyst on this system, to work on imported THOR logs. To receive scans over the network or to serve other systems, start THOR Lens as a service: the container image, or thorlens serve with --ingest-listen or --bind-address.'}
+              </Text>
+            </Disclosure>
           </Paper>
           {contentMode === 'setup' && activeServiceCase ? (
             <RoleAlert
@@ -618,8 +628,8 @@ export function SetupPage({
               <Stack gap="sm">
                 <Text size="sm">
                   Case <Text component="span" inherit fw={700}>{activeServiceCase.name}</Text>{' '}
-                  stays open for the analysis APIs, MCP, and AI workers while you review
-                  these operations. Imports and other case changes are paused until it is closed.
+                  is open, and MCP and the AI workers keep working on it while you are here.
+                  Importing and opening another case wait until it is closed.
                 </Text>
                 {files.length > 0 ? (
                   <Text size="xs" c="dimmed">
@@ -673,7 +683,17 @@ export function SetupPage({
               </Group>
             </RoleAlert>
           ) : null}
+          {mode === 'service' && contentMode === 'setup' ? (
+            <StartConnections
+              ingestion={ingestionInfo}
+              mcpInfo={mcpInfo}
+              activeCaseName={activeServiceCase?.name}
+              onShowReceiver={() => showTab('receiver')}
+              onShowConnectAI={() => showTab('mcp')}
+            />
+          ) : null}
           <Tabs
+            id="setup-tasks"
             className="setup-task-tabs"
             value={shownTab}
             onChange={(value) => {

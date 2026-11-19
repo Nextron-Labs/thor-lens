@@ -278,6 +278,10 @@ and record-format specifications.
 
 ## What the status means
 
+A receiver that has received nothing shows one line, **No scans received yet**,
+with the case the scans arrive in. The received case with its figures, checks
+and scan list appears with the first record, or with the first rejected frame.
+
 The setup page keeps four questions separate:
 
 - **Connection and record activity**: whether a sender is connected, and

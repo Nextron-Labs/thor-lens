@@ -446,10 +446,9 @@ function setupDetailsShown(): boolean {
 describe('NetworkIngestPanel collection setup', () => {
   it('shows the sender commands and settings of a TLS receiver with a sender address', async () => {
     serveReceiver(tlsReceiver());
-    renderReceiverPanel();
+    renderReceiverPanel({ section: 'setup' });
 
     await screen.findByText('Send THOR scans to this receiver');
-    expect(textOf('Use these details on each source system. Incoming scans are added to the destination case.')).toBeTruthy();
     expect(senderCommand()).toBe('sudo ./thor-linux-64 --remote-log lens.example:9443:JSON:TCPTLS');
     expect(textOf('Run with administrative privileges on Linux.')).toBeTruthy();
     fireEvent.click(screen.getByRole('tab', { name: 'Windows' }));
@@ -507,7 +506,7 @@ describe('NetworkIngestPanel collection setup', () => {
         listen_address: listenAddress,
         allowed_sender_cidrs: ['0.0.0.0/0'],
       });
-      renderReceiverPanel();
+      renderReceiverPanel({ section: 'setup' });
 
       await screen.findByText('Send THOR scans to this receiver');
       expect(senderCommand()).toBe('sudo ./thor-linux-64 --remote-log <THOR_LENS_HOST>:9514:JSON:TCP');
@@ -518,8 +517,6 @@ describe('NetworkIngestPanel collection setup', () => {
       expect(setting('Source access')).toBe('Any reachable source');
       expect(textOf('Any reachable source can connect. Sender identity is not authenticated. Restrict access with --ingest-allow-cidr <CIDR>, for example --ingest-allow-cidr 192.168.178.0/24.')).toBeTruthy();
       expect(textOf('Put the name or IP address under which the source systems reach this system in place of <THOR_LENS_HOST>. The receiver listens on every interface of its system, so THOR Lens cannot name the address; start it with --ingest-sender-address host:port to show a complete, copy-ready command.')).toBeTruthy();
-      expect(textOf('No receive session yet')).toBeTruthy();
-      expect(textOf('A session will appear here after the first THOR record arrives.')).toBeTruthy();
 
       fireEvent.click(button('Show technical settings'));
       expect({
@@ -616,7 +613,7 @@ describe('NetworkIngestPanel collection setup', () => {
     },
   ])('shows the sender target for $name', async ({ response, session, address, command, transmission, sourceAccess }) => {
     serveReceiver({ ...ingestState(session ?? {}), ...response });
-    renderReceiverPanel();
+    renderReceiverPanel({ section: 'setup' });
 
     await screen.findByText('Send THOR scans to this receiver');
     expect({
@@ -634,7 +631,7 @@ describe('NetworkIngestPanel collection setup', () => {
 
   it('shows no sender command or address when the receiver reports none', async () => {
     serveReceiver({ ...ingestState({}), listen_address: undefined, display_address: undefined });
-    renderReceiverPanel();
+    renderReceiverPanel({ section: 'setup' });
 
     await screen.findByText('Send THOR scans to this receiver');
     expect(screen.queryByText(/ --remote-log /)).toBeNull();
@@ -647,7 +644,7 @@ describe('NetworkIngestPanel collection setup', () => {
 
   it('explains how to enable a receiver that is not configured', async () => {
     serveReceiver({ enabled: false });
-    renderReceiverPanel();
+    renderReceiverPanel({ section: 'setup' });
 
     const details = await screen.findByRole('button', { name: 'Setup details' });
     expect(badges()).toEqual(['Off']);
@@ -662,19 +659,19 @@ describe('NetworkIngestPanel collection setup', () => {
 
   it('keeps the setup details as the analyst left them', async () => {
     serveReceiver({ enabled: false });
-    renderReceiverPanel();
+    renderReceiverPanel({ section: 'setup' });
     const details = await screen.findByRole('button', { name: 'Setup details' });
     fireEvent.click(details);
     expect(details.getAttribute('aria-expanded')).toBe('false');
 
     cleanup();
-    renderReceiverPanel();
+    renderReceiverPanel({ section: 'setup' });
     const closed = await screen.findByRole('button', { name: 'Setup details' });
     expect([closed.getAttribute('aria-expanded'), setupDetailsShown()]).toEqual(['false', false]);
     fireEvent.click(closed);
 
     cleanup();
-    renderReceiverPanel();
+    renderReceiverPanel({ section: 'setup' });
     const opened = await screen.findByRole('button', { name: 'Setup details' });
     expect([opened.getAttribute('aria-expanded'), setupDetailsShown()]).toEqual(['true', true]);
   });
@@ -684,6 +681,8 @@ describe('NetworkIngestPanel collection setup', () => {
     { name: 'a resumed case the operator chose', response: { session_resumed: true, case_automatic: false }, shown: false },
     { name: 'a resumed case that is sealed', response: { session_resumed: true }, session: { lifecycle: 'published' }, shown: false },
     { name: 'a resumed case that is being sealed', response: { session_resumed: true }, session: { lifecycle: 'finalizing' }, shown: false },
+    // Nothing was received, so there is nothing that continues.
+    { name: 'a resumed case that has received nothing', response: { session_resumed: true }, session: { records: 0, materialized_records: 0, scans: [] }, shown: false },
     { name: 'a new case', response: {}, shown: false },
   ])('explains $name', async ({ response, session, shown }) => {
     serveReceiver({ ...ingestState(session ?? {}), ...response });
@@ -701,14 +700,6 @@ describe('NetworkIngestPanel collection setup', () => {
 
 describe('NetworkIngestPanel data path status', () => {
   it.each([
-    {
-      name: 'no MCP status yet',
-      mcp: undefined,
-      badge: 'Checking',
-      message: 'Checking the receiver destination and MCP data source.',
-      source: 'Waiting for a case',
-      binding: 'Uses the current case',
-    },
     {
       name: 'MCP disabled',
       mcp: { enabled: false },
@@ -751,24 +742,6 @@ describe('NetworkIngestPanel data path status', () => {
       message: 'Incoming records are stored in live, while MCP currently queries other. Close the current case before opening the receiver case.',
       source: 'other',
       binding: 'Uses a manually opened case',
-    },
-    {
-      name: 'MCP ready on the receiver case',
-      mcp: { available: true, active_case: ' LIVE ', binding_mode: 'receiver', active_requests: 2, active_agent_runs: 1 },
-      serviceCase: 'live',
-      badge: 'MCP ready',
-      message: 'Incoming records and MCP queries use the same case.',
-      source: 'LIVE',
-      binding: 'Follows receiver automatically',
-      activity: '2 active MCP requests · 1 running AI worker',
-    },
-    {
-      name: 'the first receiver batch',
-      mcp: { status_reason: 'waiting_for_first_batch', binding_mode: 'receiver' },
-      badge: 'Waiting',
-      message: 'Waiting for the first committed receiver batch. MCP will become ready automatically; no browser action is required.',
-      source: 'Waiting for a case',
-      binding: 'Follows receiver automatically',
     },
     {
       name: 'an import in progress',
@@ -832,6 +805,31 @@ describe('NetworkIngestPanel data path status', () => {
       binding: 'P',
       activity: activity ? 'P' : undefined,
     });
+  });
+});
+
+// While MCP serves the receiver's case, waits for the first scan or is not
+// known yet, nothing needs attention: the start page's connection cards say
+// what the state is, and the panel shows no section for it.
+describe('NetworkIngestPanel data path status that needs no attention', () => {
+  it.each([
+    { name: 'no MCP status yet', mcp: undefined },
+    {
+      name: 'MCP ready on the receiver case',
+      mcp: { available: true, active_case: ' LIVE ', binding_mode: 'receiver', active_requests: 2, active_agent_runs: 1 },
+      serviceCase: 'live',
+    },
+    { name: 'the first scan still to come', mcp: { status_reason: 'waiting_for_first_batch', binding_mode: 'receiver' } },
+  ])('shows no section for $name', async ({ mcp, serviceCase }) => {
+    serveReceiver(tlsReceiver());
+    renderReceiverPanel({
+      mcpInfo: mcp ? { ...mcpBase, ...mcp } as MCPInfo : undefined,
+      activeServiceCaseName: serviceCase,
+    });
+
+    await screen.findByText('Send THOR scans to this receiver');
+    await screen.findByRole('region', { name: 'live' });
+    expect(screen.queryByRole('region', { name: 'Receiver and AI access' })).toBeNull();
   });
 });
 
@@ -1050,13 +1048,27 @@ describe('NetworkIngestPanel received case', () => {
     }
   });
 
-  it('waits for a valid record before sealing', async () => {
-    serveReceiver(tlsReceiver({}, { records: 0, materialized_records: 0 }));
+  // An open receiver that has received nothing says so in one line: there
+  // is no case to inspect or seal, and no figures or checks to show yet.
+  it('says in one line that nothing was received yet', async () => {
+    serveReceiver(tlsReceiver({}, { records: 0, materialized_records: 0, scans: [] }));
+    renderReceiverPanel();
+
+    expect(await screen.findByText('No scans received yet')).toBeTruthy();
+    expect(textOf('Scans arrive in case live and appear here.')).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'live' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Stop receiving and seal case live' })).toBeNull();
+    expect(screen.queryByText(/Coverage could not be verified/i)).toBeNull();
+  });
+
+  // A rejected frame is something to look at, also without a record.
+  it('shows the received case once a frame was rejected', async () => {
+    serveReceiver(tlsReceiver({}, { records: 0, materialized_records: 0, scans: [], rejected: 1, diagnostics: 1 }));
     renderReceiverPanel();
 
     await screen.findByRole('region', { name: 'live' });
     expect(button('Stop receiving and seal case live').disabled).toBe(true);
-    expect(button('Inspect received case live').disabled).toBe(true);
+    expect(screen.queryByText('No scans received yet')).toBeNull();
   });
 
   it.each([
@@ -1157,7 +1169,7 @@ describe('NetworkIngestPanel copy feedback', () => {
   it('copies the sender command and announces it', async () => {
     const write = stubClipboard(async () => {});
     serveReceiver(tlsReceiver());
-    renderReceiverPanel();
+    renderReceiverPanel({ section: 'setup' });
 
     const copy = await screen.findByRole('button', { name: 'Copy Linux THOR sender command' });
     expect(copy.querySelector('.tabler-icon-copy')).toBeTruthy();
@@ -1172,7 +1184,7 @@ describe('NetworkIngestPanel copy feedback', () => {
   it('copies the receiver address and announces it', async () => {
     const write = stubClipboard(async () => {});
     serveReceiver(tlsReceiver());
-    renderReceiverPanel();
+    renderReceiverPanel({ section: 'setup' });
 
     const copy = await screen.findByRole('button', { name: 'Copy THOR sender target' });
     fireEvent.click(copy);
@@ -1196,7 +1208,7 @@ describe('NetworkIngestPanel copy feedback', () => {
   ])('says when $target fails', async ({ target, message, other }) => {
     stubClipboard(async () => { throw new Error('denied'); });
     serveReceiver(tlsReceiver());
-    renderReceiverPanel();
+    renderReceiverPanel({ section: 'setup' });
 
     const copy = await screen.findByRole('button', { name: target });
     fireEvent.click(copy);

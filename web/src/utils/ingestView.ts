@@ -151,6 +151,24 @@ export function receiverAccess(response: NetworkIngestResponse): ReceiverAccess 
   };
 }
 
+// The receiver's status badge, as the start page and the Operations overview
+// show it on its connection card.
+export function receiverPresentation(
+  response: NetworkIngestResponse | null,
+  snapshot: NetworkIngestSnapshot | undefined,
+): { color: string; label: string } {
+  if (!response) return { color: 'gray', label: 'Unavailable' };
+  if (!response.enabled) return { color: 'gray', label: 'Off' };
+  const lifecycle = snapshot?.lifecycle;
+  if (lifecycle === 'finalizing') return { color: 'blue', label: 'Finalizing' };
+  if (lifecycle === 'published') return { color: 'green', label: 'Sealed' };
+  if (lifecycle === 'finalization_failed') return { color: 'red', label: 'Error' };
+  if (lifecycle === 'receive_failed') return { color: 'red', label: 'Receiving stopped' };
+  if ((snapshot?.active_connections ?? 0) > 0) return { color: 'blue', label: 'Receiving' };
+  if (response.accepting === false) return { color: 'orange', label: 'Not accepting' };
+  return { color: 'green', label: 'Listening' };
+}
+
 function finiteCount(...values: Array<number | undefined>): number | undefined {
   return values.find((value) => value !== undefined && Number.isFinite(value));
 }

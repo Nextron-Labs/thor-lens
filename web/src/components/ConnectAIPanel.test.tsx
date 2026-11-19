@@ -102,7 +102,7 @@ describe('ConnectAIPanel without an open case', () => {
     [
       'waiting_for_first_batch',
       'status',
-      'The receiver is waiting for its first committed batch. THOR Lens will open that case for MCP automatically; no browser action is required.',
+      'The receiver waits for its first scan. THOR Lens then opens that case for MCP by itself.',
     ],
     [
       'deactivated',

@@ -287,7 +287,7 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
               : deliberatelyDeactivated
                 ? 'The case was closed, so MCP has no data source. Open a case to restore access. Automatic receiver following stays paused until THOR Lens restarts.'
                 : waitingForReceiverData
-                  ? 'The receiver is waiting for its first committed batch. THOR Lens will open that case for MCP automatically; no browser action is required.'
+                  ? 'The receiver waits for its first scan. THOR Lens then opens that case for MCP by itself.'
                   : info?.status_reason === 'blocked_by_active_import'
                     ? 'Opening the receiver case automatically waits for the current import to finish.'
                     : info?.status_reason === 'blocked_by_service_operation'
