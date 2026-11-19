@@ -120,15 +120,23 @@ that a workstation.
 
 ### Timeline Explorer
 
-![THOR Lens timeline explorer](images/timeline-explorer.jpg)
+![THOR Lens timeline explorer: the histogram of a case above its table of events](images/timeline-explorer.png)
 
 ### Assessment-aware Case Review
 
-![THOR Lens assessment-aware Case review](images/case-review.jpg)
+![THOR Lens Case review: events with an analyst's verdicts, comments and tags](images/case-review.png)
+
+### Service Start Page
+
+![THOR Lens service start page: the mode, the open case, and where THOR and AI clients connect](images/service-start.png)
 
 ### Network Receiver
 
-![THOR Lens network receiver](images/network-receiver.jpg)
+![THOR Lens network receiver: received scans, among them a running scan and a Thunderstorm service with a collection](images/network-receiver.png)
+
+The timeline and the Case review show the
+[approved shared audit trail](testdata/audit/README.md#the-approved-shared-audit-trail).
+The hosts of the two service pictures are invented.
 
 ## Prerequisites
 

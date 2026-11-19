@@ -799,7 +799,7 @@ that host has another complete scan. Population analysis still treats the two
 scan attempts separately: absence from an incomplete scan is never negative
 evidence.
 
-![Network receiver and received-scan status](../images/network-receiver.jpg)
+![Network receiver: received scans, among them one whose completion was not observed and a Thunderstorm service with a collection](../images/network-receiver.png)
 
 Any accidentally included scan can be deleted while the receiver case remains
 open, including one for which THOR reported completion. **Delete scan** first

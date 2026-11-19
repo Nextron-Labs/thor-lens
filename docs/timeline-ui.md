@@ -756,7 +756,7 @@ does nothing, as the rows there offer only **Restore**. `Shift+F10` or the
 context-menu key opens the event menu on the current item, `/` focuses the
 lane's search, and `Esc` clears the selection.
 
-![Assessment-aware Case review](../images/case-review.jpg)
+![Assessment-aware Case review](../images/case-review.png)
 
 ## Agent Management
 
