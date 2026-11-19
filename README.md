@@ -5,9 +5,9 @@ THOR audit logs. It imports or receives THOR evidence, serves a fast web UI for
 timeline and assessment-aware case review, and keeps analyst decisions and AI
 work separate from the immutable evidence.
 
-## Two Profiles
+## Two Modes
 
-THOR Lens is one program that runs in two profiles. One rule separates them:
+THOR Lens is one program that runs in two modes. One rule separates them:
 
 - A **workstation** works on THOR logs that an analyst imports from files, and
   only that analyst's system reaches it.
@@ -23,11 +23,11 @@ THOR Lens is one program that runs in two profiles. One rule separates them:
 | Web interface and MCP | On `127.0.0.1`, without a login | On the network, with the [access token](#serving-on-a-network); on `127.0.0.1` when only the receiver is on |
 | Main interface | The web interface | MCP for AI clients; the web interface shows the receiver and the case |
 
-![The two profiles of THOR Lens: a workstation in blue, a service in green, on one shared core](images/profiles.svg)
+![The two modes of THOR Lens: a workstation in blue, a service in green, on one shared core](images/modes.svg)
 
-### Which profile do I use?
+### Which mode do I use?
 
-| You want to | Profile | Start |
+| You want to | Mode | Start |
 |---|---|---|
 | Examine the THOR log of one system, or the logs of a few, that you have as files | Workstation | `./thorlens serve`, then **Import logs** |
 | Reopen a case you imported earlier and continue | Workstation | `./thorlens serve`, then **Open case** |
@@ -41,21 +41,22 @@ the saved cases and **Connect AI**, and nothing about receiving. Start THOR
 Lens as a service to receive scans. A service imports files too, so a case can
 hold received scans and imported logs side by side.
 
-The profile is not a setting. It follows from two options of `thorlens serve`:
+The mode is not a setting. It follows from two options of `thorlens serve`:
 THOR Lens is a service when the network receiver is on (`--ingest-listen`) or
 when the web interface and MCP listen beyond loopback (`--bind-address`), and
 a workstation otherwise. Everything else, from the importer to the MCP tools,
-is the same code in both. `GET /api/app-state` reports the profile as
-`profile`.
+is the same code in both. `GET /api/app-state` reports the mode as
+`operating_mode`. Its `mode` field is something else: whether a case is open
+(`ready`) or not (`setup`).
 
-THOR Lens says which profile it runs in, in the color of the diagram: **blue**
+THOR Lens says which mode it runs in, in the color of the diagram: **blue**
 for a workstation, **green** for a service.
 
-- The start banner of `thorlens serve` prints `Profile: workstation` or
-  `Profile: service`, with what makes it one.
+- The start banner of `thorlens serve` prints `Mode: workstation` or
+  `Mode: service`, with what makes it one.
 - The web interface carries the color on the upper edge of its header and
-  names the profile in a badge next to the logo, on every view.
-- The start page opens with the profile, what reaches the web interface and
+  names the mode in a badge next to the logo, on every view.
+- The start page opens with the mode, what reaches the web interface and
   MCP, whether it asks for the access token, and how evidence arrives. A
   service lists the network receiver and **Connect AI** first, a workstation
   the importer.
@@ -686,7 +687,7 @@ writes a new token shows it, on a line of its own:
 
 ```text
    URL:  http://<address of this system>:8080 (listening on every interface, 0.0.0.0:8080)
-   Profile: service (the web interface and MCP are reachable from other systems)
+   Mode: service (the web interface and MCP are reachable from other systems)
    Access: the web interface, the API and MCP need the access token (see below)
    …
 
@@ -871,7 +872,7 @@ Use the command-line importer when importing an entire directory into one case.
 ### Network ingestion
 
 The receiver accepts THOR Syslog JSON/SYSLOGJSON over a separate TCP or TLS
-listener. Turning it on makes THOR Lens a [service](#two-profiles); the
+listener. Turning it on makes THOR Lens a [service](#two-modes); the
 browser UI remains available only on loopback unless `--bind-address` opens it
 too. On a single system on a private network, one option is enough:
 

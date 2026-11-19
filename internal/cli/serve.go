@@ -82,12 +82,12 @@ MCP:
   - --mcp-stdio serves MCP over stdio for the --case only, without the web
     server
 
-Profiles:
-  - Workstation, the default: the web interface and MCP on 127.0.0.1 without
-    a login, for the analyst on this system
-  - Service: --bind-address and --ingest-listen on a network address, as the
-    container image sets them. Other systems send THOR scans to the receiver
-    and reach MCP and the web interface with the access token
+Modes:
+  - Workstation, the default: imported THOR logs, with the web interface and
+    MCP on 127.0.0.1 without a login, for the analyst on this system
+  - Service: --ingest-listen, --bind-address or both, as the container image
+    sets them. Other systems send THOR scans to the receiver, or reach MCP
+    and the web interface with the access token
 
 Network access:
   - --bind-address 0.0.0.0 makes the web interface and MCP reachable from
@@ -365,7 +365,7 @@ func printServeBanner(stdout, stderr io.Writer, cfg server.Config, receiver *ser
 	fmt.Fprintln(stdout)
 }
 
-// printServeAddress prints where the web interface listens, the profile and
+// printServeAddress prints where the web interface listens, the mode and
 // whether a request needs the access token; printAccessToken explains it.
 func printServeAddress(stdout io.Writer, cfg server.Config) {
 	bind := strings.TrimSpace(cfg.BindAddress)
@@ -385,15 +385,15 @@ func printServeAddress(stdout io.Writer, cfg server.Config) {
 	}
 
 	switch {
-	case cfg.Profile() != server.ProfileService:
-		fmt.Fprintln(stdout, "   Profile: workstation (imported files; the web interface and MCP are reachable on this system only)")
+	case cfg.OperatingMode() != server.ModeService:
+		fmt.Fprintln(stdout, "   Mode: workstation (imported files; the web interface and MCP are reachable on this system only)")
 	case !beyondLoopback:
 		// The receiver alone makes it a service.
-		fmt.Fprintln(stdout, "   Profile: service (receives THOR scans; the web interface and MCP are reachable on this system only)")
+		fmt.Fprintln(stdout, "   Mode: service (receives THOR scans; the web interface and MCP are reachable on this system only)")
 	case cfg.ReceivesScans():
-		fmt.Fprintln(stdout, "   Profile: service (receives THOR scans; the web interface and MCP are reachable from other systems)")
+		fmt.Fprintln(stdout, "   Mode: service (receives THOR scans; the web interface and MCP are reachable from other systems)")
 	default:
-		fmt.Fprintln(stdout, "   Profile: service (the web interface and MCP are reachable from other systems)")
+		fmt.Fprintln(stdout, "   Mode: service (the web interface and MCP are reachable from other systems)")
 	}
 
 	switch {

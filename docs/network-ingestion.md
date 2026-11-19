@@ -22,7 +22,7 @@ at which the already received evidence first becomes visible.
 ## Start a receiver
 
 Turning the receiver on makes THOR Lens a service (see
-[Two profiles](../README.md#two-profiles)): a workstation works on imported
+[Two modes](../README.md#two-modes)): a workstation works on imported
 files and has no receiver. On a single system, the normal local-network
 command is intentionally short:
 

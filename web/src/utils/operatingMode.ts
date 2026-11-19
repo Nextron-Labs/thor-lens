@@ -1,13 +1,13 @@
 import type { MCPInfo, NetworkIngestResponse } from '../api/types';
 
-// THOR Lens runs in two profiles, which the service reports in its app state.
-// Each has one color, used wherever the interface says which profile this is:
+// THOR Lens runs in two modes, which the service reports in its app state.
+// Each has one color, used wherever the interface says which mode this is:
 // the header's edge and badge, the start page, and the documentation's
-// diagram (images/profiles.svg).
-export type ServiceProfile = 'workstation' | 'service';
+// diagram (images/modes.svg).
+export type OperatingMode = 'workstation' | 'service';
 
-export interface ProfilePresentation {
-  profile: ServiceProfile;
+export interface ModePresentation {
+  mode: OperatingMode;
   label: string;
   // A color of the Mantine theme.
   color: 'forensicBlue' | 'forensicGreen';
@@ -15,52 +15,52 @@ export interface ProfilePresentation {
   description: string;
 }
 
-export const PROFILES: Record<ServiceProfile, ProfilePresentation> = {
+export const OPERATING_MODES: Record<OperatingMode, ModePresentation> = {
   workstation: {
-    profile: 'workstation',
+    mode: 'workstation',
     label: 'Workstation',
     color: 'forensicBlue',
-    description: 'Workstation profile: works on imported THOR logs; only this system reaches the web interface and MCP.',
+    description: 'Workstation mode: works on imported THOR logs; only this system reaches the web interface and MCP.',
   },
   service: {
-    profile: 'service',
+    mode: 'service',
     label: 'Service',
     color: 'forensicGreen',
-    description: 'Service profile: receives THOR scans over the network, or other systems reach the web interface and MCP.',
+    description: 'Service mode: receives THOR scans over the network, or other systems reach the web interface and MCP.',
   },
 };
 
-// profileAccent is the color of a profile as a CSS value, for the edge of a
+// modeAccent is the color of a mode as a CSS value, for the edge of a
 // header or a card.
-export function profileAccent(profile: ServiceProfile): string {
-  return `var(--mantine-color-${PROFILES[profile].color}-5)`;
+export function modeAccent(mode: OperatingMode): string {
+  return `var(--mantine-color-${OPERATING_MODES[mode].color}-5)`;
 }
 
-// resolveProfile returns the profile the service reports. A service that
+// resolveOperatingMode returns the mode the service reports. A service that
 // reports none is an earlier version, which says only whether MCP is reached
 // on this system alone.
-export function resolveProfile(reported: string | undefined, mcp?: MCPInfo): ServiceProfile {
+export function resolveOperatingMode(reported: string | undefined, mcp?: MCPInfo): OperatingMode {
   if (reported === 'service' || reported === 'workstation') return reported;
   return mcp?.local_only === false ? 'service' : 'workstation';
 }
 
-export interface ProfileFact {
+export interface ModeFact {
   label: string;
   value: string;
 }
 
-// profileFacts are the three things that differ between the profiles, as
+// modeFacts are the three things that differ between the modes, as
 // they are on this service right now.
-export function profileFacts(
-  profile: ServiceProfile,
+export function modeFacts(
+  mode: OperatingMode,
   mcp: MCPInfo | undefined,
   ingestion: NetworkIngestResponse | undefined,
-): ProfileFact[] {
+): ModeFact[] {
   const token = mcp?.authentication?.toLowerCase() === 'token';
   const receiver = ingestion?.enabled === true;
   // A service that only receives scans keeps its web interface and MCP on
   // its own system.
-  const reachedFromNetwork = profile === 'service' && mcp?.local_only !== true;
+  const reachedFromNetwork = mode === 'service' && mcp?.local_only !== true;
   return [
     {
       label: 'Web interface and MCP reached from',
@@ -76,7 +76,7 @@ export function profileFacts(
     },
     {
       label: 'Evidence arrives by',
-      value: profile === 'service'
+      value: mode === 'service'
         ? receiver ? 'Network receiver and file import' : 'File import; the receiver is off'
         // A workstation imports files. Only an earlier version, which called
         // every local service a workstation, can report a receiver here.

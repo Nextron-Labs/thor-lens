@@ -327,7 +327,7 @@
     "ingestion",
     "mcp",
     "mode",
-    "profile"
+    "operating_mode"
   ],
   "TagOriginCounts": [
     "agent",

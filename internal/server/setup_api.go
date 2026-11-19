@@ -22,12 +22,12 @@ const (
 
 type serverAppState struct {
 	Mode string `json:"mode"`
-	// Profile is ProfileWorkstation or ProfileService, see Config.Profile.
-	Profile      string              `json:"profile"`
-	ActiveCase   *caseSummary        `json:"active_case,omitempty"`
-	ActiveImport *importJobDTO       `json:"active_import,omitempty"`
-	Ingestion    ingestionServiceDTO `json:"ingestion"`
-	MCP          mcpSetupDTO         `json:"mcp"`
+	// Mode is ModeWorkstation or ModeService, see Config.Mode.
+	OperatingMode string              `json:"operating_mode"`
+	ActiveCase    *caseSummary        `json:"active_case,omitempty"`
+	ActiveImport  *importJobDTO       `json:"active_import,omitempty"`
+	Ingestion     ingestionServiceDTO `json:"ingestion"`
+	MCP           mcpSetupDTO         `json:"mcp"`
 	// ExclusionFiltersVersion changes whenever an exclusion filter of the
 	// active case is added or removed, from any tab or MCP client, so an open
 	// tab knows when to load the filters again.
@@ -70,10 +70,10 @@ func (h *caseHost) appState() serverAppState {
 
 func (h *caseHost) appStateWithLists(lists ingestionLists) serverAppState {
 	state := serverAppState{
-		Mode:      "setup",
-		Profile:   h.cfg.Profile(),
-		Ingestion: lists.applyToReceiver(h.ingestionState()),
-		MCP:       mcpSetupState(h.cfg),
+		Mode:          "setup",
+		OperatingMode: h.cfg.OperatingMode(),
+		Ingestion:     lists.applyToReceiver(h.ingestionState()),
+		MCP:           mcpSetupState(h.cfg),
 	}
 
 	h.runtimeMu.RLock()

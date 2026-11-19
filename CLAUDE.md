@@ -5,13 +5,13 @@ audit-trail and standard JSON logs. The main application imports evidence into
 partitioned Parquet, queries it with DuckDB, stores mutable analyst and agent
 annotations in SQLite, and serves a React web interface.
 
-THOR Lens runs in two profiles that share one code base: the **workstation**
-profile (`thorlens serve` on loopback, no login, imported files only) and the
-**service** profile (the container image: network receiver, MCP and web
+THOR Lens runs in two modes that share one code base: the **workstation**
+mode (`thorlens serve` on loopback, no login, imported files only) and the
+**service** mode (the container image: network receiver, MCP and web
 interface behind an access token). THOR Lens is a service as soon as the
 network receiver is on (`--ingest-listen`) or the web interface listens beyond
 loopback (`--bind-address`); a workstation's interface shows no receiver. See
-"Two Profiles" in the README. Do not fork behavior by profile; a profile is a
+"Two Modes" in the README. Do not fork behavior by mode; a mode is a
 set of `serve` options.
 
 ## Source of truth

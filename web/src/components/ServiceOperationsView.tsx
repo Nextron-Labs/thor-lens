@@ -52,7 +52,7 @@ import { receiverAccess } from '../utils/ingestView';
 import { displayTransport, mcpConnection } from '../utils/mcpEndpoint';
 import { mcpBindingLabel, mcpStatus } from '../utils/mcpStatus';
 import { DEFAULT_OPERATIONS_TAB, type OperationsTab } from '../utils/operationsTabs';
-import { useProfile } from '../utils/profileContext';
+import { useOperatingMode } from '../utils/operatingModeContext';
 import { ConnectAIPanel } from './ConnectAIPanel';
 import { ConnectionCard } from './ConnectionCard';
 import { Disclosure } from './Disclosure';
@@ -232,7 +232,7 @@ export function ServiceOperationsView({
   tab,
   onTabChange,
 }: ServiceOperationsViewProps) {
-  const profile = useProfile();
+  const mode = useOperatingMode();
   const [ownTab, setOwnTab] = useState<OperationsTab>(DEFAULT_OPERATIONS_TAB);
   const requestedTab = tab ?? ownTab;
   const selectTab = useCallback((next: OperationsTab) => {
@@ -417,7 +417,7 @@ export function ServiceOperationsView({
   const mcp = mcpConnection(mcpInfo);
   // A workstation works on imported files: it has no receiver to connect to.
   // A case that was received earlier still shows what the receiver recorded.
-  const showReceiverCard = profile === 'service' || ingestResponse?.enabled === true || receiverHasCaseData;
+  const showReceiverCard = mode === 'service' || ingestResponse?.enabled === true || receiverHasCaseData;
   const storageGrowth = currentOperations && currentOperations.input_bytes > 0
     ? currentOperations.case_storage_bytes / currentOperations.input_bytes
     : undefined;

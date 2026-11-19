@@ -7,8 +7,8 @@ import type { CaseSummary, ImportJob, MCPInfo, ServerAppState } from '../api/typ
 import { theme } from '../theme';
 import { formatBytes, formatCount } from '../utils/format';
 import { SetupPage } from './SetupPage';
-import type { ServiceProfile } from '../utils/profile';
-import { ProfileContext } from '../utils/profileContext';
+import type { OperatingMode } from '../utils/operatingMode';
+import { OperatingModeContext } from '../utils/operatingModeContext';
 
 // These tests drive the launcher against a fake server: every fetch goes to a
 // route the test defines, and the browser upload runs through a fake
@@ -237,14 +237,14 @@ function evidence(name: string, bytes = 1000): File {
 
 function renderSetupPage(
   props: Partial<ComponentProps<typeof SetupPage>> = {},
-  profile: ServiceProfile = 'workstation',
+  mode: OperatingMode = 'workstation',
 ) {
   const onReady = vi.fn();
   render(
     <MantineProvider theme={theme} env="test">
-      <ProfileContext.Provider value={profile}>
+      <OperatingModeContext.Provider value={mode}>
         <SetupPage onReady={onReady} {...props} />
-      </ProfileContext.Provider>
+      </OperatingModeContext.Provider>
     </MantineProvider>,
   );
   return { onReady };
@@ -960,9 +960,9 @@ describe('SetupPage import flow', () => {
 });
 
 describe('SetupPage case list', () => {
-  async function renderCaseList(cases: CaseSummary[] = [alpha, bravo], profile: ServiceProfile = 'workstation') {
+  async function renderCaseList(cases: CaseSummary[] = [alpha, bravo], mode: OperatingMode = 'workstation') {
     route('GET /api/cases', () => json(cases));
-    const rendered = renderSetupPage({ initialTab: 'cases' }, profile);
+    const rendered = renderSetupPage({ initialTab: 'cases' }, mode);
     await screen.findByRole('list', { name: 'Available cases' });
     return rendered;
   }
@@ -1455,11 +1455,11 @@ describe('SetupPage header', () => {
     await settle();
     const header = screen.getByRole('banner');
     expect(within(header).queryByText(/workspace|service operations/i)).toBeNull();
-    // The header names the profile, which is no state of the page, in a
+    // The header names the mode, which is no state of the page, in a
     // badge that is no control.
-    const profile = within(header).getByText('Workstation');
-    expect(profile.closest('button, a, [role="button"], [tabindex]')).toBeNull();
-    expect(screen.getByText('Workstation profile')).toBeTruthy();
+    const mode = within(header).getByText('Workstation');
+    expect(mode.closest('button, a, [role="button"], [tabindex]')).toBeNull();
+    expect(screen.getByText('Workstation mode')).toBeTruthy();
   });
 
   it('puts the page under its header in one main region with the page heading', async () => {
@@ -1478,30 +1478,30 @@ describe('SetupPage header', () => {
     await settle();
     expect(within(screen.getByRole('banner')).queryByText(/workspace|service operations/i)).toBeNull();
     expect(screen.queryByText(/service operations/i)).toBeNull();
-    expect(screen.getByText('Workstation profile')).toBeTruthy();
+    expect(screen.getByText('Workstation mode')).toBeTruthy();
   });
 });
 
-describe('SetupPage profile', () => {
-  function renderWithProfile(profile: ServiceProfile, props: Partial<ComponentProps<typeof SetupPage>> = {}) {
+describe('SetupPage mode', () => {
+  function renderWithMode(mode: OperatingMode, props: Partial<ComponentProps<typeof SetupPage>> = {}) {
     render(
       <MantineProvider theme={theme} env="test">
-        <ProfileContext.Provider value={profile}>
+        <OperatingModeContext.Provider value={mode}>
           <SetupPage onReady={vi.fn()} {...props} />
-        </ProfileContext.Provider>
+        </OperatingModeContext.Provider>
       </MantineProvider>,
     );
   }
 
   it('shows a workstation in its color, with the importer first', async () => {
-    renderWithProfile('workstation');
+    renderWithMode('workstation');
     await settle();
     const header = screen.getByRole('banner');
-    expect(within(header).getByText('Workstation').closest('[data-profile]')?.getAttribute('data-profile')).toBe('workstation');
+    expect(within(header).getByText('Workstation').closest('[data-mode]')?.getAttribute('data-mode')).toBe('workstation');
     expect(header.getAttribute('style')).toContain('forensicBlue');
     expect(screen.getByRole('heading', { level: 1, name: 'Start or continue an investigation' })).toBeTruthy();
 
-    const card = screen.getByRole('region', { name: 'Workstation profile' });
+    const card = screen.getByRole('region', { name: 'Workstation mode' });
     expect(within(card).getByText('This THOR Lens runs on a workstation')).toBeTruthy();
     expect(within(card).getByText('This system only')).toBeTruthy();
     expect(card.getAttribute('style')).toContain('forensicBlue');
@@ -1520,7 +1520,7 @@ describe('SetupPage profile', () => {
   });
 
   it('opens a workstation on its importer when the address asks for the receiver', async () => {
-    renderWithProfile('workstation', { initialTab: 'receiver' });
+    renderWithMode('workstation', { initialTab: 'receiver' });
     await settle();
     expect(screen.getByRole('tab', { name: /Import logs/ }).getAttribute('aria-selected')).toBe('true');
     expect(screen.queryByRole('tab', { name: /Network receiver/ })).toBeNull();
@@ -1528,12 +1528,12 @@ describe('SetupPage profile', () => {
 
   it('calls a system that only receives scans a service, reached on this system only', async () => {
     const localMCP = mcpInfo({ local_only: true, authentication: 'none' });
-    route('GET /api/app-state', () => json({ mode: 'setup', profile: 'service', mcp: localMCP, ingestion: { enabled: true } }));
+    route('GET /api/app-state', () => json({ mode: 'setup', operating_mode: 'service', mcp: localMCP, ingestion: { enabled: true } }));
     route('GET /api/ingest', () => json({ enabled: true }));
-    renderWithProfile('service', { initialTab: 'receiver', initialMCP: localMCP, initialIngestion: { enabled: true } });
+    renderWithMode('service', { initialTab: 'receiver', initialMCP: localMCP, initialIngestion: { enabled: true } });
     await settle();
 
-    const card = screen.getByRole('region', { name: 'Service profile' });
+    const card = screen.getByRole('region', { name: 'Service mode' });
     expect(within(card).getByText('This system only')).toBeTruthy();
     expect(within(card).getByText('None')).toBeTruthy();
     expect(within(card).getByText('Network receiver and file import')).toBeTruthy();
@@ -1542,21 +1542,21 @@ describe('SetupPage profile', () => {
 
   it('shows a service in its color, with the receiver and AI access first', async () => {
     const serviceMCP = mcpInfo({ local_only: false, authentication: 'token' });
-    route('GET /api/app-state', () => json({ mode: 'setup', profile: 'service', mcp: serviceMCP, ingestion: { enabled: true } }));
+    route('GET /api/app-state', () => json({ mode: 'setup', operating_mode: 'service', mcp: serviceMCP, ingestion: { enabled: true } }));
     route('GET /api/ingest', () => json({ enabled: true }));
-    renderWithProfile('service', {
+    renderWithMode('service', {
       initialTab: 'receiver',
       initialMCP: serviceMCP,
       initialIngestion: { enabled: true },
     });
     await settle();
     const header = screen.getByRole('banner');
-    expect(within(header).getByText('Service').closest('[data-profile]')?.getAttribute('data-profile')).toBe('service');
+    expect(within(header).getByText('Service').closest('[data-mode]')?.getAttribute('data-mode')).toBe('service');
     expect(header.getAttribute('style')).toContain('forensicGreen');
-    expect(screen.getByText('Service profile')).toBeTruthy();
+    expect(screen.getByText('Service mode')).toBeTruthy();
     expect(screen.getByRole('heading', { level: 1, name: 'Collect THOR scans and serve them to AI clients' })).toBeTruthy();
 
-    const card = screen.getByRole('region', { name: 'Service profile' });
+    const card = screen.getByRole('region', { name: 'Service mode' });
     expect(within(card).getByText('This THOR Lens runs as a service')).toBeTruthy();
     expect(within(card).getByText('Other systems on the network')).toBeTruthy();
     expect(within(card).getByText('Access token')).toBeTruthy();

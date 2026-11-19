@@ -451,7 +451,7 @@ func TestHelpTextsDescribeTheCommands(t *testing.T) {
 			want: []string{
 				"audit trails and standard THOR JSON logs",
 				"network receiver",
-				"two profiles", "Workstation:", "Service:",
+				"two modes", "Workstation:", "Service:",
 				"thorlens serve --bind-address 0.0.0.0 --ingest-listen 0.0.0.0:9443",
 				"Exit status: 0 on success, 1 when the command fails, 2 when the command line is wrong",
 			},
@@ -460,7 +460,7 @@ func TestHelpTextsDescribeTheCommands(t *testing.T) {
 			name: "serve",
 			text: serveCmd.Long,
 			want: []string{"/mcp (preferred)", "--mcp-legacy-sse", "/mcp/sse and /mcp/message", "off by default", "separate port of --bind-address", "--ingest-listen", "--bind-address 0.0.0.0", "THORLENS_AUTH_TOKEN", "--auth-token-file", "not encrypted",
-				"Profiles:", "Workstation, the default", "Service: --bind-address and --ingest-listen"},
+				"Modes:", "Workstation, the default: imported THOR logs", "Service: --ingest-listen, --bind-address or both"},
 		},
 		{
 			name: "import --log-timezone",

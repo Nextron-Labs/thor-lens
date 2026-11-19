@@ -12,8 +12,8 @@ import type {
 } from '../api/types';
 import { getHostnameColor, theme } from '../theme';
 import { formatAbsoluteTime } from '../utils/format';
-import type { ServiceProfile } from '../utils/profile';
-import { ProfileContext } from '../utils/profileContext';
+import type { OperatingMode } from '../utils/operatingMode';
+import { OperatingModeContext } from '../utils/operatingModeContext';
 import { ServiceOperationsView } from './ServiceOperationsView';
 
 // Each scan row paints the color swatch of its host once per render, so the
@@ -125,12 +125,12 @@ function serverError(): Response {
   return json({ error: 'service unavailable' }, 503, 'Service Unavailable');
 }
 
-function renderView(mcpInfo?: MCPInfo, profile: ServiceProfile = 'workstation') {
+function renderView(mcpInfo?: MCPInfo, mode: OperatingMode = 'workstation') {
   render(
     <MantineProvider theme={theme} env="test">
-      <ProfileContext.Provider value={profile}>
+      <OperatingModeContext.Provider value={mode}>
         <ServiceOperationsView meta={meta} mcpInfo={mcpInfo} />
-      </ProfileContext.Provider>
+      </OperatingModeContext.Provider>
     </MantineProvider>,
   );
 }

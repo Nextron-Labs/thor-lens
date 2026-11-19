@@ -51,9 +51,9 @@ func TestBrowserWithoutTheTokenGetsTheSignInPage(t *testing.T) {
 			"docker logs &lt;container&gt;",
 			"config/auth-token",
 			"Authorization: Bearer &lt;token&gt;",
-			// The page wears the color of the service profile.
+			// The page wears the color of the service mode.
 			"--accent: " + signInAccentService,
-			`<span class="profile">service</span>`,
+			`<span class="mode">service</span>`,
 		} {
 			if !strings.Contains(response.body, want) {
 				t.Errorf("sign-in page for %s lacks %q", path, want)
@@ -228,11 +228,11 @@ func TestServiceWithoutTokenHasNoSignInPage(t *testing.T) {
 	}
 }
 
-func TestSignInPageWearsTheColorOfTheProfile(t *testing.T) {
-	// A token on loopback keeps the workstation profile.
+func TestSignInPageWearsTheColorOfTheMode(t *testing.T) {
+	// A token on loopback keeps the workstation mode.
 	service := startAccessTestService(t, func(cfg *Config) { cfg.AuthToken = accessTestToken })
 	response := sendGuardRequest(t, http.MethodGet, service.webURL+"/", "", asBrowserPage)
-	for _, want := range []string{"--accent: " + signInAccentWorkstation, `<span class="profile">workstation</span>`} {
+	for _, want := range []string{"--accent: " + signInAccentWorkstation, `<span class="mode">workstation</span>`} {
 		if !strings.Contains(response.body, want) {
 			t.Errorf("sign-in page of a workstation lacks %q", want)
 		}

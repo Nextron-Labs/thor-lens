@@ -1,5 +1,5 @@
 // Command receiver-load measures a THOR Lens service under the load it is
-// run for in the service profile: many hosts send their THOR scan to the
+// run for in the service mode: many hosts send their THOR scan to the
 // network receiver, and clients query the growing case over MCP.
 //
 // It sends synthetic THOR JSON Log v3 scans, one connection per host as THOR

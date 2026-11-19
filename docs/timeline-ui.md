@@ -4,7 +4,7 @@ THOR Lens separates the case launcher from the four views of an open case.
 Without an open case, the launcher offers **Import logs**, **Open case** and
 **Connect AI**, and in a service **Network receiver** as well: a workstation
 works on imported files and has no receiver (see
-[Two profiles](../README.md#two-profiles)). Once a case is open, the persistent
+[Two modes](../README.md#two-modes)). Once a case is open, the persistent
 case header names the **Current case** and switches between **Timeline**,
 **Case**, **Agents**, and **Operations** without leaving or closing that case.
 Its case-name menu has **Switch case…**, which lists the other stored cases,
