@@ -71,6 +71,16 @@ type PopulationQuery struct {
 	// WithPresentFields also reports which fields the matching source
 	// records carry (PopulationPresentFields).
 	WithPresentFields bool
+	// SampleBy names a field, as DistributionFields does, whose dominant and
+	// rare values each get SamplesPerGroup representative source records
+	// (PopulationSampleGroups).
+	SampleBy        string
+	SamplesPerGroup int
+	// WithTimeHistogram also reports when the matching rows are dated
+	// (PopulationTimeHistogram), in buckets of TimeBucket or, when that is
+	// empty, of the finest unit that keeps the histogram short.
+	WithTimeHistogram bool
+	TimeBucket        string
 }
 
 // PopulationExactPredicate adds an exact, case-insensitive characteristic to
@@ -331,6 +341,8 @@ type PopulationAnalysis struct {
 	Distributions         []PopulationDistribution     `json:"distributions"`
 	RepresentativeSamples []PopulationRepresentative   `json:"representative_samples"`
 	PresentFields         *PopulationPresentFields     `json:"present_fields,omitempty"`
+	SampleGroups          *PopulationSampleGroups      `json:"sample_groups,omitempty"`
+	TimeHistogram         *PopulationTimeHistogram     `json:"time_histogram,omitempty"`
 	Warnings              []string                     `json:"warnings"`
 }
 
@@ -440,6 +452,20 @@ func (e *DuckDBEngine) AnalyzePopulationWithLeaseContext(ctx context.Context, le
 			return nil, err
 		}
 		result.PresentFields = present
+	}
+	if strings.TrimSpace(query.SampleBy) != "" {
+		groups, err := e.loadPopulationSampleGroups(ctx, cte, args, argNum, query.SampleBy, limits.DistributionValues, query.SamplesPerGroup, NewScanStateResolver(query.Meta))
+		if err != nil {
+			return nil, err
+		}
+		result.SampleGroups = groups
+	}
+	if query.WithTimeHistogram {
+		histogram, err := e.loadPopulationTimeHistogram(ctx, cte, args, argNum, query.TimeBucket)
+		if err != nil {
+			return nil, err
+		}
+		result.TimeHistogram = histogram
 	}
 	return result, nil
 }
@@ -1426,16 +1452,18 @@ func populationDimensionsFor(fields []string) ([]populationDistributionDimension
 // which has no rare values.
 var populationScoreBands = []string{"unscored", "01-19", "20-39", "40-59", "60-79", "80-100", "over-100"}
 
-// loadPopulationDistributions computes every distribution in one statement:
-// each source record contributes one value per dimension, and two rankings
-// per dimension select the dominant values (most source records first) and
-// the rare candidates (fewest source records and hosts first). Each
-// distribution also reports how many distinct values the records have and how
-// many records have one.
-func (e *DuckDBEngine) loadPopulationDistributions(ctx context.Context, cte string, args []interface{}, argNum, limit int, dimensions []populationDistributionDimension) ([]PopulationDistribution, error) {
-	// The JSON paths of all path dimensions are extracted with one parse per
-	// source record. A path is written into the statement, so it must be one
-	// that populationObjectPathPattern accepts.
+// populationDimensionExpressions returns what a statement needs to compute
+// dimensions per source record: the SQL expression of each dimension's value,
+// the expression of the object type its values are counted under (” for a
+// column dimension), and the select-list entry that extracts the JSON paths of
+// all path dimensions with one parse of the object. The expressions read that
+// entry, so they apply to a row of
+//
+//	SELECT *, <artifacts> FROM source_records
+//
+// A path is written into the statement, so it must be one that
+// populationObjectPathPattern accepts.
+func populationDimensionExpressions(dimensions []populationDistributionDimension) (expressions, objectTypes []string, artifacts string, err error) {
 	var paths []string
 	pathIndex := func(path string) (int, error) {
 		if !populationObjectPathPattern.MatchString(path) {
@@ -1448,9 +1476,7 @@ func (e *DuckDBEngine) loadPopulationDistributions(ctx context.Context, cte stri
 		}
 		return index + 1, nil // DuckDB lists start at 1
 	}
-	columns := make([]string, 0, len(dimensions))
-	branches := make([]string, 0, len(dimensions))
-	for index, dimension := range dimensions {
+	for _, dimension := range dimensions {
 		expression, objectType := dimension.expression, "''"
 		if len(dimension.paths) > 0 {
 			objectType = "object_type"
@@ -1458,7 +1484,7 @@ func (e *DuckDBEngine) loadPopulationDistributions(ctx context.Context, cte stri
 			for _, path := range dimension.paths {
 				position, err := pathIndex(path)
 				if err != nil {
-					return nil, err
+					return nil, nil, "", err
 				}
 				candidate := fmt.Sprintf("NULLIF(TRIM(population_artifacts[%d]), '')", position)
 				if dimension.scalarOnly {
@@ -1474,12 +1500,10 @@ func (e *DuckDBEngine) loadPopulationDistributions(ctx context.Context, cte stri
 				expression = "LOWER(" + expression + ")"
 			}
 		}
-		columns = append(columns, fmt.Sprintf("%s AS value_%d", expression, index))
-		branches = append(branches, fmt.Sprintf(`SELECT %d AS dimension, value_%d AS value, %s AS object_type,
-				population_hostname_key, population_detection_bearing, score
-			FROM dimension_records`, index, index, objectType))
+		expressions = append(expressions, expression)
+		objectTypes = append(objectTypes, objectType)
 	}
-	artifacts := "NULL AS population_artifacts"
+	artifacts = "NULL AS population_artifacts"
 	if len(paths) > 0 {
 		literals := make([]string, 0, len(paths))
 		for _, path := range paths {
@@ -1493,6 +1517,28 @@ func (e *DuckDBEngine) loadPopulationDistributions(ctx context.Context, cte stri
 			artifacts += `,
 					CASE WHEN json_valid(raw_object) THEN json_type(raw_object, ` + list + `) END AS population_artifact_types`
 		}
+	}
+	return expressions, objectTypes, artifacts, nil
+}
+
+// loadPopulationDistributions computes every distribution in one statement:
+// each source record contributes one value per dimension, and two rankings
+// per dimension select the dominant values (most source records first) and
+// the rare candidates (fewest source records and hosts first). Each
+// distribution also reports how many distinct values the records have and how
+// many records have one.
+func (e *DuckDBEngine) loadPopulationDistributions(ctx context.Context, cte string, args []interface{}, argNum, limit int, dimensions []populationDistributionDimension) ([]PopulationDistribution, error) {
+	expressions, objectTypes, artifacts, err := populationDimensionExpressions(dimensions)
+	if err != nil {
+		return nil, err
+	}
+	columns := make([]string, 0, len(dimensions))
+	branches := make([]string, 0, len(dimensions))
+	for index := range dimensions {
+		columns = append(columns, fmt.Sprintf("%s AS value_%d", expressions[index], index))
+		branches = append(branches, fmt.Sprintf(`SELECT %d AS dimension, value_%d AS value, %s AS object_type,
+				population_hostname_key, population_detection_bearing, score
+			FROM dimension_records`, index, index, objectTypes[index]))
 	}
 	// DuckDB inlines a CTE at every reference unless it is MATERIALIZED: the
 	// dimensions share one scan of the events view and one JSON parse.

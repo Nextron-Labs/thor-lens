@@ -345,7 +345,7 @@ func TestMCPGetSchemaDescribesThePopulationSelector(t *testing.T) {
 		`"further_distribution_fields":["level","record_kind","object_id"],` +
 		`"condition_predicate_groups":["exact","contains","starts_with","ends_with"],` +
 		`"condition_exclude":"condition.exclude takes query and the same predicate groups; an event that matches any part of it is left out",` +
-		`"statistics_include_parts":["counts","distributions","samples","present_fields"],` +
+		`"statistics_include_parts":["counts","distributions","samples","present_fields","time"],` +
 		`"identity_units":["source_records","hosts","composite_hostname_scan_id"],` +
 		`"pivot_default_match_fields":["object_type","entity"],` +
 		`"relationship_note":"Shared characteristics and prevalence are population observations, not forensic evidence relationships.",` +

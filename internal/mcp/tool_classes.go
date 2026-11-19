@@ -48,6 +48,7 @@ var toolClassByName = map[string]toolClass{
 	"get_filtered_counts":       readClass,
 	"get_high_score_events":     readClass,
 	"get_host":                  readClass,
+	"get_hosts":                 readClass,
 	"get_hostname_counts":       readClass,
 	"get_log_line_neighborhood": readClass,
 	"get_object_type_counts":    readClass,

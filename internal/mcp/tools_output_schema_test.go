@@ -63,6 +63,13 @@ func TestPopulationToolResultsConformToTheirOutputSchema(t *testing.T) {
 		}},
 		{"receiver case, counts alone", received, "get_event_statistics", map[string]any{"condition": map[string]any{"query": "TeamViewer"}, "include": []any{"counts"}}},
 		{"receiver case, smallest budget", received, "get_event_statistics", map[string]any{"condition": map[string]any{"query": "TeamViewer"}, "include": []any{"counts"}, "max_bytes": minResponseBudgetBytes}},
+		{"receiver case, sample groups and time", received, "get_event_statistics", map[string]any{
+			"condition": map[string]any{"query": "TeamViewer"}, "include": []any{"time"}, "sample_by": "module", "samples_per_group": 2, "time_bucket": "month",
+		}},
+		{"receiver case, no match with sample groups and time", received, "get_event_statistics", map[string]any{"condition": noMatch, "include": []any{"time"}, "sample_by": "object.path"}},
+		{"imported case", imported, "get_hosts", map[string]any{"hostnames": []any{"HOST1", "no-such-host"}}},
+		{"receiver case", received, "get_hosts", map[string]any{"hostnames": []any{"HOST-A", "HOST-D", "host-b"}}},
+		{"receiver case, smallest budget", received, "get_hosts", map[string]any{"hostnames": []any{"HOST-A", "HOST-B", "HOST-C", "HOST-D"}, "max_bytes": minResponseBudgetBytes}},
 		{"imported case", imported, "count_conditions", map[string]any{"conditions": []any{map[string]any{"query": "Temp"}, noMatch}}},
 		{"receiver case", received, "count_conditions", map[string]any{"conditions": []any{
 			map[string]any{"query": "TeamViewer"}, noMatch, map[string]any{"exact": map[string]any{"object_type": "file"}, "exclude": map[string]any{"query": "Temp"}},

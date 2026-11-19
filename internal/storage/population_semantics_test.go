@@ -334,3 +334,31 @@ func TestPopulationDimensionsForFields(t *testing.T) {
 		}
 	}
 }
+
+func TestPopulationTimeUnit(t *testing.T) {
+	day := 24 * time.Hour
+	for _, test := range []struct {
+		requested string
+		span      time.Duration
+		want      string
+	}{
+		{"", 0, "hour"},
+		{"", 59 * time.Hour, "hour"},
+		{"", 60 * time.Hour, "day"},
+		{"", 100 * day, "week"},
+		{"", 3 * 365 * day, "month"},
+		{"", 56 * 365 * day, "year"},
+		{"hour", 199 * time.Hour, "hour"},
+		{"hour", 200 * time.Hour, "day"},
+		{"day", 3 * 365 * day, "week"},
+		{"year", 500 * 365 * day, "year"},
+	} {
+		got, err := populationTimeUnit(test.requested, test.span)
+		if err != nil || got != test.want {
+			t.Errorf("populationTimeUnit(%q, %v) = %q, %v; want %q", test.requested, test.span, got, err, test.want)
+		}
+	}
+	if _, err := populationTimeUnit("minute", time.Hour); err == nil {
+		t.Error("populationTimeUnit accepted minute")
+	}
+}

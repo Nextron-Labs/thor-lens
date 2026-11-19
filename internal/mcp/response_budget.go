@@ -105,6 +105,7 @@ var budgetPlans = map[string]budgetPlan{
 	"count_conditions":     {fits: true},
 	"get_host":             {fits: true},
 	"find_hosts":           {fits: true},
+	"get_hosts":            {fits: true},
 }
 
 // responseBudget is the budget of one call. maxBytes is zero when the call

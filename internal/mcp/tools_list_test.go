@@ -101,6 +101,7 @@ var toolClasses = map[string]string{
 	"get_filtered_counts":           "read",
 	"get_high_score_events":         "read",
 	"get_host":                      "read",
+	"get_hosts":                     "read",
 	"get_hostname_counts":           "read",
 	"get_log_line_neighborhood":     "read",
 	"get_object_type_counts":        "read",
@@ -471,6 +472,7 @@ var argumentsWithHandlerRules = map[string]string{
 	"get_event_statistics.condition":    "fields, bounds and predicate count: TestToolsListHandlerEnforcedKeywords",
 	"get_event_statistics.fields":       "item count and length: TestToolsListHandlerEnforcedKeywords; a repeated field is distributed once",
 	"get_event_statistics.include":      "uniqueItems: a repeated part is included once",
+	"get_hosts.hostnames":               "item count and length: TestToolsListHandlerEnforcedKeywords; a repeated host is compared once",
 	"get_event_statistics.match_fields": "item count and length: TestToolsListHandlerEnforcedKeywords",
 	"list_scans.states":                 "uniqueItems: repeated states select the same scans",
 }
@@ -610,6 +612,8 @@ func TestToolsListHandlerEnforcedKeywords(t *testing.T) {
 	}{
 		{"fields maxItems", "get_event_statistics", map[string]any{"condition": query, "fields": []any{"module", "title", "entity", "level", "path", "sha256", "sha1", "md5", "object_id"}}, []string{"fields", "8"}},
 		{"fields items minLength", "get_event_statistics", map[string]any{"condition": query, "fields": []any{""}}, []string{"Invalid distribution field"}},
+		{"hostnames maxItems", "get_hosts", map[string]any{"hostnames": []any{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"}}, []string{"hostnames", "10"}},
+		{"hostnames minItems", "get_hosts", map[string]any{"hostnames": []any{}}, []string{"hostnames is required"}},
 		{"conditions maxItems", "count_conditions", map[string]any{"conditions": slices.Repeat([]any{query}, maxCountedConditions+1)}, []string{"conditions", "12"}},
 		{"conditions minItems", "count_conditions", map[string]any{"conditions": []any{}}, []string{"conditions is required"}},
 		{"conditions items additionalProperties", "count_conditions", map[string]any{"conditions": []any{query, map[string]any{"query": "Temp", "not_a_field": true}}}, []string{"conditions[1]", "not_a_field"}},

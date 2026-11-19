@@ -92,6 +92,8 @@ type eventStatisticsResponse struct {
 	// empty list is not mistaken for a part that was left out.
 	Include               []string                             `json:"include"`
 	PresentFields         *storage.PopulationPresentFields     `json:"present_fields,omitempty"`
+	SampleGroups          *storage.PopulationSampleGroups      `json:"sample_groups,omitempty"`
+	TimeHistogram         *storage.PopulationTimeHistogram     `json:"time_histogram,omitempty"`
 	CountBases            *storage.PopulationCountBases        `json:"count_bases,omitempty"`
 	Matches               storage.PopulationMatchCounts        `json:"matches"`
 	Unattributed          storage.PopulationUnattributedCounts `json:"unattributed"`
@@ -197,8 +199,11 @@ func (h *Handler) registerPopulationTools() {
 	statisticsOptions := append([]mcp.ToolOption{}, selectorOptions...)
 	statisticsOptions = append(statisticsOptions,
 		mcp.WithDescription("Measure how common an exact event characteristic or explicit filter is across hosts and scans. Returns distinct source-record, scan, and host counts; a completed eligible denominator; receiving/partial observed-so-far cohorts; dominant and rare attributes; and bounded samples. Shared characteristics are not forensic relationships."),
-		mcp.WithArray("include", mcp.Description("Parts to return besides the counts and cohorts: distributions, samples, present_fields (the object fields the matches carry, to find which field to distribute or test). Default: distributions and samples. counts returns the counts alone."),
+		mcp.WithArray("include", mcp.Description("Parts to return besides the counts and cohorts: distributions, samples, present_fields (the object fields the matches carry, to find which field to distribute or test), time (when the matches are dated). Default: distributions and samples. counts returns the counts alone."),
 			mcp.WithStringEnumItems(populationIncludeParts), mcp.UniqueItems(true)),
+		mcp.WithString("sample_by", mcp.Description("Also return samples per value of this field, for its dominant and its rare values (distribution_limit of each): a field as in fields, except score_band")),
+		mcp.WithNumber("samples_per_group", mcp.Description("Samples per sample_by value, from different hosts where possible (default 1, max 5)"), integerArgument(), mcp.Min(1), mcp.Max(storage.MaxPopulationSamplesPerGroup)),
+		mcp.WithString("time_bucket", mcp.Description("Bucket of the time part: hour, day, week, month or year. Default: the finest that keeps the histogram short"), mcp.Enum(storage.PopulationTimeBucketUnits()...)),
 		mcp.WithArray("fields", mcp.Description("Fields to distribute instead of the default dimensions (1-8): a default dimension, level, record_kind, object_id, or a scalar "+storage.PopulationObjectFieldSyntax),
 			mcp.WithStringItems(mcp.MinLength(1), mcp.MaxLength(270)), mcp.MinItems(1), mcp.MaxItems(storage.MaxPopulationDistributionFields), mcp.UniqueItems(true)),
 		mcp.WithNumber("distribution_limit", mcp.Description("Dominant and rare values per distribution (default 8, max 20)"), integerArgument(), mcp.Min(1), mcp.Max(maxMCPPopulationDistributionLimit)),
@@ -223,6 +228,8 @@ func (h *Handler) registerPopulationTools() {
 		mcp.WithOutputSchema[findHostsResponse](),
 	)
 	h.addTool(mcp.NewTool("find_hosts", findHostOptions...), h.handleFindHosts)
+
+	h.registerHostComparisonTool()
 
 	h.addTool(mcp.NewTool("get_host",
 		mcp.WithDescription("Get a compact host-centric summary: scans and lifecycle state, source-record counts, score/module/object distributions, and bounded important findings. This does not return the entire host log."),
@@ -359,6 +366,14 @@ func (h *Handler) handleGetEventStatistics(ctx context.Context, request mcp.Call
 	if len(fields) > 0 && !slices.Contains(include, populationIncludeDistributions) {
 		include = append(include, populationIncludeDistributions)
 	}
+	sampleBy, samplesPerGroup, resultErr := parsePopulationSampleBy(request)
+	if resultErr != nil {
+		return resultErr, nil
+	}
+	timeBucket := mcp.ParseString(request, "time_bucket", "")
+	if timeBucket != "" && !slices.Contains(include, populationIncludeTime) {
+		include = append(include, populationIncludeTime)
+	}
 
 	analysis, resultErr := h.runPopulationAnalysis(ctx, selector, storage.PopulationLimits{
 		HostSummaries: 1, DistributionValues: distributionLimit, RepresentativeSamples: sampleLimit,
@@ -367,16 +382,20 @@ func (h *Handler) handleGetEventStatistics(ctx context.Context, request mcp.Call
 		query.WithoutSamples = !slices.Contains(include, populationIncludeSamples)
 		query.WithPresentFields = slices.Contains(include, populationIncludePresentFields)
 		query.DistributionFields = fields
+		query.SampleBy, query.SamplesPerGroup = sampleBy, samplesPerGroup
+		query.WithTimeHistogram, query.TimeBucket = slices.Contains(include, populationIncludeTime), timeBucket
 	})
 	if resultErr != nil {
 		return resultErr, nil
 	}
 	selector.response.Exact = analysis.Condition.ExactPredicates
 	distributions, samples, outputBounds := boundPopulationEvidence(analysis.Distributions, analysis.RepresentativeSamples, "representative_samples[]")
+	boundPopulationSampleGroups(analysis.SampleGroups, &outputBounds)
 	warnings := populationOutputWarnings(analysis.Warnings, outputBounds)
 	response := eventStatisticsResponse{
 		DataVersion: analysis.DataVersion, Selector: selector.response, Condition: analysis.Condition,
 		Include: include, PresentFields: analysis.PresentFields,
+		SampleGroups: analysis.SampleGroups, TimeHistogram: analysis.TimeHistogram,
 		CountBases: &analysis.CountBases, Matches: analysis.Matches, Unattributed: analysis.Unattributed,
 		Cohorts: populationCohortResponses(analysis.Cohorts), Distributions: distributions,
 		RepresentativeSamples: samples, ExclusionsApplied: selector.exclusionsSet, OutputBounds: &outputBounds,
@@ -384,7 +403,7 @@ func (h *Handler) handleGetEventStatistics(ctx context.Context, request mcp.Call
 	}
 	// Within a budget the lists get shorter, then the explanations go; the
 	// counts, the cohorts that hold scans or matches, and the warnings stay.
-	evidence := populationEvidenceBudget{present: response.PresentFields}
+	evidence := populationEvidenceBudget{present: response.PresentFields, groups: response.SampleGroups, histogram: response.TimeHistogram}
 	fitResponseBudget(ctx, &response, func(_, maxBytes int) bool {
 		var cut bool
 		response.RepresentativeSamples, response.ResponseBudget, cut = evidence.shrink(response.Distributions, response.RepresentativeSamples, "representative_samples", maxBytes)
@@ -440,9 +459,10 @@ const (
 	populationIncludeDistributions = "distributions"
 	populationIncludeSamples       = "samples"
 	populationIncludePresentFields = "present_fields"
+	populationIncludeTime          = "time"
 )
 
-var populationIncludeParts = []string{populationIncludeCounts, populationIncludeDistributions, populationIncludeSamples, populationIncludePresentFields}
+var populationIncludeParts = []string{populationIncludeCounts, populationIncludeDistributions, populationIncludeSamples, populationIncludePresentFields, populationIncludeTime}
 
 // parsePopulationInclude returns the parts a call asked for besides the
 // counts, in the order of populationIncludeParts: distributions and samples
@@ -611,6 +631,12 @@ type populationEvidenceBudget struct {
 	// each step halves it too, down to minBudgetPresentFields.
 	present       *storage.PopulationPresentFields
 	listedPresent int
+	// groups and histogram are the sample groups and the time histogram of
+	// the reply, if it has them (shrinkParts).
+	groups                       *storage.PopulationSampleGroups
+	histogram                    *storage.PopulationTimeHistogram
+	listedGroups, listedPerGroup int
+	listedBuckets                int
 	// note is the note of the last step, which stays when no step is left.
 	note        *responseBudgetNote
 	withoutText bool
@@ -635,15 +661,18 @@ func (budget *populationEvidenceBudget) shrink(distributions []storage.Populatio
 		if budget.present != nil {
 			budget.listedPresent = len(budget.present.Fields)
 		}
+		if budget.groups != nil {
+			budget.listedGroups, budget.listedPerGroup = len(budget.groups.Groups), budget.groups.SamplesPerGroup
+		}
+		if budget.histogram != nil {
+			budget.listedBuckets = len(budget.histogram.Buckets)
+		}
 	}
-	presentCut := budget.present != nil && len(budget.present.Fields) > minBudgetPresentFields
-	if presentCut {
-		budget.present.Fields = budget.present.Fields[:max(minBudgetPresentFields, len(budget.present.Fields)/2)]
-	}
+	partsCut := budget.shrinkParts()
 	switch {
 	case budget.values > 1 || budget.samples > 0:
 		budget.values, budget.samples = max(1, budget.values/2), halvedBudgetLimit(budget.samples)
-	case presentCut:
+	case partsCut:
 	case !budget.withoutRare && budget.listedRare > 0:
 		budget.withoutRare = true
 	default:
@@ -671,6 +700,9 @@ func (budget *populationEvidenceBudget) shrink(distributions []storage.Populatio
 		{"distributions[].rare_values", min(rare, budget.listedRare), budget.listedRare},
 		{sampleField, len(samples), budget.listedSamples},
 		{"present_fields.fields", budget.presentListed(), budget.listedPresent},
+		{"sample_groups.groups", budget.groupsListed(), budget.listedGroups},
+		{"sample_groups.groups[].samples", budget.perGroupListed(), budget.listedPerGroup},
+		{"time_histogram.buckets", budget.bucketsListed(), budget.listedBuckets},
 	} {
 		if list.returned < list.available {
 			note.Cut = append(note.Cut, responseBudgetCut{Field: list.field, Unit: budgetUnitEntries, Returned: list.returned, Available: list.available})

@@ -715,8 +715,9 @@ How each read tool answers within `max_bytes`:
 | `get_events_around_time`, `find_related_events`, `get_log_line_neighborhood` | The tool's own reply to a lower `limit`, because a neighborhood is selected for its limit. `cut` names `limit` and the value used; `has_more` says that entries were left out. |
 | `get_event` | Every field stays; the `raw_*` fields are cut below `max_raw_bytes`, each still ending with the marker of its complete length and SHA-256. |
 | `get_events_by_ids` | The first events, with the IDs of the others under `not_returned` for another call; if one event alone is too large, its `raw_*` fields are cut as for `get_event`. |
-| `get_event_statistics`, `get_host` | Fewer values per distribution, fewer samples or important findings and fewer present fields, down to one dominant value, no rare values, no samples and five present fields. Then the texts every reply repeats (`count_bases`, `output_bounds` when no value was cut, and the selector's `comparison`, `semantic_claim` and `warning`) and the cohorts that hold neither scans nor matches are left out; the completed eligible cohort always stays. Under about 6 KB, ask for `include: ["counts"]` or name `fields`. |
+| `get_event_statistics`, `get_host` | Fewer values per distribution, fewer samples or important findings and fewer present fields, down to one dominant value, no rare values, no samples and five present fields. Sample groups keep one sample each and then lose half of their dominant and half of their rare groups per step, down to one of each; a time histogram keeps the busier half of its buckets per step, in time order, down to twelve. Then the texts every reply repeats (`count_bases`, `output_bounds` when no value was cut, and the selector's `comparison`, `semantic_claim` and `warning`) and the cohorts that hold neither scans nor matches are left out; the completed eligible cohort always stays. Under about 6 KB, ask for `include: ["counts"]` or name `fields`. |
 | `find_hosts` | As a paged list above; when not even one host fits, the repeated texts and empty cohorts are left out as for `get_event_statistics`. |
+| `get_hosts` | Fewer modules per host, down to none; then the first hosts, with the names of the others under `not_returned` for another call. |
 | `count_conditions` | Every count stays; the echo of each condition is left out, and `index` names its position. |
 | `get_case_info` | Shorter lists, the largest entries first: the ingestion scans and sources, then the source and skipped files, down to none; `list_bounds` keeps every total. Then `source_object_type_counts`, `time_basis_counts` and `record_kind_counts` are left out and `object_type_counts` keeps its ten most frequent types. The hostnames are cut last. |
 | `get_top_entities` | The first entities by count. |
@@ -918,9 +919,10 @@ counted them in `before_min_date_rows`, and had no maximum.
 
 | Tool | Parameters | Result |
 |---|---|---|
-| `get_event_statistics` | Exactly one of `event_id` or `condition`; `{match_fields[], include[], fields[], respect_exclusions, distribution_limit, sample_limit}` | Distinct timeline-row, source-record, composite-scan and host numerators; completed eligible prevalence; positive-evidence-only live/partial/ineligible cohorts; and the parts `include` selects: dominant and rare values per distribution with their denominators, bounded representative source records, and the object fields the matches carry. |
+| `get_event_statistics` | Exactly one of `event_id` or `condition`; `{match_fields[], include[], fields[], sample_by, samples_per_group, time_bucket, respect_exclusions, distribution_limit, sample_limit}` | Distinct timeline-row, source-record, composite-scan and host numerators; completed eligible prevalence; positive-evidence-only live/partial/ineligible cohorts; and the parts `include` selects: dominant and rare values per distribution with their denominators, bounded representative source records, and the object fields the matches carry. |
 | `count_conditions` | `conditions[]`, `{respect_exclusions}` | The counts of 1 to 12 conditions in one call, in the order given, against one completed eligible denominator: a sweep of keywords or patterns without their distributions. |
 | `find_hosts` | Exactly one of `event_id` or `condition`; `{match_fields[], respect_exclusions, limit, offset}` | Paginated compact summaries of affected hosts, ordered by maximum score and matching source-record count. |
+| `get_hosts` | `hostnames[]`, `{respect_exclusions}` | Up to 10 named hosts side by side: per host the scans and their states, the record counts, the score bands and the most frequent modules. |
 | `get_host` | `hostname`, `{scan_id, min_score, finding_limit, respect_exclusions}` | Compact host- or host-and-scan summary with separate row/source-record counts, scan states, object-type/module/score-band distributions (maximum eight values per list), and bounded important findings. |
 | `list_scans` | `{hostname, scan_id, states[], population_eligible, limit, offset}` | Composite `(hostname, scan_id)` identities, defensible scan state and state basis, received versus queryable record counts, coverage and eligibility. |
 
@@ -1006,6 +1008,7 @@ counts and cohorts, and the reply repeats it:
 | `distributions` (default) | Per dimension the dominant and the rare values. |
 | `samples` (default) | Representative source records. |
 | `present_fields` | The object fields the matching records carry. |
+| `time` | When the matching rows are dated, as a histogram. |
 | `counts` | Nothing more: the counts and cohorts alone, the smallest reply. |
 
 Each distribution reports `distinct_values`, the number of values the matching
@@ -1032,6 +1035,45 @@ widely carried first. `total` counts every field found; at most 60 are listed.
 `source_records` is the number of records examined, and `complete` is false
 when the records have more than 2,000 distinct shapes, so the counts are lower
 bounds. No value leaves the database for it, only keys and types.
+
+Every part beyond the counts is one more pass over the matching events, and
+the time histogram two, so on a large case ask for the parts a question
+needs: `include: ["counts"]` with `sample_by` reads faster than the default
+parts with it.
+
+`sample_by` adds `sample_groups`: representative source records per value of
+one field, a field as `fields` takes except `score_band`. The flat samples are
+the highest-scoring records of the whole condition, which may all show one
+pattern; the groups show the usual pattern and each deviation from it. Listed
+are the `distribution_limit` most frequent values and the `distribution_limit`
+rarest ones, the latter marked `rare: true` unless they are among the former.
+Each group carries the counts of its distribution value (`source_records`,
+`affected_hosts`, `detection_bearing_source_records`, `max_score`) and
+`samples_per_group` samples (default 1, at most 5), detection-bearing and
+higher-scoring records first and from different hosts where the group has
+several. `distinct_values` counts every value of the field, so the listed
+groups are read against it.
+
+`include: ["time"]`, or a `time_bucket`, adds `time_histogram`: the matching
+timeline rows by the time of the artifact or occurrence they stand for, not by
+the time a scan found them. `buckets` lists only the buckets that hold rows,
+each with its `start` in UTC, `timeline_rows`, `source_records`,
+`affected_hosts` and `max_score`. `from` and `to` are the first and last dated
+match, `timed_rows` the rows in the buckets and `untimed_rows` the matching
+rows without a timeline time, which no bucket holds. Without `time_bucket` the
+unit is the finest of `hour`, `day`, `week`, `month` and `year` whose span
+stays under 60 buckets. A requested unit that would span 200 buckets or more
+is replaced by the next coarser one that does not; `bucket` names the unit
+used and `requested_bucket` the one asked for.
+
+`get_hosts` is for reviewing the handful of hosts that stood out, together
+with a typical one: `hostnames` takes up to 10 names, compared
+case-insensitively, and a repeated one is answered once. Each host carries
+`scan_count`, `scan_states`, `population_eligible_scans`, `last_received_at`,
+the `counts` that `get_host` reports, `score_bands` in band order, and the
+five `modules` with the most source records beside `modules_total`. A name
+the case does not hold is listed under `not_found`. It returns no findings;
+read those with `get_host`.
 
 `count_conditions` is for several questions about the same population, such as
 an opening sweep of a dozen keywords. Each entry of `conditions` carries its
@@ -1073,7 +1115,7 @@ projected. While a network receiver reports global `materialized_records` below
 its non-matches are not negative evidence until the queryable projection catches
 up.
 
-All five population tools advertise typed output schemas and return the same
+All six population tools advertise typed output schemas and return the same
 payload as both MCP `structuredContent` and a JSON text fallback. Like every
 read tool, they are annotated read-only and closed-world; see
 [Tool annotations](#tool-annotations). A response
@@ -1411,7 +1453,7 @@ the evidence and the numbers the analyst sees:
 | `get_events_around_time` | Applied to the neighbors unless `respect_exclusions` is false. The `event_id` pivot is always returned. |
 | `find_related_events` | Applied to the entity and temporal matches unless `respect_exclusions` is false, never to the reference matches. Entity matches ignore a filter that hides the pivot and name it in `exclusions_hiding_pivot`; see [Investigation helpers](#investigation-helpers). |
 | `get_object_type_counts`, `get_time_kind_counts`, `get_hostname_counts`, `get_top_entities`, `get_filtered_counts`, `get_time_buckets`, `get_buckets_by_type`, `get_buckets_by_score`, `summarize_time_range` | Applied unless `respect_exclusions` is false. |
-| `get_event_statistics`, `count_conditions`, `find_hosts`, `get_host` | Applied unless `respect_exclusions` is false. |
+| `get_event_statistics`, `count_conditions`, `find_hosts`, `get_host`, `get_hosts` | Applied unless `respect_exclusions` is false. |
 | `get_event`, `get_events_by_ids` | Not applied: an exact lookup returns the event its ID names. |
 | `get_log_line_neighborhood` | Not applied: it reconstructs the exact source-file context. |
 
@@ -1622,7 +1664,9 @@ A rejected argument adds `argument` and, where they apply, `minimum`,
    the dominant and rare values of one condition (`include: ["present_fields"]`
    names the fields worth distributing), and `find_hosts` for the affected
    population. Select what deviates from the dominant pattern with
-   `condition.exclude`.
+   `condition.exclude`, read one sample of the usual and of each rare value
+   with `sample_by`, and put the hosts that stand out beside a typical one
+   with `get_hosts`.
 4. Pivot into an unusual endpoint with `get_host`, then read exact evidence
    with `get_event` or `get_events_by_ids`.
 5. Correlate within the investigation using `find_related_events`,
