@@ -140,6 +140,7 @@ type CaseInfo struct {
 // absence denominator.
 type PopulationContext struct {
 	DataVersion               uint64         `json:"data_version"`
+	ObservedHosts             int            `json:"observed_hosts"`
 	TrackedScans              int            `json:"tracked_scans"`
 	ScanStates                map[string]int `json:"scan_states"`
 	PopulationEligibleScans   int            `json:"population_eligible_scans"`
@@ -249,4 +250,39 @@ type LogLineNeighborhoodResult struct {
 	Radius       int          `json:"radius"`
 	IncludePivot bool         `json:"include_pivot"`
 	Ordering     string       `json:"ordering"`
+}
+
+// PopulationCondition is one condition of count_conditions as the engine
+// writes it: exact values of event fields that must all match.
+type PopulationCondition struct {
+	Exact map[string]string `json:"exact"`
+}
+
+// ConditionCount is the count of one PopulationCondition. Matches counts the
+// whole case; CompletedEligible counts the scans and hosts of the completed
+// eligible denominator that match, the only ones whose non-matches are
+// negative evidence.
+type ConditionCount struct {
+	Index   int `json:"index"`
+	Matches struct {
+		SourceRecords int64   `json:"source_records"`
+		AffectedHosts int64   `json:"affected_hosts"`
+		AffectedScans int64   `json:"affected_scans"`
+		MaxScore      float64 `json:"max_score"`
+	} `json:"matches"`
+	CompletedEligible struct {
+		MatchingScans int64 `json:"matching_scans"`
+		MatchingHosts int64 `json:"matching_hosts"`
+	} `json:"completed_eligible"`
+}
+
+// ConditionCounts is the reply of count_conditions: one count per condition,
+// in the order given, against one denominator.
+type ConditionCounts struct {
+	Denominator struct {
+		CompletedEligibleScans int64 `json:"completed_eligible_scans"`
+		CompletedEligibleHosts int64 `json:"completed_eligible_hosts"`
+	} `json:"denominator"`
+	Conditions        []ConditionCount  `json:"conditions"`
+	PopulationContext PopulationContext `json:"population_context"`
 }

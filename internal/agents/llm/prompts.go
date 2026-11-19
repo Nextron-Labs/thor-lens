@@ -144,6 +144,32 @@ TAG VOCABULARY:
 - The list is vocabulary, not evidence: a tag on other events says nothing about this event.
 `
 
+// PopulationGuidance explains investigation_context.population. eventPrompt
+// adds it to the system prompt of a call whose event carries that context, so
+// scenarios without a population policy pay nothing for it.
+const PopulationGuidance = `
+POPULATION CONTEXT:
+- investigation_context.population says on how many hosts of this case the analyzed finding occurs:
+  the events with the same object type and entity as the analyzed event, at any score. THOR Lens
+  counted it. matching_hosts of comparable_hosts show the finding, in source_records records.
+- basis says what comparable_hosts counts. "completed_scans": the hosts with a completed scan, so a
+  host without the finding does not have it. "observed_hosts": every host seen so far, where a host
+  without the finding may only not have reported it yet; a low count is then low so far.
+  matching_hosts_outside counts further hosts that show the finding but have no completed scan.
+- class "common": most hosts show the finding. That is typical of standard software, a shared
+  configuration or a product-related false positive, and makes a compromise of this one host less
+  likely. It is not proof of benign: check whether this event differs from what the hosts share,
+  such as another path, hash, parent process or user, and say so if it does.
+- class "rare": one or very few hosts show the finding. Treat it as more notable than its score
+  alone suggests and say what sets this host apart.
+- class "partial": neither common nor rare. class "unknown": the case has too few hosts to tell;
+  infer nothing from prevalence then.
+- A high score says the detection logic is strong, not that this event is malicious in this
+  environment. Prevalence is context, never the only reason for a verdict. When it shaped the
+  assessment, state the numbers in the reasoning and in suggested_comment in plain words, for
+  example "found on 1 of 40 hosts".
+`
+
 // ParseMissionSystemPrompt is the system prompt for parsing missions
 const ParseMissionSystemPrompt = `You are a forensic investigation planner for THOR Lens.
 
@@ -353,6 +379,9 @@ func eventPrompt(systemPrompt, eventLabel string, event EventData, goals []GoalD
 	if event.Investigation != nil {
 		investigation := *event.Investigation
 		mission, hypothesis = investigation.Mission, investigation.ModelHypothesis
+		if investigation.Population != nil {
+			systemPrompt += PopulationGuidance
+		}
 		if len(goals) == 0 {
 			goals = investigation.Goals
 		}

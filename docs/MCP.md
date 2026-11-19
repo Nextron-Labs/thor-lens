@@ -1075,14 +1075,18 @@ five `modules` with the most source records beside `modules_total`. A name
 the case does not hold is listed under `not_found`. It returns no findings;
 read those with `get_host`.
 
+The built-in scenario **Multi-host outlier triage** works this way: it counts
+its findings across hosts with `count_conditions` before it assesses any, and
+gives the model the prevalence of every event; see
+[Population-triage scenarios](agents/scenarios.md#population-triage-scenarios).
+
 `count_conditions` is for several questions about the same population, such as
 an opening sweep of a dozen keywords. Each entry of `conditions` carries its
 `index` in the argument, the `condition` as it was given, `matches` over the
 whole case, and under `completed_eligible` the `matching_scans` and
 `matching_hosts` of the denominator; `denominator` gives the completed eligible
-scans and hosts once. Every condition is one scan of the case's events, so a
-sweep of broad text searches over a large case takes that many times as long
-as one.
+scans and hosts once. One pass over the case's events counts all conditions
+of a call, so twelve conditions in one call cost little more than one.
 
 Population responses keep these units separate:
 

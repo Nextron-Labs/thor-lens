@@ -5,7 +5,10 @@ import (
 	"database/sql"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
+
+	"github.com/NextronSystems/thor-lens/internal/timeline"
 )
 
 // MaxPopulationSamplesPerGroup bounds the samples of one sample group.
@@ -416,6 +419,125 @@ func (e *DuckDBEngine) ComparePopulationHostsWithLeaseContext(ctx context.Contex
 			return 0
 		})
 		result[hostname] = profile
+	}
+	return result, nil
+}
+
+// PopulationConditionQuery is one condition of a batch count: the event
+// filter and the predicates of a PopulationQuery.
+type PopulationConditionQuery struct {
+	Filter          EventsFilter
+	ExactPredicates []PopulationExactPredicate
+	Predicates      []PopulationPredicate
+	ExcludeSearch   string
+}
+
+// PopulationConditionCount is the count of one condition of a batch: its
+// matches over the whole case and per cohort.
+type PopulationConditionCount struct {
+	Matches PopulationMatchCounts
+	Cohorts []PopulationCohort
+}
+
+// PopulationConditionCounts answers a batch count, one count per condition in
+// the order given.
+type PopulationConditionCounts struct {
+	DataVersion uint64
+	Counts      []PopulationConditionCount
+	Warnings    []string
+}
+
+// CountPopulationConditionsWithLeaseContext counts several conditions with
+// one pass over the events: every row is tested against each condition, and
+// the rows that match any are grouped per condition, host and scan as
+// AnalyzePopulationWithLeaseContext groups the rows of one condition. Each
+// count equals the Matches and Cohorts of that analysis.
+func (e *DuckDBEngine) CountPopulationConditionsWithLeaseContext(ctx context.Context, lease *QueryGenerationLease, conditions []PopulationConditionQuery, meta *timeline.IngestionMeta) (*PopulationConditionCounts, error) {
+	if lease == nil || lease.gate != &e.gate {
+		return nil, ErrPopulationLeaseRequired
+	}
+	result := &PopulationConditionCounts{
+		DataVersion: lease.Generation(), Counts: make([]PopulationConditionCount, len(conditions)), Warnings: populationAnalysisWarnings(meta),
+	}
+	if len(conditions) == 0 {
+		return result, nil
+	}
+	var args []interface{}
+	argNum := 1
+	tests := make([]string, len(conditions))
+	for index, condition := range conditions {
+		exact, err := normalizePopulationExactPredicates(condition.ExactPredicates)
+		if err != nil {
+			return nil, err
+		}
+		predicates, err := normalizePopulationPredicates(condition.Predicates)
+		if err != nil {
+			return nil, err
+		}
+		selection := populationSelection{exact: exact, predicates: predicates, excludeSearch: strings.TrimSpace(condition.ExcludeSearch)}
+		var clauses string
+		clauses, args, argNum = appendPopulationConditionClauses("", args, argNum, condition.Filter, selection)
+		tests[index] = fmt.Sprintf("CASE WHEN (TRUE%s) THEN %d END", clauses, index)
+	}
+	// The source-record key hashes the raw record, so it is computed only for
+	// the rows that match a condition.
+	rows, err := e.db.QueryContext(ctx, `
+		WITH tagged AS (
+			SELECT *, list_filter([`+strings.Join(tests, ",\n\t\t\t\t")+`], matched -> matched IS NOT NULL) AS population_conditions
+			FROM events
+		), matched AS (
+			SELECT unnest(population_conditions) AS population_condition, hostname, score,
+				`+scanIdentityHostnameSQL+` AS population_hostname_key,
+				`+scanIdentityScanIDSQL+` AS population_scan_key,
+				`+populationSourceRecordKeyExpression+` AS population_source_record_key,
+				`+detectionBearingPredicate+` AS population_detection_bearing
+			FROM tagged
+			WHERE len(population_conditions) > 0
+		)
+		SELECT population_condition, population_hostname_key, MIN(hostname), population_scan_key,
+			COUNT(*), COUNT(DISTINCT population_source_record_key),
+			COUNT(DISTINCT population_source_record_key) FILTER (WHERE population_detection_bearing),
+			MAX(score)
+		FROM matched
+		GROUP BY population_condition, population_hostname_key, population_scan_key
+		ORDER BY population_condition, population_hostname_key, population_scan_key`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	matches := make([][]populationScanMatch, len(conditions))
+	for rows.Next() {
+		var index int
+		var match populationScanMatch
+		var maxScore sql.NullFloat64
+		if err := rows.Scan(&index, &match.hostnameKey, &match.hostname, &match.scanID,
+			&match.counts.TimelineRows, &match.counts.SourceRecords,
+			&match.counts.DetectionBearingSourceRecords, &maxScore); err != nil {
+			return nil, err
+		}
+		if index < 0 || index >= len(conditions) {
+			continue
+		}
+		match.counts.MaxScore, match.scored = maxScore.Float64, maxScore.Valid
+		if match.hostnameKey != "" {
+			match.counts.AffectedHosts = 1
+		}
+		if match.hostnameKey != "" && match.scanID != "" {
+			match.counts.AffectedScans = 1
+		}
+		matches[index] = append(matches[index], match)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	scans := ListPopulationScans(meta)
+	if len(scans) == 0 {
+		result.Warnings = append(result.Warnings, noPopulationMetadataWarning)
+	}
+	for index := range conditions {
+		result.Counts[index].Matches, _ = populationTotalsFromScanMatches(matches[index])
+		result.Counts[index].Cohorts = buildPopulationCohorts(scans, matches[index])
 	}
 	return result, nil
 }

@@ -148,3 +148,45 @@ func TestBuiltInMCPClientReportsTruncatedNeighborhoods(t *testing.T) {
 		t.Errorf("related events scope = %+v, want the server's scope", related.Scope)
 	}
 }
+
+// A population_triage scenario counts its findings across hosts with
+// count_conditions. The worker's client sends what the tool takes and reads
+// what it answers: one count per condition, in order, and the hosts they are
+// read against.
+func TestBuiltInMCPClientCountsConditionsAcrossHosts(t *testing.T) {
+	handler := newRemoteToolHandler(t)
+	endpoint := httptest.NewServer(handler.ServeHTTP())
+	defer endpoint.Close()
+	client := mcpclient.NewClient(endpoint.URL)
+
+	counts, err := client.CountConditions(t.Context(), []mcpclient.PopulationCondition{
+		{Exact: map[string]string{"object_type": "file", "entity": `C:\Program Files\TeamViewer\TeamViewer_Service.exe`}},
+		{Exact: map[string]string{"object_type": "File", "entity": `c:\windows\temp\teamviewer_service.exe`}},
+		{Exact: map[string]string{"object_type": "file", "entity": `C:\no\such\file.exe`}},
+	})
+	if err != nil {
+		t.Fatalf("CountConditions() error = %v", err)
+	}
+	if len(counts.Conditions) != 3 || counts.PopulationContext.ObservedHosts != 10 {
+		t.Fatalf("counts = %+v, want three counts over ten observed hosts", counts)
+	}
+	for index, want := range [][2]int64{{9, 9}, {1, 1}, {0, 0}} {
+		matches := counts.Conditions[index].Matches
+		if counts.Conditions[index].Index != index || matches.SourceRecords != want[0] || matches.AffectedHosts != want[1] {
+			t.Errorf("conditions[%d] = %+v, want %d source records on %d hosts", index, counts.Conditions[index], want[0], want[1])
+		}
+	}
+	if max := counts.Conditions[1].Matches.MaxScore; max != 65 {
+		t.Errorf("max score of the outlier = %v, want 65", max)
+	}
+
+	if _, err := client.CountConditions(t.Context(), nil); err == nil {
+		t.Error("CountConditions accepted no condition")
+	}
+	if _, err := client.CountConditions(t.Context(), make([]mcpclient.PopulationCondition, mcpclient.MaxCountedConditions+1)); err == nil {
+		t.Error("CountConditions accepted more conditions than the tool takes")
+	}
+	if mcpclient.MaxCountedConditions != maxCountedConditions {
+		t.Errorf("the client batches %d conditions, the tool takes %d", mcpclient.MaxCountedConditions, maxCountedConditions)
+	}
+}

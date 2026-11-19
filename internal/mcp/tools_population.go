@@ -571,26 +571,34 @@ func (h *Handler) handleCountConditions(ctx context.Context, request mcp.CallToo
 		selectors = append(selectors, selector)
 	}
 
-	response := conditionCountsResponse{
-		Conditions: make([]conditionCount, 0, len(selectors)), CountBasis: "source_records",
-		ExclusionsApplied: exclusionsSet, PopulationContext: h.populationContext(ctx),
+	// One pass over the events counts every condition.
+	snapshot, err := h.querySnapshot(ctx)
+	if err != nil {
+		return toolError("case metadata is unavailable"), nil
 	}
+	queries := make([]storage.PopulationConditionQuery, len(selectors))
 	for index, selector := range selectors {
-		analysis, resultErr := h.runPopulationAnalysis(ctx, selector, storage.PopulationLimits{HostSummaries: 1}, func(query *storage.PopulationQuery) {
-			query.WithoutDistributions, query.WithoutSamples = true, true
-		})
-		if resultErr != nil {
-			return resultErr, nil
+		queries[index] = storage.PopulationConditionQuery{
+			Filter: selector.filter, ExactPredicates: selector.exact, Predicates: selector.predicates, ExcludeSearch: selector.excludeSearch,
 		}
-		count := conditionCount{Index: index, Matches: analysis.Matches}
+	}
+	counted, err := h.query.CountPopulationConditionsWithLeaseContext(ctx, snapshot.lease, queries, snapshot.meta.Ingestion)
+	if err != nil {
+		return toolError("Failed to count conditions", map[string]interface{}{"details": err.Error()}), nil
+	}
+	response := conditionCountsResponse{
+		DataVersion: counted.DataVersion, Conditions: make([]conditionCount, 0, len(selectors)), CountBasis: "source_records",
+		ExclusionsApplied: exclusionsSet, PopulationContext: h.populationContext(ctx), Warnings: counted.Warnings,
+	}
+	for index, result := range counted.Counts {
+		count := conditionCount{Index: index, Matches: result.Matches}
 		count.Condition, _ = raw[index].(map[string]any)
-		for _, cohort := range analysis.Cohorts {
+		for _, cohort := range result.Cohorts {
 			if cohort.AbsenceIsNegativeEvidence {
 				response.Denominator = conditionCountDenominator{CompletedEligibleScans: cohort.TotalScans, CompletedEligibleHosts: cohort.TotalHosts}
 				count.CompletedEligible = conditionCountPrevalence{MatchingScans: cohort.Matches.AffectedScans, MatchingHosts: cohort.Matches.AffectedHosts}
 			}
 		}
-		response.DataVersion, response.Warnings = analysis.DataVersion, analysis.Warnings
 		response.Conditions = append(response.Conditions, count)
 	}
 	if response.Warnings == nil {

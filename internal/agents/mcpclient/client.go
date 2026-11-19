@@ -928,6 +928,44 @@ func (c *Client) GetCaseInfo(ctx context.Context) (*CaseInfo, error) {
 	return &info, nil
 }
 
+// MaxCountedConditions is the number of conditions one count_conditions call
+// takes.
+const MaxCountedConditions = 12
+
+// CountConditions counts how many source records, hosts and scans of the case
+// match each condition, with count_conditions. It takes at most
+// MaxCountedConditions conditions and answers one count for each, in order.
+func (c *Client) CountConditions(ctx context.Context, conditions []PopulationCondition) (*ConditionCounts, error) {
+	if len(conditions) == 0 || len(conditions) > MaxCountedConditions {
+		return nil, fmt.Errorf("count_conditions takes 1 to %d conditions, got %d", MaxCountedConditions, len(conditions))
+	}
+	items := make([]interface{}, len(conditions))
+	for index, condition := range conditions {
+		exact := make(map[string]interface{}, len(condition.Exact))
+		for field, value := range condition.Exact {
+			exact[field] = value
+		}
+		items[index] = map[string]interface{}{"exact": exact}
+	}
+	result, err := c.CallTool(ctx, "count_conditions", map[string]interface{}{"conditions": items})
+	if err != nil {
+		return nil, err
+	}
+	var counts ConditionCounts
+	if err := json.Unmarshal(result, &counts); err != nil {
+		return nil, fmt.Errorf("failed to parse condition counts: %w", err)
+	}
+	if len(counts.Conditions) != len(conditions) {
+		return nil, fmt.Errorf("count_conditions answered %d counts for %d conditions", len(counts.Conditions), len(conditions))
+	}
+	for index, count := range counts.Conditions {
+		if count.Index != index {
+			return nil, fmt.Errorf("count_conditions answered index %d at position %d", count.Index, index)
+		}
+	}
+	return &counts, nil
+}
+
 // FindRelatedEvents finds events related to a given event
 func (c *Client) FindRelatedEvents(ctx context.Context, eventID string, method string, limit int) ([]Event, error) {
 	timeWindowMinutes := 0

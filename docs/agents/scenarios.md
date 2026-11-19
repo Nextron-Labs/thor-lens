@@ -307,9 +307,10 @@ still analyzed, while the run remains partial unless a retry completes the
 missing discovery work. A hit whose event the case no longer has is not a failed
 read: it is dropped with a trace entry.
 
-Use `deterministic_discovery` for fixed artifact-family sweeps and
-`score_shadow` for high-score-rooted low-score correlation. A scenario cannot
-enable both. The built-in
+Use `deterministic_discovery` for fixed artifact-family sweeps,
+`score_shadow` for high-score-rooted low-score correlation, and
+`population_triage` for a case with several hosts. A scenario can enable only
+one of them. The built-in
 [`persistence-sweep.yaml`](../../scenarios/built-in/persistence-sweep.yaml) is
 the complete deterministic-discovery example. It covers the native THOR
 persistence object types as well as bounded Windows Startup, Linux cron/systemd,
@@ -319,6 +320,39 @@ records. Field ranges are documented in
 the [canonical schema](../../scenarios/README.md#deterministic-discovery).
 Unknown YAML fields are rejected during load and validation; a misspelled
 discovery section therefore cannot silently disable this boundary.
+
+## Population-triage scenarios
+
+The optional `population_triage` section is for a case that holds the scans of
+several hosts. Before any model assessment, the worker:
+
+1. reads the findings at or above the seed score, the hosts taking turns;
+2. treats events with the same object type and entity on different hosts as
+   one finding and counts, with `count_conditions`, on how many hosts each
+   occurs;
+3. queues the findings that few hosts show before the ones most hosts share,
+   which get one representative each; and
+4. sends every assessed event to the model with that prevalence: the class
+   (`rare`, `partial`, `common` or `unknown`), the matching and the comparable
+   hosts, and whether the comparable hosts are completed scans or every host
+   observed so far.
+
+The model is told that a high score says the detection logic is strong, not
+that the event is malicious in this environment; that a common finding is not
+proof of benign and a rare one not proof of compromise; and to state the
+numbers when they shaped its assessment. A finding the investigation reaches
+later is counted when it is assessed.
+
+A case with fewer than three hosts has no population to compare against. The
+run then assesses the findings in order of score without prevalence, and its
+trace says so.
+
+Unlike deterministic discovery, the policy does not restrict which events may
+be annotated: prevalence is context, and the mission states what justifies an
+annotation. The built-in
+[`multi-host-outlier-triage.yaml`](../../scenarios/built-in/multi-host-outlier-triage.yaml)
+is the complete example. Field ranges and the classification rules are in the
+[canonical schema](../../scenarios/README.md#population-triage-policy).
 
 ## View and edit in Agent Management
 
@@ -521,6 +555,7 @@ evidence.
 The repository currently includes:
 
 - **Highlights and rabbit hole investigation** for selective deep review;
+- **Multi-host outlier triage** for findings that few hosts of a case show;
 - **Persistence sweep triage** for suspicious persistence mechanisms;
 - **Score shadow correlation** for verified low-score child evidence; and
 - **Top score neighborhood triage** for bounded context around strong findings.

@@ -372,14 +372,7 @@ func (e *DuckDBEngine) AnalyzePopulationWithLeaseContext(ctx context.Context, le
 			ScanStateRestricted: query.Filter.Scan != nil && query.Filter.Scan.Active,
 			Denominator:         "completed, population-eligible scans in the effective host/scan scope",
 		},
-		Warnings: []string{
-			"Receiving and partial scans are observed-so-far populations. Absence of a match in those scans is not negative evidence.",
-			"Timeline-row and source-record counts are different units and must not be used interchangeably.",
-		},
-	}
-	if liveProjectionHasMaterializationGap(query.Meta) {
-		result.Warnings = append(result.Warnings,
-			"The live receiver has committed more source records than are currently queryable. Completed scans are temporarily population-ineligible until materialization catches up; non-matches are not negative evidence.")
+		Warnings: populationAnalysisWarnings(query.Meta),
 	}
 	normalizedPredicates, err := normalizePopulationExactPredicates(query.ExactPredicates)
 	if err != nil {
@@ -415,7 +408,7 @@ func (e *DuckDBEngine) AnalyzePopulationWithLeaseContext(ctx context.Context, le
 	}
 	result.Scope.TrackedHosts = int64(len(trackedHosts))
 	if len(scans) == 0 {
-		result.Warnings = append(result.Warnings, "No reliable scan population metadata is available in this scope; matching evidence remains queryable, but prevalence has no completed eligible denominator.")
+		result.Warnings = append(result.Warnings, noPopulationMetadataWarning)
 	}
 
 	result.Cohorts = buildPopulationCohorts(scans, matchedScans)
@@ -469,6 +462,24 @@ func (e *DuckDBEngine) AnalyzePopulationWithLeaseContext(ctx context.Context, le
 	}
 	return result, nil
 }
+
+// populationAnalysisWarnings are the warnings every analysis of a condition
+// carries.
+func populationAnalysisWarnings(meta *timeline.IngestionMeta) []string {
+	warnings := []string{
+		"Receiving and partial scans are observed-so-far populations. Absence of a match in those scans is not negative evidence.",
+		"Timeline-row and source-record counts are different units and must not be used interchangeably.",
+	}
+	if liveProjectionHasMaterializationGap(meta) {
+		warnings = append(warnings,
+			"The live receiver has committed more source records than are currently queryable. Completed scans are temporarily population-ineligible until materialization catches up; non-matches are not negative evidence.")
+	}
+	return warnings
+}
+
+// noPopulationMetadataWarning says that a scope has no scan a prevalence
+// could be read against.
+const noPopulationMetadataWarning = "No reliable scan population metadata is available in this scope; matching evidence remains queryable, but prevalence has no completed eligible denominator."
 
 func populationCountBases() PopulationCountBases {
 	return PopulationCountBases{
@@ -748,8 +759,27 @@ func populationFilteredCTE(filter EventsFilter, selection populationSelection) (
 		` + populationSourceRecordKeyExpression + ` AS population_source_record_key,
 		` + detectionBearingPredicate + ` AS population_detection_bearing
 		FROM events WHERE 1=1`
-	args := []interface{}{}
-	argNum := 1
+	query, args, argNum := appendPopulationConditionClauses(query, []interface{}{}, 1, filter, selection)
+	cte := `WITH filtered_rows AS (` + query + `),
+		source_records AS (
+			SELECT * EXCLUDE (population_source_rank)
+			FROM (
+				SELECT filtered_rows.*,
+					COUNT(*) OVER (PARTITION BY population_source_record_key) AS population_timeline_rows_for_source,
+					ROW_NUMBER() OVER (
+						PARTITION BY population_source_record_key
+						ORDER BY score DESC, event_id
+					) AS population_source_rank
+				FROM filtered_rows
+			)
+			WHERE population_source_rank = 1
+		)`
+	return cte, args, argNum
+}
+
+// appendPopulationConditionClauses appends the " AND ..." clauses of one
+// population condition, its event filter and its selection, to query.
+func appendPopulationConditionClauses(query string, args []interface{}, argNum int, filter EventsFilter, selection populationSelection) (string, []interface{}, int) {
 	query, args, argNum = appendConfiguredTimeBounds(query, args, argNum, filter.MinDate, filter.MaxDate, filter.IncludeUntimed)
 	query, args, argNum = appendExplicitTimeBounds(query, args, argNum, filter.From, filter.To, filter.IncludeUntimedInRange)
 	if filter.PartitionMonth != "" {
@@ -767,22 +797,7 @@ func populationFilteredCTE(filter EventsFilter, selection populationSelection) (
 	query, args, argNum = appendPopulationHostnameFilter(query, args, argNum, filter)
 	query, args, argNum = appendPopulationExactPredicates(query, args, argNum, selection.exact)
 	query, args, argNum = appendPopulationPredicates(query, args, argNum, selection.predicates)
-	query, args, argNum = appendExcludedSearchFilter(query, args, argNum, selection.excludeSearch)
-	cte := `WITH filtered_rows AS (` + query + `),
-		source_records AS (
-			SELECT * EXCLUDE (population_source_rank)
-			FROM (
-				SELECT filtered_rows.*,
-					COUNT(*) OVER (PARTITION BY population_source_record_key) AS population_timeline_rows_for_source,
-					ROW_NUMBER() OVER (
-						PARTITION BY population_source_record_key
-						ORDER BY score DESC, event_id
-					) AS population_source_rank
-				FROM filtered_rows
-			)
-			WHERE population_source_rank = 1
-		)`
-	return cte, args, argNum
+	return appendExcludedSearchFilter(query, args, argNum, selection.excludeSearch)
 }
 
 func appendPopulationHostnameFilter(query string, args []interface{}, argNum int, filter EventsFilter) (string, []interface{}, int) {
