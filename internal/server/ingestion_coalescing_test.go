@@ -350,3 +350,94 @@ func TestCloseProjectsTheRecordsTheLoopHeldBack(t *testing.T) {
 	}
 	requireLiveCaseHoldsCommittedRecords(t, stack.receiver, stack.service.caseDir)
 }
+
+// A case that receives a trickle for hours collects a batch every few
+// seconds, and every query opens the files of every batch. The projection
+// loop compacts the open case once it has enough batches more than a
+// compaction leaves, and then waits before it compacts again.
+func TestProjectionTickCompactsAnOpenCaseThatCollectedManyBatches(t *testing.T) {
+	stack := openIdleTickStack(t)
+	stack.service.compactionBatches = 3
+	tick := coalescingTicks(t, stack)
+	caseDir := stack.service.caseDir
+
+	// trickle receives one scan and projects it as a batch of its own.
+	at := time.Duration(0)
+	scans := 0
+	trickle := func() {
+		t.Helper()
+		stack.receiveScans(t, scans, 1)
+		scans++
+		stack.waitForCommittedRecords(t, int64(scans))
+		at += liveProjectionBacklogDelay + liveProjectionPollInterval
+		tick(at - liveProjectionBacklogDelay)
+		if records := tick(at); records != int64(scans) {
+			t.Fatalf("after scan %d: materialized records = %d", scans, records)
+		}
+	}
+
+	// The first batch is the one a compaction leaves; three more are not yet
+	// "enough more".
+	trickle()
+	trickle()
+	trickle()
+	if files := liveCaseParquetFiles(t, caseDir); files != 3 {
+		t.Fatalf("three batches wrote %d Parquet files, want 3", files)
+	}
+	if excess := stack.service.live.ExcessBatches(); excess != 2 {
+		t.Fatalf("ExcessBatches() = %d, want 2", excess)
+	}
+
+	// The fourth batch is the third beyond: the tick that projects it
+	// compacts the case into one batch, with every record still in it.
+	trickle()
+	if files := liveCaseParquetFiles(t, caseDir); files != 1 {
+		t.Fatalf("after the compaction the case has %d Parquet files, want 1", files)
+	}
+	if excess := stack.service.live.ExcessBatches(); excess != 0 {
+		t.Fatalf("ExcessBatches() after the compaction = %d, want 0", excess)
+	}
+	requireLiveCaseHoldsCommittedRecords(t, stack.receiver, caseDir)
+
+	// The next compaction waits liveCompactionMinInterval, however many
+	// batches arrive meanwhile.
+	compactedAt := at
+	for at+liveProjectionBacklogDelay+liveProjectionPollInterval < compactedAt+liveCompactionMinInterval {
+		trickle()
+	}
+	if files := liveCaseParquetFiles(t, caseDir); files < 5 {
+		t.Fatalf("before the interval has passed the case has %d Parquet files, want the batches received since", files)
+	}
+	// The first tick at or after the interval compacts again.
+	for at < compactedAt+liveCompactionMinInterval {
+		trickle()
+	}
+	if files := liveCaseParquetFiles(t, caseDir); files != 1 {
+		t.Fatalf("after the interval the case has %d Parquet files, want 1", files)
+	}
+	meta := requireLiveCaseHoldsCommittedRecords(t, stack.receiver, caseDir)
+	if meta.Ingestion == nil || meta.Ingestion.Lifecycle != string(ingest.LifecycleOpen) {
+		t.Fatalf("a compaction changed the lifecycle of the open case: %+v", meta.Ingestion)
+	}
+}
+
+// A seal, a removal preview and Close project without a tick time and do not
+// start a compaction of their own; the seal compacts in its own step.
+func TestForcedProjectionDoesNotCompactTheOpenCase(t *testing.T) {
+	stack := openIdleTickStack(t)
+	stack.service.compactionBatches = 1
+	tick := coalescingTicks(t, stack)
+	stack.receiveScans(t, 0, 1)
+	stack.waitForCommittedRecords(t, 1)
+	tick(0)
+	for scan := 1; scan <= 3; scan++ {
+		stack.receiveScans(t, scan, 1)
+		stack.waitForCommittedRecords(t, int64(scan+1))
+		if err := stack.service.projectCommitted(context.Background()); err != nil {
+			t.Fatalf("projectCommitted() error = %v", err)
+		}
+	}
+	if files := liveCaseParquetFiles(t, stack.service.caseDir); files != 4 {
+		t.Fatalf("four forced projections left %d Parquet files, want 4", files)
+	}
+}

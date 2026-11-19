@@ -528,7 +528,18 @@ Lens collects committed records into larger batches instead of publishing one
 per checkpoint: it publishes the waiting records once they amount to 4 MiB, or
 5 seconds after it first found them waiting, whichever comes first. Each batch
 writes one Parquet file per month its events fall into, and every query reads
-every file, so fewer, larger batches keep a long-running case fast. A record
+every file, so fewer, larger batches keep a long-running case fast. A case
+that receives a trickle for hours still collects a batch every few seconds.
+Lens therefore compacts an open case while it receives: once the case has 64
+batches more than a compaction leaves, it projects the receive session again
+into as few batches as one projection writes and swaps them in at once, as a
+seal does. Queries and receipt go on meanwhile; records received during a
+compaction become queryable after it. Because a compaction reads the whole
+session, the next one waits ten times as long as the last one took, and a
+minute at least. It needs free disk space for a second copy of the case's
+events; one that fails is logged and tried again later, and the case stays as
+it is. See [Sizing a receiver case](operations.md#sizing-a-receiver-case) for
+what this means for query times. A record
 therefore becomes queryable up to about 5 seconds after its checkpoint, plus
 the time to normalize the batch; until then the **Network receiver** tab counts
 it as processing. The first batch of a case is published at once, so the case
