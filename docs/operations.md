@@ -178,6 +178,75 @@ Free disk space:
 - the network receiver keeps `--ingest-min-free-mib` (1 GiB) free on the disk of
   the cases directory and pauses receiving below it.
 
+### Sizing a receiver case
+
+Measured on the same machine with `tools/receiver-load`, which sends synthetic
+THOR JSON Log v3 scans to the network receiver, one connection per host as
+THOR opens it, and then times MCP calls on the case:
+
+```bash
+./thorlens serve --data-dir /tmp/lens-load --ingest-listen 127.0.0.1:9443
+go run ./tools/receiver-load -hosts 1000 -records 1000 -seal
+```
+
+Every scan has 1,000 records of about 730 bytes: 30% findings on a file, with
+three timeline rows each and times spread over 90 days, and 70% messages. Real
+THOR logs differ: the sample logs of this repository average about 2 KiB per
+record. Thirty-two hosts send at a time, as fast as the receiver reads. All
+scans arrived complete and count-consistent, and no record was rejected.
+
+| Hosts | Records | Received in | High-score events, open / sealed | Search in one host, open / sealed | Full-text search, open / sealed | Seal | Case on disk | Receive spools | Service memory |
+|-------|---------|-------------|----------------------------------|-----------------------------------|---------------------------------|------|--------------|----------------|----------------|
+| 50 | 50,000 | 18 s | 34 ms / 12 ms | 45 ms / 11 ms | 45 ms / 33 ms | 0.6 s | 20 MiB | 39 MiB | 1.3 GiB |
+| 200 | 200,000 | 68 s | 106 ms / 27 ms | 170 ms / 36 ms | 152 ms / 83 ms | 2.2 s | 83 MiB | 152 MiB | 1.8 GiB |
+| 1,000 | 1,000,000 | 5 min 38 s | 112 ms / 82 ms | 169 ms / 123 ms | 360 ms / 336 ms | 10.5 s | 421 MiB | 758 MiB | 2.1 GiB |
+
+The calls are `get_high_score_events` (100 events), `search_events` with a
+hostname and a minimum score, and `search_events` with a text that one file of
+one host matches, each the median of five; the counts by hostname and object
+type took under 30 ms throughout. Records were queryable about 5 seconds after
+the last one was received, the delay of the projection (see
+[Network ingestion](network-ingestion.md#session-and-storage-model)).
+
+What to plan with:
+
+- **Disk.** About **1.2 GiB per million received records** of this shape: 0.4
+  GiB for the case and 0.75 GiB for the receive spools, which stay after the
+  seal as the canonical copy. A compaction of the open case and the seal need
+  room for a second copy of the case's events for their duration.
+- **Receive rate.** About 3,000 records per second here, whatever the number
+  of senders: the receiver syncs each group of records to disk before it
+  counts them, and a full sync is slow on macOS. The container image on Docker
+  Desktop on the same machine received the 200-host population at 19,800
+  records per second; its virtual disk does not wait for the physical one, so
+  take that as an upper bound. THOR scans run for hours and send as they find,
+  so a burst like this one happens only when many scans end together; senders
+  then wait for the receiver, they do not lose records.
+- **Query time.** It grows with the size of the case, to about a third of a
+  second for a full-text search over a million records. A sealed case answers
+  faster than an open one.
+- **Memory.** 1.3 to 2.1 GiB after these queries. Each query engine may hold
+  up to `--query-memory-mib`.
+
+A case that receives a trickle is the harder one for queries, because it
+collects a batch of files every few seconds (see
+[Network ingestion](network-ingestion.md#session-and-storage-model)). With 100
+hosts that sent their 100,000 records over 8 minutes 20 seconds
+(`-senders 10 -rate 20`):
+
+| Case | Parquet files | High-score events | Search in one host | Full-text search |
+|------|---------------|-------------------|--------------------|------------------|
+| Open, without compaction while it receives (earlier versions) | 474 | 257 ms | 385 ms | 367 ms |
+| Open, compacted while it receives | 150 | 93 ms | 132 ms | 125 ms |
+| Sealed | 10 | 20 ms | 9 ms | 40 ms |
+
+Between two compactions an open case has up to 64 batches of small files more
+than it needs, and more while a large case waits for its next compaction. Seal
+a receive session that is complete: the sealed case is the fastest.
+
+Not measured: more than 1,000 hosts, logs of real scans at this scale, several
+MCP clients at once, and a Linux server with a physical disk.
+
 ## Hardening
 
 - **Loopback only.** The web interface, the HTTP API and MCP listen on
