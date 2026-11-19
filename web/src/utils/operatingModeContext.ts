@@ -1,13 +1,13 @@
 import { createContext, useContext } from 'react';
-import type { ServiceProfile } from './profile';
+import type { OperatingMode } from './operatingMode';
 
-// The profile this THOR Lens runs in. It follows from how the service was
+// The mode this THOR Lens runs in. It follows from how the service was
 // started and does not change while it runs, so the root component reads it
 // once from the app state and every page takes it from here.
-export const ProfileContext = createContext<ServiceProfile>('workstation');
+export const OperatingModeContext = createContext<OperatingMode>('workstation');
 
-export function useProfile(): ServiceProfile {
-  return useContext(ProfileContext);
+export function useOperatingMode(): OperatingMode {
+  return useContext(OperatingModeContext);
 }
 
 // Whether this THOR Lens asks for its access token. A browser then holds the

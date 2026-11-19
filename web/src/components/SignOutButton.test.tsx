@@ -3,7 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MantineProvider } from '@mantine/core';
 import { SignOutButton } from './SignOutButton';
-import { TokenAccessContext } from '../utils/profileContext';
+import { TokenAccessContext } from '../utils/operatingModeContext';
 
 beforeAll(() => {
   // Mantine needs a browser API that jsdom does not implement.

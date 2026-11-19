@@ -7,8 +7,8 @@ import type { CaseSummary, ImportJob, MCPInfo, ServerAppState } from '../api/typ
 import { theme } from '../theme';
 import { formatBytes, formatCount } from '../utils/format';
 import { SetupPage } from './SetupPage';
-import type { ServiceProfile } from '../utils/profile';
-import { ProfileContext } from '../utils/profileContext';
+import type { OperatingMode } from '../utils/operatingMode';
+import { OperatingModeContext } from '../utils/operatingModeContext';
 
 // These tests drive the launcher against a fake server: every fetch goes to a
 // route the test defines, and the browser upload runs through a fake
@@ -235,11 +235,16 @@ function evidence(name: string, bytes = 1000): File {
   return new File(['x'.repeat(bytes)], name);
 }
 
-function renderSetupPage(props: Partial<ComponentProps<typeof SetupPage>> = {}) {
+function renderSetupPage(
+  props: Partial<ComponentProps<typeof SetupPage>> = {},
+  mode: OperatingMode = 'workstation',
+) {
   const onReady = vi.fn();
   render(
     <MantineProvider theme={theme} env="test">
-      <SetupPage onReady={onReady} {...props} />
+      <OperatingModeContext.Provider value={mode}>
+        <SetupPage onReady={onReady} {...props} />
+      </OperatingModeContext.Provider>
     </MantineProvider>,
   );
   return { onReady };
@@ -955,9 +960,9 @@ describe('SetupPage import flow', () => {
 });
 
 describe('SetupPage case list', () => {
-  async function renderCaseList(cases: CaseSummary[] = [alpha, bravo]) {
+  async function renderCaseList(cases: CaseSummary[] = [alpha, bravo], mode: OperatingMode = 'workstation') {
     route('GET /api/cases', () => json(cases));
-    const rendered = renderSetupPage({ initialTab: 'cases' });
+    const rendered = renderSetupPage({ initialTab: 'cases' }, mode);
     await screen.findByRole('list', { name: 'Available cases' });
     return rendered;
   }
@@ -1233,7 +1238,8 @@ describe('SetupPage case list', () => {
   it('keeps the listed cases on screen while receiver data reloads them', async () => {
     const host: CaseSummary = { name: 'host', removal_token: 'token-host', hostnames: ['ws01'] };
     route('GET /api/cases/host/system-info', () => json({ hostname: 'ws01', system: { hostname: 'ws01', domain: 'corp' } }));
-    await renderCaseList([host, bravo]);
+    // A receiver takes records only in a service.
+    await renderCaseList([host, bravo], 'service');
     const openButton = screen.getByRole('button', { name: 'Open case host' });
     openButton.focus();
     fireEvent.click(screen.getByRole('button', { name: 'System and scan details for host' }));
@@ -1265,7 +1271,7 @@ describe('SetupPage case list', () => {
   });
 
   it('shows the newest case list when two reloads answer out of order', async () => {
-    await renderCaseList([alpha, bravo]);
+    await renderCaseList([alpha, bravo], 'service');
     const older = heldReply();
     const newer = heldReply();
     routeSequence('GET /api/cases', () => older.promise, () => newer.promise);
@@ -1412,6 +1418,35 @@ describe('SetupPage case list search, sort and cards', () => {
     const list = screen.getByRole('list', { name: 'Available cases' });
     expect(list.closest('.mantine-ScrollArea-root')).toBeNull();
   });
+
+  // A case nobody worked on reads differently from one with annotations, and
+  // from one whose work the server did not count.
+  it('says on each card how much the case was annotated', async () => {
+    const work = { tags: 0, comments: 0, verdicts: 0, bookmarks: 0, agent_runs: 0 };
+    route('GET /api/cases', () => json([
+      { ...cases[0], saved_work: { tags: 1_190, comments: 12, verdicts: 2, bookmarks: 1, agent_runs: 3 } },
+      { ...cases[1], saved_work: work },
+      { ...cases[2], saved_work: { ...work, agent_runs: 2 } },
+      { name: 'open-elsewhere', removal_token: 'token-open', import_time: '2026-07-01T10:00:00Z', source_records: 5 },
+    ]));
+    renderSetupPage({ initialTab: 'cases' });
+    await screen.findByRole('list', { name: 'Available cases' });
+
+    const badge = (name: string) => within(rowOf(name)).queryByLabelText(/annotations?/i);
+    expect({
+      annotated: badge('live-network')?.getAttribute('aria-label'),
+      untouched: badge('windows-001')?.getAttribute('aria-label'),
+      runsOnly: badge('audit-small')?.getAttribute('aria-label'),
+      notCounted: badge('open-elsewhere'),
+    }).toEqual({
+      annotated: '1,205 annotations: 1,190 tags · 12 comments · 2 verdicts · 1 bookmark · 3 agent runs',
+      untouched: 'No annotations: Nobody has tagged, commented, bookmarked or assessed anything in this case, and no agent has run on it.',
+      runsOnly: 'No annotations · 2 agent runs: No tags, comments, verdicts or bookmarks, but agents ran on this case: 2 agent runs.',
+      notCounted: null,
+    });
+    expect(badge('live-network')?.textContent).toBe('1,205 annotations');
+    expect(badge('windows-001')?.textContent).toBe('No annotations');
+  });
 });
 
 describe('SetupPage header', () => {
@@ -1420,11 +1455,11 @@ describe('SetupPage header', () => {
     await settle();
     const header = screen.getByRole('banner');
     expect(within(header).queryByText(/workspace|service operations/i)).toBeNull();
-    // The header names the profile, which is no state of the page, in a
+    // The header names the mode, which is no state of the page, in a
     // badge that is no control.
-    const profile = within(header).getByText('Workstation');
-    expect(profile.closest('button, a, [role="button"], [tabindex]')).toBeNull();
-    expect(screen.getByText('Workstation profile')).toBeTruthy();
+    const mode = within(header).getByText('Workstation');
+    expect(mode.closest('button, a, [role="button"], [tabindex]')).toBeNull();
+    expect(screen.getByText('Workstation mode')).toBeTruthy();
   });
 
   it('puts the page under its header in one main region with the page heading', async () => {
@@ -1443,57 +1478,85 @@ describe('SetupPage header', () => {
     await settle();
     expect(within(screen.getByRole('banner')).queryByText(/workspace|service operations/i)).toBeNull();
     expect(screen.queryByText(/service operations/i)).toBeNull();
-    expect(screen.getByText('Workstation profile')).toBeTruthy();
+    expect(screen.getByText('Workstation mode')).toBeTruthy();
   });
 });
 
-describe('SetupPage profile', () => {
-  function renderWithProfile(profile: ServiceProfile, props: Partial<ComponentProps<typeof SetupPage>> = {}) {
+describe('SetupPage mode', () => {
+  function renderWithMode(mode: OperatingMode, props: Partial<ComponentProps<typeof SetupPage>> = {}) {
     render(
       <MantineProvider theme={theme} env="test">
-        <ProfileContext.Provider value={profile}>
+        <OperatingModeContext.Provider value={mode}>
           <SetupPage onReady={vi.fn()} {...props} />
-        </ProfileContext.Provider>
+        </OperatingModeContext.Provider>
       </MantineProvider>,
     );
   }
 
   it('shows a workstation in its color, with the importer first', async () => {
-    renderWithProfile('workstation');
+    renderWithMode('workstation');
     await settle();
     const header = screen.getByRole('banner');
-    expect(within(header).getByText('Workstation').closest('[data-profile]')?.getAttribute('data-profile')).toBe('workstation');
+    expect(within(header).getByText('Workstation').closest('[data-mode]')?.getAttribute('data-mode')).toBe('workstation');
     expect(header.getAttribute('style')).toContain('forensicBlue');
     expect(screen.getByRole('heading', { level: 1, name: 'Start or continue an investigation' })).toBeTruthy();
 
-    const card = screen.getByRole('region', { name: 'Workstation profile' });
+    const card = screen.getByRole('region', { name: 'Workstation mode' });
     expect(within(card).getByText('This THOR Lens runs on a workstation')).toBeTruthy();
     expect(within(card).getByText('This system only')).toBeTruthy();
     expect(card.getAttribute('style')).toContain('forensicBlue');
 
-    expect(screen.getAllByRole('tab')[0].textContent).toContain('Import logs');
+    expect(within(card).getByText('File import')).toBeTruthy();
+
+    // A workstation works on imported files: it offers no receiver.
     const order = screen.getAllByRole('tab').map((tab) => tab.textContent ?? '');
-    expect(order.findIndex((text) => text.includes('Import logs')))
-      .toBeLessThan(order.findIndex((text) => text.includes('Network receiver')));
+    expect(order.map((text) => text.replace(/\d+|Waiting.*|Status.*|…/g, '').trim()))
+      .toEqual(['Import logs', 'Open case', 'Connect AI']);
+    expect(screen.getByText('Import THOR logs or reopen a saved case. Connect an AI assistant after opening a case.')).toBeTruthy();
+    expect(screen.queryByText(/receive scans over the network\. Connect/)).toBeNull();
+    expect(screen.queryByText('Network receiving')).toBeNull();
+    expect(within(card).getByText(/To receive scans over the network or to serve other systems, start THOR Lens as a service/))
+      .toBeTruthy();
+  });
+
+  it('opens a workstation on its importer when the address asks for the receiver', async () => {
+    renderWithMode('workstation', { initialTab: 'receiver' });
+    await settle();
+    expect(screen.getByRole('tab', { name: /Import logs/ }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.queryByRole('tab', { name: /Network receiver/ })).toBeNull();
+  });
+
+  it('calls a system that only receives scans a service, reached on this system only', async () => {
+    const localMCP = mcpInfo({ local_only: true, authentication: 'none' });
+    route('GET /api/app-state', () => json({ mode: 'setup', operating_mode: 'service', mcp: localMCP, ingestion: { enabled: true } }));
+    route('GET /api/ingest', () => json({ enabled: true }));
+    renderWithMode('service', { initialTab: 'receiver', initialMCP: localMCP, initialIngestion: { enabled: true } });
+    await settle();
+
+    const card = screen.getByRole('region', { name: 'Service mode' });
+    expect(within(card).getByText('This system only')).toBeTruthy();
+    expect(within(card).getByText('None')).toBeTruthy();
+    expect(within(card).getByText('Network receiver and file import')).toBeTruthy();
+    expect(screen.getAllByRole('tab')[0].textContent).toContain('Network receiver');
   });
 
   it('shows a service in its color, with the receiver and AI access first', async () => {
     const serviceMCP = mcpInfo({ local_only: false, authentication: 'token' });
-    route('GET /api/app-state', () => json({ mode: 'setup', profile: 'service', mcp: serviceMCP, ingestion: { enabled: true } }));
+    route('GET /api/app-state', () => json({ mode: 'setup', operating_mode: 'service', mcp: serviceMCP, ingestion: { enabled: true } }));
     route('GET /api/ingest', () => json({ enabled: true }));
-    renderWithProfile('service', {
+    renderWithMode('service', {
       initialTab: 'receiver',
       initialMCP: serviceMCP,
       initialIngestion: { enabled: true },
     });
     await settle();
     const header = screen.getByRole('banner');
-    expect(within(header).getByText('Service').closest('[data-profile]')?.getAttribute('data-profile')).toBe('service');
+    expect(within(header).getByText('Service').closest('[data-mode]')?.getAttribute('data-mode')).toBe('service');
     expect(header.getAttribute('style')).toContain('forensicGreen');
-    expect(screen.getByText('Service profile')).toBeTruthy();
+    expect(screen.getByText('Service mode')).toBeTruthy();
     expect(screen.getByRole('heading', { level: 1, name: 'Collect THOR scans and serve them to AI clients' })).toBeTruthy();
 
-    const card = screen.getByRole('region', { name: 'Service profile' });
+    const card = screen.getByRole('region', { name: 'Service mode' });
     expect(within(card).getByText('This THOR Lens runs as a service')).toBeTruthy();
     expect(within(card).getByText('Other systems on the network')).toBeTruthy();
     expect(within(card).getByText('Access token')).toBeTruthy();
@@ -1548,7 +1611,7 @@ describe('SetupPage with an open case', () => {
     expect(screen.queryByText(/Import is paused while case/)).toBeNull();
     expect(screen.getByRole('heading', { name: 'Start or continue an investigation' })).toBeTruthy();
     expect(screen.getByText(
-      'Import THOR logs, reopen a saved case, or receive scans over the network. Connect an AI assistant after opening a case.',
+      'Import THOR logs or reopen a saved case. Connect an AI assistant after opening a case.',
     )).toBeTruthy();
   });
 

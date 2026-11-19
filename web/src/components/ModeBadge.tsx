@@ -1,17 +1,17 @@
 import { Badge, Tooltip } from '@mantine/core';
 import { IconDeviceDesktop, IconServer2 } from '@tabler/icons-react';
-import { PROFILES, type ServiceProfile } from '../utils/profile';
+import { OPERATING_MODES, type OperatingMode } from '../utils/operatingMode';
 
-interface ProfileBadgeProps {
-  profile: ServiceProfile;
+interface ModeBadgeProps {
+  mode: OperatingMode;
   size?: 'xs' | 'sm' | 'md';
 }
 
-// ProfileBadge names the profile this THOR Lens runs in, in the profile's
+// ModeBadge names the mode this THOR Lens runs in, in the mode's
 // color. It sits next to the logo on every page.
-export function ProfileBadge({ profile, size = 'sm' }: ProfileBadgeProps) {
-  const { label, color, description } = PROFILES[profile];
-  const Icon = profile === 'service' ? IconServer2 : IconDeviceDesktop;
+export function ModeBadge({ mode, size = 'sm' }: ModeBadgeProps) {
+  const { label, color, description } = OPERATING_MODES[mode];
+  const Icon = mode === 'service' ? IconServer2 : IconDeviceDesktop;
   return (
     <Tooltip label={description} withArrow multiline maw={280}>
       <Badge
@@ -20,7 +20,7 @@ export function ProfileBadge({ profile, size = 'sm' }: ProfileBadgeProps) {
         size={size}
         leftSection={<Icon size={size === 'xs' ? 11 : 13} aria-hidden="true" />}
         aria-label={description}
-        data-profile={profile}
+        data-mode={mode}
         style={{ flexShrink: 0, cursor: 'default' }}
       >
         {label}

@@ -1,10 +1,11 @@
 import type { AnnotationCategory, CaseLane, ScanState } from '../api/types';
 import type { ViewMode } from '../App';
 import { DEFAULT_FILTERS, type Filters } from '../hooks/useTimelineFilters';
+import { DEFAULT_OPERATIONS_TAB, OPERATIONS_TABS, type OperationsTab } from './operationsTabs';
 
 // What the address of an open case holds, in its query string on `/`: the
-// case, the view, the event whose details are shown, the Case lane and the
-// Timeline's filters. A reload restores it and a copied link opens it. Other
+// case, the view, the event whose details are shown, the Case lane, the
+// section of Operations and the Timeline's filters. A reload restores it and a copied link opens it. Other
 // state (the order, the histogram, column widths, the inspected references,
 // drafts) stays with the browser or the page. docs/timeline-ui.md describes
 // it for analysts.
@@ -13,6 +14,8 @@ export interface UrlState {
   view: ViewMode | null;
   eventId: string | null;
   lane: CaseLane | null;
+  // The open section of the Operations view.
+  operationsTab: OperationsTab | null;
   filters: Filters;
   // Show full case: the Timeline includes the outliers.
   fullCase: boolean;
@@ -120,6 +123,7 @@ export function parseUrlState(search: string): UrlState {
     view: oneOf(VIEWS, params.get('view')),
     eventId: eventId && EVENT_ID.test(eventId) ? eventId : null,
     lane: oneOf(LANES, params.get('lane')),
+    operationsTab: oneOf(OPERATIONS_TABS, params.get('tab')),
     filters,
     fullCase: params.get('full_case') === '1',
   };
@@ -156,6 +160,9 @@ export function formatUrlState(state: UrlState): string {
   if (state.view) params.set('view', state.view);
   if (state.eventId) params.set('event', state.eventId);
   if (state.lane && state.lane !== DEFAULT_CASE_LANE) params.set('lane', state.lane);
+  if (state.view === 'operations' && state.operationsTab && state.operationsTab !== DEFAULT_OPERATIONS_TAB) {
+    params.set('tab', state.operationsTab);
+  }
   filterParams(state.filters, state.fullCase).forEach((value, name) => params.append(name, value));
   const text = params.toString();
   return text ? `?${text}` : '';

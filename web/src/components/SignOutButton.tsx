@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ActionIcon } from '@mantine/core';
 import { IconLogout } from '@tabler/icons-react';
 import { signOut } from '../api/client';
-import { useTokenAccess } from '../utils/profileContext';
+import { useTokenAccess } from '../utils/operatingModeContext';
 
 interface SignOutButtonProps {
   size?: number;

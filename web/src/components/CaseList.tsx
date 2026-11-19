@@ -25,6 +25,7 @@ import {
   IconNetwork,
   IconRefresh,
   IconSearch,
+  IconTags,
   IconTrash,
   IconX,
 } from '@tabler/icons-react';
@@ -32,6 +33,7 @@ import { Fragment, useMemo, useState, type Ref } from 'react';
 import type { CaseSummary } from '../api/types';
 import {
   CASE_SORT_OPTIONS,
+  caseAnnotationStatus,
   caseFacts,
   caseMatches,
   sortCases,
@@ -130,6 +132,7 @@ function CaseListItem({
             ? { label: 'Sealed · complete', color: 'green' }
             : { label: 'Sealed · partial', color: 'orange' };
   const retainedAttemptCount = hostCoverage.retainedIncompleteAttemptCount;
+  const annotationStatus = caseAnnotationStatus(existingCase);
   const showRetainedAttemptStatus = Boolean(networkIngestion)
     && ingestionLifecycle !== 'open'
     && ingestionLifecycle !== 'finalizing'
@@ -171,6 +174,19 @@ function CaseListItem({
               >
                 <Badge size="xs" variant="light" color={networkCaseStatus.color}>
                   {networkCaseStatus.label}
+                </Badge>
+              </Tooltip>
+            ) : null}
+            {annotationStatus ? (
+              <Tooltip label={annotationStatus.detail} withArrow multiline maw={320}>
+                <Badge
+                  size="xs"
+                  variant={annotationStatus.untouched ? 'outline' : 'light'}
+                  color={annotationStatus.untouched ? 'gray' : 'forensicPurple'}
+                  leftSection={<IconTags size={10} />}
+                  aria-label={`${annotationStatus.label}: ${annotationStatus.detail}`}
+                >
+                  {annotationStatus.label}
                 </Badge>
               </Tooltip>
             ) : null}

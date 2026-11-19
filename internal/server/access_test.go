@@ -130,12 +130,18 @@ func TestBindAddressDecidesTheLocalEndpointAndReachability(t *testing.T) {
 		if cfg.listensBeyondLoopback() != test.wantBeyond {
 			t.Errorf("--bind-address %q: beyond loopback = %v, want %v", test.bind, !test.wantBeyond, test.wantBeyond)
 		}
-		wantProfile := ProfileWorkstation
+		wantMode := ModeWorkstation
 		if test.wantBeyond {
-			wantProfile = ProfileService
+			wantMode = ModeService
 		}
-		if cfg.Profile() != wantProfile {
-			t.Errorf("--bind-address %q: Profile() = %q, want %q", test.bind, cfg.Profile(), wantProfile)
+		if cfg.OperatingMode() != wantMode {
+			t.Errorf("--bind-address %q: OperatingMode() = %q, want %q", test.bind, cfg.OperatingMode(), wantMode)
+		}
+		// The receiver makes it a service, wherever the web interface listens.
+		receiving := cfg
+		receiving.IngestListen = "127.0.0.1:9514"
+		if receiving.OperatingMode() != ModeService {
+			t.Errorf("--bind-address %q with --ingest-listen: OperatingMode() = %q, want %q", test.bind, receiving.OperatingMode(), ModeService)
 		}
 		state := mcpSetupState(cfg)
 		if state.LocalOnly == test.wantBeyond || state.Authentication != "none" {

@@ -107,7 +107,7 @@ func packageImports(t *testing.T, repository, root string) map[string][]string {
 }
 
 // The importer, the receiver, storage and MCP are what both operating
-// profiles, the web interface and the AI workers are built on. Once one of
+// modes, the web interface and the AI workers are built on. Once one of
 // them imports the server, it can no longer be used without it.
 func TestPackagesImportOnlyTheLayersBelowThem(t *testing.T) {
 	repository, err := filepath.Abs(filepath.Join("..", ".."))
