@@ -15,7 +15,7 @@ func (e *DuckDBEngine) SearchEventIDsContext(ctx context.Context, eventIDs []str
 	condition, args, argNum := eventIDCondition(nil, 1, eventIDs)
 	query := `
 		WITH candidates AS MATERIALIZED (
-			SELECT event_id, object_id, title, entity, raw_object, raw_references
+			SELECT event_id, object_id, title, entity, scan_id, raw_object, raw_reasons, raw_references
 			FROM events
 			WHERE ` + condition + `
 		)
