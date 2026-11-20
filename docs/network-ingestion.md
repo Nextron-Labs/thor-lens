@@ -97,7 +97,9 @@ Use TCP-TLS when the route crosses a network that is not fully trusted:
 `--ingest-sender-address` is the reachable `host:port` shown to analysts and
 used in the copy-ready THOR sender command on the setup page. `0.0.0.0` and
 `[::]` are valid bind addresses, but they are not reachable THOR destinations
-and are therefore rejected as sender addresses. If the listen address is
+and are therefore rejected as sender addresses. `--public-host <name>` names
+the host alone and keeps the receiver's port; it also completes the addresses
+of the web interface and MCP in the start output. If the listen address is
 already a concrete reachable address, the sender-address option can be omitted.
 
 This separation is important in a container or behind NAT. Bind the receiver to
@@ -455,8 +457,10 @@ earlier version deleted only the case folder, and so does deleting the folder
 by hand. Such a session keeps its name and its raw records, and the start logs
 where they are. Delete that folder to discard them, or name it with
 `--ingest-case` to seal it again, which publishes the case again from those
-records. The `serve` banner says whether the receiver listens and, when it
-does not (a sealed session, or one whose seal did not finish), why.
+records. The start output of `serve` says whether the receiver listens and,
+when it does not (a sealed session, or one whose seal did not finish), why.
+While it listens, the start output shows the THOR call that sends a scan to
+it, for Linux, Windows and macOS.
 
 The canonical receive session is stored below, including while its projected
 case is available for analysis:

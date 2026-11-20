@@ -516,7 +516,7 @@ describe('NetworkIngestPanel collection setup', () => {
       expect(setting('Transmission')).toBe('TCP without TLS encryption');
       expect(setting('Source access')).toBe('Any reachable source');
       expect(textOf('Any reachable source can connect. Sender identity is not authenticated. Restrict access with --ingest-allow-cidr <CIDR>, for example --ingest-allow-cidr 192.168.178.0/24.')).toBeTruthy();
-      expect(textOf('Put the name or IP address under which the source systems reach this system in place of <THOR_LENS_HOST>. The receiver listens on every interface of its system, so THOR Lens cannot name the address; start it with --ingest-sender-address host:port to show a complete, copy-ready command.')).toBeTruthy();
+      expect(textOf('Put the name or IP address under which the source systems reach this system in place of <THOR_LENS_HOST>. The receiver listens on every interface of its system, so THOR Lens cannot name the address; start it with --public-host name or --ingest-sender-address host:port to show a complete, copy-ready command.')).toBeTruthy();
 
       fireEvent.click(button('Show technical settings'));
       expect({

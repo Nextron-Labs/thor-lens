@@ -186,21 +186,26 @@ func TestPrintServeBannerShowsSafeIngestionEndpoint(t *testing.T) {
 		IngestTLSKey:        "/secrets/receiver.key",
 		IngestAllowCIDRs:    []string{"10.20.0.0/16"},
 		IngestLogTimezone:   "UTC",
-	}, nil)
+	}, nil, startEnvironment{})
 	text := stdout.String()
-	if !strings.Contains(text, "Ingest: tls://0.0.0.0:9443 (case incoming)") {
-		t.Fatalf("banner does not show TLS ingestion endpoint:\n%s", text)
-	}
-	if !strings.Contains(text, "Sender target: tls://lens.example.org:9443") {
-		t.Fatalf("banner does not show the reachable TLS sender target:\n%s", text)
-	}
 	for _, want := range []string{
-		"Ingest transport: TLS",
-		"Ingest log timezone: UTC",
-		"Allowed senders: 10.20.0.0/16",
+		"Status         receiver listening on 0.0.0.0:9443\n",
+		// The THOR calls name the address senders reach, and TLS.
+		"Linux          sudo ./thor-linux-64 --remote-log lens.example.org:9443:JSON:TCPTLS\n",
+		`Windows        .\thor64.exe --remote-log lens.example.org:9443:JSON:TCPTLS` + "\n",
+		"macOS          sudo ./thor-macosx --remote-log lens.example.org:9443:JSON:TCPTLS\n",
+		"Case           incoming, opens with the first scan\n",
+		"Senders        10.20.0.0/16\n",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("banner does not show resolved receiver setting %q:\n%s", want, text)
+		}
+	}
+	// Encrypted and restricted: nothing to warn about, and the default
+	// timezone is not worth a line.
+	for _, unwanted := range []string{"Warning", "Timezone", server.HostPlaceholder} {
+		if strings.Contains(text, unwanted) {
+			t.Fatalf("banner holds %q:\n%s", unwanted, text)
 		}
 	}
 	for _, secret := range []string{"/secrets/receiver.crt", "/secrets/receiver.key"} {
@@ -225,14 +230,15 @@ func TestPrintServeBannerMakesUnencryptedDefaultVisible(t *testing.T) {
 		IngestAllowCIDRs:     []string{"0.0.0.0/0"},
 		IngestLogTimezone:    "UTC",
 		IngestMaxConnections: 1024,
-	}, nil)
+	}, nil, startEnvironment{})
 	text := stdout.String()
 	for _, want := range []string{
-		"Ingest: tcp://192.168.178.36:9443 (case live-thor-network-2026-08-23)",
-		"Ingest transport: TCP without TLS encryption",
-		"Ingest log timezone: UTC",
-		"Allowed senders: any source reachable via the listener",
-		"Restrict senders: --ingest-allow-cidr <CIDR> (repeatable)",
+		"Status         receiver listening on 192.168.178.36:9443\n",
+		"sudo ./thor-linux-64 --remote-log 192.168.178.36:9443:JSON:TCP\n",
+		"Case           live-thor-network-2026-08-23, opens with the first scan\n",
+		"Warning        not encrypted, and any system that reaches port 9443 may send\n",
+		"               restrict with --ingest-allow-cidr <CIDR>\n",
+		"               encrypt with --ingest-tls-cert and --ingest-tls-key\n",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("banner does not contain %q:\n%s", want, text)
@@ -250,20 +256,24 @@ func TestPrintServeBannerWithoutCaseShowsBrowserWorkflow(t *testing.T) {
 		CasesDir: "/evidence/cases",
 		Port:     8080,
 		MCPPort:  0,
-	}, nil)
+	}, nil, startEnvironment{})
 
 	text := stdout.String()
 	for _, want := range []string{
-		"URL:  http://127.0.0.1:8080",
-		"Cases: /evidence/cases",
-		"import one or more THOR logs or open an existing case",
+		"--- Web interface ---",
+		"  http://127.0.0.1:8080\n",
+		"Cases          /evidence/cases\n",
+		"Status         nothing is open yet\n",
+		"Browser        open the web interface and import the file there\n",
+		// One upload from a shell imports and opens the case.
+		"Shell          curl -H 'Expect:' -H 'X-THOR-Lens-Request: 1' -F case_name=incident-1 -F file=@host1_thor_audit.jsonl.zst http://127.0.0.1:8080/api/imports\n",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("banner does not contain %q:\n%s", want, text)
 		}
 	}
-	if strings.Contains(text, "Case:") {
-		t.Fatalf("no-case banner contains an empty Case line:\n%s", text)
+	if strings.Contains(text, "--- Case ") {
+		t.Fatalf("no-case banner contains an empty Case section:\n%s", text)
 	}
 	if stderr.Len() != 0 {
 		t.Fatalf("no-case HTTP banner unexpectedly wrote to stderr: %s", stderr.String())
@@ -276,15 +286,15 @@ func TestPrintServeBannerAdvertisesPreferredMCPHTTPRoute(t *testing.T) {
 		cfg  server.Config
 		want string
 	}{
-		{name: "same port", cfg: server.Config{Port: 8080, MCPPort: -1}, want: "MCP:  http://127.0.0.1:8080/mcp"},
-		{name: "explicit same port", cfg: server.Config{Port: 8080, MCPPort: 8080}, want: "MCP:  http://127.0.0.1:8080/mcp"},
-		{name: "separate port", cfg: server.Config{Port: 8080, MCPPort: 9091}, want: "MCP:  http://127.0.0.1:9091/mcp"},
+		{name: "same port", cfg: server.Config{Port: 8080, MCPPort: -1}, want: "Endpoint       http://127.0.0.1:8080/mcp\n"},
+		{name: "explicit same port", cfg: server.Config{Port: 8080, MCPPort: 8080}, want: "Endpoint       http://127.0.0.1:8080/mcp\n"},
+		{name: "separate port", cfg: server.Config{Port: 8080, MCPPort: 9091}, want: "Endpoint       http://127.0.0.1:9091/mcp\n"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			var stdout bytes.Buffer
 			var stderr bytes.Buffer
-			printServeBanner(&stdout, &stderr, test.cfg, nil)
+			printServeBanner(&stdout, &stderr, test.cfg, nil, startEnvironment{})
 			if !strings.Contains(stdout.String(), test.want) {
 				t.Fatalf("banner does not contain %q:\n%s", test.want, stdout.String())
 			}
@@ -298,8 +308,8 @@ func TestPrintServeBannerAdvertisesPreferredMCPHTTPRoute(t *testing.T) {
 func TestPrintServeBannerNamesTheLegacySSERouteOnlyWhenOptedIn(t *testing.T) {
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	printServeBanner(&stdout, &stderr, server.Config{Port: 8080, MCPPort: 9091, MCPLegacySSE: true}, nil)
-	if want := "MCP legacy SSE: http://127.0.0.1:9091/mcp/sse"; !strings.Contains(stdout.String(), want) {
+	printServeBanner(&stdout, &stderr, server.Config{Port: 8080, MCPPort: 9091, MCPLegacySSE: true}, nil, startEnvironment{})
+	if want := "Legacy SSE     http://127.0.0.1:9091/mcp/sse\n"; !strings.Contains(stdout.String(), want) {
 		t.Fatalf("banner does not contain %q:\n%s", want, stdout.String())
 	}
 }
@@ -311,14 +321,14 @@ func TestPrintServeBannerSaysWhetherTheReceiverListens(t *testing.T) {
 		receiver *server.ReceiverStart
 		want     string
 	}{
-		{&server.ReceiverStart{Listening: true, Address: "127.0.0.1:9443"}, "   Ingest: tcp://127.0.0.1:9443 (case live-x)\n"},
+		{&server.ReceiverStart{Listening: true, Address: "127.0.0.1:9443"}, "  Status         receiver listening on 127.0.0.1:9443\n"},
 		{
 			&server.ReceiverStart{Reason: "its session is finalization failed; seal it again in Operations"},
-			"   Ingest: NOT listening on tcp://127.0.0.1:9443 (case live-x): its session is finalization failed; seal it again in Operations\n",
+			"  Status         receiver NOT listening on 127.0.0.1:9443: its session is finalization failed; seal it again in Operations\n",
 		},
 	} {
 		var stdout, stderr bytes.Buffer
-		printServeBanner(&stdout, &stderr, cfg, test.receiver)
+		printServeBanner(&stdout, &stderr, cfg, test.receiver, startEnvironment{})
 		if !strings.Contains(stdout.String(), test.want) {
 			t.Errorf("banner does not contain %q:\n%s", test.want, stdout.String())
 		}
@@ -328,8 +338,8 @@ func TestPrintServeBannerSaysWhetherTheReceiverListens(t *testing.T) {
 func TestPrintServeBannerOmitsDisabledMCP(t *testing.T) {
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	printServeBanner(&stdout, &stderr, server.Config{Port: 8080, MCPPort: 0, CaseDir: "/evidence/cases/incident"}, nil)
-	if strings.Contains(stdout.String(), "MCP:") || strings.Contains(stdout.String(), "/mcp") {
+	printServeBanner(&stdout, &stderr, server.Config{Port: 8080, MCPPort: 0, CaseDir: "/evidence/cases/incident"}, nil, startEnvironment{})
+	if strings.Contains(stdout.String(), "MCP") || strings.Contains(stdout.String(), "/mcp") {
 		t.Fatalf("banner advertises MCP although it is disabled:\n%s", stdout.String())
 	}
 }
@@ -342,13 +352,14 @@ func TestPrintServeBannerExplainsReceiverCaseActivation(t *testing.T) {
 		MCPPort:      -1,
 		IngestListen: "127.0.0.1:9443",
 		IngestCase:   "live-receiver",
-	}, nil)
+	}, nil, startEnvironment{})
 
 	banner := stdout.String()
 	for _, want := range []string{
-		"monitor Operations",
-		"receiver case opens after its first queryable batch",
-		"MCP:  http://127.0.0.1:8080/mcp (available after the first receiver batch is queryable)",
+		"Case           live-receiver, opens with the first scan\n",
+		"Senders        this system only\n",
+		"Status         works once the first scan has arrived\n",
+		"Endpoint       http://127.0.0.1:8080/mcp\n",
 	} {
 		if !strings.Contains(banner, want) {
 			t.Fatalf("receiver banner does not contain %q:\n%s", want, banner)
@@ -493,7 +504,7 @@ func captureServeFlags() func() {
 	oldScenarioDir := serveScenarioDir
 	oldDataDir := serveDataDir
 	oldQueryMemoryMiB, oldQueryTempDir := serveQueryMemoryMiB, serveQueryTempDir
-	oldBindAddress, oldAuthTokenFile, oldNoAuth := serveBindAddress, serveAuthTokenFile, serveNoAuth
+	oldBindAddress, oldAuthTokenFile, oldNoAuth, oldPublicHost := serveBindAddress, serveAuthTokenFile, serveNoAuth, servePublicHost
 	oldIngestListen := serveIngestListen
 	oldIngestSenderAddress := serveIngestSenderAddress
 	oldIngestCase := serveIngestCase
@@ -512,7 +523,7 @@ func captureServeFlags() func() {
 		serveScenarioDir = oldScenarioDir
 		serveDataDir = oldDataDir
 		serveQueryMemoryMiB, serveQueryTempDir = oldQueryMemoryMiB, oldQueryTempDir
-		serveBindAddress, serveAuthTokenFile, serveNoAuth = oldBindAddress, oldAuthTokenFile, oldNoAuth
+		serveBindAddress, serveAuthTokenFile, serveNoAuth, servePublicHost = oldBindAddress, oldAuthTokenFile, oldNoAuth, oldPublicHost
 		serveIngestListen = oldIngestListen
 		serveIngestSenderAddress = oldIngestSenderAddress
 		serveIngestCase = oldIngestCase

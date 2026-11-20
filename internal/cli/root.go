@@ -45,6 +45,8 @@ It provides:
   - Import: Transform THOR logs into normalized timeline events (Parquet)
   - Serve: Local web interface for importing, exploring and annotating events,
     MCP for AI clients, and an optional network receiver for THOR scans
+  - Info: How to reach the service: its address, the THOR call that sends a
+    scan to it and the commands that connect an AI client
 
 It runs in two modes, which follow from the options of serve:
   - Workstation: on an analyst's system, reached on 127.0.0.1 without a
@@ -72,7 +74,7 @@ is wrong.`,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 		// serve reads the flags the command line leaves out from the
 		// environment, the log flags included, so before logging is set up.
-		if cmd == serveCmd {
+		if cmd == serveCmd || cmd == infoCmd {
 			if err := applyFlagEnvironment(cmd); err != nil {
 				return err
 			}
@@ -184,5 +186,6 @@ func init() {
 	})
 	rootCmd.AddCommand(importCmd)
 	rootCmd.AddCommand(serveCmd)
+	rootCmd.AddCommand(infoCmd)
 	rootCmd.Version = version.Version
 }

@@ -7,15 +7,22 @@ back up, how much disk and memory to plan for, and how to keep the host safe.
 ## Where the files are
 
 `thorlens serve` resolves its directories once at start, against its working
-directory, and prints them as absolute paths:
+directory, and names the data directory with what is at its default place
+below it:
 
 ```text
-🔍 THOR Lens Server
-   Cases: /srv/thorlens/cases
-   Scenarios: /srv/thorlens/scenarios
-   Agent configuration: /srv/thorlens/config/agent_config.yaml
-   Query memory: 12223 MiB per engine, temporary files in /tmp
-   URL:  http://127.0.0.1:8080
+--- Data ---------------------------------------------------------------------
+
+  /srv/thorlens  (cases/, scenarios/, config/)
+```
+
+A directory that an option moved gets a line with its absolute path, and so do
+the query resources when `--query-memory-mib` or `--query-temp-dir` set them:
+
+```text
+  /srv/thorlens  (scenarios/, config/)
+  Cases          /evidence/cases
+  Queries        2048 MiB of memory per engine, temporary files in /var/tmp/lens
 ```
 
 | What | Default | Flag |
@@ -83,8 +90,8 @@ To upgrade:
 2. Back up the cases you want to keep able to open with the old build, as
    below. Opening a case with the new build upgrades `annotations.sqlite` and
    `agent_status.sqlite`, and the old build refuses them afterwards.
-3. Replace the binaries and start the service. The banner shows the
-   directories it uses.
+3. Replace the binaries and start the service. The start output shows the
+   data directory it uses.
 
 To downgrade, restore the backup that was taken before the upgrade, or keep
 opening the upgraded cases with the newer build. A receive session that may go

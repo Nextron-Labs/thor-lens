@@ -3,20 +3,19 @@ package cli
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/NextronSystems/thor-lens/internal/server"
-	"github.com/NextronSystems/thor-lens/internal/storage"
 )
 
 // serve keeps its cases, scenarios and agent configuration in --data-dir,
 // the working directory by default, and an explicit --cases-dir or
-// --scenario-dir wins. The banner names the resolved absolute paths and the
-// query engine's memory limit and temp directory.
+// --scenario-dir wins. The start output names the data directory with what
+// is at its default place below it, and gives a moved directory and query
+// resources that an option set a line of their own.
 func TestServeResolvesItsPathsFromTheDataDirectory(t *testing.T) {
 	resetServeFlags := captureServeFlags()
 	defer resetServeFlags()
@@ -33,35 +32,30 @@ func TestServeResolvesItsPathsFromTheDataDirectory(t *testing.T) {
 		queryMemory                  int64
 		queryTemp                    string
 		want                         []string
+		wantNot                      []string
 	}{
 		{
 			name: "working directory by default", caseDir: filepath.Join("cases", "demo"),
 			want: []string{
-				"Case: " + filepath.Join(workDir, "cases", "demo"),
-				"Cases: " + filepath.Join(workDir, "cases"),
-				"Scenarios: " + filepath.Join(workDir, "scenarios"),
-				"Agent configuration: " + filepath.Join(workDir, "config", "agent_config.yaml"),
-				fmt.Sprintf("Query memory: %d MiB per engine, temporary files in %s", storage.DefaultQueryMemoryMiB(), filepath.Clean(os.TempDir())),
+				filepath.Join(workDir, "cases", "demo"),
+				workDir + "  (cases/, scenarios/, config/)",
 			},
+			wantNot: []string{"Queries", "Cases  ", "Scenarios  "},
 		},
 		{
 			name: "query resources", queryMemory: 2048, queryTemp: "spill",
-			want: []string{"Query memory: 2048 MiB per engine, temporary files in " + filepath.Join(workDir, "spill")},
+			want: []string{"Queries        2048 MiB of memory per engine, temporary files in " + filepath.Join(workDir, "spill")},
 		},
 		{
 			name: "data directory", dataDir: "data",
-			want: []string{
-				"Cases: " + filepath.Join(workDir, "data", "cases"),
-				"Scenarios: " + filepath.Join(workDir, "data", "scenarios"),
-				"Agent configuration: " + filepath.Join(workDir, "data", "config", "agent_config.yaml"),
-			},
+			want: []string{filepath.Join(workDir, "data") + "  (cases/, scenarios/, config/)"},
 		},
 		{
 			name: "explicit directories win", dataDir: "data", casesDir: "investigations", scenarios: "playbooks",
 			want: []string{
-				"Cases: " + filepath.Join(workDir, "investigations"),
-				"Scenarios: " + filepath.Join(workDir, "playbooks"),
-				"Agent configuration: " + filepath.Join(workDir, "data", "config", "agent_config.yaml"),
+				filepath.Join(workDir, "data") + "  (config/)",
+				"Cases          " + filepath.Join(workDir, "investigations"),
+				"Scenarios      " + filepath.Join(workDir, "playbooks"),
 			},
 		},
 	} {
@@ -73,10 +67,15 @@ func TestServeResolvesItsPathsFromTheDataDirectory(t *testing.T) {
 				t.Fatalf("ResolveRuntimePaths() error = %v", err)
 			}
 			var stdout, stderr bytes.Buffer
-			printServeBanner(&stdout, &stderr, cfg, nil)
+			printServeBanner(&stdout, &stderr, cfg, nil, startEnvironment{})
 			for _, want := range test.want {
-				if !strings.Contains(stdout.String(), "   "+want+"\n") {
+				if !strings.Contains(stdout.String(), "  "+want+"\n") {
 					t.Errorf("banner does not contain %q:\n%s", want, stdout.String())
+				}
+			}
+			for _, wantNot := range test.wantNot {
+				if strings.Contains(stdout.String(), wantNot) {
+					t.Errorf("banner holds %q:\n%s", wantNot, stdout.String())
 				}
 			}
 		})
