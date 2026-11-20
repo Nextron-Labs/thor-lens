@@ -2,12 +2,10 @@ package cli
 
 import (
 	"fmt"
-	"io"
 	"math"
 	"net"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/NextronSystems/thor-lens/internal/ingest"
@@ -40,6 +38,7 @@ var (
 	serveBindAddress   string
 	serveAuthTokenFile string
 	serveNoAuth        bool
+	servePublicHost    string
 )
 
 // The receiver limits, see server.IngestLimits; byte limits in MiB.
@@ -64,6 +63,10 @@ var serveCmd = &cobra.Command{
 interface lets you import one or more THOR logs or open an existing case. With
 --case, the specified case opens immediately for exploring and annotating
 timeline events.
+
+The start output says what to do next without the web interface: the address,
+how a THOR log gets in (an upload with curl, or the THOR call that sends a
+scan to the receiver) and the commands that connect an AI client.
 
 The server provides:
   - Timeline histogram with bucketed aggregations
@@ -96,7 +99,10 @@ Network access:
     "Authorization: Bearer <token>"
   - The token comes from THORLENS_AUTH_TOKEN, from --auth-token-file, or
     from <data-dir>/config/auth-token, which serve writes with a new token
-    and prints once when the file is missing
+    when the file is missing. The start output shows a new token, and the
+    token of the file whenever it goes to a terminal
+  - --public-host names this system for other systems, so that a service on
+    0.0.0.0 shows complete addresses and commands
   - The connection is not encrypted; put a TLS reverse proxy in front of it
     on a network that is not trusted`,
 	Example: `  thorlens serve
@@ -109,7 +115,7 @@ Network access:
   thorlens serve --ingest-listen 192.168.1.20:9443
   thorlens serve --ingest-listen 127.0.0.1:9443
   thorlens serve --bind-address 0.0.0.0 --ingest-listen 0.0.0.0:9443 \
-    --ingest-sender-address lens.example.org:9443
+    --public-host lens.example.org
   thorlens serve --ingest-listen 0.0.0.0:9443 \
     --ingest-sender-address lens.example.org:9443 \
     --ingest-tls-cert ./receiver.crt --ingest-tls-key ./receiver.key \
@@ -123,6 +129,7 @@ func init() {
 	serveCmd.Flags().StringVar(&serveCasesDir, "cases-dir", "", "Directory containing cases and receiving browser imports (default: <data-dir>/cases)")
 	serveCmd.Flags().IntVarP(&servePort, "port", "p", 8080, "HTTP server port")
 	serveCmd.Flags().StringVar(&serveBindAddress, "bind-address", "127.0.0.1", "IP address the web interface and MCP listen on; 0.0.0.0 or :: for every interface, as in a container. Any address beyond loopback needs the access token")
+	serveCmd.Flags().StringVar(&servePublicHost, "public-host", "", "Name or IP address under which other systems reach this one, such as lens.example.org. A service that listens on every interface cannot name it; with it the start output and the web interface show complete addresses and THOR commands")
 	serveCmd.Flags().StringVar(&serveAuthTokenFile, "auth-token-file", "", "File with the access token every request must carry, as a bearer token or from the sign-in page of the web interface (at least 16 characters; "+server.AccessTokenEnv+" in the environment sets it too). Default beyond loopback: <data-dir>/config/auth-token, written with a new token when it is missing")
 	serveCmd.Flags().BoolVar(&serveNoAuth, "no-auth", false, "Serve a --bind-address beyond loopback without the access token. Only requests addressed to 127.0.0.1 or localhost are answered, as through a published container port (-p 127.0.0.1:8080:8080) or an SSH tunnel")
 	serveCmd.Flags().BoolVar(&serveMCPStdio, "mcp-stdio", false, "Enable MCP server over stdio for compatible MCP clients. When enabled, only MCP is available, no HTTP server.")
@@ -166,7 +173,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if err := validateServeConfig(cfg); err != nil {
 		return err
 	}
-	// The banner names the access token setup, and shows a new token once.
+	// The start output names the access token setup and may show the token.
 	if cfg, err = server.ResolveAccess(cfg); err != nil {
 		return &usageError{err: err}
 	}
@@ -181,13 +188,14 @@ func runServe(cmd *cobra.Command, args []string) error {
 	logEvent.Msg("Starting server")
 
 	stdout, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
+	environment := detectStartEnvironment(stdout)
 	if cfg.MCPStdio {
-		printServeBanner(stdout, stderr, cfg, nil)
+		printServeBanner(stdout, stderr, cfg, nil, environment)
 	} else {
-		// The banner waits for the receiver, to say whether it listens.
+		// The start output waits for the receiver, to say whether it listens.
 		bannerCfg := cfg
 		cfg.Started = func(receiver *server.ReceiverStart) {
-			printServeBanner(stdout, stderr, bannerCfg, receiver)
+			printServeBanner(stdout, stderr, bannerCfg, receiver, environment)
 		}
 	}
 
@@ -246,6 +254,7 @@ func buildServerConfig() server.Config {
 		AuthToken:            os.Getenv(server.AccessTokenEnv),
 		AuthTokenFile:        serveAuthTokenFile,
 		NoAuth:               serveNoAuth,
+		PublicHost:           servePublicHost,
 		MaxAgentRuns:         serveMaxAgentRuns,
 		IngestListen:         serveIngestListen,
 		IngestSenderAddress:  serveIngestSenderAddress,
@@ -275,167 +284,6 @@ func mebibytes(count int64) int64 {
 		return -1
 	}
 	return count << 20
-}
-
-// printRuntimePaths prints where the service keeps its cases, scenarios and
-// agent configuration, and what its queries may use; runServe resolved the
-// paths to absolute ones. A configuration without a data directory has the
-// cases directory only.
-func printRuntimePaths(stdout io.Writer, cfg server.Config) {
-	fmt.Fprintf(stdout, "   Cases: %s\n", cfg.CasesDir)
-	if cfg.DataDir == "" {
-		return
-	}
-	fmt.Fprintf(stdout, "   Scenarios: %s\n", cfg.ScenarioDir)
-	fmt.Fprintf(stdout, "   Agent configuration: %s\n", cfg.AgentConfigPath())
-	if memory := cfg.QueryMemoryLimitMiB(); memory > 0 {
-		fmt.Fprintf(stdout, "   Query memory: %d MiB per engine, temporary files in %s\n", memory, cfg.QueryTempDir)
-	} else {
-		fmt.Fprintf(stdout, "   Query temporary files: %s\n", cfg.QueryTempDir)
-	}
-}
-
-// printServeBanner prints what the service serves. receiver is the state of
-// the network receiver once it was opened, or nil before.
-func printServeBanner(stdout, stderr io.Writer, cfg server.Config, receiver *server.ReceiverStart) {
-	if cfg.MCPStdio {
-		fmt.Fprintln(stderr, "\n🔍 THOR Lens MCP Server (stdio)")
-		fmt.Fprintf(stderr, "   Case: %s\n\n", cfg.CaseDir)
-		return
-	}
-
-	fmt.Fprintln(stdout, "\n🔍 THOR Lens Server")
-	if cfg.CaseDir != "" {
-		caseDir := cfg.CaseDir
-		if absolute, err := filepath.Abs(caseDir); err == nil {
-			caseDir = absolute
-		}
-		fmt.Fprintf(stdout, "   Case: %s\n", caseDir)
-	}
-	printRuntimePaths(stdout, cfg)
-	printServeAddress(stdout, cfg)
-	if cfg.IngestListen != "" {
-		scheme := "tcp"
-		transport := "TCP without TLS encryption"
-		if cfg.IngestTLSCert != "" {
-			scheme = "tls"
-			transport = "TLS"
-		}
-		if receiver != nil && !receiver.Listening {
-			fmt.Fprintf(stdout, "   Ingest: NOT listening on %s://%s (case %s): %s\n", scheme, cfg.IngestListen, cfg.IngestCase, receiver.Reason)
-		} else {
-			fmt.Fprintf(stdout, "   Ingest: %s://%s (case %s)\n", scheme, cfg.IngestListen, cfg.IngestCase)
-		}
-		if cfg.IngestSenderAddress != "" && cfg.IngestSenderAddress != cfg.IngestListen {
-			fmt.Fprintf(stdout, "   Sender target: %s://%s\n", scheme, cfg.IngestSenderAddress)
-		}
-		fmt.Fprintf(stdout, "   Ingest transport: %s\n", transport)
-		fmt.Fprintf(stdout, "   Ingest log timezone: %s\n", cfg.IngestLogTimezone)
-		if receiverAcceptsAnyReachableSource(cfg.IngestListen, cfg.IngestAllowCIDRs) {
-			fmt.Fprintln(stdout, "   Allowed senders: any source reachable via the listener")
-			fmt.Fprintln(stdout, "   Restrict senders: --ingest-allow-cidr <CIDR> (repeatable)")
-		} else if len(cfg.IngestAllowCIDRs) > 0 {
-			fmt.Fprintf(stdout, "   Allowed senders: %s\n", strings.Join(cfg.IngestAllowCIDRs, ", "))
-		} else {
-			fmt.Fprintln(stdout, "   Allowed senders: loopback only")
-		}
-	}
-	if cfg.CaseDir == "" {
-		if strings.TrimSpace(cfg.IngestListen) != "" {
-			fmt.Fprintln(stdout, "   Open the URL to monitor Operations; the receiver case opens after its first queryable batch.")
-		} else {
-			fmt.Fprintln(stdout, "   Open the URL to import one or more THOR logs or open an existing case.")
-		}
-	}
-	if endpoint, enabled := server.MCPEndpoint(cfg); enabled {
-		suffix := ""
-		if cfg.CaseDir == "" {
-			if strings.TrimSpace(cfg.IngestListen) != "" {
-				suffix = " (available after the first receiver batch is queryable)"
-			} else {
-				suffix = " (available after a case is opened)"
-			}
-		}
-		fmt.Fprintf(stdout, "   MCP:  %s%s\n", endpoint, suffix)
-		if cfg.MCPLegacySSE {
-			fmt.Fprintf(stdout, "   MCP legacy SSE: %s/sse\n", endpoint)
-		}
-	}
-	printAccessToken(stdout, cfg)
-	fmt.Fprintln(stdout)
-}
-
-// printServeAddress prints where the web interface listens, the mode and
-// whether a request needs the access token; printAccessToken explains it.
-func printServeAddress(stdout io.Writer, cfg server.Config) {
-	bind := strings.TrimSpace(cfg.BindAddress)
-	if bind == "" {
-		bind = "127.0.0.1"
-	}
-	ip := net.ParseIP(strings.Trim(bind, "[]"))
-	port := strconv.Itoa(cfg.Port)
-	beyondLoopback := ip != nil && !ip.IsLoopback()
-	switch {
-	case ip == nil || !beyondLoopback:
-		fmt.Fprintf(stdout, "   URL:  http://%s\n", net.JoinHostPort(bind, port))
-	case ip.IsUnspecified():
-		fmt.Fprintf(stdout, "   URL:  http://<address of this system>:%s (listening on every interface, %s)\n", port, net.JoinHostPort(bind, port))
-	default:
-		fmt.Fprintf(stdout, "   URL:  http://%s\n", net.JoinHostPort(bind, port))
-	}
-
-	switch {
-	case cfg.OperatingMode() != server.ModeService:
-		fmt.Fprintln(stdout, "   Mode: workstation (imported files; the web interface and MCP are reachable on this system only)")
-	case !beyondLoopback:
-		// The receiver alone makes it a service.
-		fmt.Fprintln(stdout, "   Mode: service (receives THOR scans; the web interface and MCP are reachable on this system only)")
-	case cfg.ReceivesScans():
-		fmt.Fprintln(stdout, "   Mode: service (receives THOR scans; the web interface and MCP are reachable from other systems)")
-	default:
-		fmt.Fprintln(stdout, "   Mode: service (the web interface and MCP are reachable from other systems)")
-	}
-
-	switch {
-	case cfg.Access.Required:
-		fmt.Fprintln(stdout, "   Access: the web interface, the API and MCP need the access token (see below)")
-	case beyondLoopback:
-		fmt.Fprintln(stdout, "   Access: no token (--no-auth). Only requests addressed to 127.0.0.1 or localhost are answered")
-	}
-}
-
-// printAccessToken ends the banner of a service with an access token with
-// what the token is and how a browser and a client present it. It shows the
-// token itself only when this start wrote it, once, and otherwise where it
-// is kept.
-func printAccessToken(stdout io.Writer, cfg server.Config) {
-	if !cfg.Access.Required {
-		return
-	}
-	fmt.Fprintln(stdout)
-	switch {
-	case cfg.Access.Generated:
-		fmt.Fprintln(stdout, "   Access token (new, shown only this once):")
-		fmt.Fprintln(stdout)
-		fmt.Fprintf(stdout, "       %s\n", cfg.AuthToken)
-		fmt.Fprintln(stdout)
-	case cfg.Access.TokenFile != "":
-		fmt.Fprintf(stdout, "   Access token: not shown again, it is kept in %s\n", cfg.Access.TokenFile)
-	default:
-		fmt.Fprintf(stdout, "   Access token: the one set in %s\n", server.AccessTokenEnv)
-	}
-	fmt.Fprintln(stdout, "   The access token is the password of this service. There is no user name.")
-	fmt.Fprintln(stdout, "     Browser:   open the URL and paste the token on the sign-in page")
-	fmt.Fprintln(stdout, "     MCP, API:  send the header \"Authorization: Bearer <token>\"")
-	switch {
-	case cfg.Access.Generated:
-		fmt.Fprintf(stdout, "     Later:     it is kept in %s; delete that file and restart for a new token\n", cfg.Access.TokenFile)
-	case cfg.Access.TokenFile != "":
-		// A later start does not show the token, and the log of the start
-		// that did may be gone, as after a container was replaced.
-		fmt.Fprintf(stdout, "     Read it:   cat %s\n", cfg.Access.TokenFile)
-		fmt.Fprintf(stdout, "                in a container: docker exec <container> cat %s\n", cfg.Access.TokenFile)
-	}
 }
 
 func receiverAcceptsAnyReachableSource(listen string, allowedCIDRs []string) bool {

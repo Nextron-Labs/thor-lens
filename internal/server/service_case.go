@@ -190,7 +190,14 @@ func (h *caseHost) activateCase(caseDir string) error {
 	h.runtimeMu.Lock()
 	h.runtime = runtime
 	h.runtimeMu.Unlock()
-	log.Info().Str("case", runtime.meta.CaseName).Str("case_dir", absCaseDir).Msg("Case activated")
+	// The line a person without the web interface waits for: from here on an
+	// MCP client can connect, at the address the start output named.
+	opened := log.Info().Str("case", runtime.meta.CaseName).Str("case_dir", absCaseDir)
+	if endpoint := h.cfg.Connection().MCPEndpoint; endpoint != "" {
+		opened.Str("mcp", endpoint).Msg("Case is open, MCP clients can connect")
+	} else {
+		opened.Msg("Case is open")
+	}
 	return nil
 }
 

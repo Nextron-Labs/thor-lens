@@ -52,8 +52,8 @@ is the same code in both. `GET /api/app-state` reports the mode as
 THOR Lens says which mode it runs in, in the color of the diagram: **blue**
 for a workstation, **green** for a service.
 
-- The start banner of `thorlens serve` prints `Mode: workstation` or
-  `Mode: service`, with what makes it one.
+- The start output of `thorlens serve` names it in its first line,
+  `workstation mode` or `service mode`, with who reaches the web interface.
 - The web interface carries the color on the upper edge of its header and
   names the mode in a badge next to the logo, on every view.
 - The start page names the mode on one row, with what reaches the web
@@ -566,7 +566,7 @@ Start THOR Lens without a case to import an audit trail or select a saved case:
 The server listens on the fixed loopback address `127.0.0.1` and HTTP port
 `8080` by default, and stores browser imports below `./cases/`. It keeps its
 cases, scenarios and agent configuration below its working directory, or below
-`--data-dir` when that is given, and prints their absolute paths at start (see
+`--data-dir` when that is given, and names that directory at start (see
 [Operations](docs/operations.md#where-the-files-are)). The port and
 cases directory can be changed explicitly. The web interface and MCP stay on
 loopback unless `--bind-address` names another address; see
@@ -593,6 +593,66 @@ For `serve`, `--case` is the path to an imported case directory. If you imported
 Every serve option can also be set in the environment as `THORLENS_<OPTION>`,
 such as `THORLENS_PORT=9090`; see [Container image](#container-image).
 
+### Start output
+
+`serve` prints what to do next, so that THOR Lens can be used without opening
+the web interface first: where the web interface is, how a log gets in, and
+the commands that connect an AI client. This is a workstation without a case:
+
+```text
+==============================================================================
+  THOR Lens 0.8 | workstation mode | this system only, no login
+==============================================================================
+
+--- Web interface ------------------------------------------------------------
+
+  http://127.0.0.1:8080
+
+--- Load a THOR log ----------------------------------------------------------
+
+  Status         nothing is open yet
+  Browser        open the web interface and import the file there
+  Shell          curl -H 'Expect:' -H 'X-THOR-Lens-Request: 1' -F case_name=incident-1 -F file=@host1_thor_audit.jsonl.zst http://127.0.0.1:8080/api/imports
+
+--- Connect an AI client (MCP) -----------------------------------------------
+
+  Status         works once a case is open
+  Endpoint       http://127.0.0.1:8080/mcp
+  Claude Code    claude mcp add --transport http --scope project thor-lens http://127.0.0.1:8080/mcp
+  Codex          codex mcp add thor-lens --url http://127.0.0.1:8080/mcp
+  Other clients  any client that speaks Streamable HTTP; see docs/MCP.md
+
+--- Data ---------------------------------------------------------------------
+
+  /home/analyst/thor-lens  (cases/, scenarios/, config/)
+
+==============================================================================
+```
+
+The parts follow the options. `--case` replaces *Load a THOR log* with the
+case, and MCP is ready at once. A network receiver (`--ingest-listen`)
+replaces it with *Send THOR scans here*: the THOR call for Linux, Windows and
+macOS, the case the scans go to, and a warning while the receiver is
+unencrypted or open to every source. A service with an access token gets an
+*Access token* part, and its commands read the token from
+`THORLENS_AUTH_TOKEN` instead of holding it. Every command stands on one line
+so that it can be copied, and the output is plain ASCII.
+
+The `Shell` line uploads a log, imports it and opens the case in one request,
+while no case is open. Replace the case name and the file; `case_name` must
+come before `file`. When the import is done, the log says so, and an MCP
+client can connect:
+
+```text
+2026-11-20T10:50:36.711Z INF Case is open, MCP clients can connect case=incident-1 case_dir=/home/analyst/thor-lens/cases/incident-1 mcp=http://127.0.0.1:8080/mcp
+```
+
+A service that listens on every interface (`0.0.0.0`, as in a container)
+cannot know under which name other systems reach it. It then shows
+`<THOR_LENS_HOST>` in the addresses and commands, and outside a container the
+addresses of its system. `--public-host lens.example.org` names the host, and
+every address and command is complete.
+
 Serve options:
 
 | Option | Description |
@@ -600,6 +660,7 @@ Serve options:
 | `--case, -c` | Optional path to an imported case directory to open immediately. |
 | `--cases-dir` | Directory containing saved cases and receiving browser imports. Default: `<data-dir>/cases`. |
 | `--port, -p` | Local HTTP server port. Default: `8080`. |
+| `--public-host` | Name or IP address under which other systems reach this one, such as `lens.example.org`, without a scheme or a port. The start output then shows complete addresses and commands, and the web interface complete THOR sender commands, for a service on `0.0.0.0` or `::`, which cannot name its own address. For a receiver on another port than senders use, `--ingest-sender-address` wins. Refused when no other system can reach the service. |
 | `--bind-address` | IP address the web interface and MCP listen on. Default: `127.0.0.1`. `0.0.0.0` or `::` listens on every interface, as a container needs it. Any address beyond loopback needs the access token; see [Serving on a network](#serving-on-a-network). |
 | `--auth-token-file` | File with the access token every request must carry (at least 16 characters, no blanks). The environment variable `THORLENS_AUTH_TOKEN` sets the token too and wins over the file. Default beyond loopback: `<data-dir>/config/auth-token`, written with a new token when it is missing. A token given this way is required on loopback as well. |
 | `--no-auth` | Serve a `--bind-address` beyond loopback without the access token. The service then answers only requests addressed to `127.0.0.1`, `localhost` or `[::1]`, as through `docker run -p 127.0.0.1:8080:8080` or an SSH tunnel. Cannot be combined with a token. |
@@ -666,8 +727,8 @@ shared secret without user accounts:
 - **Where it comes from.** `THORLENS_AUTH_TOKEN` in the environment, or the
   file named by `--auth-token-file`. Without either, `serve` reads
   `<data-dir>/config/auth-token` and, when that file does not exist, writes a
-  new random token there (readable by its owner only) and prints it once in
-  the start banner. Later starts read the same file, so configured clients
+  new random token there (readable by its owner only) and shows it in the
+  start output. Later starts read the same file, so configured clients
   keep working; delete the file to get a new token. A token you supply needs
   at least 16 characters and no blanks.
 - **Browser.** The service answers with its sign-in page, which has one field
@@ -694,29 +755,30 @@ shared secret without user accounts:
 - **`GET /healthz`** answers without the token, so a container health check
   needs none; it holds no case data.
 
-The start banner ends with the token and how to present it. The start that
-writes a new token shows it, on a line of its own:
+The start output has a part for the token. The start that writes a new token
+shows it, on a line of its own:
 
 ```text
-   URL:  http://<address of this system>:8080 (listening on every interface, 0.0.0.0:8080)
-   Mode: service (the web interface and MCP are reachable from other systems)
-   Access: the web interface, the API and MCP need the access token (see below)
-   …
+--- Access token -------------------------------------------------------------
 
-   Access token (new, shown only this once):
-
-       kT3v…the token…9wQ
-
-   The access token is the password of this service. There is no user name.
-     Browser:   open the URL and paste the token on the sign-in page
-     MCP, API:  send the header "Authorization: Bearer <token>"
-     Later:     it is kept in /data/config/auth-token; delete that file and restart for a new token
+  kT3v…the token…9wQ
+  New token, kept in /data/config/auth-token.
+  Delete that file and restart for another one.
+  It is the password of this service. There is no user name.
 ```
 
-A later start does not show the token again. It names the file and the command
-that reads it (`cat <file>`, in a container
-`docker exec <container> cat /data/config/auth-token`), or
-`THORLENS_AUTH_TOKEN`.
+A later start shows the token again only when its output goes to a terminal,
+where the person who started it reads it. Output that is kept, such as a
+container log or a service journal, gets the token once, at the start that
+wrote it; later it names the file and the command that reads it:
+
+```text
+  Not shown here, it is kept in /data/config/auth-token.
+  Show it        docker exec 3f2a9c1b7d4e cat /data/config/auth-token
+```
+
+Outside a container the command is `cat <file>`. A token from
+`THORLENS_AUTH_TOKEN` is never shown.
 
 The token is the only protection of the cases: whoever has it can read every
 case, change annotations and delete cases. Lens does not count or slow down
@@ -746,8 +808,8 @@ docker run -d --name thor-lens -p 8080:8080 -p 9443:9443 -v thor-lens-data:/data
 docker logs thor-lens
 ```
 
-The start banner in the log shows the new [access token](#serving-on-a-network)
-once. Later, read it with `docker exec thor-lens cat /data/config/auth-token`,
+The start output in the log shows the new [access token](#serving-on-a-network)
+once, and how to send scans and connect an AI client. Later, read it with `docker exec thor-lens cat /data/config/auth-token`,
 or set your own with `-e THORLENS_AUTH_TOKEN=<token>`. Open
 `http://<docker host>:8080`, paste the token on the sign-in page, and connect AI clients to `http://<docker host>:8080/mcp` as the **Connect AI**
 tab shows.
@@ -782,16 +844,18 @@ the variables:
 
 ```bash
 docker run -d --name thor-lens -p 8080:8080 -p 9443:9443 -v thor-lens-data:/data \
-  -e THORLENS_INGEST_SENDER_ADDRESS=lens.example.org:9443 \
+  -e THORLENS_PUBLIC_HOST=lens.example.org \
   -e THORLENS_INGEST_CASE=incident-2026-11 \
   thor-lens
 ```
 
 - **Without the receiver.** An empty `-e THORLENS_INGEST_LISTEN=` turns the
   network receiver off, for a container that only serves imported cases.
-- **Sender address.** The setup page shows a copy-ready THOR command. The
-  container cannot know the name under which senders reach the Docker host, so
-  give it with `THORLENS_INGEST_SENDER_ADDRESS`.
+- **Host name.** The start output and the setup page show copy-ready commands
+  for THOR senders and AI clients. The container cannot know the name under
+  which other systems reach the Docker host, so give it with
+  `THORLENS_PUBLIC_HOST`. When the receiver is published on another port than
+  `9443`, give senders their `host:port` with `THORLENS_INGEST_SENDER_ADDRESS`.
 - **Only this host.** To reach the web interface and MCP from the Docker host
   alone, without a token, publish the port on loopback and turn the token off:
   `-p 127.0.0.1:8080:8080 -e THORLENS_NO_AUTH=true`. The receiver port can
@@ -945,7 +1009,9 @@ Use TLS when the route crosses a network that is not fully trusted:
 destination source hosts can actually reach. Lens does not guess that address,
 because LAN, VPN, NAT, and container routes can expose different endpoints. If
 the concrete listen address is already the correct sender destination, the
-sender-address option can be omitted.
+sender-address option can be omitted. For a receiver on every interface,
+`--public-host <name>` is enough when senders use the receiver's own port: it
+names the host for the sender commands, the web interface and MCP alike.
 
 The CIDR restriction applies with both TCP and TCP-TLS and can be repeated to
 allow several source networks. When no `--ingest-allow-cidr` is supplied, the

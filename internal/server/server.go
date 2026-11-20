@@ -82,6 +82,10 @@ type Config struct {
 	NoAuth bool
 	// Access is how ResolveAccess settled the access token.
 	Access AccessSetup
+	// PublicHost is the name or IP address under which other systems reach
+	// this one. A service that listens on every interface cannot name it; with
+	// it the start output and the sender commands are complete. See Connection.
+	PublicHost string
 
 	// DataDir holds the agent configuration (config/), the scenarios
 	// (scenarios/) and the default cases directory (cases/). The default is the
@@ -166,6 +170,9 @@ func ValidateConfig(cfg Config) error {
 		if err := validateBindAddress(cfg); err != nil {
 			return err
 		}
+	}
+	if err := validatePublicHost(cfg); err != nil {
+		return err
 	}
 	if cfg.MCPPort < -1 || cfg.MCPPort > 65535 {
 		return fmt.Errorf("--mcp-port must be -1, 0, or a port between 1 and 65535")
@@ -386,7 +393,7 @@ func run(ctx context.Context, cfg Config) error {
 			transport = "tls"
 		}
 		service, serviceErr := newIngestionService(
-			host, receiver, cfg.IngestCase, cfg.IngestListen, cfg.IngestSenderAddress, transport,
+			host, receiver, cfg.IngestCase, cfg.IngestListen, cfg.senderAddress(), transport,
 		)
 		if serviceErr != nil {
 			_ = receiver.Close()

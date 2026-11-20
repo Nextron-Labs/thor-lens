@@ -195,6 +195,7 @@ export function CollectionSetupCard({
               Put the name or IP address under which the source systems reach this system in place of{' '}
               <Text component="code" inherit>&lt;THOR_LENS_HOST&gt;</Text>. The receiver listens on every
               interface of its system, so THOR Lens cannot name the address; start it with{' '}
+              <Text component="code" inherit>--public-host name</Text> or{' '}
               <Text component="code" inherit>--ingest-sender-address host:port</Text>{' '}
               to show a complete, copy-ready command.
             </Text>

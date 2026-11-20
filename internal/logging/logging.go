@@ -20,7 +20,7 @@ func New(out io.Writer, json bool) zerolog.Logger {
 	if !json {
 		out = zerolog.ConsoleWriter{
 			Out:          out,
-			NoColor:      !isTerminal(out),
+			NoColor:      !IsTerminal(out),
 			TimeFormat:   TimeFormat,
 			TimeLocation: time.UTC,
 		}
@@ -37,10 +37,11 @@ func (utcTimestamp) Run(event *zerolog.Event, _ zerolog.Level, _ string) {
 	event.Str(zerolog.TimestampFieldName, time.Now().UTC().Format(TimeFormat))
 }
 
-// isTerminal reports whether out is a terminal (a character device), the
+// IsTerminal reports whether out is a terminal (a character device), the
 // only place where color codes show as colors. In a file or a pipe they are
-// bytes that every reader has to strip.
-func isTerminal(out io.Writer) bool {
+// bytes that every reader has to strip. What is written to a terminal is
+// read by the person who started the command, not kept in a log.
+func IsTerminal(out io.Writer) bool {
 	file, ok := out.(*os.File)
 	if !ok {
 		return false
