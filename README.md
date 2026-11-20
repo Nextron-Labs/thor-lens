@@ -653,6 +653,24 @@ cannot know under which name other systems reach it. It then shows
 addresses of its system. `--public-host lens.example.org` names the host, and
 every address and command is complete.
 
+`thorlens info` prints this output again at any time, for example when the
+start of a container has long scrolled out of its log. It takes the options of
+`serve`, from the command line and from `THORLENS_<OPTION>`, and describes the
+service that they start; give it the options the service was started with. In
+a container they are in the environment already:
+
+```bash
+./thorlens info --port 9090 --data-dir /srv/thorlens
+docker exec thor-lens thorlens info
+```
+
+`info` starts nothing and writes nothing. It asks the service on this system
+for its `/healthz` and adds a line to the head: `Running, a case is open.`,
+`Running, no case is open.` or `Not running: …`. The status lines follow what
+the service answers: whether MCP is ready and whether the receiver listens.
+Like `serve`, it shows the access token only on a terminal (`docker exec -t`);
+elsewhere it names the file and the command that reads it.
+
 Serve options:
 
 | Option | Description |
@@ -809,7 +827,9 @@ docker logs thor-lens
 ```
 
 The start output in the log shows the new [access token](#serving-on-a-network)
-once, and how to send scans and connect an AI client. Later, read it with `docker exec thor-lens cat /data/config/auth-token`,
+once, and how to send scans and connect an AI client.
+`docker exec thor-lens thorlens info` shows the same [output](#start-output)
+again later, with the state of the running service. Later, read it with `docker exec thor-lens cat /data/config/auth-token`,
 or set your own with `-e THORLENS_AUTH_TOKEN=<token>`. Open
 `http://<docker host>:8080`, paste the token on the sign-in page, and connect AI clients to `http://<docker host>:8080/mcp` as the **Connect AI**
 tab shows.

@@ -1,8 +1,13 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"strconv"
 
 	"github.com/NextronSystems/thor-lens/internal/version"
 )
@@ -28,6 +33,34 @@ type receiverHealth struct {
 	ReceiptPaused     bool   `json:"receipt_paused"`
 	ReceiptStopped    bool   `json:"receipt_stopped"`
 	ProjectionStatus  string `json:"projection_status,omitempty"`
+}
+
+// Health is the answer of /healthz, as ReadHealth returns it, and
+// ReceiverHealth its part on the network receiver.
+type (
+	Health         = healthResponse
+	ReceiverHealth = receiverHealth
+)
+
+// ReadHealth asks the service that cfg describes, on this system, for its
+// /healthz. It fails when nothing answers at the address, or when what
+// answers is not THOR Lens. A service that is stopping still answers.
+func ReadHealth(ctx context.Context, cfg Config) (Health, error) {
+	address := "http://" + net.JoinHostPort(cfg.localServiceHost(), strconv.Itoa(cfg.Port)) + "/healthz"
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return Health{}, err
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return Health{}, err
+	}
+	defer response.Body.Close()
+	var health Health
+	if err := json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&health); err != nil || health.Status == "" || health.Version == "" {
+		return Health{}, fmt.Errorf("%s did not answer as THOR Lens", address)
+	}
+	return health, nil
 }
 
 // handleHealth answers GET and HEAD /healthz for monitoring: 200 while the

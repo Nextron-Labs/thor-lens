@@ -48,6 +48,24 @@ type startEnvironment struct {
 	addresses []string
 }
 
+// serviceState is what the start output says about the service beyond its
+// options. serve prints it for the service it has just started; info
+// describes one that may or may not run.
+type serviceState struct {
+	// described is set by info, which starts nothing.
+	described bool
+	// running is set when the service answers; serve sets it.
+	running bool
+	// version is the version of the running service that info asked.
+	version string
+	// caseOpen is set while a case is open: MCP answers, and an upload is
+	// refused.
+	caseOpen bool
+	// receiver is the state of the network receiver, or nil when it is not
+	// known.
+	receiver *server.ReceiverStart
+}
+
 var containerIDPattern = regexp.MustCompile(`^[0-9a-f]{12}$`)
 
 // detectStartEnvironment reads the startEnvironment of this process, whose
@@ -119,10 +137,14 @@ func (b banner) row(label, text string) {
 	fmt.Fprintf(b.out, "  %-*s%s\n", bannerLabelWidth, label, text)
 }
 
-// printServeBanner prints what the service serves and how to use it.
-// receiver is the state of the network receiver once it was opened, or nil
-// before.
+// printServeBanner prints the start output of serve. receiver is the state
+// of the network receiver once it was opened, or nil before.
 func printServeBanner(stdout, stderr io.Writer, cfg server.Config, receiver *server.ReceiverStart, environment startEnvironment) {
+	printServiceOutput(stdout, stderr, cfg, serviceState{running: true, caseOpen: cfg.CaseDir != "", receiver: receiver}, environment)
+}
+
+// printServiceOutput prints what the service serves and how to use it.
+func printServiceOutput(stdout, stderr io.Writer, cfg server.Config, state serviceState, environment startEnvironment) {
 	if cfg.MCPStdio {
 		fmt.Fprintf(stderr, "\nTHOR Lens %s | MCP server over stdio\n", version.Version)
 		fmt.Fprintf(stderr, "  Case: %s\n\n", cfg.CaseDir)
@@ -134,6 +156,9 @@ func printServeBanner(stdout, stderr io.Writer, cfg server.Config, receiver *ser
 	fmt.Fprintln(stdout)
 	b.rule()
 	b.line(fmt.Sprintf("THOR Lens %s | %s mode | %s", version.Version, cfg.OperatingMode(), reachSummary(cfg)))
+	if state.described {
+		b.line(runningSummary(state))
+	}
 	b.rule()
 
 	printWebSection(b, cfg, connection, environment)
@@ -147,14 +172,14 @@ func printServeBanner(stdout, stderr io.Writer, cfg server.Config, receiver *ser
 		b.line(caseDir)
 	}
 	if cfg.ReceivesScans() {
-		printReceiverSection(b, cfg, connection, receiver, environment)
-	} else if cfg.CaseDir == "" {
+		printReceiverSection(b, cfg, connection, state, environment)
+	} else if !state.caseOpen {
 		// A receiver opens its case by itself; an upload is refused once a
 		// case is open.
-		printLoadSection(b, cfg, connection)
+		printLoadSection(b, cfg, connection, state)
 	}
-	printMCPSection(b, cfg, connection)
-	printDataSection(b, cfg, environment)
+	printMCPSection(b, cfg, connection, state)
+	printDataSection(b, cfg, state, environment)
 
 	fmt.Fprintln(stdout)
 	b.rule()
@@ -167,6 +192,25 @@ func webBeyondLoopback(cfg server.Config) bool {
 	bind := strings.Trim(strings.TrimSpace(cfg.BindAddress), "[]")
 	ip := net.ParseIP(bind)
 	return ip != nil && !ip.IsLoopback()
+}
+
+// notRunning is the status of a part of a service that info found not to run.
+const notRunning = "the service is not running"
+
+// runningSummary is the line info adds to the head: whether the service
+// that the options describe answers on this system.
+func runningSummary(state serviceState) string {
+	if !state.running {
+		return "Not running: this is what serve shows when it is started with these options."
+	}
+	summary := "Running"
+	if state.version != "" && state.version != version.Version {
+		summary += " as version " + state.version
+	}
+	if state.caseOpen {
+		return summary + ", a case is open."
+	}
+	return summary + ", no case is open."
 }
 
 // reachSummary says in a few words who reaches the web interface and MCP.
@@ -221,6 +265,8 @@ func printAccessTokenSection(b banner, cfg server.Config, environment startEnvir
 	b.section("Access token")
 	file := cfg.Access.TokenFile
 	switch {
+	case cfg.Access.Pending:
+		b.line(fmt.Sprintf("None yet. The first start of serve writes one to %s and shows it.", file))
 	case cfg.Access.Generated:
 		b.line(cfg.AuthToken)
 		b.line(fmt.Sprintf("New token, kept in %s.", file))
@@ -255,20 +301,25 @@ func thorSenderCommands(endpoint, protocol string) [][2]string {
 	}
 }
 
-func printReceiverSection(b banner, cfg server.Config, connection server.Connection, receiver *server.ReceiverStart, environment startEnvironment) {
+func printReceiverSection(b banner, cfg server.Config, connection server.Connection, state serviceState, environment startEnvironment) {
+	receiver := state.receiver
 	b.section("Send THOR scans here")
 	listen := strings.TrimSpace(cfg.IngestListen)
 	caseNote := "Case"
 	caseText := cfg.IngestCase
-	if cfg.CaseDir == "" {
+	if !state.caseOpen {
 		caseText += ", opens with the first scan"
 	}
-	if receiver != nil && !receiver.Listening {
+	switch {
+	case !state.running:
+		b.row("Status", fmt.Sprintf("receiver for %s, %s", listen, notRunning))
+	case receiver != nil && !receiver.Listening:
 		b.row("Status", fmt.Sprintf("receiver NOT listening on %s: %s", listen, receiver.Reason))
 		b.row(caseNote, cfg.IngestCase)
 		return
+	default:
+		b.row("Status", "receiver listening on "+listen)
 	}
-	b.row("Status", "receiver listening on "+listen)
 	for _, command := range thorSenderCommands(connection.SenderEndpoint, connection.SenderProtocol) {
 		b.row(command[0], command[1])
 	}
@@ -319,9 +370,13 @@ func bearerHeader(cfg server.Config) string {
 
 // printLoadSection says how a log file gets in while no case is open: in the
 // browser, or with one upload from a shell, which imports and opens it.
-func printLoadSection(b banner, cfg server.Config, connection server.Connection) {
+func printLoadSection(b banner, cfg server.Config, connection server.Connection, state serviceState) {
 	b.section("Load a THOR log")
-	b.row("Status", "nothing is open yet")
+	if state.running {
+		b.row("Status", "nothing is open yet")
+	} else {
+		b.row("Status", notRunning)
+	}
 	b.row("Browser", "open the web interface and import the file there")
 	// case_name must come before the file; without "Expect:" an early
 	// refusal can end in a broken pipe instead of the answer.
@@ -348,13 +403,15 @@ func mcpClientCommands(endpoint string, needsToken bool) [][2]string {
 	}
 }
 
-func printMCPSection(b banner, cfg server.Config, connection server.Connection) {
+func printMCPSection(b banner, cfg server.Config, connection server.Connection, state serviceState) {
 	if connection.MCPEndpoint == "" {
 		return
 	}
 	b.section("Connect an AI client (MCP)")
 	switch {
-	case cfg.CaseDir != "":
+	case !state.running:
+		b.row("Status", notRunning)
+	case state.caseOpen:
 		b.row("Status", "ready")
 	case cfg.ReceivesScans():
 		b.row("Status", "works once the first scan has arrived")
@@ -381,7 +438,7 @@ func printMCPSection(b banner, cfg server.Config, connection server.Connection) 
 // printDataSection says where the service keeps its files. Directories at
 // their default place below the data directory are named together; one that
 // an option moved gets a row.
-func printDataSection(b banner, cfg server.Config, environment startEnvironment) {
+func printDataSection(b banner, cfg server.Config, state serviceState, environment startEnvironment) {
 	b.section("Data")
 	if cfg.DataDir == "" {
 		b.row("Cases", cfg.CasesDir)
@@ -408,7 +465,7 @@ func printDataSection(b banner, cfg server.Config, environment startEnvironment)
 	if cfg.QueryMemoryMiB > 0 || movedTemp {
 		b.row("Queries", fmt.Sprintf("%d MiB of memory per engine, temporary files in %s", cfg.QueryMemoryLimitMiB(), cfg.QueryTempDir))
 	}
-	if environment.terminal {
+	if environment.terminal && !state.described {
 		b.line("Stop with Ctrl+C")
 	}
 }

@@ -53,6 +53,9 @@ type AccessSetup struct {
 	TokenFile string
 	// Generated is true when this start wrote a new token to TokenFile.
 	Generated bool
+	// Pending is true when InspectAccess found no token yet: serve writes one
+	// to TokenFile at its first start. Config.AuthToken is empty then.
+	Pending bool
 }
 
 // bindHost returns the address the web interface and MCP listen on.
@@ -111,7 +114,7 @@ func ResolveAccess(cfg Config) (Config, error) {
 	if cfg.Access.Resolved {
 		return cfg, nil
 	}
-	cfg, setup, err := resolveAccess(cfg)
+	cfg, setup, err := resolveAccess(cfg, true)
 	if err != nil {
 		return cfg, err
 	}
@@ -120,7 +123,22 @@ func ResolveAccess(cfg Config) (Config, error) {
 	return cfg, nil
 }
 
-func resolveAccess(cfg Config) (Config, AccessSetup, error) {
+// InspectAccess settles the access token as ResolveAccess does, for a command
+// that describes a service and must not change it: it writes nothing. Where
+// serve would write a new token, the result has Access.Pending set and no
+// token. Its result is not for serving; Access.Resolved stays false.
+func InspectAccess(cfg Config) (Config, error) {
+	cfg, setup, err := resolveAccess(cfg, false)
+	if err != nil {
+		return cfg, err
+	}
+	cfg.Access = setup
+	return cfg, nil
+}
+
+// resolveAccess settles the access token. With write false it leaves a
+// missing token file missing.
+func resolveAccess(cfg Config, write bool) (Config, AccessSetup, error) {
 	if cfg.MCPStdio {
 		return cfg, AccessSetup{}, nil
 	}
@@ -154,6 +172,10 @@ func resolveAccess(cfg Config) (Config, AccessSetup, error) {
 	tokenFile = filepath.Join(cfg.DataDir, "config", accessTokenFileName)
 	token, err := readAccessTokenFile(tokenFile)
 	generated := false
+	if errors.Is(err, os.ErrNotExist) && !write {
+		cfg.AuthTokenFile = tokenFile
+		return cfg, AccessSetup{Required: true, TokenFile: tokenFile, Pending: true}, nil
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		token, err = writeNewAccessToken(tokenFile)
 		generated = err == nil

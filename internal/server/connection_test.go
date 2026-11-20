@@ -1,6 +1,13 @@
 package server
 
 import (
+	"context"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -119,5 +126,78 @@ func TestValidateConfigChecksThePublicHost(t *testing.T) {
 	receiver := Config{Port: 8080, MCPPort: -1, PublicHost: "lens.example.org", IngestListen: "0.0.0.0:9443", IngestCase: "live-x", IngestMaxConnections: 1024}
 	if err := ValidateConfig(receiver); err != nil {
 		t.Errorf("ValidateConfig() for a receiver on every interface: %v", err)
+	}
+}
+
+// InspectAccess reads the token as ResolveAccess does and writes nothing: it
+// serves a command that describes a service.
+func TestInspectAccessWritesNoToken(t *testing.T) {
+	dataDir := t.TempDir()
+	cfg := Config{Port: 8080, BindAddress: "0.0.0.0", DataDir: dataDir}
+	tokenFile := filepath.Join(dataDir, "config", accessTokenFileName)
+
+	inspected, err := InspectAccess(cfg)
+	if err != nil {
+		t.Fatalf("InspectAccess() error = %v", err)
+	}
+	want := AccessSetup{Required: true, TokenFile: tokenFile, Pending: true}
+	if inspected.Access != want || inspected.AuthToken != "" {
+		t.Fatalf("InspectAccess() = %+v with the token %q, want %+v and none", inspected.Access, inspected.AuthToken, want)
+	}
+	if _, err := os.Stat(filepath.Dir(tokenFile)); !os.IsNotExist(err) {
+		t.Fatalf("InspectAccess() left %s behind (stat error %v)", filepath.Dir(tokenFile), err)
+	}
+
+	resolved, err := ResolveAccess(cfg)
+	if err != nil {
+		t.Fatalf("ResolveAccess() error = %v", err)
+	}
+	inspected, err = InspectAccess(cfg)
+	if err != nil {
+		t.Fatalf("InspectAccess() after a start: error = %v", err)
+	}
+	want = AccessSetup{Required: true, TokenFile: tokenFile}
+	if inspected.Access != want || inspected.AuthToken != resolved.AuthToken {
+		t.Fatalf("InspectAccess() after a start = %+v, want %+v and the token of the file", inspected.Access, want)
+	}
+
+	// A workstation has no token to wait for.
+	if local, err := InspectAccess(Config{Port: 8080, DataDir: dataDir}); err != nil || local.Access.Required || local.Access.Pending {
+		t.Fatalf("InspectAccess() on loopback = %+v, %v, want no token", local.Access, err)
+	}
+}
+
+// ReadHealth tells a THOR Lens service from another program on its port and
+// from no program at all.
+func TestReadHealth(t *testing.T) {
+	answer := `{"status":"ok","version":"0.8","case_active":true,"receiver":{"lifecycle":"open","health":"ok","transport":"tcp"}}`
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(answer))
+	}))
+	defer service.Close()
+	_, portText, _ := net.SplitHostPort(service.Listener.Addr().String())
+	port, _ := strconv.Atoi(portText)
+	// A wildcard address is asked on loopback.
+	cfg := Config{Port: port, BindAddress: "0.0.0.0"}
+
+	health, err := ReadHealth(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("ReadHealth() error = %v", err)
+	}
+	if health.Status != "ok" || health.Version != "0.8" || !health.CaseActive || health.Receiver == nil || health.Receiver.Lifecycle != "open" {
+		t.Fatalf("ReadHealth() = %+v with the receiver %+v", health, health.Receiver)
+	}
+
+	answer = "<html>another program</html>"
+	if _, err := ReadHealth(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "did not answer as THOR Lens") {
+		t.Fatalf("ReadHealth() of another program: error = %v", err)
+	}
+	service.Close()
+	if _, err := ReadHealth(context.Background(), cfg); err == nil {
+		t.Fatal("ReadHealth() without a service: no error")
 	}
 }
