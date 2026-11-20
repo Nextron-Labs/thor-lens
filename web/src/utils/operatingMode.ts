@@ -2,8 +2,8 @@ import type { MCPInfo, NetworkIngestResponse } from '../api/types';
 
 // THOR Lens runs in two modes, which the service reports in its app state.
 // Each has one color, used wherever the interface says which mode this is:
-// the header's edge and badge, the start page, and the documentation's
-// diagram (images/modes.svg).
+// the mode's icon in the toolbar, and the documentation's diagram
+// (images/modes.svg).
 export type OperatingMode = 'workstation' | 'service';
 
 export interface ModePresentation {
@@ -30,8 +30,7 @@ export const OPERATING_MODES: Record<OperatingMode, ModePresentation> = {
   },
 };
 
-// modeAccent is the color of a mode as a CSS value, for the edge of a
-// header or a card.
+// modeAccent is the color of a mode as a CSS value, for the mode's icon.
 export function modeAccent(mode: OperatingMode): string {
   return `var(--mantine-color-${OPERATING_MODES[mode].color}-5)`;
 }

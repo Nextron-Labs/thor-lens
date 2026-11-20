@@ -306,7 +306,7 @@ export default function RootApp() {
   }
 
   return (
-    <Box className="setup-page">
+    <Box>
       <Center mih="100vh" p="xl">
         {bootstrap.status === 'loading' ? (
           <Stack align="center" gap="sm" role="status" aria-live="polite">

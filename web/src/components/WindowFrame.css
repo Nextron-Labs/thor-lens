@@ -1,0 +1,327 @@
+/* The frame of the window: a toolbar on top, a status bar at the bottom and
+   between them the view, which a sidebar may lead. The frame has one grey,
+   the content another, and a line separates them. Only the content scrolls. */
+.lens-window {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--mantine-color-dark-7);
+}
+
+.lens-toolbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mantine-spacing-sm);
+  height: 40px;
+  padding: 0 10px 0 14px;
+  border-bottom: 1px solid var(--mantine-color-dark-5);
+  background: var(--mantine-color-dark-6);
+  user-select: none;
+}
+
+.lens-toolbar-brand {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+.lens-toolbar-brand img {
+  display: block;
+  width: auto;
+  height: 22px;
+}
+
+.lens-version {
+  color: var(--mantine-color-dark-3);
+  font-size: 11px;
+}
+
+.lens-toolbar-separator {
+  flex: none;
+  width: 1px;
+  height: 18px;
+  background: var(--mantine-color-dark-5);
+}
+
+/* The mode, as an icon in its colour and its name. */
+.lens-mode {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  color: var(--mantine-color-dark-0);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.lens-mode svg {
+  color: var(--lens-mode-color);
+}
+
+/* A state: a dot in the state's colour and its name beside it. */
+.lens-dot {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--lens-dot-color, var(--mantine-color-dark-3));
+}
+
+.lens-dot[data-tone="gray"] {
+  border: 1.5px solid var(--mantine-color-dark-2);
+  background: transparent;
+}
+
+.lens-dot[data-tone="green"] { --lens-dot-color: #4cc26b; }
+.lens-dot[data-tone="blue"] { --lens-dot-color: var(--mantine-color-forensicBlue-4); }
+.lens-dot[data-tone="orange"] { --lens-dot-color: #e0a83c; }
+.lens-dot[data-tone="red"] { --lens-dot-color: #f2646f; }
+
+.lens-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--mantine-color-dark-2);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* The view between the toolbar and the status bar. */
+.lens-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.lens-sidebar {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: 244px;
+  overflow-y: auto;
+  border-right: 1px solid var(--mantine-color-dark-5);
+  background: var(--mantine-color-dark-6);
+  user-select: none;
+}
+
+.lens-sidebar-heading {
+  padding: 8px 8px 4px;
+  color: var(--mantine-color-dark-3);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* The tasks of the sidebar, as the rows of a source list. */
+.lens-source-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 10px 8px;
+}
+
+.lens-source-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: var(--mantine-radius-sm);
+  background: transparent;
+  color: var(--mantine-color-dark-0);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+}
+
+.lens-source-item:hover {
+  background: color-mix(in srgb, var(--mantine-color-dark-0) 5%, transparent);
+}
+
+.lens-source-item[data-active] {
+  background: color-mix(in srgb, var(--mantine-color-forensicBlue-4) 18%, transparent);
+}
+
+.lens-source-item:disabled {
+  opacity: 0.45;
+}
+
+.lens-source-item .lens-source-icon {
+  display: flex;
+  flex: none;
+  color: var(--mantine-color-dark-2);
+}
+
+.lens-source-item[data-active] .lens-source-icon {
+  color: var(--mantine-color-forensicBlue-3);
+}
+
+.lens-source-item .lens-source-label {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.lens-source-trail {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  color: var(--mantine-color-dark-3);
+  font-size: 11px;
+}
+
+.lens-source-item[data-active] .lens-source-trail {
+  color: var(--mantine-color-dark-2);
+}
+
+/* What the sidebar says below its tasks, such as the mode. */
+.lens-sidebar-foot {
+  margin-top: auto;
+  padding: 10px 16px 12px;
+  border-top: 1px solid var(--mantine-color-dark-5);
+  font-size: 11.5px;
+}
+
+.lens-facts {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 6px;
+}
+
+.lens-facts dt {
+  color: var(--mantine-color-dark-3);
+}
+
+.lens-facts dd {
+  margin: 0;
+  color: var(--mantine-color-dark-1);
+}
+
+.lens-content {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  background: var(--mantine-color-dark-7);
+}
+
+.lens-content:focus {
+  outline: none;
+}
+
+/* A pane of the content: its sections follow each other, divided by lines,
+   and no box frames the pane itself. */
+.lens-pane {
+  max-width: 1080px;
+  padding: 20px 24px 28px;
+}
+
+.lens-statusbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 24px;
+  padding: 0 12px;
+  overflow: hidden;
+  border-top: 1px solid var(--mantine-color-dark-5);
+  background: var(--mantine-color-dark-6);
+  color: var(--mantine-color-dark-2);
+  font-size: 11px;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.lens-status-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 10px;
+}
+
+.lens-status-item:first-child {
+  padding-left: 2px;
+}
+
+.lens-status-item + .lens-status-item {
+  border-left: 1px solid var(--mantine-color-dark-5);
+}
+
+.lens-status-item .lens-dot {
+  width: 7px;
+  height: 7px;
+}
+
+.lens-status-detail {
+  overflow: hidden;
+  color: var(--mantine-color-dark-3);
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  user-select: text;
+}
+
+.lens-status-end {
+  margin-left: auto;
+  padding-left: 10px;
+  color: var(--mantine-color-dark-3);
+}
+
+/* A narrow window keeps the tasks as a row above the content. */
+@media (max-width: 48em) {
+  .lens-body {
+    flex-direction: column;
+  }
+
+  .lens-sidebar {
+    width: auto;
+    overflow: visible;
+    border-right: 0;
+    border-bottom: 1px solid var(--mantine-color-dark-5);
+  }
+
+  .lens-source-list {
+    flex-direction: row;
+    overflow-x: auto;
+  }
+
+  .lens-source-item {
+    width: auto;
+    white-space: nowrap;
+  }
+
+  .lens-sidebar-foot {
+    display: none;
+  }
+
+  .lens-pane {
+    padding: 16px;
+  }
+
+  .lens-status-detail {
+    display: none;
+  }
+}
+
+/* The views of a case in the toolbar: the open one has the fill of a pressed
+   control and its icon in the accent. */
+.lens-view-button[aria-current="page"] {
+  background: var(--mantine-color-default-hover);
+  color: var(--mantine-color-dark-0);
+}
+
+.lens-view-button[aria-current="page"] svg {
+  color: var(--mantine-color-forensicBlue-3);
+}

@@ -4,7 +4,7 @@ import { MantineProvider } from '@mantine/core';
 import { DatesProvider } from '@mantine/dates';
 import '@mantine/core/styles.css';
 import '@mantine/dates/styles.css';
-import { theme } from './theme';
+import { cssVariablesResolver, theme } from './theme';
 import RootApp from './RootApp';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
 import './index.css';
@@ -16,7 +16,7 @@ import '@fontsource-variable/jetbrains-mono/wght.css';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <MantineProvider theme={theme} defaultColorScheme="dark">
+    <MantineProvider theme={theme} cssVariablesResolver={cssVariablesResolver} defaultColorScheme="dark">
       <DatesProvider settings={{ firstDayOfWeek: 1, timezone: 'UTC' }}>
         <AppErrorBoundary>
           <RootApp />

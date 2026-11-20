@@ -4,7 +4,6 @@ import {
   Box,
   Button,
   Group,
-  Paper,
   Progress,
   SimpleGrid,
   Stack,
@@ -126,7 +125,7 @@ export function ImportProgressView({
       : `Importing ${fileCount || 'THOR'} ${fileCount === 1 ? 'file' : 'files'}`;
 
   return (
-    <Paper p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
+    <Box>
       <Stack gap="xl">
         <Group gap="md" wrap="nowrap">
           <ThemeIcon size={48} radius="xl" color="forensicBlue" variant="light">
@@ -221,7 +220,7 @@ export function ImportProgressView({
           </Alert>
         ) : null}
       </Stack>
-    </Paper>
+    </Box>
   );
 }
 
@@ -233,7 +232,7 @@ interface ImportEndViewProps {
 
 export function ImportFailedView({ job, onBack }: ImportEndViewProps) {
   return (
-    <Paper p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
+    <Box>
       <Stack gap="lg">
         <Group gap="md" wrap="nowrap" align="flex-start">
           <ThemeIcon size={46} radius="xl" color="red" variant="light">
@@ -259,7 +258,7 @@ export function ImportFailedView({ job, onBack }: ImportEndViewProps) {
           </Button>
         </Group>
       </Stack>
-    </Paper>
+    </Box>
   );
 }
 
@@ -267,7 +266,7 @@ export function ImportFailedView({ job, onBack }: ImportEndViewProps) {
 export function ImportLostView({ job, onBack }: ImportEndViewProps) {
   const lostCaseName = job.case_name;
   return (
-    <Paper p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
+    <Box>
       <Stack gap="lg">
         <Group gap="md" wrap="nowrap" align="flex-start">
           <ThemeIcon size={46} radius="xl" color="orange" variant="light">
@@ -295,6 +294,6 @@ export function ImportLostView({ job, onBack }: ImportEndViewProps) {
           </Button>
         </Group>
       </Stack>
-    </Paper>
+    </Box>
   );
 }

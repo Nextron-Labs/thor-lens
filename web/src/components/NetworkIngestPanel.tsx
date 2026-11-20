@@ -6,7 +6,6 @@ import {
   Collapse,
   Group,
   Loader,
-  Paper,
   Stack,
   Text,
   ThemeIcon,
@@ -152,7 +151,7 @@ export function NetworkIngestPanel({
   // The instructions for that are the only content here, so they start open.
   if (ingestResponse && !ingestResponse.enabled) {
     return (
-      <Paper component="section" p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
+      <Box component="section">
         <Group justify="space-between" align="center" gap="md" wrap="wrap">
           <Group gap="sm" wrap="nowrap">
             <ThemeIcon variant="light" color="gray" size="lg">
@@ -209,7 +208,7 @@ export function NetworkIngestPanel({
             </Text>
           </Stack>
         </Collapse>
-      </Paper>
+      </Box>
     );
   }
 
@@ -265,17 +264,17 @@ export function NetworkIngestPanel({
   };
 
   return (
-    <Paper component="section" p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
+    <Box component="section">
       <VisuallyHidden aria-live="polite">{announcement}</VisuallyHidden>
       <Stack gap="lg">
-        {/* The start page (section "all") names the receiver on its tab and
-            shows its address on the connection card above the tabs. */}
+        {/* The start page (section "all") names the receiver in its sidebar;
+            the address leads the sender setup on every page. */}
         {section !== 'scans' ? (
           <CollectionSetupCard
             ingestResponse={ingestResponse}
             destinationCase={destinationCase}
             onAnnounce={setAnnouncement}
-            showAddress={section !== 'all'}
+            showAddress
           />
         ) : null}
 
@@ -384,6 +383,6 @@ export function NetworkIngestPanel({
         canFinalize={canFinalize}
         actionError={actionError}
       />
-    </Paper>
+    </Box>
   );
 }

@@ -290,7 +290,7 @@ export function CaseList({
   );
   const searching = query.trim() !== '';
   return (
-    <Paper component="section" p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
+    <Box component="section">
         <Stack gap="lg">
           <Box>
             <Group gap="sm" mb={5}>
@@ -398,6 +398,6 @@ export function CaseList({
             </Stack>
           )}
         </Stack>
-    </Paper>
+    </Box>
   );
 }

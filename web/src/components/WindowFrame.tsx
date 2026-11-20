@@ -1,0 +1,70 @@
+import type { ReactNode } from 'react';
+import { APP_VERSION } from '../version';
+import thorLensLogo from '../assets/thor-lens-logo.png';
+import thorLensLogoRetina from '../assets/thor-lens-logo@2x.png';
+import './WindowFrame.css';
+
+// The pieces of the window's frame, which the start page and the views of a
+// case share: the toolbar with the brand, the status bar, and the dot that
+// shows a state. The frame keeps one grey and the content another
+// (theme.ts), so that a view never frames itself.
+
+// The colours a state is reported in (mcpStatus, receiverPresentation).
+type StateTone = 'green' | 'blue' | 'orange' | 'red' | 'gray';
+
+const TONES = new Set<string>(['green', 'blue', 'orange', 'red', 'gray']);
+
+function stateTone(color: string | undefined): StateTone {
+  return color && TONES.has(color) ? (color as StateTone) : 'gray';
+}
+
+// A state's colour as a dot. The state's name stands beside it as text.
+export function StateDot({ color }: { color: string | undefined }) {
+  return <span className="lens-dot" data-tone={stateTone(color)} aria-hidden="true" />;
+}
+
+// The brand and the version on the left of a toolbar.
+export function ToolbarBrand() {
+  return (
+    <div className="lens-toolbar-brand">
+      <img
+        src={thorLensLogo}
+        srcSet={`${thorLensLogo} 1x, ${thorLensLogoRetina} 2x`}
+        width={302}
+        height={94}
+        alt="THOR Lens"
+      />
+      <span className="lens-version">{APP_VERSION}</span>
+    </div>
+  );
+}
+
+export function ToolbarSeparator() {
+  return <span className="lens-toolbar-separator" aria-hidden="true" />;
+}
+
+export interface StatusBarItem {
+  key: string;
+  // The state's colour, when the item reports a state.
+  color?: string;
+  text: string;
+  // An address or a name, in the monospace font.
+  detail?: string;
+}
+
+// The line at the bottom of the window: what the service does right now,
+// whichever view is open.
+export function StatusBar({ items, end }: { items: StatusBarItem[]; end?: ReactNode }) {
+  return (
+    <footer className="lens-statusbar" aria-label="Status">
+      {items.map((item) => (
+        <span key={item.key} className="lens-status-item">
+          {item.color ? <StateDot color={item.color} /> : null}
+          <span>{item.text}</span>
+          {item.detail ? <span className="lens-status-detail">{item.detail}</span> : null}
+        </span>
+      ))}
+      <span className="lens-status-end">{end ?? `THOR Lens ${APP_VERSION}`}</span>
+    </footer>
+  );
+}

@@ -28,7 +28,7 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
     if (!error) return this.props.children;
 
     return (
-      <Box className="setup-page">
+      <Box>
         <Center mih="100vh" p="xl">
           <Alert
             maw={560}

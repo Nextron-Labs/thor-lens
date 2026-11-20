@@ -7,7 +7,6 @@ import {
   Divider,
   Group,
   Loader,
-  Paper,
   ScrollArea,
   SimpleGrid,
   Stack,
@@ -128,7 +127,7 @@ export function ImportSummary({
     : '—';
 
   return (
-    <Paper p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
+    <Box>
       <Stack gap="lg">
         <Group justify="space-between" align="flex-start">
           <Group gap="md" wrap="nowrap">
@@ -268,6 +267,6 @@ export function ImportSummary({
           </Button>
         </Group>
       </Stack>
-    </Paper>
+    </Box>
   );
 }
