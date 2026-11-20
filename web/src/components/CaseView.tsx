@@ -256,15 +256,15 @@ function formatDayKey(event: CaseEvent): string {
 }
 
 function formatDayLabel(dayKey: string): string {
-  if (dayKey === 'untimed') return 'NO TIMELINE TIME';
-  if (dayKey === 'invalid') return 'INVALID TIMESTAMPS';
+  if (dayKey === 'untimed') return 'No timeline time';
+  if (dayKey === 'invalid') return 'Invalid timestamps';
   const date = new Date(`${dayKey}T00:00:00Z`);
   return `${date.toLocaleDateString('en-GB', {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
     timeZone: 'UTC',
-  }).toUpperCase()} UTC`;
+  })} UTC`;
 }
 
 function formatEventClock(event: CaseEvent): string {
@@ -309,19 +309,15 @@ function ObjectTypeIdentity({ objectType }: { objectType: string }) {
     <Box
       aria-hidden="true"
       style={{
-        width: 34,
+        width: 24,
         height: 34,
         flexShrink: 0,
         display: 'grid',
         placeItems: 'center',
         color,
-        border: `1px solid color-mix(in srgb, ${color} 72%, transparent)`,
-        borderRadius: 'var(--mantine-radius-sm)',
-        background: `color-mix(in srgb, ${color} 12%, var(--mantine-color-dark-8))`,
-        boxShadow: `inset 0 0 12px color-mix(in srgb, ${color} 8%, transparent)`,
       }}
     >
-      <TypeIcon size={18} stroke={1.8} />
+      <TypeIcon size={20} stroke={1.8} />
     </Box>
   );
 }
@@ -397,10 +393,10 @@ function CommentBlock({
       px="sm"
       py="xs"
       style={{
+        // Who wrote the comment is in the edge's colour and the name above
+        // the text; the block itself is set into the card.
         borderLeft: `3px solid var(--mantine-color-${color}-5)`,
-        background: isAgent
-          ? 'color-mix(in srgb, var(--mantine-color-forensicBlue-9) 34%, var(--mantine-color-dark-7))'
-          : 'color-mix(in srgb, var(--mantine-color-forensicGreen-9) 30%, var(--mantine-color-dark-7))',
+        background: 'var(--mantine-color-dark-8)',
       }}
     >
       <Group gap={6} mb={4}>
@@ -886,10 +882,9 @@ function CaseEventRow({
       >
         <TypeIcon size={15} stroke={1.8} color={objectTypeColor} aria-hidden="true" style={{ flexShrink: 0 }} />
         <Text
-          className="case-event-row-type"
+          className="case-event-row-type case-event-type"
           size="xs"
-          fw={800}
-          tt="uppercase"
+          fw={600}
           truncate
           title={event.object_type}
           style={{ color: objectTypeColor }}
@@ -1037,10 +1032,11 @@ function CaseEventCard({
         borderBottom: frameBorder,
         borderLeft: `4px solid ${objectTypeColor}`,
         borderRadius: 'var(--mantine-radius-sm)',
+        // The open or checked card has the fill of a selection; the object
+        // type keeps its colour on the left edge.
         background: selected || checked
-          ? `color-mix(in srgb, ${objectTypeColor} 9%, var(--mantine-color-dark-7))`
+          ? 'color-mix(in srgb, var(--mantine-color-forensicBlue-4) 10%, var(--mantine-color-dark-7))'
           : 'var(--mantine-color-dark-7)',
-        boxShadow: selected ? `0 0 20px color-mix(in srgb, ${objectTypeColor} 16%, transparent)` : undefined,
         contentVisibility: 'auto',
         containIntrinsicSize: '0 180px',
       }}
@@ -1050,10 +1046,7 @@ function CaseEventCard({
         wrap="nowrap"
         px="md"
         py="sm"
-        style={{
-          borderBottom: '1px solid var(--mantine-color-dark-5)',
-          background: `color-mix(in srgb, ${objectTypeColor} 5%, transparent)`,
-        }}
+        style={{ borderBottom: '1px solid var(--mantine-color-dark-5)' }}
       >
         <Box style={{ flexShrink: 0 }}>
           <CaseItemCheckbox title={eventTitle} checked={checked} onToggle={onToggleChecked} />
@@ -1069,12 +1062,12 @@ function CaseEventCard({
             <ObjectTypeIdentity objectType={event.object_type} />
             <Stack gap={1} style={{ minWidth: 0 }}>
               <Text
+                className="case-event-type"
                 size="xs"
-                fw={800}
-                tt="uppercase"
+                fw={600}
                 truncate
                 title={event.object_type}
-                style={{ color: objectTypeColor, letterSpacing: '0.08em', lineHeight: 1.15 }}
+                style={{ color: objectTypeColor, lineHeight: 1.15 }}
               >
                 {event.object_type}
               </Text>
@@ -1270,7 +1263,7 @@ function groupLabel(groupKey: string): string {
   if (!groupKey.startsWith('score:')) return formatDayLabel(groupKey);
   const band = groupKey.slice('score:'.length);
   const legend = THOR_SCORE_LEGEND.find((entry) => entry.band === band);
-  return `${THOR_SCORE_BAND_LABELS[band as keyof typeof THOR_SCORE_BAND_LABELS].toUpperCase()} · ${legend?.label ?? ''}`;
+  return `${THOR_SCORE_BAND_LABELS[band as keyof typeof THOR_SCORE_BAND_LABELS]} · ${legend?.label ?? ''}`;
 }
 
 export function CaseView({
@@ -1774,7 +1767,6 @@ export function CaseView({
         // The toolbar's controls must not widen the view past a narrow screen.
         minWidth: 0,
         flexDirection: 'column',
-        background: 'var(--mantine-color-dark-8)',
       }}
     >
       <Box className="case-view-toolbar">
@@ -2204,7 +2196,7 @@ export function CaseView({
           >
             {layout === 'list' ? groupedItems.map((group) => (
               <Box component="section" key={group.groupKey} mb="sm">
-                <Text className="case-event-list-day" size="xs" fw={700} ff="monospace" c="gray.1">
+                <Text className="case-event-list-day" size="xs" fw={600} c="dark.2">
                   {groupLabel(group.groupKey)}
                 </Text>
                 {group.items.map((item) => (
@@ -2228,13 +2220,12 @@ export function CaseView({
                       width: 9,
                       height: 9,
                       borderRadius: '50%',
-                      border: '2px solid var(--mantine-color-forensicBlue-4)',
-                      background: 'var(--mantine-color-dark-8)',
-                      boxShadow: '0 0 10px rgba(18, 205, 244, 0.28)',
+                      border: '2px solid var(--mantine-color-dark-3)',
+                      background: 'var(--mantine-color-dark-7)',
                     }}
                   />
                   <Group gap="sm" wrap="nowrap">
-                    <Text size="xs" fw={700} ff="monospace" c="gray.1" style={{ whiteSpace: 'nowrap' }}>
+                    <Text size="xs" fw={600} c="dark.2" style={{ whiteSpace: 'nowrap' }}>
                       {groupLabel(group.groupKey)}
                     </Text>
                     <Box style={{ height: 1, flex: 1, background: 'var(--mantine-color-dark-5)' }} />
@@ -2286,9 +2277,8 @@ export function CaseView({
                           height: 10,
                           transform: 'translate(-50%, -50%)',
                           borderRadius: '50%',
-                          border: '2px solid var(--mantine-color-dark-8)',
+                          border: '2px solid var(--mantine-color-dark-7)',
                           background: objectTypeColor,
-                          boxShadow: `0 0 10px color-mix(in srgb, ${objectTypeColor} 55%, transparent)`,
                         }}
                       />
                       <Box

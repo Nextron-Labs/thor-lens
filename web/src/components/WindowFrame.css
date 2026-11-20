@@ -354,3 +354,24 @@
 .lens-view-button[aria-current="page"] svg {
   color: var(--mantine-color-forensicBlue-3);
 }
+
+/* A row of a list that selects what the pane beside it shows: no box, and
+   the fill of a selection on the open one. */
+.lens-list-row {
+  display: block;
+  width: 100%;
+  border: 0;
+  border-radius: var(--mantine-radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.lens-list-row:hover {
+  background: color-mix(in srgb, var(--mantine-color-dark-0) 5%, transparent);
+}
+
+.lens-list-row[aria-current="true"] {
+  background: color-mix(in srgb, var(--mantine-color-forensicBlue-4) 18%, transparent);
+}

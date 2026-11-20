@@ -395,7 +395,7 @@ describe('CaseView list', { timeout: 15_000 }, () => {
   it('heads each day of rows with its UTC date', async () => {
     await renderCaseView();
     expect([...document.querySelectorAll('.case-event-list-day')].map((day) => day.textContent))
-      .toEqual(['01 MAR 2024 UTC']);
+      .toEqual(['01 Mar 2024 UTC']);
   });
 
   it('opens the context menu of a row', async () => {

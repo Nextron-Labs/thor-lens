@@ -1,5 +1,6 @@
 import { Badge, Box, Group, ScrollArea, SimpleGrid, Stack, Text } from '@mantine/core';
 import type { ScenarioAnnotationContext, ScenarioInfo, ScenarioLimits } from '../api/types';
+import './WindowFrame.css';
 
 const LIMIT_FIELDS: ReadonlyArray<[keyof ScenarioLimits, string]> = [
   ['max_runtime', 'Runtime'],
@@ -52,25 +53,17 @@ export function ScenarioOverview({ scenario }: { scenario: ScenarioInfo }) {
         </Box>
 
         <Box>
-          <Text size="xs" fw={600} c="dimmed" tt="uppercase" mb="xs">
+          <Text size="xs" fw={600} c="dark.1" mb="xs">
             Safety limits
           </Text>
-          <SimpleGrid cols={{ base: 2, sm: 3 }} spacing="xs">
+          <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="sm">
             {LIMIT_FIELDS.map(([field, label]) => {
               const value = declaredLimit(scenario.limits, field);
               return (
-                <Box
-                  key={field}
-                  p="sm"
-                  style={{
-                    background: 'var(--mantine-color-dark-7)',
-                    border: '1px solid var(--mantine-color-dark-5)',
-                    borderRadius: 'var(--mantine-radius-sm)',
-                  }}
-                >
+                <Box key={field} className="lens-metric">
                   <Text size="xs" c="dimmed">{label}</Text>
                   {value ? (
-                    <Text size="sm" fw={600} ff="monospace">{value}</Text>
+                    <Text size="sm" fw={600}>{value}</Text>
                   ) : (
                     <Text size="sm" c="dimmed">Default</Text>
                   )}
@@ -84,7 +77,7 @@ export function ScenarioOverview({ scenario }: { scenario: ScenarioInfo }) {
         </Box>
 
         <Box>
-          <Text size="xs" fw={600} c="dimmed" tt="uppercase" mb="xs">
+          <Text size="xs" fw={600} c="dark.1" mb="xs">
             Annotation context
           </Text>
           <Group gap="xs">
@@ -101,7 +94,7 @@ export function ScenarioOverview({ scenario }: { scenario: ScenarioInfo }) {
         </Box>
 
         <Box>
-          <Text size="xs" fw={600} c="dimmed" tt="uppercase" mb="xs">
+          <Text size="xs" fw={600} c="dark.1" mb="xs">
             Possible outputs
           </Text>
           {/* Adapted from docs/agents/scenarios.md, "Structured assessment lifecycle".
@@ -122,7 +115,7 @@ export function ScenarioOverview({ scenario }: { scenario: ScenarioInfo }) {
         </Box>
 
         <Box>
-          <Text size="xs" fw={600} c="dimmed" tt="uppercase" mb={4}>
+          <Text size="xs" fw={600} c="dark.1" mb={4}>
             File
           </Text>
           <Text size="xs" ff="monospace" c="dimmed">{scenario.path}</Text>

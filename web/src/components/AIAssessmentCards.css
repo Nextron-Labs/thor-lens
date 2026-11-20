@@ -1,11 +1,7 @@
 .ai-assessment-card {
   padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
   border-left: 3px solid var(--mantine-color-forensicBlue-5);
-  background: color-mix(
-    in srgb,
-    var(--mantine-color-forensicBlue-9) 34%,
-    var(--mantine-color-dark-7)
-  );
+  background: var(--mantine-color-dark-8);
 }
 
 .ai-assessment-card[data-verdict='malicious'] {
