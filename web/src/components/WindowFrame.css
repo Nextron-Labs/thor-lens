@@ -279,6 +279,35 @@
   color: var(--mantine-color-dark-3);
 }
 
+.lens-pane--wide {
+  max-width: 1480px;
+}
+
+/* A figure of a row of figures: a line sets it apart from the one before. */
+.lens-metric {
+  min-width: 0;
+  padding: 1px 0 1px 12px;
+  border-left: 1px solid var(--mantine-color-dark-5);
+}
+
+/* Two sections side by side on a wide window, with a line between them. */
+.lens-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px 32px;
+}
+
+@media (min-width: 80em) {
+  .lens-columns[data-columns="2"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .lens-columns[data-columns="2"] > * + * {
+    padding-left: 32px;
+    border-left: 1px solid var(--mantine-color-dark-5);
+  }
+}
+
 /* A narrow window keeps the tasks as a row above the content. */
 @media (max-width: 48em) {
   .lens-body {

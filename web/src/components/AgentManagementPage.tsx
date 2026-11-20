@@ -10,13 +10,24 @@ import {
   Tabs,
   ScrollArea,
   Stack,
+  Title,
 } from '@mantine/core';
-import { IconAlertCircle, IconPlayerPlay, IconSettings, IconRefresh, IconRobot } from '@tabler/icons-react';
+import {
+  IconAlertCircle,
+  IconChecks,
+  IconHistory,
+  IconListDetails,
+  IconPlayerPlay,
+  IconRefresh,
+  IconRobot,
+  IconSettings,
+} from '@tabler/icons-react';
 import { AgentRunCard } from './AgentRunCard';
 import { AnnotationOnlyRuns } from './AnnotationOnlyRuns';
 import { AgentConfigModal } from './AgentConfigModal';
 import { AgentTaskModal } from './AgentTaskModal';
 import { ScenarioManager } from './ScenarioManager';
+import './WindowFrame.css';
 import { AGENT_RUN_OUTCOMES_MAX, listAgentRuns, getAgentRun, getAgentRunOutcomes } from '../api/agents';
 import type { AgentRun, AgentRunOutcome } from '../api/types';
 import { useAgentsViewMemory } from '../hooks/useAgentsViewMemory';
@@ -39,16 +50,7 @@ function EmptyRuns({
   // "no runs" here would read as an empty history.
   if (unavailable && !loading) return null;
   return (
-    <Stack
-      p="xl"
-      gap="sm"
-      align="center"
-      style={{
-        background: 'var(--mantine-color-dark-7)',
-        borderRadius: 'var(--mantine-radius-md)',
-        textAlign: 'center',
-      }}
-    >
+    <Stack p="xl" gap="sm" align="center" style={{ textAlign: 'center' }}>
       <IconRobot size={30} color="var(--mantine-color-dimmed)" />
       <Box>
         <Text size="sm" fw={600}>{loading ? 'Checking agent runs…' : title}</Text>
@@ -402,223 +404,222 @@ export function AgentManagementPage({ onAnnotationsChanged, onViewRunInCase }: A
     totalComments: runs.reduce((sum, r) => sum + (r.stats?.comments_added || 0), 0),
   };
 
+  // The run lists and the scenarios are the rows of the view's sidebar.
+  const section = (value: string, icon: React.ReactNode, label: string, count?: number) => (
+    <Tabs.Tab value={value} leftSection={<span className="lens-source-icon">{icon}</span>}>
+      <span className="lens-source-label">
+        <span>{label}</span>
+        {count !== undefined ? <span className="lens-source-trail">{count}</span> : null}
+      </span>
+    </Tabs.Tab>
+  );
+
   return (
-    <Box style={{ flex: 1, display: 'flex', flexDirection: 'column', background: 'var(--mantine-color-dark-8)', minHeight: 0, overflow: 'hidden' }}>
-      {/* Header */}
-      <Box
-        p="md"
-        style={{
-          background: 'var(--mantine-color-dark-7)',
-          borderBottom: '1px solid var(--mantine-color-dark-5)',
-        }}
-      >
-        <Group justify="space-between" align="center" wrap="wrap">
-          <Box>
-            <Text component="h2" size="lg" fw={600} mb={4}>
-              Agent Management
-            </Text>
-            <Group gap="md" mt="xs">
-              <Group gap="xs">
-                <Badge color="forensicBlue" variant="light">
-                  {stats.active} Active
-                </Badge>
-                <Badge color="forensicGreen" variant="light">
-                  {stats.completed} Completed
-                </Badge>
-                {stats.partial > 0 && (
-                  <Badge color="orange" variant="light">
-                    {stats.partial} Partial
+    // Only the open run list is mounted, so each run has one card and one
+    // poll. The scenario editor stays mounted to keep unsaved YAML. The open
+    // tab is kept in the view's memory across view switches.
+    <Tabs
+      className="lens-body"
+      classNames={{ list: 'lens-source-list', tab: 'lens-source-item' }}
+      styles={{
+        tab: { fontWeight: 'inherit' },
+        panel: { flex: 1, minHeight: 0, overflow: 'hidden' },
+      }}
+      orientation="vertical"
+      unstyled
+      value={tab}
+      onChange={(value) => {
+        const next = value ?? 'active';
+        setTab(next);
+        viewMemory.tab = next;
+      }}
+      keepMounted={false}
+    >
+      <nav className="lens-sidebar" aria-label="Agents">
+        <Tabs.List aria-label="Agent runs and scenarios">
+          {section('active', <IconPlayerPlay size={15} />, 'Active', activeRuns.length)}
+          {section('completed', <IconChecks size={15} />, 'Finished', finishedRuns.length)}
+          {section('all', <IconHistory size={15} />, 'All')}
+          {section('scenarios', <IconListDetails size={15} />, 'Scenarios')}
+        </Tabs.List>
+      </nav>
+
+      <Box style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+        {/* Header */}
+        <Box
+          px="lg"
+          py="sm"
+          style={{ borderBottom: '1px solid var(--mantine-color-dark-5)' }}
+        >
+          <Group justify="space-between" align="center" wrap="wrap">
+            <Box>
+              <Title order={2} size="h3">
+                Agent Management
+              </Title>
+              <Group gap="md" mt={4}>
+                <Group gap="md">
+                  <Badge color="forensicBlue" variant="light">
+                    {stats.active} Active
                   </Badge>
-                )}
-                {stats.failed > 0 && (
-                  <Badge color="forensicRed" variant="light">
-                    {stats.failed} Failed
+                  <Badge color="forensicGreen" variant="light">
+                    {stats.completed} Completed
                   </Badge>
-                )}
+                  {stats.partial > 0 && (
+                    <Badge color="orange" variant="light">
+                      {stats.partial} Partial
+                    </Badge>
+                  )}
+                  {stats.failed > 0 && (
+                    <Badge color="forensicRed" variant="light">
+                      {stats.failed} Failed
+                    </Badge>
+                  )}
+                </Group>
+                <Text size="xs" c="dimmed">
+                  {stats.totalTags} tags, {stats.totalComments} comments applied
+                </Text>
               </Group>
-              <Text size="xs" c="dimmed">
-                {stats.totalTags} tags, {stats.totalComments} comments applied
-              </Text>
+            </Box>
+            <Group gap="xs">
+              <Button
+                leftSection={<IconRefresh size={14} />}
+                variant="default"
+                size="xs"
+                onClick={() => void refresh()}
+                loading={loading || refreshing}
+              >
+                Refresh
+              </Button>
+              <Button
+                leftSection={<IconSettings size={14} />}
+                variant="default"
+                size="xs"
+                onClick={() => setConfigModalOpen(true)}
+              >
+                Configure LLM
+              </Button>
+              <Button
+                leftSection={<IconPlayerPlay size={14} />}
+                color="forensicBlue"
+                size="xs"
+                onClick={() => setTaskModalOpen(true)}
+              >
+                Start Agent
+              </Button>
             </Group>
-          </Box>
-          <Group gap="xs">
-            <Button
-              leftSection={<IconRefresh size={14} />}
-              variant="subtle"
-              color="gray"
-              size="xs"
-              onClick={() => void refresh()}
-              loading={loading || refreshing}
-            >
-              Refresh
-            </Button>
-            <Button
-              leftSection={<IconSettings size={14} />}
-              variant="subtle"
-              color="gray"
-              size="xs"
-              onClick={() => setConfigModalOpen(true)}
-            >
-              Configure LLM
-            </Button>
-            <Button
-              leftSection={<IconPlayerPlay size={14} />}
-              color="forensicBlue"
-              size="xs"
-              onClick={() => setTaskModalOpen(true)}
-            >
-              Start Agent
-            </Button>
           </Group>
-        </Group>
-      </Box>
+        </Box>
 
-      {loadError && (
-        <Alert
-          mx="md"
-          mt="md"
-          color="forensicRed"
-          variant="light"
-          icon={<IconAlertCircle size={16} />}
-          title="Agent runs could not be loaded"
-        >
-          <Group justify="space-between" gap="sm">
-            <Text size="xs">
-              {loadError}
-              {runs.length > 0 ? ' The list shows the runs from the last successful load.' : ''}
-            </Text>
-            <Button size="compact-xs" color="forensicRed" onClick={retryLoadRuns} loading={loading}>
-              Retry
-            </Button>
-          </Group>
-        </Alert>
-      )}
+        {loadError && (
+          <Alert
+            mx="lg"
+            mt="md"
+            color="forensicRed"
+            variant="light"
+            icon={<IconAlertCircle size={16} />}
+            title="Agent runs could not be loaded"
+          >
+            <Group justify="space-between" gap="sm">
+              <Text size="xs">
+                {loadError}
+                {runs.length > 0 ? ' The list shows the runs from the last successful load.' : ''}
+              </Text>
+              <Button size="compact-xs" color="forensicRed" onClick={retryLoadRuns} loading={loading}>
+                Retry
+              </Button>
+            </Group>
+          </Alert>
+        )}
 
-      {/* Main content */}
-      <Box style={{ flex: 1, overflow: 'hidden' }}>
-        {/* Only the open run list is mounted, so each run has one card and
-            one poll. The scenario editor stays mounted to keep unsaved YAML.
-            The open tab is kept in the view's memory across view switches. */}
-        <Tabs
-          value={tab}
-          onChange={(value) => {
-            const next = value ?? 'active';
-            setTab(next);
-            viewMemory.tab = next;
-          }}
-          keepMounted={false}
-          styles={{
-            root: { height: '100%', display: 'flex', flexDirection: 'column' },
-            panel: { flex: 1, overflow: 'hidden' },
-          }}
-        >
-          <Box px="md" pt="md" style={{ borderBottom: '1px solid var(--mantine-color-dark-5)' }}>
-            <Tabs.List>
-              <Tabs.Tab value="active" rightSection={<Badge size="xs" variant="filled">{activeRuns.length}</Badge>}>
-                Active
-              </Tabs.Tab>
-              <Tabs.Tab value="completed" rightSection={<Badge size="xs" variant="filled">{finishedRuns.length}</Badge>}>
-                Finished
-              </Tabs.Tab>
-              <Tabs.Tab value="all">
-                All
-              </Tabs.Tab>
-              <Tabs.Tab value="scenarios">
-                Scenarios
-              </Tabs.Tab>
-            </Tabs.List>
-          </Box>
+        <Tabs.Panel value="active">
+          <ScrollArea h="100%" p="lg">
+            {activeRuns.length === 0 ? (
+              <EmptyRuns
+                title="No agents are running"
+                description="Choose a scenario to start a bounded investigation and annotate the case."
+                loading={loading}
+                unavailable={historyUnavailable}
+                onStart={() => setTaskModalOpen(true)}
+              />
+            ) : (
+              <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
+                {activeRuns.map((run) => (
+                  <AgentRunCard
+                    key={run.run_id}
+                    run={run}
+                    {...outcomeProps(run.run_id)}
+                    onStop={loadRuns}
+                    onDelete={loadRuns}
+                    onAnnotationsReverted={handleAnnotationsReverted}
+                    onViewInCase={onViewRunInCase}
+                  />
+                ))}
+              </SimpleGrid>
+            )}
+          </ScrollArea>
+        </Tabs.Panel>
 
-          <Tabs.Panel value="active">
-            <ScrollArea h="100%" p="md">
-              {activeRuns.length === 0 ? (
-                <EmptyRuns
-                  title="No agents are running"
-                  description="Choose a scenario to start a bounded investigation and annotate the case."
-                  loading={loading}
-                  unavailable={historyUnavailable}
-                  onStart={() => setTaskModalOpen(true)}
-                />
-              ) : (
-                <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
-                  {activeRuns.map((run) => (
-                    <AgentRunCard
-                      key={run.run_id}
-                      run={run}
-                      {...outcomeProps(run.run_id)}
-                      onStop={loadRuns}
-                      onDelete={loadRuns}
-                      onAnnotationsReverted={handleAnnotationsReverted}
-                      onViewInCase={onViewRunInCase}
-                    />
-                  ))}
-                </SimpleGrid>
-              )}
-            </ScrollArea>
-          </Tabs.Panel>
+        <Tabs.Panel value="completed">
+          <ScrollArea h="100%" p="lg">
+            {finishedRuns.length === 0 ? (
+              <EmptyRuns
+                title="No finished runs yet"
+                description="Completed, partial, cancelled, and failed investigations will appear here."
+                loading={loading}
+                unavailable={historyUnavailable}
+                onStart={() => setTaskModalOpen(true)}
+              />
+            ) : (
+              <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
+                {finishedRuns.map((run) => (
+                  <AgentRunCard
+                    key={run.run_id}
+                    run={run}
+                    {...outcomeProps(run.run_id)}
+                    onDelete={loadRuns}
+                    onAnnotationsReverted={handleAnnotationsReverted}
+                    onViewInCase={onViewRunInCase}
+                  />
+                ))}
+              </SimpleGrid>
+            )}
+            <LoadMoreRuns hasMore={hasMoreRuns} loading={loadingMore} error={loadMoreError} onLoadMore={() => void loadMoreRuns()} />
+          </ScrollArea>
+        </Tabs.Panel>
 
-          <Tabs.Panel value="completed">
-            <ScrollArea h="100%" p="md">
-              {finishedRuns.length === 0 ? (
-                <EmptyRuns
-                  title="No finished runs yet"
-                  description="Completed, partial, cancelled, and failed investigations will appear here."
-                  loading={loading}
-                  unavailable={historyUnavailable}
-                  onStart={() => setTaskModalOpen(true)}
-                />
-              ) : (
-                <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
-                  {finishedRuns.map((run) => (
-                    <AgentRunCard
-                      key={run.run_id}
-                      run={run}
-                      {...outcomeProps(run.run_id)}
-                      onDelete={loadRuns}
-                      onAnnotationsReverted={handleAnnotationsReverted}
-                      onViewInCase={onViewRunInCase}
-                    />
-                  ))}
-                </SimpleGrid>
-              )}
-              <LoadMoreRuns hasMore={hasMoreRuns} loading={loadingMore} error={loadMoreError} onLoadMore={() => void loadMoreRuns()} />
-            </ScrollArea>
-          </Tabs.Panel>
+        <Tabs.Panel value="all">
+          <ScrollArea h="100%" p="lg">
+            {runs.length === 0 ? (
+              <EmptyRuns
+                title="No agent history"
+                description="Start an agent to investigate and annotate case evidence."
+                loading={loading}
+                unavailable={historyUnavailable}
+                onStart={() => setTaskModalOpen(true)}
+              />
+            ) : (
+              <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
+                {runs.map((run) => (
+                  <AgentRunCard
+                    key={run.run_id}
+                    run={run}
+                    {...outcomeProps(run.run_id)}
+                    onStop={loadRuns}
+                    onDelete={loadRuns}
+                    onAnnotationsReverted={handleAnnotationsReverted}
+                    onViewInCase={onViewRunInCase}
+                  />
+                ))}
+              </SimpleGrid>
+            )}
+            <LoadMoreRuns hasMore={hasMoreRuns} loading={loadingMore} error={loadMoreError} onLoadMore={() => void loadMoreRuns()} />
+            <AnnotationOnlyRuns reloadKey={runs} onAnnotationsReverted={handleAnnotationsReverted} />
+          </ScrollArea>
+        </Tabs.Panel>
 
-          <Tabs.Panel value="all">
-            <ScrollArea h="100%" p="md">
-              {runs.length === 0 ? (
-                <EmptyRuns
-                  title="No agent history"
-                  description="Start an agent to investigate and annotate case evidence."
-                  loading={loading}
-                  unavailable={historyUnavailable}
-                  onStart={() => setTaskModalOpen(true)}
-                />
-              ) : (
-                <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
-                  {runs.map((run) => (
-                    <AgentRunCard
-                      key={run.run_id}
-                      run={run}
-                      {...outcomeProps(run.run_id)}
-                      onStop={loadRuns}
-                      onDelete={loadRuns}
-                      onAnnotationsReverted={handleAnnotationsReverted}
-                      onViewInCase={onViewRunInCase}
-                    />
-                  ))}
-                </SimpleGrid>
-              )}
-              <LoadMoreRuns hasMore={hasMoreRuns} loading={loadingMore} error={loadMoreError} onLoadMore={() => void loadMoreRuns()} />
-              <AnnotationOnlyRuns reloadKey={runs} onAnnotationsReverted={handleAnnotationsReverted} />
-            </ScrollArea>
-          </Tabs.Panel>
-
-          <Tabs.Panel value="scenarios" keepMounted>
-            <ScenarioManager />
-          </Tabs.Panel>
-        </Tabs>
+        <Tabs.Panel value="scenarios" keepMounted>
+          <ScenarioManager />
+        </Tabs.Panel>
       </Box>
 
       {/* Modals */}
@@ -633,6 +634,6 @@ export function AgentManagementPage({ onAnnotationsChanged, onViewRunInCase }: A
         onStart={loadRuns}
         runs={runs}
       />
-    </Box>
+    </Tabs>
   );
 }

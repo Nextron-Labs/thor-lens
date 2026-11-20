@@ -1,15 +1,15 @@
-import { Badge, Box, Group, Paper, Stack, Text, ThemeIcon } from '@mantine/core';
+import { Badge, Box, Group, Stack, Text } from '@mantine/core';
 import { IconAlertTriangle } from '@tabler/icons-react';
 import { CopyField } from './CopyField';
 import { Disclosure } from './Disclosure';
 
 // One place where something connects to this service: the network receiver
-// for THOR scans, or MCP for AI clients. It shows the address to connect to,
+// for THOR scans, or MCP for AI clients. It is a section of its view, not a
+// box of its own, and shows the address to connect to,
 // whether it answers, and one line of what matters about it; figures and
 // settings open under Details.
 export function ConnectionCard({
   icon,
-  color = 'forensicBlue',
   title,
   headingId,
   status,
@@ -26,7 +26,6 @@ export function ConnectionCard({
   details,
 }: {
   icon: React.ReactNode;
-  color?: string;
   title: string;
   headingId: string;
   status?: { label: string; color: string };
@@ -48,12 +47,12 @@ export function ConnectionCard({
   details?: React.ReactNode;
 }) {
   return (
-    <Paper component="section" p="md" bg="dark.7" withBorder aria-labelledby={headingId}>
+    <Box component="section" aria-labelledby={headingId}>
       <Stack gap="sm">
         <Group justify="space-between" align="center" gap="md" wrap="nowrap">
-          <Group gap="sm" wrap="nowrap">
-            <ThemeIcon variant="light" color={color} size="lg">{icon}</ThemeIcon>
-            <Text id={headingId} fw={700}>{title}</Text>
+          <Group gap={8} wrap="nowrap">
+            <Box c="dark.2" style={{ display: 'flex' }} aria-hidden="true">{icon}</Box>
+            <Text id={headingId} fw={600}>{title}</Text>
           </Group>
           {status ? <Badge variant="light" color={status.color}>{status.label}</Badge> : null}
         </Group>
@@ -85,6 +84,6 @@ export function ConnectionCard({
           <Disclosure label={detailsLabel} actions={actions ?? <span />}>{details}</Disclosure>
         ) : actions}
       </Stack>
-    </Paper>
+    </Box>
   );
 }

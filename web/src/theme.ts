@@ -198,14 +198,24 @@ export const theme = createTheme({
           : {},
       }),
     },
-    // A badge is a label, in the case its text is written in, with the
-    // corners of a control. A filled badge in a score colour glows in that
+    // A filled badge is a label, in the case its text is written in, with
+    // the corners of a control. A filled badge in a score colour glows in that
     // colour: the score is the signal of these pages, and the only thing on
     // them that glows.
     Badge: {
       defaultProps: {
         radius: 'xs',
       },
+      // A light or outlined badge names a state or a kind: it is drawn as a
+      // dot in its colour with the name beside it (index.css), and a grey
+      // one as its name alone. A badge that is a control keeps its shape.
+      classNames: (_theme: unknown, props: { color?: string; variant?: string; component?: unknown; onClick?: unknown }) => ({
+        root: (props.variant === 'light' || props.variant === 'outline') && !props.component && !props.onClick
+          ? isNeutralColor(props.color) && props.color !== 'forensicBlue'
+            ? 'lens-label lens-label--plain'
+            : 'lens-label'
+          : undefined,
+      }),
       styles: (_theme: unknown, props: { color?: string; variant?: string }) => ({
         root: {
           letterSpacing: 0,

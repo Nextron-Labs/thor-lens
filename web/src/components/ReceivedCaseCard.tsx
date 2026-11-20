@@ -6,7 +6,6 @@ import {
   Button,
   Group,
   Loader,
-  Paper,
   SimpleGrid,
   Stack,
   Text,
@@ -109,14 +108,7 @@ export function ReceivedCaseCard({
   } = view;
 
   return (
-    <Paper
-      component="section"
-      p={{ base: 'sm', sm: 'md' }}
-      bg="dark.7"
-      withBorder
-      aria-labelledby="network-received-case-heading"
-      style={{ borderTop: '2px solid var(--mantine-color-forensicPurple-6)' }}
-    >
+    <Box component="section" aria-labelledby="network-received-case-heading">
       <Stack gap="md">
         <Group justify="space-between" align="flex-start" wrap="wrap">
           <Box
@@ -124,12 +116,13 @@ export function ReceivedCaseCard({
             tabIndex={state === 'published' || state === 'finalization_failed' ? -1 : undefined}
             style={{ minWidth: 0 }}
           >
-            <Text tt="uppercase" size="xs" fw={700} c="forensicPurple.3" lts="0.06em">
+            <Text size="xs" c="dimmed">
               Received case
             </Text>
             <Text
               id="network-received-case-heading"
-              fw={700}
+              size="md"
+              fw={600}
               mt={2}
               truncate
               title={snapshot.case_name || 'Incoming THOR evidence'}
@@ -216,8 +209,7 @@ export function ReceivedCaseCard({
               >
                 <span>
                   <Button
-                    variant="light"
-                    color="forensicPurple"
+                    variant="default"
                     leftSection={<IconFolderOpen size={14} />}
                     loading={openingCase}
                     disabled={!canOpenReceivedCase}
@@ -407,6 +399,6 @@ export function ReceivedCaseCard({
           </Alert>
         ) : null}
       </Stack>
-    </Paper>
+    </Box>
   );
 }

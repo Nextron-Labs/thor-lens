@@ -108,6 +108,63 @@ a[href] {
   cursor: pointer;
 }
 
+/* A state or a kind: a dot in its colour and its name beside it, as a tag
+   has in a desktop application. An icon in the label stands for the dot. */
+.lens-label {
+  display: inline-flex;
+  height: auto;
+  padding: 0;
+  overflow: visible;
+  border-color: transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--mantine-color-dark-1);
+  font-size: max(var(--badge-fz), 11px);
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.lens-label::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--badge-color);
+}
+
+.lens-label--plain {
+  color: var(--mantine-color-dark-2);
+}
+
+.lens-label--plain::before,
+.lens-label[data-with-left-section]::before {
+  display: none;
+}
+
+.lens-label .mantine-Badge-section {
+  color: var(--badge-color);
+}
+
+/* An icon that names a section stands beside the section's title without a
+   tile of its own. */
+.mantine-ThemeIcon-root[data-variant="light"] {
+  width: auto;
+  min-width: 0;
+  height: auto;
+  min-height: 0;
+  background: transparent;
+  color: var(--mantine-color-dark-2);
+}
+
+/* The head of a list's column is small and grey. */
+.mantine-Table-th {
+  color: var(--mantine-color-dark-2);
+  font-size: 11px;
+  font-weight: 500;
+}
+
 /* A box with an edge is drawn with the line between regions, and a field is
    set into its surface. */
 .mantine-Paper-root[data-with-border],

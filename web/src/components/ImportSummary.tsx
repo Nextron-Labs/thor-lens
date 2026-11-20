@@ -36,7 +36,7 @@ interface SummaryMetricProps {
 // An import figure: a large tile whose value wraps rather than ending in an
 // ellipsis.
 export function SummaryMetric({ label, value, color = 'forensicBlue' }: SummaryMetricProps) {
-  return <Metric label={label} value={value} valueColor={color} size="xl" bg="dark.7" wrap />;
+  return <Metric label={label} value={value} valueColor={color} size="xl" wrap />;
 }
 
 function DiagnosticEntry({ diagnostic, index }: { diagnostic: ImportDiagnostic; index: number }) {

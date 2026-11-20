@@ -87,8 +87,8 @@ export function LiveCaseStatus({
         px="md"
         py={7}
         style={{
-          background: 'color-mix(in srgb, var(--mantine-color-green-9) 20%, var(--mantine-color-dark-8))',
-          borderBottom: '1px solid color-mix(in srgb, var(--mantine-color-green-7) 42%, var(--mantine-color-dark-5))',
+          background: 'var(--mantine-color-dark-6)',
+          borderBottom: '1px solid var(--mantine-color-dark-5)',
         }}
         aria-label="Complete host coverage with retained scan attempts"
       >
@@ -122,8 +122,8 @@ export function LiveCaseStatus({
         px="md"
         py={7}
         style={{
-          background: 'color-mix(in srgb, var(--mantine-color-orange-9) 24%, var(--mantine-color-dark-8))',
-          borderBottom: '1px solid color-mix(in srgb, var(--mantine-color-orange-7) 48%, var(--mantine-color-dark-5))',
+          background: 'var(--mantine-color-dark-6)',
+          borderBottom: '1px solid var(--mantine-color-dark-5)',
         }}
         aria-label="Partial case coverage"
       >
@@ -146,7 +146,7 @@ export function LiveCaseStatus({
               {retainedAttempts} incomplete {retainedAttempts === 1 ? 'attempt' : 'attempts'} retained
             </Text>
           ) : null}
-          <Text size="xs" c="orange.2" fw={600}>
+          <Text size="xs" fw={600}>
             Missing findings are not negative evidence.
           </Text>
         </Group>
@@ -161,8 +161,8 @@ export function LiveCaseStatus({
         px="md"
         py={7}
         style={{
-          background: 'color-mix(in srgb, var(--mantine-color-cyan-9) 28%, var(--mantine-color-dark-8))',
-          borderBottom: '1px solid color-mix(in srgb, var(--mantine-color-cyan-7) 50%, var(--mantine-color-dark-5))',
+          background: 'var(--mantine-color-dark-6)',
+          borderBottom: '1px solid var(--mantine-color-dark-5)',
         }}
         aria-label="Live case status"
       >
@@ -197,7 +197,7 @@ export function LiveCaseStatus({
                   {formatCount(materializedRecords)} records available
                 </Text>
               ) : null}
-              <Text size="xs" c="cyan.2" fw={600}>
+              <Text size="xs" fw={600}>
                 Additional findings may appear.
               </Text>
             </Group>
@@ -206,8 +206,7 @@ export function LiveCaseStatus({
           {lifecycle === 'open' ? (
             <Button
               size="compact-xs"
-              variant="light"
-              color="cyan"
+              variant="default"
               loading={reviewPending}
               onClick={() => void openReceiverReview()}
             >
