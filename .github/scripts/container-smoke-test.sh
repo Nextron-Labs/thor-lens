@@ -72,16 +72,17 @@ start_container
 docker exec "${name}" thorlens-agents --version | grep --fixed-strings 'thorlens-agents version' >/dev/null ||
   fail "thorlens-agents is not in the image"
 
-# The first start writes the access token and shows it once.
+# The first start writes the access token and shows it once, in the part of
+# the start output that is about the token.
 token="$(docker exec "${name}" cat /data/config/auth-token)"
 [[ "${#token}" -ge 40 ]] || fail "the generated access token is shorter than 40 characters"
 banner="$(docker logs "${name}" 2>&1)"
-grep --fixed-strings --line-regexp "       ${token}" <<<"${banner}" >/dev/null ||
-  fail "the start banner does not show the new access token on a line of its own"
-grep --fixed-strings "Access token (new, shown only this once):" <<<"${banner}" >/dev/null ||
-  fail "the start banner does not say that the token is new"
-grep --fixed-strings "Browser:   open the URL and paste the token on the sign-in page" <<<"${banner}" >/dev/null ||
-  fail "the start banner does not say how a browser presents the token"
+grep --fixed-strings --line-regexp "  ${token}" <<<"${banner}" >/dev/null ||
+  fail "the start output does not show the new access token on a line of its own"
+grep --fixed-strings "New token, kept in /data/config/auth-token." <<<"${banner}" >/dev/null ||
+  fail "the start output does not say that the token is new and where it is kept"
+grep --fixed-strings "It is the password of this service. There is no user name." <<<"${banner}" >/dev/null ||
+  fail "the start output does not say how the token is presented"
 
 [[ "$(http_status "${base}/")" == 401 ]] || fail "the web interface answers without the access token"
 [[ "$(http_status "${base}/api/app-state")" == 401 ]] || fail "the API answers without the access token"
@@ -148,7 +149,12 @@ wait_for "MCP search_events to return the received finding" found_by_mcp
 docker rm -f "${name}" >/dev/null
 start_container
 [[ "$(docker exec "${name}" cat /data/config/auth-token)" == "${token}" ]] || fail "a restart changed the access token"
-docker logs "${name}" 2>&1 | grep --fixed-strings "${token}" >/dev/null && fail "a later start shows the access token"
+later="$(docker logs "${name}" 2>&1)"
+grep --fixed-strings "${token}" <<<"${later}" >/dev/null && fail "a later start shows the access token"
+show="$(sed -n 's/^  Show it  *//p' <<<"${later}")"
+[[ "${show}" == "docker exec "*" cat /data/config/auth-token" ]] ||
+  fail "a later start does not name the command that shows the access token"
+[[ "$(${show})" == "${token}" ]] || fail "the command a later start names does not show the access token"
 [[ "$(http_status --header "${authorization}" "${base}/api/app-state")" == 200 ]] ||
   fail "the access token no longer works after a restart"
 wait_for "the receiver case to open again after a restart" case_is_active
