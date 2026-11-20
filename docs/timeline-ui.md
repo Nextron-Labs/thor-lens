@@ -238,9 +238,11 @@ requests because the case changed.
 The evidence table supports:
 
 - case-insensitive text search across object IDs, normalized titles and
-  entities, raw object data, and source/reference paths (type a path as it
-  reads, `C:\Windows\cmd.exe`: the raw data also matches it with the
-  backslashes JSON doubles);
+  entities, raw object data, detection reasons, and source/reference paths.
+  A rule name, an indicator's title or a matched string finds the events it
+  is a reason of. A complete event ID finds that event, and a complete scan
+  ID the events of that scan. Type a path as it reads, `C:\Windows\cmd.exe`:
+  the raw data also matches it with the backslashes JSON doubles;
 - object-type, time-kind, and timestamp-basis include/exclude filters;
 - separate filters for assessment evidence and scan activity;
 - counted hostname filtering in multi-host cases;

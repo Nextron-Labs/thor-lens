@@ -1938,31 +1938,46 @@ func rawJSONTextMatch(column string, textArg, encodedArg int) string {
 	return fmt.Sprintf("contains(lower(%s), lower($%d)) OR contains(lower(%s), lower($%d))", column, textArg, column, encodedArg)
 }
 
+// searchRawColumns are the raw JSON columns the text search reads besides the
+// object ID, the title, the entity and the two identifiers: the object, its detection reasons (the
+// names of the rules and indicators that matched, their descriptions and the
+// matched strings) and its references.
+var searchRawColumns = []string{"raw_object", "COALESCE(raw_reasons, '')", "COALESCE(raw_references, '')"}
+
 func appendSearchFilter(query string, args []interface{}, argNum int, search string) (string, []interface{}, int) {
 	if search == "" {
 		return query, args, argNum
 	}
 
 	searchPattern := containsLikePattern(search)
+	tests := make([]string, 0, 4+len(searchRawColumns))
+	for _, column := range []string{"object_id", "title", "entity"} {
+		tests = append(tests, fmt.Sprintf("%s ILIKE $%d ESCAPE '~'", column, argNum))
+		args = append(args, searchPattern)
+		argNum++
+	}
+	// The event ID and the scan ID match only as a whole. Both are short
+	// random strings, so a part of one would match by chance: a search for
+	// the Windows event 4688 would list the rows whose event ID holds those
+	// digits, and a word would list every event of a scan whose ID holds it.
+	tests = append(tests, fmt.Sprintf("lower($%d) IN (lower(event_id), lower(COALESCE(scan_id, '')))", argNum))
+	args = append(args, search)
+	argNum++
 	// A path such as C:\Windows is stored as C:\\Windows inside the raw
 	// JSON, so the raw columns also match the term as JSON writes it.
-	if encoded, differs := rawJSONText(search); differs {
-		query += fmt.Sprintf(
-			" AND (object_id ILIKE $%d ESCAPE '~' OR title ILIKE $%d ESCAPE '~' OR entity ILIKE $%d ESCAPE '~' OR %s OR %s)",
-			argNum, argNum+1, argNum+2,
-			rawJSONTextMatch("raw_object", argNum+3, argNum+4),
-			rawJSONTextMatch("COALESCE(raw_references, '')", argNum+5, argNum+6),
-		)
-		args = append(args, searchPattern, searchPattern, searchPattern, search, encoded, search, encoded)
-		return query, args, argNum + 7
+	encoded, differs := rawJSONText(search)
+	for _, column := range searchRawColumns {
+		if differs {
+			tests = append(tests, rawJSONTextMatch(column, argNum, argNum+1))
+			args = append(args, search, encoded)
+			argNum += 2
+			continue
+		}
+		tests = append(tests, fmt.Sprintf("%s ILIKE $%d ESCAPE '~'", column, argNum))
+		args = append(args, searchPattern)
+		argNum++
 	}
-
-	query += fmt.Sprintf(
-		" AND (object_id ILIKE $%d ESCAPE '~' OR title ILIKE $%d ESCAPE '~' OR entity ILIKE $%d ESCAPE '~' OR raw_object ILIKE $%d ESCAPE '~' OR COALESCE(raw_references, '') ILIKE $%d ESCAPE '~')",
-		argNum, argNum+1, argNum+2, argNum+3, argNum+4,
-	)
-	args = append(args, searchPattern, searchPattern, searchPattern, searchPattern, searchPattern)
-	return query, args, argNum + 5
+	return query + " AND (" + strings.Join(tests, " OR ") + ")", args, argNum
 }
 
 func escapeLike(value string) string {

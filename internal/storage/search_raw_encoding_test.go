@@ -117,8 +117,8 @@ func TestSearchPlainTermIsUnchanged(t *testing.T) {
 
 	// A term that JSON writes as it is binds only the plain pattern, as
 	// before: one per searched column and one per excluded column.
-	if _, args, next := appendSearchFilter("", nil, 1, "powershell"); len(args) != 5 || next != 6 {
-		t.Errorf("search binds %d arguments up to $%d, want 5 up to $6", len(args), next-1)
+	if _, args, next := appendSearchFilter("", nil, 1, "powershell"); len(args) != 7 || next != 8 {
+		t.Errorf("search binds %d arguments up to $%d, want 7 up to $7", len(args), next-1)
 	}
 	if _, args, next := appendExclusionFilter("", nil, 1, []string{"powershell"}); len(args) != 3 || next != 4 {
 		t.Errorf("exclusion binds %d arguments up to $%d, want 3 up to $4", len(args), next-1)

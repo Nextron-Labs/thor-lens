@@ -16,7 +16,7 @@ import (
 
 // textSearchDescription describes the query argument of the tools that run
 // search_events' text search.
-const textSearchDescription = "Text search on object IDs, titles, entities, raw object data, and source/reference paths (case-insensitive)"
+const textSearchDescription = "Text search on object IDs, titles, entities, raw object data, detection reasons (rule and indicator names, matched strings), and source/reference paths (case-insensitive); a whole event ID or scan ID also matches"
 
 // registerQueryTools registers event query tools
 func (h *Handler) registerQueryTools() {
