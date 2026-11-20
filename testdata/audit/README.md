@@ -18,7 +18,7 @@ It may be used to:
 - import a realistic case for development, manual tests, demonstrations and
   performance measurements;
 - make the screenshots and examples in this repository's documentation (the
-  README's screenshots come from it);
+  README's timeline and Case review screenshots come from it);
 - derive small committed fixtures: copy only the records a test needs and
   review them as [`docs/test-data.md`](../../docs/test-data.md) describes.
 
