@@ -177,19 +177,19 @@ a[href] {
 }
 
 .json-key {
-  color: #80ebff;
+  color: #92dff2;
 }
 
 .json-string {
-  color: #a9ff82;
+  color: #b3e8b3;
 }
 
 .json-number {
-  color: #ffd21f;
+  color: #edd18f;
 }
 
 .json-boolean {
-  color: #df99ff;
+  color: #d9b7f4;
 }
 
 .json-null {

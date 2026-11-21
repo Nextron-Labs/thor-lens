@@ -95,8 +95,10 @@ describe('THOR score palette', () => {
       const [from, to] = hueRange[band];
       expect(hue, band).toBeGreaterThanOrEqual(from);
       expect(hue, band).toBeLessThanOrEqual(to);
-      // Vivid, not pastel.
-      expect(chroma, band).toBeGreaterThan(0.15);
+      // A pastel: light, with enough chroma to be a colour and no more.
+      expect(chroma, band).toBeGreaterThanOrEqual(0.09);
+      expect(chroma, band).toBeLessThanOrEqual(0.15);
+      expect(oklch(bandHex(band)).lightness, band).toBeGreaterThanOrEqual(0.7);
     }
   });
 

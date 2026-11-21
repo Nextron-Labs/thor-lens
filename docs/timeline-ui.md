@@ -381,8 +381,8 @@ log shows THOR's level in the color of its band. THOR writes an Alert only when
 one reason scores at least 80, so a record that weaker reasons score above 80
 is a Warning in the Level column and in the Alert band. The **Min score**
 shortcuts are the band starts; the slider moves one point at a time, and any
-other minimum works as before. The host strip and its legend use magenta,
-lavender, mint, and pale yellow, with a light gray for **Other**: each sits
+other minimum works as before. The host strip and its legend use plum, pale
+lavender, steel teal, and olive, with a light gray for **Other**: each sits
 between two score colors and none comes near one. A host keeps its color when
 another host joins the breakdown.
 

@@ -206,8 +206,8 @@ describe('CaseView card selection', { timeout: 15_000 }, () => {
     const warnings = consoleError.mock.calls.map(([message, ...args]) => String(message)
       .replace(/%s/g, () => String(args.shift() ?? ''))
       .split('\n')[0]);
-    // The file colour, #35dcff.
-    const accent = { width: '4px', color: 'rgb(53, 220, 255)' };
+    // The file colour, #7bdff9.
+    const accent = { width: '4px', color: 'rgb(123, 223, 249)' };
     expect({ accents, warnings }).toEqual({
       accents: [
         { selected: 'false', ...accent },
