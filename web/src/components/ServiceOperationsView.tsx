@@ -57,16 +57,36 @@ import { Disclosure } from './Disclosure';
 import { Metric } from './Metric';
 import { StateDot } from './WindowFrame';
 import { NetworkIngestPanel } from './NetworkIngestPanel';
+import { useReceivedLogs } from '../hooks/useReceivedLogs';
 import { ReceivedScansTable } from './ReceivedScansTable';
 
 const POLL_INTERVAL_MS = 5_000;
-// The case's scans with their completion and health, as an overview.
+// The scans of a case that no receiver writes to any more: when each ran,
+// what it sent, its completion and health, and its log.
 const CASE_SCAN_COLUMNS = [
   { kind: 'host' },
   { kind: 'scanId' },
+  { kind: 'scanStarted' },
+  { kind: 'scanEnded' },
+  { kind: 'runtime' },
   { kind: 'records' },
+  { kind: 'size' },
   { kind: 'completionHealth' },
   { kind: 'lastReceivedAgo' },
+  { kind: 'download', width: 48 },
+] as const;
+// The overview's scans: which hosts send, when each scan started and ended,
+// how long it ran, where a running scan is and how much it sent.
+const OVERVIEW_SCAN_COLUMNS = [
+  { kind: 'hostAndScanId' },
+  { kind: 'scanStarted' },
+  { kind: 'scanEnded' },
+  { kind: 'runtime' },
+  { kind: 'module' },
+  { kind: 'records' },
+  { kind: 'size' },
+  { kind: 'status' },
+  { kind: 'download', width: 48 },
 ] as const;
 
 export interface ServiceOperationsViewProps {
@@ -317,6 +337,8 @@ export function ServiceOperationsView({
     () => caseReceiverSnapshot?.scans ?? historicalIngestion?.scans ?? [],
     [caseReceiverSnapshot?.scans, historicalIngestion?.scans],
   );
+  const caseSources = caseReceiverSnapshot?.sources ?? historicalIngestion?.sources;
+  const receivedLogs = useReceivedLogs(receiverHasCaseData ? meta?.case_name : undefined, caseScans.length);
   const caseHostnames = new Set([
     ...(meta?.hostnames ?? []),
     ...(caseReceiverSnapshot?.sources ?? []).map((source) => source.hostname ?? ''),
@@ -702,6 +724,24 @@ export function ServiceOperationsView({
                     />
                   </SimpleGrid>
 
+                  {showScansTab ? (
+                    <>
+                      <Divider />
+                      <ReceivedScansTable
+                        scans={caseScans}
+                        columns={OVERVIEW_SCAN_COLUMNS}
+                        order="recent"
+                        layout="section"
+                        title="Scans by host"
+                        description="Each row is one THOR scan: when it ran, where a running scan is, and what it sent."
+                        scrollLabel="Scans of this case by host"
+                        minWidth={980}
+                        sources={caseSources}
+                        logs={receivedLogs}
+                      />
+                    </>
+                  ) : null}
+
                   <Divider />
 
                   <StorageVolumeCard operations={currentOperations} />
@@ -730,7 +770,9 @@ export function ServiceOperationsView({
                       title="Scans in this case"
                       description="Receiver progress by source host and THOR scan."
                       scrollLabel="Received scans in this case"
-                      minWidth={760}
+                      minWidth={1100}
+                      sources={caseSources}
+                      logs={receivedLogs}
                     />
                   )}
                 </Tabs.Panel>

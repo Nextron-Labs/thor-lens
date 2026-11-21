@@ -888,8 +888,8 @@ describe('NetworkIngestPanel received case', () => {
     expect(within(table).getAllByRole('row').slice(1).map((row) => (
       [...row.querySelectorAll('td')].map((cell) => cell.textContent)
     ))).toEqual([
-      ['HOST-Ascan-a', expect.stringContaining('First record received'), expect.any(String), '—', '2', 'Complete', ''],
-      ['HOST-Bscan-b', expect.stringContaining('First record received'), expect.any(String), '—', '2', 'Receiving', ''],
+      ['HOST-Ascan-a', expect.stringContaining('First record received'), '—', '—', '—', '2', '—', 'Complete', '', ''],
+      ['HOST-Bscan-b', expect.stringContaining('First record received'), 'Running', '—', '—', '2', '—', 'Receiving', '', ''],
     ]);
     expect(textOf('2 scans', card)).toBeTruthy();
     expect(button('Delete scan scan-a from HOST-A').disabled).toBe(false);
@@ -1846,7 +1846,7 @@ describe('NetworkIngestPanel received scans', () => {
     return [element.textContent ?? '', color?.[1]];
   }
 
-  it('lists each scan oldest first with its times, records, status and removal', async () => {
+  it('lists each scan oldest first with its times, runtime, module, records, size, status and removal', async () => {
     serveReceiver(tlsReceiver({}, {
       scans: [
         receivedScan('scan-b', 'HOST-B', {
@@ -1856,6 +1856,7 @@ describe('NetworkIngestPanel received scans', () => {
           startup_time_basis: 'thor_startup_record_meta_time',
           records: 1200,
           finish_observed: true,
+          finish_end_time: '2026-08-24T13:29:00.000Z',
         }),
         receivedScan('scan-c', ' HOST-C ', {
           first_received_at: '2026-08-24T14:00:00.000Z',
@@ -1867,9 +1868,12 @@ describe('NetworkIngestPanel received scans', () => {
           connected: true,
           startup_observed_at: '2026-08-24T11:59:00.000Z',
           startup_time_basis: 'log_line_time',
+          last_received_at: '2026-08-24T12:04:30.000Z',
+          last_module: 'Filescan',
         }),
         receivedScan('', '', { scan_id: '', first_received_at: undefined }),
       ],
+      sources: [{ hostname: 'HOST-A', scan_id: 'scan-a', records: 2, bytes: 1.5 * 1024 * 1024 }],
     }));
     renderReceiverPanel();
 
@@ -1892,7 +1896,7 @@ describe('NetworkIngestPanel received scans', () => {
         time.getAttribute('title'),
       ])),
       removal: rows.map((row) => {
-        const action = within(row).getByRole('button') as HTMLButtonElement;
+        const action = within(row).getByRole('button', { name: /^Delete scan/ }) as HTMLButtonElement;
         return [action.getAttribute('aria-label'), action.disabled];
       }),
     }).toEqual({
@@ -1901,52 +1905,60 @@ describe('NetworkIngestPanel received scans', () => {
       count: ['4 scans', 'gray'],
       scrollLabel: 1,
       sticky: true,
-      headers: ['Source host / scan ID', 'Scan started', 'First received', 'Last received', 'Records', 'Status', 'Action'],
+      headers: [
+        'Source host / scan ID', 'Scan started', 'Scan ended', 'Runtime', 'Module', 'Records', 'Size',
+        'Status', 'Log', 'Action',
+      ],
       cells: [
+        // A connected scan runs: its runtime reaches to its last record, and
+        // its module is that of this record.
         [
           'HOST-Ascan-a',
           `${shown('2026-08-24T11:59:00.000Z')}THOR startup · log line time`,
-          shown('2026-08-24T12:00:00.000Z'),
-          '—',
+          'Running',
+          '5m 30sso far',
+          'Filescan',
           '2',
+          '1.5 MiB',
           'Receiving',
           '',
+          '',
         ],
+        // THOR's completion record names the end; a finished scan is in no module.
         [
           'HOST-Bscan-b',
           `${shown('2026-08-24T12:59:00.000Z')}THOR startup record`,
-          shown('2026-08-24T13:00:00.000Z'),
-          shown('2026-08-24T13:30:00.000Z'),
+          shown('2026-08-24T13:29:00.000Z'),
+          '30m 00s',
+          '—',
           '1,200',
+          '—',
           'Complete',
+          '',
           '',
         ],
         [
           'HOST-Cscan-c',
           `${shown('2026-08-24T14:00:00.000Z')}First record received`,
-          shown('2026-08-24T14:00:00.000Z'),
-          'not a time',
+          '—',
+          '—',
+          '—',
           '2',
+          '—',
           'Errordisk full',
           '',
+          '',
         ],
-        ['Unknown hostScan ID not identified', '—First record received', '—', '—', '2', 'Completion not observed', ''],
+        ['Unknown hostScan ID not identified', '—', '—', '—', '—', '2', '—', 'Completion not observed', '', ''],
       ],
       status: [['Receiving', 'blue'], ['Complete', 'green'], ['Error', 'red'], ['Completion not observed', 'gray']],
       times: [
-        [
-          ['2026-08-24T11:59:00.000Z', formatAbsoluteTime('2026-08-24T11:59:00.000Z')],
-          ['2026-08-24T12:00:00.000Z', formatAbsoluteTime('2026-08-24T12:00:00.000Z')],
-        ],
+        [['2026-08-24T11:59:00.000Z', formatAbsoluteTime('2026-08-24T11:59:00.000Z')]],
         [
           ['2026-08-24T12:59:00.000Z', formatAbsoluteTime('2026-08-24T12:59:00.000Z')],
-          ['2026-08-24T13:00:00.000Z', formatAbsoluteTime('2026-08-24T13:00:00.000Z')],
-          ['2026-08-24T13:30:00.000Z', formatAbsoluteTime('2026-08-24T13:30:00.000Z')],
+          ['2026-08-24T13:29:00.000Z', formatAbsoluteTime('2026-08-24T13:29:00.000Z')],
         ],
-        [
-          ['2026-08-24T14:00:00.000Z', formatAbsoluteTime('2026-08-24T14:00:00.000Z')],
-          ['2026-08-24T14:00:00.000Z', formatAbsoluteTime('2026-08-24T14:00:00.000Z')],
-        ],
+        [['2026-08-24T14:00:00.000Z', formatAbsoluteTime('2026-08-24T14:00:00.000Z')]],
         [],
       ],
       removal: [

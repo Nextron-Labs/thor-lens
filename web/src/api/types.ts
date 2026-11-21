@@ -67,6 +67,8 @@ export interface IngestScanSummary {
   startup_time_basis?: string;
   first_received_at?: string;
   last_received_at?: string;
+  // The THOR module of the last record the receiver took for the scan.
+  last_module?: string;
   last_error_message?: string;
   last_error_at?: string;
   last_error_time_basis?: string;
@@ -136,6 +138,26 @@ export interface IngestSourceSummary {
   // Set once the source holds records that carry scan_id with a sample
   // counter appended, as a THOR 11 Thunderstorm service logs them.
   sample_scan_ids?: boolean;
+}
+
+// The THOR log of one received scan, as the receiver keeps it on disk.
+export interface ReceivedLogInfo {
+  file_name: string;
+  hostname?: string;
+  scan_id?: string;
+  scan_ref?: string;
+  records: number;
+  bytes: number;
+}
+
+// GET /api/cases/{name}/received-logs. location is the folder of the logs
+// below the cases directory.
+export interface ReceivedLogsResponse {
+  case_name: string;
+  location: string;
+  records: number;
+  bytes: number;
+  logs: ReceivedLogInfo[];
 }
 
 export interface CaseIngestionMeta {

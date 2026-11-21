@@ -46,7 +46,10 @@ func TestAPIContractKeysMatchTheGoEncoding(t *testing.T) {
 		"IngestScanSummary":   encodedKeys(t, ingest.ScanSummary{}, timeline.IngestionScanMeta{}),
 		"IngestSourceSummary": encodedKeys(t, ingest.SourceSummary{}, timeline.IngestionSourceMeta{}),
 		"CaseIngestionMeta":   encodedKeys(t, timeline.IngestionMeta{}),
-		"CaseMeta":            metaResponseKeys(t),
+		// GET /api/cases/{name}/received-logs.
+		"ReceivedLogsResponse": encodedKeys(t, receivedLogsResponse{}),
+		"ReceivedLogInfo":      encodedKeys(t, receivedLogDTO{}),
+		"CaseMeta":             metaResponseKeys(t),
 		// The rows of /api/events and /api/event/{id}; EventDetail extends
 		// EventSummary.
 		"EventDetail":  encodedKeys(t, storage.EventRow{}),

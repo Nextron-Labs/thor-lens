@@ -1014,6 +1014,9 @@ func (r *Receiver) updateScanLocked(key, hostname, scanID string, envelope recor
 		scan.PostFinishRecords++
 	}
 	scan.Records++
+	if module := strings.TrimSpace(envelope.Meta.Module); module != "" {
+		scan.LastModule = truncateText(module, maxModuleNameBytes)
+	}
 	if envelope.Type == "THOR assessment" || envelope.Type == "THOR finding" {
 		appendCount(scan.Assessments, normalizedLevel(envelope.Meta.Level))
 	}

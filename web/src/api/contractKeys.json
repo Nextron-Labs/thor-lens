@@ -220,6 +220,7 @@
     "last_error_at",
     "last_error_message",
     "last_error_time_basis",
+    "last_module",
     "last_peer",
     "last_received_at",
     "messages",
@@ -336,5 +337,20 @@
     "agent",
     "count",
     "human"
+  ],
+  "ReceivedLogInfo": [
+    "bytes",
+    "file_name",
+    "hostname",
+    "records",
+    "scan_id",
+    "scan_ref"
+  ],
+  "ReceivedLogsResponse": [
+    "bytes",
+    "case_name",
+    "location",
+    "logs",
+    "records"
   ]
 }

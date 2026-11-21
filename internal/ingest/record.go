@@ -400,6 +400,10 @@ func normalizedLevel(level string) string {
 	}
 }
 
+// maxModuleNameBytes bounds the module name the receiver keeps of a scan's
+// last record; THOR's module names are far shorter.
+const maxModuleNameBytes = 64
+
 // maxErrorMessageBytes bounds the last error text the receiver keeps of a
 // scan; the record itself stays whole in its spool.
 const maxErrorMessageBytes = 1024

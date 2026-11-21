@@ -1,12 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import type { IngestScanSummary } from '../api/types';
 import {
+  formatScanRuntime,
   scanCompletion,
-  scanKindDescription,
-  scanKindLabel,
+  scanCurrentModule,
+  scanEndedAt,
+  scanIdentityKey,
   scanIsComplete,
   scanIsConnected,
+  scanKindDescription,
+  scanKindLabel,
   scanRowKey,
+  scanRuntime,
   scanState,
   scanStatus,
   stableScanOrder,
@@ -129,5 +134,43 @@ describe('Thunderstorm kinds', () => {
     expect(scanCompletion(service).label).toBe('End not observable');
     expect(scanCompletion({ ...collection, connected: true }).label).toBe('Receiving');
     expect(scanCompletion({ hostname: 'ws01' }).label).toBe('Completion not observed');
+  });
+});
+
+describe('scan times', () => {
+  const started = '2026-08-24T12:00:00.000Z';
+
+  it('ends a scan only with THOR\'s completion record', () => {
+    expect(scanEndedAt({ startup_observed_at: started, last_received_at: '2026-08-24T12:10:00.000Z' })).toBeUndefined();
+    expect(scanEndedAt({ finish_observed: true, finish_end_time: '2026-08-24T12:30:00.000Z', finish_observed_at: '2026-08-24T12:30:02.000Z' }))
+      .toBe('2026-08-24T12:30:00.000Z');
+    // A completion record without an end time ended when it was received.
+    expect(scanEndedAt({ finish_observed: true, finish_observed_at: '2026-08-24T12:30:02.000Z' })).toBe('2026-08-24T12:30:02.000Z');
+  });
+
+  it('measures the runtime from the start to the end, or to the last record while the scan runs', () => {
+    expect(scanRuntime({ startup_observed_at: started, finish_observed: true, finish_end_time: '2026-08-24T14:14:20.000Z' }))
+      .toEqual({ milliseconds: 8_060_000, running: false });
+    expect(scanRuntime({ first_received_at: started, last_received_at: '2026-08-24T12:00:45.000Z' }))
+      .toEqual({ milliseconds: 45_000, running: true });
+    // Without a start, or with an end before it, there is no runtime to show.
+    expect(scanRuntime({ last_received_at: '2026-08-24T12:00:45.000Z' })).toBeUndefined();
+    expect(scanRuntime({ startup_observed_at: started, finish_observed: true, finish_end_time: '2026-08-24T11:00:00.000Z' })).toBeUndefined();
+    expect(scanRuntime({ startup_observed_at: started, last_received_at: 'not a time' })).toBeUndefined();
+  });
+
+  it('formats a runtime in its two largest units', () => {
+    expect([45_000, 843_000, 8_060_000, 0].map(formatScanRuntime)).toEqual(['45s', '14m 03s', '2h 14m', '0s']);
+  });
+
+  it('names the module of a running scan only', () => {
+    expect(scanCurrentModule({ last_module: ' Filescan ' })).toBe('Filescan');
+    expect(scanCurrentModule({ last_module: 'Report', finish_observed: true })).toBeUndefined();
+    expect(scanCurrentModule({})).toBeUndefined();
+  });
+
+  it('joins a scan with its source and its log by host and scan ID', () => {
+    expect(scanIdentityKey('HOST-A', 'S-1')).toBe(scanIdentityKey('HOST-A', 'S-1'));
+    expect(scanIdentityKey('HOST-A', 'S-1')).not.toBe(scanIdentityKey('HOST-AS', '-1'));
   });
 });

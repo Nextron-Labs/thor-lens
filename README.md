@@ -641,8 +641,8 @@ the commands that connect an AI client. This is a workstation without a case:
 The parts follow the options. `--case` replaces *Load a THOR log* with the
 case, and MCP is ready at once. A network receiver (`--ingest-listen`)
 replaces it with *Send THOR scans here*: the THOR call for Linux, Windows and
-macOS, the case the scans go to, and a warning while the receiver is
-unencrypted or open to every source. A service with an access token gets an
+macOS, the case the scans go to, the command that copies the received logs
+out, and a warning while the receiver is unencrypted or open to every source. A service with an access token gets an
 *Access token* part, and its commands read the token from
 `THORLENS_AUTH_TOKEN` instead of holding it. Every command stands on one line
 so that it can be copied, and the output is plain ASCII.
@@ -1114,6 +1114,18 @@ and scan IDs belong to that one receive session. Starting `serve` without
 `--ingest-listen` leaves network receiving disabled while browser imports and
 existing cases remain available.
 
+THOR Lens keeps every received scan as the THOR log it arrived as, one JSON
+Lines file per scan, so the logs stay usable outside THOR Lens. **Operations**
+offers each of them and all of them (**Download all logs**) for download, and
+`export-logs` copies them to a folder:
+
+```bash
+./thorlens export-logs --case live-thor-network-2026-11-20 --out ./thor-logs
+docker exec thor-lens thorlens export-logs --case incident-42 --out /data/export
+```
+
+See [Getting the received logs out](docs/network-ingestion.md#getting-the-received-logs-out).
+
 `--ingest-log-timezone` applies case-wide only to zone-less timestamps parsed
 from embedded log-line text. It does not replace explicit offsets, THOR v3
 observation timestamps, or the schema-defined artifact and occurrence times.
@@ -1355,7 +1367,10 @@ cases/<name>/
 A case received over the network keeps its events in immutable batches,
 `events/batches/<batch>/month=<month>/part-0000.parquet`, and its projection
 state in `.live/`; its receive session stays in `cases/.incoming/<name>/` (see
-[Network ingestion](docs/network-ingestion.md#session-and-storage-model)).
+[Network ingestion](docs/network-ingestion.md#session-and-storage-model)). The
+session holds the received THOR logs, one file per scan in `sources/`;
+`thorlens export-logs` and the downloads in Operations
+[hand them out](docs/network-ingestion.md#getting-the-received-logs-out).
 
 A case is open in one THOR Lens service at a time. The service holds an advisory lock
 on `.thorlens.lock` from opening the case until it closes the case or exits; the
@@ -1665,7 +1680,7 @@ The local HTTP API has these route groups; the web UI uses most of them:
 | Setup and case lifecycle | `GET /api/app-state`, `GET /api/access-token`, `GET /api/cases`, `GET /api/cases/{name}/system-info`, `GET /api/cases/{name}/removal-preview`, `POST /api/cases/{name}/activate`, `POST /api/case/close`, `DELETE /api/cases/{name}` |
 | Service operations | `GET /api/operations` |
 | Browser imports | `POST /api/imports`, `GET /api/imports/{id}`, `POST /api/imports/{id}/cancel`, `GET /api/imports/{id}/diagnostics` |
-| Network ingestion | `GET /api/ingest`, `POST /api/ingest/finalize`, `POST /api/ingest/stop`, `POST /api/ingest/scans/{scan_ref}/removal-preview`, `DELETE /api/ingest/scans/{scan_ref}` |
+| Network ingestion | `GET /api/ingest`, `POST /api/ingest/finalize`, `POST /api/ingest/stop`, `POST /api/ingest/scans/{scan_ref}/removal-preview`, `DELETE /api/ingest/scans/{scan_ref}`, `GET /api/cases/{name}/received-logs`, `GET /api/cases/{name}/received-logs/files/{file_name}`, `GET /api/cases/{name}/received-logs/archive` |
 | Network ingestion health | `POST /api/ingest/health/acknowledge` (the session-level health causes the analyst saw; see [docs/network-ingestion.md](docs/network-ingestion.md#sender-provenance)) |
 | Case and counts | `GET /api/meta`, `/api/time-kinds`, `/api/hostname-counts`, `/api/filtered-counts` |
 | Buckets | `GET /api/buckets`, `/api/buckets-by-type`, `/api/buckets-by-score` |

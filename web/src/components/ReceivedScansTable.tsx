@@ -2,13 +2,14 @@ import {
   ActionIcon,
   Badge,
   Box,
+  Button,
   Group,
   ScrollArea,
   Table,
   Text,
   Tooltip,
 } from '@mantine/core';
-import { IconTrash } from '@tabler/icons-react';
+import { IconDownload, IconTrash } from '@tabler/icons-react';
 import {
   memo,
   useCallback,
@@ -19,13 +20,20 @@ import {
   useRef,
   type ReactNode,
 } from 'react';
-import type { IngestScanSummary } from '../api/types';
+import { receivedLogArchiveURL, receivedLogURL } from '../api/client';
+import type { IngestScanSummary, IngestSourceSummary, ReceivedLogsResponse } from '../api/types';
 import { getHostnameColor } from '../theme';
 import { formatUtcDate, formatUtcTime, parseAsUtc } from '../utils/eventTime';
-import { formatAbsoluteTime, formatCount, formatRelativeTime } from '../utils/format';
+import { formatAbsoluteTime, formatBytes, formatCount, formatRelativeTime } from '../utils/format';
 import {
+  formatScanRuntime,
   recentScanOrder,
   scanCompletion,
+  scanCurrentModule,
+  scanEndedAt,
+  scanIdentityKey,
+  scanIsConnected,
+  scanRuntime,
   scanKindDescription,
   scanKindLabel,
   scanHealth,
@@ -45,19 +53,26 @@ import { shallowEqual } from '../utils/shallowEqual';
  * A column of the table. `lastReceived` shows the date and time of the last
  * record, `lastReceivedAgo` how long ago it arrived. `status` is one badge
  * with the latest error below it; `completionHealth` shows completion and
- * health as two badges.
+ * health as two badges. `scanEnded` and `runtime` follow THOR's own start and
+ * completion records, `module` is where a running scan is, `size` the size of
+ * the scan's log on disk and `download` the link to that log.
  */
 export type ScanColumnKind =
   | 'hostAndScanId'
   | 'host'
   | 'scanId'
   | 'scanStarted'
+  | 'scanEnded'
+  | 'runtime'
+  | 'module'
   | 'firstReceived'
   | 'lastReceived'
   | 'lastReceivedAgo'
   | 'records'
+  | 'size'
   | 'status'
   | 'completionHealth'
+  | 'download'
   | 'removal';
 
 export interface ScanColumn {
@@ -70,17 +85,24 @@ const COLUMN_HEADERS: Record<ScanColumnKind, string> = {
   host: 'Host',
   scanId: 'Scan ID',
   scanStarted: 'Scan started',
+  scanEnded: 'Scan ended',
+  runtime: 'Runtime',
+  module: 'Module',
   firstReceived: 'First received',
   lastReceived: 'Last received',
   lastReceivedAgo: 'Last received',
   records: 'Records',
+  size: 'Size',
   status: 'Status',
   completionHealth: 'Completion / health',
+  download: 'Log',
   removal: 'Action',
 };
 
 const COLUMN_ALIGN: Partial<Record<ScanColumnKind, 'right' | 'center'>> = {
   records: 'right',
+  size: 'right',
+  download: 'center',
   removal: 'center',
 };
 
@@ -177,6 +199,9 @@ export function ScanSender({ scan }: { scan: IngestScanSummary }) {
 interface ScanRowContext {
   hostname: string;
   lastReceivedAgo?: string;
+  // The size of the scan's log, and where its download is.
+  sizeBytes?: number;
+  downloadHref?: string;
   removalDisabledReason?: string;
   onRequestRemoval: (scan: IngestScanSummary) => void;
 }
@@ -243,9 +268,50 @@ function scanCell(kind: ScanColumnKind, scan: IngestScanSummary, row: ScanRowCon
       return (
         <Table.Td key={kind}>
           <ScanTime value={scan.startup_observed_at || scan.first_received_at} />
-          <Text size="xs" c="dimmed" mt={2}>{scanStartBasis(scan)}</Text>
+          {scan.startup_observed_at || scan.first_received_at
+            ? <Text size="xs" c="dimmed" mt={2}>{scanStartBasis(scan)}</Text>
+            : null}
         </Table.Td>
       );
+    case 'scanEnded': {
+      const ended = scanEndedAt(scan);
+      return (
+        <Table.Td key={kind}>
+          {ended
+            ? <ScanTime value={ended} />
+            : <Text size="xs" c="dimmed">{scanIsConnected(scan) ? 'Running' : '—'}</Text>}
+        </Table.Td>
+      );
+    }
+    case 'runtime': {
+      const runtime = scanRuntime(scan);
+      return (
+        <Table.Td key={kind}>
+          {runtime ? (
+            <>
+              <Text size="xs" ff="monospace" style={{ whiteSpace: 'nowrap' }}>
+                {formatScanRuntime(runtime.milliseconds)}
+              </Text>
+              {runtime.running ? (
+                <Text size="xs" c="dimmed" mt={2} style={{ whiteSpace: 'nowrap' }}>
+                  {scanIsConnected(scan) ? 'so far' : 'to last record'}
+                </Text>
+              ) : null}
+            </>
+          ) : <Text size="xs" c="dimmed">—</Text>}
+        </Table.Td>
+      );
+    }
+    case 'module': {
+      const module = scanCurrentModule(scan);
+      return (
+        <Table.Td key={kind}>
+          {module
+            ? <Text size="xs" ff="monospace" truncate title={`Module of the last record received: ${module}`}>{module}</Text>
+            : <Text size="xs" c="dimmed">—</Text>}
+        </Table.Td>
+      );
+    }
     case 'firstReceived':
       return <Table.Td key={kind}><ScanTime value={scan.first_received_at} /></Table.Td>;
     case 'lastReceived':
@@ -274,6 +340,46 @@ function scanCell(kind: ScanColumnKind, scan: IngestScanSummary, row: ScanRowCon
           <Text size="xs" ff="monospace" fw={700}>{formatCount(scan.records)}</Text>
         </Table.Td>
       );
+    case 'size':
+      return (
+        <Table.Td key={kind} ta="right">
+          <Text size="xs" ff="monospace" style={{ whiteSpace: 'nowrap' }}>{formatBytes(row.sizeBytes)}</Text>
+        </Table.Td>
+      );
+    case 'download': {
+      const name = `scan ${scan.scan_id || 'with unknown ID'} from ${hostname}`;
+      return (
+        <Table.Td key={kind}>
+          <Box ta="center">
+            <Tooltip
+              label={row.downloadHref
+                ? 'Download this scan\u2019s THOR log as received (JSON Lines)'
+                : 'The log can be downloaded once the receiver has stored its first records'}
+            >
+              <span>
+                {row.downloadHref ? (
+                  <ActionIcon
+                    component="a"
+                    href={row.downloadHref}
+                    download
+                    size="sm"
+                    variant="subtle"
+                    color="gray"
+                    aria-label={`Download the THOR log of ${name}`}
+                  >
+                    <IconDownload size={14} />
+                  </ActionIcon>
+                ) : (
+                  <ActionIcon size="sm" variant="subtle" color="gray" disabled aria-label={`Download the THOR log of ${name}`}>
+                    <IconDownload size={14} />
+                  </ActionIcon>
+                )}
+              </span>
+            </Tooltip>
+          </Box>
+        </Table.Td>
+      );
+    }
     case 'status': {
       const status = scanStatus(scan);
       return (
@@ -358,18 +464,24 @@ const ScanRow = memo(function ScanRow({
   scan,
   columns,
   lastReceivedAgo,
+  sizeBytes,
+  downloadHref,
   removalDisabledReason,
   onRequestRemoval,
 }: {
   scan: IngestScanSummary;
   columns: readonly ScanColumn[];
   lastReceivedAgo?: string;
+  sizeBytes?: number;
+  downloadHref?: string;
   removalDisabledReason?: string;
   onRequestRemoval: (scan: IngestScanSummary) => void;
 }) {
   const row: ScanRowContext = {
     hostname: scan.hostname?.trim() || 'Unknown host',
     lastReceivedAgo,
+    sizeBytes,
+    downloadHref,
     removalDisabledReason,
     onRequestRemoval,
   };
@@ -383,22 +495,28 @@ interface ScanRowsTableProps {
   minWidth: number;
   // One label per scan for a `lastReceivedAgo` column.
   lastReceivedAgo?: string[];
+  // One size and one download address per scan, for `size` and `download`.
+  sizes?: Array<number | undefined>;
+  downloads?: Array<string | undefined>;
   removalDisabledReason?: string;
   onRequestRemoval: (scan: IngestScanSummary) => void;
 }
 
-function sameLabels(left: string[] | undefined, right: string[] | undefined): boolean {
+function sameValues<T>(left: T[] | undefined, right: T[] | undefined): boolean {
   if (left === right) return true;
   return left !== undefined
     && right !== undefined
     && left.length === right.length
-    && left.every((label, index) => label === right[index]);
+    && left.every((value, index) => value === right[index]);
 }
 
 function sameRowsTableProps(previous: ScanRowsTableProps, next: ScanRowsTableProps): boolean {
-  const { lastReceivedAgo: previousLabels, ...previousRest } = previous;
-  const { lastReceivedAgo: nextLabels, ...nextRest } = next;
-  return shallowEqual(previousRest, nextRest) && sameLabels(previousLabels, nextLabels);
+  const { lastReceivedAgo: previousLabels, sizes: previousSizes, downloads: previousDownloads, ...previousRest } = previous;
+  const { lastReceivedAgo: nextLabels, sizes: nextSizes, downloads: nextDownloads, ...nextRest } = next;
+  return shallowEqual(previousRest, nextRest)
+    && sameValues(previousLabels, nextLabels)
+    && sameValues(previousSizes, nextSizes)
+    && sameValues(previousDownloads, nextDownloads);
 }
 
 // Mantine hands every Table.Tr and Table.Td a new context value whenever the
@@ -411,6 +529,8 @@ const ScanRowsTable = memo(function ScanRowsTable({
   layout,
   minWidth,
   lastReceivedAgo,
+  sizes,
+  downloads,
   removalDisabledReason,
   onRequestRemoval,
 }: ScanRowsTableProps) {
@@ -438,6 +558,8 @@ const ScanRowsTable = memo(function ScanRowsTable({
             scan={scan}
             columns={columns}
             lastReceivedAgo={lastReceivedAgo?.[index]}
+            sizeBytes={sizes?.[index]}
+            downloadHref={downloads?.[index]}
             removalDisabledReason={removalDisabledReason}
             onRequestRemoval={onRequestRemoval}
           />
@@ -462,6 +584,11 @@ export interface ReceivedScansTableProps {
   minWidth: number;
   onRequestRemoval?: (scan: IngestScanSummary) => void;
   removalDisabledReason?: string;
+  // The sources of the scans, which carry the size of each scan's log, and
+  // the logs the case was received as, for the downloads. Without `logs`
+  // the table offers no download.
+  sources?: IngestSourceSummary[];
+  logs?: ReceivedLogsResponse | null;
 }
 
 export function ReceivedScansTable({
@@ -475,6 +602,8 @@ export function ReceivedScansTable({
   minWidth,
   onRequestRemoval,
   removalDisabledReason,
+  sources,
+  logs,
 }: ReceivedScansTableProps) {
   const style = LAYOUTS[layout];
   const orderedScans = useMemo(
@@ -486,6 +615,28 @@ export function ReceivedScansTable({
   const lastReceivedAgo = columns.some(({ kind }) => kind === 'lastReceivedAgo')
     ? orderedScans.map((scan) => formatRelativeTime(scan.last_received_at, { short: true }))
     : undefined;
+  // A scan, its source and its log name the same host and scan ID.
+  const sizes = useMemo(() => {
+    if (!columns.some(({ kind }) => kind === 'size')) return undefined;
+    const bytes = new Map<string, number>();
+    for (const log of logs?.logs ?? []) bytes.set(scanIdentityKey(log.hostname, log.scan_id), log.bytes);
+    // The receiver's status is newer than the list of logs.
+    for (const source of sources ?? []) {
+      if (source.bytes !== undefined) bytes.set(scanIdentityKey(source.hostname, source.scan_id), source.bytes);
+    }
+    return orderedScans.map((scan) => bytes.get(scanIdentityKey(scan.hostname, scan.scan_id)));
+  }, [columns, logs, sources, orderedScans]);
+  const downloads = useMemo(() => {
+    if (!logs || !columns.some(({ kind }) => kind === 'download')) return undefined;
+    const names = new Map<string, string>();
+    for (const log of logs.logs) {
+      if (log.scan_ref) names.set(scanIdentityKey(log.hostname, log.scan_id), log.file_name);
+    }
+    return orderedScans.map((scan) => {
+      const fileName = names.get(scanIdentityKey(scan.hostname, scan.scan_id));
+      return fileName ? receivedLogURL(logs.case_name, fileName) : undefined;
+    });
+  }, [columns, logs, orderedScans]);
   const headingId = useId();
   const viewportRef = useRef<HTMLDivElement>(null);
   const scrollPositionRef = useRef({ x: 0, y: 0 });
@@ -521,6 +672,8 @@ export function ReceivedScansTable({
       layout={layout}
       minWidth={minWidth}
       lastReceivedAgo={lastReceivedAgo}
+      sizes={sizes}
+      downloads={downloads}
       removalDisabledReason={removalDisabledReason}
       onRequestRemoval={requestRemoval}
     />
@@ -556,15 +709,44 @@ export function ReceivedScansTable({
           <Text id={headingId} size={style.titleSize} fw={600}>{title}</Text>
           <Text size="xs" c="dimmed">{description}</Text>
         </Box>
-        <Badge color="gray" variant="light">
-          {formatCount(scans.length)} {scans.length === 1 ? 'scan' : 'scans'}
-        </Badge>
+        <Group gap="sm" wrap="wrap">
+          {logs && logs.logs.length > 0 ? (
+            <Tooltip
+              label={`A ZIP archive with one JSON Lines file per scan, each record as THOR sent it (${formatBytes(logs.bytes)} before compression)`}
+              multiline
+              maw={320}
+              withArrow
+            >
+              <Button
+                component="a"
+                href={receivedLogArchiveURL(logs.case_name)}
+                download
+                size="xs"
+                variant="default"
+                leftSection={<IconDownload size={14} />}
+              >
+                Download all logs
+              </Button>
+            </Tooltip>
+          ) : null}
+          <Badge color="gray" variant="light">
+            {formatCount(scans.length)} {scans.length === 1 ? 'scan' : 'scans'}
+          </Badge>
+        </Group>
       </Group>
       {layout === 'card' ? (
         <ScrollArea h={scanListHeight} {...scrollProps}>{rows ?? emptyNote}</ScrollArea>
       ) : rows ? (
         <ScrollArea.Autosize mah={MAX_SECTION_LIST_HEIGHT} {...scrollProps}>{rows}</ScrollArea.Autosize>
       ) : emptyNote}
+      {logs && logs.logs.length > 0 ? (
+        <Text size="xs" c="dimmed" mt="xs">
+          THOR Lens keeps each scan as it was received, one JSON Lines file per scan, in{' '}
+          <Text component="code" inherit>{logs.location}</Text> below its cases directory.{' '}
+          <Text component="code" inherit>thorlens export-logs --case {logs.case_name} --out &lt;folder&gt;</Text>{' '}
+          copies them to a folder.
+        </Text>
+      ) : null}
     </Box>
   );
 }

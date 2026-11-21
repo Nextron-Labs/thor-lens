@@ -210,13 +210,16 @@ type ScanEvidence struct {
 	// Kind is empty for the scan of a host and one of the ScanKind values
 	// otherwise. ServiceHostname names, on a collection, the host of the
 	// Thunderstorm service that scanned the samples.
-	Kind                  string           `json:"kind,omitempty"`
-	ServiceHostname       string           `json:"service_hostname,omitempty"`
-	Records               int64            `json:"records"`
-	FirstReceivedAt       *time.Time       `json:"first_received_at,omitempty"`
-	LastReceivedAt        *time.Time       `json:"last_received_at,omitempty"`
-	StartupObservedAt     *time.Time       `json:"startup_observed_at,omitempty"`
-	StartupTimeBasis      string           `json:"startup_time_basis,omitempty"`
+	Kind              string     `json:"kind,omitempty"`
+	ServiceHostname   string     `json:"service_hostname,omitempty"`
+	Records           int64      `json:"records"`
+	FirstReceivedAt   *time.Time `json:"first_received_at,omitempty"`
+	LastReceivedAt    *time.Time `json:"last_received_at,omitempty"`
+	StartupObservedAt *time.Time `json:"startup_observed_at,omitempty"`
+	StartupTimeBasis  string     `json:"startup_time_basis,omitempty"`
+	// LastModule is the THOR module of the last record a receiver took for
+	// the scan: where a running scan is. A file import sets none.
+	LastModule            string           `json:"last_module,omitempty"`
 	LastErrorMessage      string           `json:"last_error_message,omitempty"`
 	LastErrorAt           *time.Time       `json:"last_error_at,omitempty"`
 	LastErrorTimeBasis    string           `json:"last_error_time_basis,omitempty"`

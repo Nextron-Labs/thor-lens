@@ -487,9 +487,10 @@ not deleted.
 On Linux and macOS, the directory and evidence files use owner-only
 permissions. On Windows they inherit the access rules of the cases directory;
 restrict that directory where other local users must not read them. The manifest
-contains relative paths and aggregate evidence state; local filesystem paths,
-raw records, and certificates are not returned by the API, and peer addresses
-only as the first and last sender of each scan.
+contains relative paths and aggregate evidence state; local filesystem paths
+and certificates are not returned by the API, raw records only by the
+[download of the received logs](#getting-the-received-logs-out), and peer
+addresses only as the first and last sender of each scan.
 Received spools remain after publication as the canonical v3 JSON payloads
 accepted from the network. Transport framing and Syslog prefixes are removed.
 Rejected frames within the record size limit are retained byte-for-byte
@@ -775,13 +776,60 @@ counted as a rejected frame that was not kept: THOR does not resend it. A
 checkpoint that cannot be written on a full disk stops receipt as described
 above, which a restart resumes once there is room.
 
+### Getting the received logs out
+
+The receive spools are the THOR logs of the case: one JSON Lines file per
+scan, each line one record as THOR sent it, without the transport framing, a
+Syslog prefix or insignificant space. A THOR 10 record stays a JSON Log v2
+record. They are kept whether or not anyone asks for them, because THOR Lens
+rebuilds the case from them, so they cost no extra disk space. Other tools can
+read them, and `thorlens import` imports them again.
+
+Use one of these to get them, rather than reading `sources/` directly: the
+spool names carry a digest, and a spool can hold bytes beyond the last
+checkpoint while a scan is being received.
+
+- In the web interface, **Operations** lists the scans of the open case with a
+  download per scan and **Download all logs**, a ZIP archive with one file per
+  scan. The start page's **Network receiver** tab has the same for the case
+  the receiver writes to.
+- On the command line, `export-logs` copies them to a folder:
+
+  ```bash
+  thorlens export-logs --case live-thor-network-2026-11-20 --out ./thor-logs
+  thorlens export-logs --case incident-42 --out ./thor-logs --host SRV-DC01
+  docker exec thor-lens thorlens export-logs --case incident-42 --out /data/export
+  ```
+
+  `--data-dir` and `--cases-dir` name the cases as they do for `serve`, also
+  from `THORLENS_DATA_DIR` and `THORLENS_CASES_DIR`. `--host` limits the export
+  to the scans of a host and can be repeated. A file that already exists in
+  the folder is refused, and nothing is written, unless `--overwrite` is given.
+
+A file is named `<host>_<scan ID>.jsonl`; characters other than letters,
+digits, `.`, `_` and `-` become `_`, and a second scan that would get the same
+name gets `_2` before the extension. Records that named no host or no scan ID
+are in `unidentified-records.jsonl`. Both ways read the last committed
+checkpoint, take no lock and change nothing, so they work while the service
+receives into the case (each log then ends with the last record of that
+checkpoint) and after the case was sealed. A deleted scan has no log, and
+deleting the case deletes the logs with it: export them first if they are
+needed afterwards. Rejected frames are not part of the logs; they stay in
+`receiver-diagnostics.jsonl` of the session.
+
 ### Received scan management
 
 The setup page distinguishes **Hosts** from **Scans observed**. One host can
 contribute several scan IDs, for example after an interrupted THOR start was
 retried. The scrollable received-scans table shows the hostname and scan ID,
-the THOR-reported startup time when available, first and last receipt times,
-record count, completion state, and the latest THOR error message.
+the start and the end of the scan as THOR reported them, its runtime, the
+module of the last record of a running scan, the record count, the size of
+the scan's log, the completion state with the latest THOR error message, and
+the download of the log. A scan without a THOR startup record starts with its
+first received record, and the runtime of a scan without an end reaches to
+its last record: **so far** while its sender is connected, **to last record**
+once it is not. The **Overview** of Operations shows the same table for
+the open case, with the most recent scans first.
 
 #### Identify an incomplete attempt
 
@@ -916,6 +964,16 @@ The browser uses these loopback-only control-plane endpoints:
   received records after its preview, even while the removal is checking the
   token, is not removed: the request answers `412 Precondition Failed`, and a
   new preview is needed.
+- `GET /api/cases/{name}/received-logs` lists the THOR logs the case was
+  received as: `location` (the folder below the cases directory), the total
+  `records` and `bytes`, and per log `file_name`, `hostname`, `scan_id`,
+  `scan_ref`, `records` and `bytes` as of the last checkpoint. A case without
+  a receive session answers `404 Not Found`.
+- `GET /api/cases/{name}/received-logs/files/{file_name}` downloads one log
+  (`application/x-ndjson`), and `GET /api/cases/{name}/received-logs/archive`
+  all of them as a ZIP archive, `<case>-thor-logs.zip`. Both are attachments
+  that a browser link saves without a script. They need the access token of a
+  service like every other request.
 - `POST /api/ingest/stop` stops receiving without sealing: it closes the
   listener and every sender connection and returns the status, as
   `GET /api/ingest` does. A receiver that is not receiving is left as it is.
