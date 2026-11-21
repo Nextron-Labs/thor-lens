@@ -610,7 +610,7 @@ the commands that connect an AI client. This is a workstation without a case:
 
 ```text
 ==============================================================================
-  THOR Lens 0.8 | workstation mode | this system only, no login
+  THOR Lens 0.9 | workstation mode | this system only, no login
 ==============================================================================
 
 --- Web interface ------------------------------------------------------------
@@ -914,7 +914,7 @@ docker run -d --name thor-lens -p 8080:8080 -p 9443:9443 -v thor-lens-data:/data
   `THORLENS_INGEST_TLS_KEY` (see [Network ingestion](#network-ingestion)).
 - **Health.** The image's health check asks `/healthz`, which needs no token.
 
-`docker build --build-arg THORLENS_VERSION=0.8.0 -t thor-lens:0.8.0 .` sets the
+`docker build --build-arg THORLENS_VERSION=0.9.0 -t thor-lens:0.9.0 .` sets the
 version that the binaries and the web interface show. The build needs access
 to the Go module proxy and the npm registry. The **Container image** workflow
 (`.github/workflows/container.yml`) builds the image and runs
@@ -1202,7 +1202,7 @@ instructions for an AI client running on another system.
 | `make build-frontend` | Install frontend dependencies and build the React UI into `internal/server/static/dist/`, which the Go binary embeds. |
 | `make build-backend` | Build `./thorlens` with the last web UI build, without rebuilding it. It says whether it embeds that build, a build older than the files in `web/`, or, with no build, the placeholder page. |
 | `make build-agents` | Build `./thorlens-agents`. |
-| `make build-release` | Build a release for this machine's platform into `dist/`, as the Release workflow does (see [Releases](#releases)): the web UI from `npm ci` and both binaries with one version, the release line from `internal/version/VERSION` and the commit, such as `0.8-4f3d2e6`, or `THORLENS_VERSION=...` for a release; then the smoke test, the archive, its SBOM and `SHA256SUMS`. The other targets stamp the binaries the same way, but their web UI shows only the release line; a plain `go build` reports the release line. |
+| `make build-release` | Build a release for this machine's platform into `dist/`, as the Release workflow does (see [Releases](#releases)): the web UI from `npm ci` and both binaries with one version, the release line from `internal/version/VERSION` and the commit, such as `0.9-4f3d2e6`, or `THORLENS_VERSION=...` for a release; then the smoke test, the archive, its SBOM and `SHA256SUMS`. The other targets stamp the binaries the same way, but their web UI shows only the release line; a plain `go build` reports the release line. |
 | `make notices` | Write the third-party notices for this machine's binaries to `dist/THIRD_PARTY_NOTICES.txt`. |
 | `make check-licenses` | Check the licences of the linked Go modules and the production web packages against `.github/third-party-licenses.json`. |
 | `make check` | Run the checks that CI runs on every pull request, with its commands: the required-file and `.gitignore` check, `gofmt`, `go vet ./...`, `go test -race ./...`, `npm ci`, `npm run lint` and `npm test` in `web/`, `make build`, `make build-agents`, `make check-licenses` and the smoke test (port `18080`, or `THORLENS_SMOKE_PORT=...`). It needs `curl` and `jq` and leaves both binaries built. The Windows, macOS, vulnerability and fuzz jobs run only in CI. |
@@ -1271,13 +1271,13 @@ Chromium instead (`npx playwright install chromium` in `web/`, then
 ## Releases
 
 The **Release** workflow (`.github/workflows/release.yml`) builds the release
-files. A version tag such as `v0.8.0` runs it and uploads the files to a
+files. A version tag such as `v0.9.0` runs it and uploads the files to a
 **draft** GitHub release. Nextron's release process signs the binaries and
 publishes the release: this repository holds no signing key, and its workflows
 sign nothing. Running the workflow by hand (`gh workflow run release.yml --ref
 master`, or **Actions → Release → Run workflow**) builds the same files and
 keeps them as workflow artifacts for seven days. A tag must be on the release
-line of `internal/version/VERSION`, such as `v0.8.0` or `v0.8.1` for `0.8`.
+line of `internal/version/VERSION`, such as `v0.9.0` or `v0.9.1` for `0.9`.
 
 Each platform is built on its own runner, because DuckDB and SQLite are linked
 through cgo. A release has, for each platform:
@@ -2225,7 +2225,7 @@ without the token and under any host name. It answers `200` with a small JSON ob
 `receipt_stopped` and `projection_status`:
 
 ```json
-{"status":"ok","version":"0.8","case_active":true,"receiver":{"lifecycle":"open","health":"healthy","transport":"idle","active_connections":0,"receipt_paused":false,"receipt_stopped":false,"projection_status":"current"}}
+{"status":"ok","version":"0.9","case_active":true,"receiver":{"lifecycle":"open","health":"healthy","transport":"idle","active_connections":0,"receipt_paused":false,"receipt_stopped":false,"projection_status":"current"}}
 ```
 
 It names no case, path or evidence. Once the service has begun to stop it
