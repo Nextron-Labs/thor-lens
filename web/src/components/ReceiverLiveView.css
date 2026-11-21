@@ -1,0 +1,547 @@
+/* The live view of a receiver: the service in the middle of a canvas, the
+   hosts that send to it on rings around it, and a line from each host to the
+   service. The canvas is set into the content (the inset grey); the service
+   and the hosts are objects on it. Colour says a state: the accent is data
+   that flows, green a finished scan, red an error. Motion says the same as
+   the accent: dots run along a link only while records arrive on it. */
+.lens-live {
+  display: flex;
+  overflow: hidden;
+  border: 1px solid var(--mantine-color-dark-5);
+  border-radius: var(--mantine-radius-sm);
+  background: var(--mantine-color-dark-8);
+}
+
+.lens-live-canvas {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: clamp(460px, calc(100dvh - 318px), 860px);
+  overflow: hidden;
+}
+
+.lens-live-links {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.lens-live-orbit {
+  fill: none;
+  stroke: var(--mantine-color-dark-6);
+  stroke-width: 1;
+}
+
+.lens-live-link {
+  stroke: var(--mantine-color-dark-4);
+  stroke-width: 1;
+}
+
+.lens-live-link[data-state="sending"] {
+  stroke: color-mix(in srgb, var(--mantine-color-forensicBlue-4) 60%, var(--mantine-color-dark-8));
+  stroke-width: 1.5;
+}
+
+.lens-live-link[data-state="quiet"] {
+  stroke: var(--mantine-color-dark-3);
+}
+
+.lens-live-link[data-state="silent"],
+.lens-live-link[data-state="error"] {
+  stroke-dasharray: 3 5;
+}
+
+.lens-live-link[data-state="error"] {
+  stroke: color-mix(in srgb, #f2646f 65%, var(--mantine-color-dark-8));
+}
+
+.lens-live-link[data-state="complete"] {
+  stroke: var(--mantine-color-dark-5);
+}
+
+.lens-live-link[data-selected] {
+  stroke-width: 2.5;
+}
+
+/* Records on their way to the service: dots that run along the link, the
+   closer together and the faster the more records a second arrive. Each
+   pattern repeats within 24 px, the distance of one run of the animation. */
+.lens-live-flow {
+  stroke: var(--mantine-color-forensicBlue-2);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-dasharray: 0.1 23.9;
+  animation: lens-live-flow 2.4s linear infinite;
+}
+
+.lens-live-flow[data-speed="medium"] {
+  stroke-dasharray: 0.1 11.9;
+  animation-duration: 1.1s;
+}
+
+.lens-live-flow[data-speed="fast"] {
+  stroke-dasharray: 0.1 7.9;
+  animation-duration: 0.5s;
+}
+
+@keyframes lens-live-flow {
+  to { stroke-dashoffset: -24; }
+}
+
+/* A host that appears. It starts readable: a renderer that holds the first
+   frame back, as a hidden window does, must not show an empty canvas. */
+@keyframes lens-live-appear {
+  from { opacity: 0.45; scale: 0.94; }
+  to { opacity: 1; scale: 1; }
+}
+
+/* The service. */
+.lens-live-hub {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 11px 14px 12px;
+  border: 1px solid var(--mantine-color-dark-4);
+  border-radius: var(--mantine-radius-md);
+  background: var(--mantine-color-dark-6);
+  font-size: 12px;
+}
+
+.lens-live-hub-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.lens-live-hub-name {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--mantine-color-dark-0);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.lens-live-hub-case,
+.lens-live-hub-address {
+  overflow: hidden;
+  color: var(--mantine-color-dark-2);
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lens-live-hub-figures {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.lens-live-hub-figures strong {
+  color: var(--mantine-color-dark-0);
+  font-size: 22px;
+  font-weight: 650;
+  line-height: 1.1;
+}
+
+.lens-live-hub-figures span {
+  color: var(--mantine-color-dark-2);
+}
+
+.lens-live-hub-rate {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--mantine-color-dark-1);
+  white-space: nowrap;
+}
+
+.lens-live-spark {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+}
+
+.lens-live-spark polyline {
+  fill: none;
+  stroke: var(--mantine-color-forensicBlue-4);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.lens-live-spark line {
+  stroke: var(--mantine-color-dark-4);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.lens-live-hub-states {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  color: var(--mantine-color-dark-1);
+}
+
+.lens-live-hub-states span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+/* The dot of a state. Sending is the accent, quiet its outline: connected,
+   and nothing flows. No data is a grey outline, as the grey "off" dot of the
+   window frame is. */
+.lens-live-dot {
+  display: inline-block;
+  flex: none;
+  box-sizing: border-box;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid var(--lens-live-tone, var(--mantine-color-dark-2));
+  border-radius: 50%;
+  background: var(--lens-live-fill, transparent);
+}
+
+.lens-live-view [data-state="sending"] {
+  --lens-live-tone: var(--mantine-color-forensicBlue-4);
+  --lens-live-fill: var(--mantine-color-forensicBlue-4);
+}
+
+.lens-live-view [data-state="quiet"] {
+  --lens-live-tone: var(--mantine-color-forensicBlue-4);
+  --lens-live-fill: transparent;
+}
+
+.lens-live-view [data-state="silent"] {
+  --lens-live-tone: var(--mantine-color-dark-2);
+  --lens-live-fill: transparent;
+}
+
+.lens-live-view [data-state="error"] {
+  --lens-live-tone: #f2646f;
+  --lens-live-fill: #f2646f;
+}
+
+.lens-live-view [data-state="complete"] {
+  --lens-live-tone: #4cc26b;
+  --lens-live-fill: #4cc26b;
+}
+
+/* A host. */
+.lens-live-node {
+  position: absolute;
+  box-sizing: border-box;
+  margin: 0;
+  border: 1px solid var(--mantine-color-dark-5);
+  border-radius: var(--mantine-radius-sm);
+  background: var(--mantine-color-dark-7);
+  color: var(--mantine-color-dark-0);
+  font: inherit;
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+  animation: lens-live-appear 320ms ease-out;
+}
+
+.lens-live-node:hover {
+  border-color: var(--mantine-color-dark-3);
+}
+
+.lens-live-node:focus-visible {
+  outline: 2px solid var(--mantine-color-forensicBlue-4);
+  outline-offset: 1px;
+}
+
+.lens-live-node[data-selected] {
+  border-color: var(--mantine-color-forensicBlue-4);
+  background: color-mix(in srgb, var(--mantine-color-forensicBlue-4) 12%, var(--mantine-color-dark-7));
+}
+
+.lens-live-node[data-density="card"],
+.lens-live-node[data-density="compact"] {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 7px 9px 8px;
+}
+
+.lens-live-node[data-density="compact"] {
+  padding: 6px 9px;
+}
+
+.lens-live-count {
+  flex: none;
+  color: var(--mantine-color-dark-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.lens-live-node[data-density="chip"] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+}
+
+.lens-live-node[data-density="dot"] {
+  padding: 0;
+  border: 2px solid var(--lens-live-tone, var(--mantine-color-dark-2));
+  border-radius: 50%;
+  background: var(--lens-live-fill, var(--mantine-color-dark-8));
+}
+
+.lens-live-node[data-density="dot"][data-state="quiet"],
+.lens-live-node[data-density="dot"][data-state="silent"] {
+  background: var(--mantine-color-dark-8);
+}
+
+.lens-live-node[data-density="dot"][data-selected] {
+  outline: 2px solid var(--mantine-color-dark-0);
+  outline-offset: 2px;
+}
+
+.lens-live-node-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.lens-live-node[data-density="chip"] .lens-live-node-head {
+  flex: 1;
+}
+
+.lens-live-icon {
+  display: flex;
+  flex: none;
+  color: var(--mantine-color-dark-1);
+}
+
+.lens-live-host {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 12px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lens-live-node[data-state="silent"] .lens-live-host,
+.lens-live-node[data-state="complete"] .lens-live-host {
+  color: var(--mantine-color-dark-1);
+}
+
+.lens-live-more {
+  flex: none;
+  color: var(--mantine-color-dark-2);
+  font-size: 10.5px;
+}
+
+.lens-live-line {
+  display: block;
+  overflow: hidden;
+  color: var(--mantine-color-dark-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lens-live-line strong {
+  color: var(--mantine-color-dark-0);
+  font-weight: 600;
+}
+
+.lens-live-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 12px;
+}
+
+/* How far a scan is: one segment for each module THOR said it runs. A
+   finished module is filled, the one that runs is the accent, one that has
+   not started is empty. */
+.lens-live-modules {
+  display: flex;
+  flex: 1;
+  gap: 1px;
+  min-width: 0;
+  height: 6px;
+}
+
+.lens-live-modules > span {
+  flex: 1;
+  min-width: 1px;
+  max-width: 14px;
+  background: var(--mantine-color-dark-5);
+}
+
+.lens-live-modules > span[data-module="finished"] {
+  background: var(--mantine-color-dark-2);
+}
+
+.lens-live-modules > span[data-module="running"] {
+  background: var(--mantine-color-forensicBlue-4);
+}
+
+/* The findings of a scan, in the colours of their score bands. */
+.lens-live-findings {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  font-variant-numeric: tabular-nums;
+}
+
+.lens-live-findings span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.lens-live-findings i {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: var(--lens-live-score);
+}
+
+.lens-live-findings [data-level="alert"] { --lens-live-score: var(--mantine-color-scoreAlert-6); }
+.lens-live-findings [data-level="warning"] { --lens-live-score: var(--mantine-color-scoreWarning-6); }
+.lens-live-findings [data-level="notice"] { --lens-live-score: var(--mantine-color-scoreNotice-6); }
+
+.lens-live-empty {
+  position: absolute;
+  right: 0;
+  left: 0;
+  padding: 0 24px;
+  color: var(--mantine-color-dark-2);
+  font-size: 12.5px;
+  text-align: center;
+}
+
+/* What the selected host says about itself: a panel that floats over the
+   half of the canvas its host is not in, so that no host moves. */
+.lens-live-inspector {
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  box-sizing: border-box;
+  width: min(320px, calc(100% - 20px));
+  padding: 12px 14px 14px;
+  overflow-y: auto;
+  border: 1px solid var(--mantine-color-dark-4);
+  border-radius: var(--mantine-radius-md);
+  background: var(--mantine-color-dark-6);
+  font-size: 12px;
+}
+
+.lens-live-inspector[data-side="right"] { right: 10px; }
+.lens-live-inspector[data-side="left"] { left: 10px; }
+
+.lens-live-inspector h3 {
+  margin: 0;
+  overflow: hidden;
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 13px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lens-live-inspector h4 {
+  margin: 14px 0 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--mantine-color-dark-5);
+  color: var(--mantine-color-dark-2);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.lens-live-facts {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 5px 10px;
+  margin: 0;
+}
+
+.lens-live-facts dt {
+  color: var(--mantine-color-dark-3);
+}
+
+.lens-live-facts dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--mantine-color-dark-0);
+}
+
+.lens-live-trail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lens-live-trail li {
+  padding: 1px 6px;
+  border: 1px solid var(--mantine-color-dark-5);
+  border-radius: var(--mantine-radius-xs);
+  color: var(--mantine-color-dark-1);
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 11px;
+}
+
+.lens-live-trail li[data-module="finished"] {
+  border-color: var(--mantine-color-dark-4);
+  background: var(--mantine-color-dark-5);
+  color: var(--mantine-color-dark-0);
+}
+
+.lens-live-trail li[data-module="running"] {
+  border-color: var(--mantine-color-forensicBlue-4);
+  color: var(--mantine-color-dark-0);
+}
+
+.lens-live-trail li[data-module="pending"] {
+  color: var(--mantine-color-dark-3);
+}
+
+/* What the lines and dots mean. */
+.lens-live-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  margin-top: 8px;
+  color: var(--mantine-color-dark-2);
+  font-size: 11.5px;
+}
+
+.lens-live-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.lens-live-legend svg {
+  flex: none;
+  overflow: visible;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lens-live-flow,
+  .lens-live-node {
+    animation: none;
+  }
+}

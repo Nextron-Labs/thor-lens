@@ -28,18 +28,23 @@ import {
 } from '../utils/format';
 import type { ReceiverView } from '../utils/ingestView';
 import { Metric } from './Metric';
+import { useReceivedLogs } from '../hooks/useReceivedLogs';
 import { ReceivedScansTable } from './ReceivedScansTable';
 import { RoleAlert } from './RoleAlert';
 
 // Each received scan with its times, status and removal action.
 const RECEIVED_SCAN_COLUMNS = [
-  { kind: 'hostAndScanId', width: 155 },
-  { kind: 'scanStarted', width: 135 },
-  { kind: 'firstReceived', width: 115 },
-  { kind: 'lastReceived', width: 115 },
-  { kind: 'records', width: 70 },
-  { kind: 'status', width: 165 },
-  { kind: 'removal', width: 64 },
+  { kind: 'expand', width: 36 },
+  { kind: 'hostAndScanId', width: 170 },
+  { kind: 'scanStarted', width: 140 },
+  { kind: 'lastReceivedAgo', width: 115 },
+  { kind: 'runtime', width: 100 },
+  { kind: 'module', width: 110 },
+  { kind: 'records', width: 75 },
+  { kind: 'size', width: 80 },
+  { kind: 'status', width: 150 },
+  { kind: 'download', width: 48 },
+  { kind: 'removal', width: 60 },
 ] as const;
 
 // The Receiver panel's received case: its live or final status, figures,
@@ -106,6 +111,7 @@ export function ReceivedCaseCard({
     coverageLabel,
     healthLabel,
   } = view;
+  const receivedLogs = useReceivedLogs(snapshot.case_name, scans.length);
 
   return (
     <Box component="section" aria-labelledby="network-received-case-heading">
@@ -326,7 +332,9 @@ export function ReceivedCaseCard({
           title="Received scans"
           description="Each row is one THOR scan. A host can contribute more than one scan."
           scrollLabel="Received THOR scans"
-          minWidth={820}
+          minWidth={1110}
+          sources={snapshot.sources}
+          logs={receivedLogs}
           onRequestRemoval={(scan) => void requestScanRemoval(scan)}
           removalDisabledReason={state === 'open'
             ? undefined

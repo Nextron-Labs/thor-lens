@@ -1261,6 +1261,13 @@ func isReceiverDiagnosticEnvelope(line []byte) bool {
 }
 
 func (r *Receiver) sourcePath(relative string) (string, error) {
+	return sessionSourcePath(r.sessionDir, relative)
+}
+
+// sessionSourcePath returns the path of the source at relative below
+// sessionDir. It refuses a path that leaves the session directory or passes a
+// symbolic link, and a source that exists but is no regular file.
+func sessionSourcePath(sessionDir, relative string) (string, error) {
 	if relative == "" || filepath.IsAbs(relative) {
 		return "", fmt.Errorf("invalid relative source path")
 	}
@@ -1268,16 +1275,16 @@ func (r *Receiver) sourcePath(relative string) (string, error) {
 	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("source path escapes ingestion session")
 	}
-	path := filepath.Join(r.sessionDir, clean)
-	relativeCheck, err := filepath.Rel(r.sessionDir, path)
+	path := filepath.Join(sessionDir, clean)
+	relativeCheck, err := filepath.Rel(sessionDir, path)
 	if err != nil || relativeCheck == ".." || strings.HasPrefix(relativeCheck, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("source path escapes ingestion session")
 	}
-	if info, err := os.Lstat(r.sessionDir); err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+	if info, err := os.Lstat(sessionDir); err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 		return "", fmt.Errorf("ingestion session directory is not protected")
 	}
 	components := strings.Split(clean, string(filepath.Separator))
-	current := r.sessionDir
+	current := sessionDir
 	for index, component := range components {
 		current = filepath.Join(current, component)
 		info, statErr := os.Lstat(current)

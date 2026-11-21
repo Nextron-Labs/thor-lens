@@ -245,6 +245,8 @@ beforeEach(() => {
   });
   route('GET /api/operations', () => operations);
   route('GET /api/ingest', () => receiver);
+  // A case without a receive session has no received logs to download.
+  route('GET /api/cases/case-a/received-logs', () => json({ error: 'no receive session' }, 404, 'Not Found'));
   vi.mocked(getHostnameColor).mockClear();
 });
 
@@ -391,7 +393,7 @@ describe('ServiceOperationsView receiver controls', () => {
       sender: screen.queryByText(/ --remote-log /),
     }).toEqual({
       description: 'P',
-      tabs: ['Overview', 'Received scans2', 'Send scans', 'Connect AIStatus unknown'],
+      tabs: ['Overview', 'Live view', 'Received scans2', 'Send scans', 'Connect AIStatus unknown'],
       seal: null,
       sender: null,
     });
@@ -458,7 +460,10 @@ describe('ServiceOperationsView scans table', () => {
       hostname: 'HOST-B',
       scan_id: 'scan-b',
       records: 1200,
+      startup_observed_at: ago(5 * 3600),
+      startup_time_basis: 'thor_startup_record_meta_time',
       finish_observed: true,
+      finish_end_time: ago(3 * 3600 + 60),
       coverage: 'count_consistent',
       last_received_at: ago(3 * 3600),
     },
@@ -483,7 +488,9 @@ describe('ServiceOperationsView scans table', () => {
 
   it('lists connected scans first, then the most recently received', async () => {
     vi.setSystemTime(NOW);
-    renderCase(receivedCase(scans));
+    renderCase(receivedCase(scans, {
+      sources: [{ hostname: 'HOST-B', scan_id: 'scan-b', records: 1200, bytes: 5 * 1024 * 1024 }],
+    }));
     await settle();
     await openSection(/^Received scans/);
 
@@ -500,18 +507,27 @@ describe('ServiceOperationsView scans table', () => {
       cells: cells(table),
       badges: rows.map((row) => [...row.querySelectorAll('.mantine-Badge-root')].map(badge)),
       healthNames: rows.map((row) => row.querySelectorAll('.mantine-Badge-root')[1].getAttribute('aria-label')),
-      times: rows.map((row) => row.querySelector('time')?.getAttribute('datetime') ?? null),
+      // The time in the Last received column.
+      times: rows.map((row) => row.querySelectorAll('td')[4].querySelector('time')?.getAttribute('datetime') ?? null),
     }).toEqual({
       description: 'P',
       count: ['4 scans', 'gray'],
       scrollLabel: 1,
       sticky: true,
-      headers: ['Host', 'Scan ID', 'Records', 'Completion / health', 'Last received'],
+      headers: [
+        'Details', 'Host', 'Scan ID', 'Scan started', 'Last received', 'Runtime', 'Module', 'Records', 'Size',
+        'Completion / health', 'Log',
+      ],
       cells: [
-        ['host-a', 'scan-a', '30', 'ReceivingNot reported', '2h ago'],
-        ['HOST-C', 'scan-c', '5', 'Completion not observedError', '1m ago'],
-        ['HOST-B', 'scan-b', '1,200', 'CompleteHealthy', '3h ago'],
-        ['Unknown host', 'Not identified', '—', 'CompleteNeeds review', '—'],
+        // How long ago the last record arrived, above its time of day.
+        ['', 'host-a', 'scan-a', '—', '2h ago10:00:00 UTC', '—', '—', '30', '—', 'ReceivingNot reported', ''],
+        ['', 'HOST-C', 'scan-c', '—', '1m ago11:58:30 UTC', '—', '—', '5', '—', 'Completion not observedError', ''],
+        // THOR's startup and completion records give the start and the runtime.
+        [
+          '', 'HOST-B', 'scan-b', '2026-08-2407:00:00 UTCTHOR startup record', '3h ago09:00:00 UTC', '1h 59m', '—',
+          '1,200', '5.0 MiB', 'CompleteHealthy', '',
+        ],
+        ['', 'Unknown host', 'Not identified', '—', '—', '—', '—', '—', '—', 'CompleteNeeds review', ''],
       ],
       badges: [
         [['Receiving', 'blue'], ['Not reported', 'gray']],
@@ -522,6 +538,125 @@ describe('ServiceOperationsView scans table', () => {
       healthNames: ['Not reported', 'Error: disk full', 'Healthy', 'Needs review'],
       times: [ago(2 * 3600), ago(90), ago(3 * 3600), null],
     });
+  });
+
+  it('draws the hosts of the case around the service in the live view', async () => {
+    vi.setSystemTime(NOW);
+    renderCase(receivedCase(scans));
+    await settle();
+    await openSection(/^Live view/);
+
+    const canvas = screen.getByRole('group', { name: '4 hosts around the THOR Lens service' });
+    expect([...canvas.querySelectorAll('.lens-live-node')].map((node) => [
+      node.querySelector('.lens-live-host')?.textContent,
+      node.getAttribute('data-state'),
+    ]).sort()).toEqual([
+      // A record 90 seconds ago; a connection that is open and quiet; two finished scans.
+      ['HOST-B', 'complete'],
+      ['HOST-C', 'sending'],
+      ['Unknown host', 'complete'],
+      ['host-a', 'quiet'],
+    ]);
+    // No receiver writes to this case any more.
+    expect(canvas.querySelector('.lens-live-hub-address')?.textContent).toBe('Takes no scans for this case');
+  });
+
+  it('shows how far a scan is and, below its row, what it said about its system', async () => {
+    vi.setSystemTime(NOW);
+    route('GET /api/cases/case-a/received-logs', () => ({
+      case_name: 'case-a',
+      location: '.incoming/case-a/sources',
+      records: 30,
+      bytes: 1024,
+      logs: [{ file_name: 'host-a_scan-a.jsonl', hostname: ' host-a ', scan_id: 'scan-a', scan_ref: 'scan-a', records: 30, bytes: 1024 }],
+    }));
+    route('GET /api/cases/case-a/received-logs/files/host-a_scan-a.jsonl/init', () => ({
+      file_name: 'host-a_scan-a.jsonl',
+      system: { hostname: 'host-a', memory: 8 * 1024 ** 3 },
+      scan: { user: 'jdoe', elevated: false },
+      messages: [],
+    }));
+    const running: IngestScanSummary[] = [
+      {
+        ...scans[2],
+        last_module: 'WER',
+        active_modules: ['Autoruns', 'ProcessCheck', 'Filescan'],
+        finished_modules: ['Autoruns'],
+        running_modules: ['ProcessCheck'],
+      },
+      scans[1],
+    ];
+    renderCase(receivedCase(running));
+    await settle();
+    await openSection(/^Received scans/);
+
+    const section = screen.getByRole('region', { name: 'Scans in this case' });
+    const table = within(section).getByRole('table');
+    // The module that runs and how many are done; a scan that named none has neither.
+    expect(cells(table).map((row) => row[6])).toEqual(['ProcessCheck1 of 3 modules', '—']);
+
+    const details = within(table).getAllByRole('button', { name: /^System and scan details of scan/ }) as HTMLButtonElement[];
+    expect(details.map((button) => [button.getAttribute('aria-label'), button.disabled, button.getAttribute('aria-expanded')])).toEqual([
+      ['System and scan details of scan scan-a from host-a', false, 'false'],
+      // The receiver has stored no log of this scan yet.
+      ['System and scan details of scan scan-c from HOST-C', true, 'false'],
+    ]);
+
+    fireEvent.click(details[0]);
+    await settle();
+    const opened = within(table).getByRole('region', { name: 'System and scan details of scan scan-a from host-a' });
+    expect({
+      expanded: details[0].getAttribute('aria-expanded'),
+      requests: requestsTo('GET /api/cases/case-a/received-logs/files/host-a_scan-a.jsonl/init'),
+      memory: within(opened).getByText('8.0 GiB').tagName,
+      elevated: within(opened).getByText('No').getAttribute('data-value'),
+      // The details are a row of their own, below the scan's.
+      rows: within(table).getAllByRole('row').length,
+    }).toEqual({ expanded: 'true', requests: 1, memory: 'DD', elevated: 'No', rows: 4 });
+
+    fireEvent.click(details[0]);
+    await settle();
+    expect(within(table).queryByRole('region')).toBeNull();
+  });
+
+  it('offers the log of each scan and of all scans for download', async () => {
+    vi.setSystemTime(NOW);
+    route('GET /api/cases/case-a/received-logs', () => ({
+      case_name: 'case-a',
+      location: '.incoming/case-a/sources',
+      records: 1205,
+      bytes: 6 * 1024 * 1024,
+      logs: [
+        { file_name: 'HOST-B_scan-b.jsonl', hostname: 'HOST-B', scan_id: 'scan-b', scan_ref: 'scan-b', records: 1200, bytes: 5 * 1024 * 1024 },
+        { file_name: 'HOST-C_scan-c.jsonl', hostname: 'HOST-C', scan_id: 'scan-c', scan_ref: 'scan-c', records: 5, bytes: 1024 * 1024 },
+      ],
+    }));
+    renderCase(receivedCase(scans.slice(0, 2)));
+    await settle();
+
+    // The overview lists the scans with their logs, and so does the section.
+    for (const name of ['Scans by host', 'Scans in this case']) {
+      if (name === 'Scans in this case') await openSection(/^Received scans/);
+      const section = screen.getByRole('region', { name });
+      expect({
+        all: within(section).getByRole('link', { name: 'Download all logs' }).getAttribute('href'),
+        scans: within(section).getAllByRole('link', { name: /^Download the THOR log of scan/ })
+          .map((link) => [link.getAttribute('aria-label'), link.getAttribute('href'), link.hasAttribute('download')]),
+        // Without a source in the case metadata, the size is that of the log.
+        sizes: cells(within(section).getByRole('table')).map((row) => row.find((cell) => cell.endsWith('MiB'))),
+        location: within(section).getByText('.incoming/case-a/sources').tagName,
+        command: within(section).getByText(/thorlens export-logs --case case-a --out <folder>/).tagName,
+      }).toEqual({
+        all: '/api/cases/case-a/received-logs/archive',
+        scans: [
+          ['Download the THOR log of scan scan-c from HOST-C', '/api/cases/case-a/received-logs/files/HOST-C_scan-c.jsonl', true],
+          ['Download the THOR log of scan scan-b from HOST-B', '/api/cases/case-a/received-logs/files/HOST-B_scan-b.jsonl', true],
+        ],
+        sizes: ['1.0 MiB', '5.0 MiB'],
+        location: 'CODE',
+        command: 'CODE',
+      });
+    }
   });
 
   it('says when no scan is identified yet', async () => {
@@ -548,6 +683,8 @@ describe('ServiceOperationsView scans table', () => {
     ];
     const view = renderCase(receivedCase(steady));
     await settle();
+    // The overview lists the scans too; count the rows of the section.
+    vi.mocked(getHostnameColor).mockClear();
     await openSection(/^Received scans/);
     expect(renderedHosts()).toEqual(['HOST-A', 'HOST-B', 'HOST-C']);
 
@@ -555,7 +692,9 @@ describe('ServiceOperationsView scans table', () => {
     vi.mocked(getHostnameColor).mockClear();
     await advance(5_000);
     expect(renderedHosts()).toEqual(['HOST-C']);
-    expect(cells(screen.getByRole('table'))[0]).toEqual(['HOST-C', 'scan-c', '30', 'Completion not observedNot reported', '55s ago']);
+    expect(cells(screen.getByRole('table'))[0]).toEqual([
+      '', 'HOST-C', 'scan-c', '—', '55s ago11:59:10 UTC', '—', '—', '30', '—', 'Completion not observedNot reported', '',
+    ]);
 
     // The record count of HOST-B changes, and HOST-C now reads "1m ago".
     vi.mocked(getHostnameColor).mockClear();

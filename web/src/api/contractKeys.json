@@ -205,6 +205,7 @@
   ],
   "IngestScanSummary": [
     "active_connections",
+    "active_modules",
     "assessments",
     "completion_marker_count",
     "conflicting_finish",
@@ -213,6 +214,7 @@
     "finish_end_time",
     "finish_observed",
     "finish_observed_at",
+    "finished_modules",
     "first_peer",
     "first_received_at",
     "hostname",
@@ -220,21 +222,26 @@
     "last_error_at",
     "last_error_message",
     "last_error_time_basis",
+    "last_module",
     "last_peer",
     "last_received_at",
     "messages",
+    "os_family",
+    "os_name",
     "population_eligible",
     "post_finish_records",
     "records",
     "rejected_frames",
     "reported_assessments",
     "reported_messages",
+    "running_modules",
     "scan_id",
     "scan_ref",
     "service_hostname",
     "several_peers",
     "startup_observed_at",
-    "startup_time_basis"
+    "startup_time_basis",
+    "thor_version"
   ],
   "IngestSourceSummary": [
     "bytes",
@@ -336,5 +343,37 @@
     "agent",
     "count",
     "human"
+  ],
+  "ReceivedLogInfo": [
+    "bytes",
+    "file_name",
+    "hostname",
+    "records",
+    "scan_id",
+    "scan_ref"
+  ],
+  "ReceivedLogsResponse": [
+    "bytes",
+    "case_name",
+    "location",
+    "logs",
+    "records"
+  ],
+  "ScanInitMessage": [
+    "fields",
+    "level",
+    "message",
+    "module",
+    "time"
+  ],
+  "ScanInitResponse": [
+    "disabled_components",
+    "file_name",
+    "hostname",
+    "messages",
+    "more_messages",
+    "scan",
+    "scan_id",
+    "system"
   ]
 }

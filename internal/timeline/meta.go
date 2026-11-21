@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -210,13 +211,33 @@ type ScanEvidence struct {
 	// Kind is empty for the scan of a host and one of the ScanKind values
 	// otherwise. ServiceHostname names, on a collection, the host of the
 	// Thunderstorm service that scanned the samples.
-	Kind                  string           `json:"kind,omitempty"`
-	ServiceHostname       string           `json:"service_hostname,omitempty"`
-	Records               int64            `json:"records"`
-	FirstReceivedAt       *time.Time       `json:"first_received_at,omitempty"`
-	LastReceivedAt        *time.Time       `json:"last_received_at,omitempty"`
-	StartupObservedAt     *time.Time       `json:"startup_observed_at,omitempty"`
-	StartupTimeBasis      string           `json:"startup_time_basis,omitempty"`
+	Kind              string     `json:"kind,omitempty"`
+	ServiceHostname   string     `json:"service_hostname,omitempty"`
+	Records           int64      `json:"records"`
+	FirstReceivedAt   *time.Time `json:"first_received_at,omitempty"`
+	LastReceivedAt    *time.Time `json:"last_received_at,omitempty"`
+	StartupObservedAt *time.Time `json:"startup_observed_at,omitempty"`
+	StartupTimeBasis  string     `json:"startup_time_basis,omitempty"`
+	// LastModule is the THOR module of the last record a receiver took for
+	// the scan: where a running scan is. A file import sets none.
+	LastModule string `json:"last_module,omitempty"`
+	// ActiveModules are the modules THOR said it will run, in its order:
+	// the active_modules of the "Scan Information" record of its Init
+	// module. RunningModules have logged "Starting module" and not yet
+	// "Finished module", FinishedModules have logged "Finished module", each
+	// in the order of these records. Together they say how far a scan is:
+	// THOR runs its modules one after another. Each list holds at most 64.
+	ActiveModules   []string `json:"active_modules,omitempty"`
+	RunningModules  []string `json:"running_modules,omitempty"`
+	FinishedModules []string `json:"finished_modules,omitempty"`
+	// OSFamily is "windows", "linux" or "macos" and OSName the name and
+	// version of the scanned system's platform, both as the "System
+	// Information" record of THOR's Init module names them. THORVersion is
+	// the version THOR's startup record names. A scan whose records carry
+	// none of these, and a file import, set none.
+	OSFamily              string           `json:"os_family,omitempty"`
+	OSName                string           `json:"os_name,omitempty"`
+	THORVersion           string           `json:"thor_version,omitempty"`
 	LastErrorMessage      string           `json:"last_error_message,omitempty"`
 	LastErrorAt           *time.Time       `json:"last_error_at,omitempty"`
 	LastErrorTimeBasis    string           `json:"last_error_time_basis,omitempty"`
@@ -260,6 +281,9 @@ func (e ScanEvidence) clone(copyTime func(*time.Time) *time.Time) ScanEvidence {
 	clone.LastErrorAt = copyTime(e.LastErrorAt)
 	clone.FinishObservedAt = copyTime(e.FinishObservedAt)
 	clone.FinishEndTime = copyTime(e.FinishEndTime)
+	clone.ActiveModules = slices.Clone(e.ActiveModules)
+	clone.RunningModules = slices.Clone(e.RunningModules)
+	clone.FinishedModules = slices.Clone(e.FinishedModules)
 	clone.Assessments = cloneInt64Map(e.Assessments)
 	clone.Messages = cloneInt64Map(e.Messages)
 	clone.ReportedAssessments = cloneInt64Map(e.ReportedAssessments)

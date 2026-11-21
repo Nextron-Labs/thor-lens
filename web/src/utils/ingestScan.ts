@@ -123,3 +123,115 @@ export function recentScanOrder(left: IngestScanSummary, right: IngestScanSummar
   if (safeLeft !== safeRight) return safeRight - safeLeft;
   return scanRowKey(left, 0).localeCompare(scanRowKey(right, 0));
 }
+
+/**
+ * The key that joins a scan with its source and its received log: all three
+ * name the host and the scan ID as the receiver identified them.
+ */
+export function scanIdentityKey(hostname: string | undefined, scanId: string | undefined): string {
+  return `${hostname ?? ''}\u0000${scanId ?? ''}`;
+}
+
+/** When the scan started: THOR's startup record, else its first record here. */
+export function scanStartedAt(scan: IngestScanSummary): string | undefined {
+  return scan.startup_observed_at || scan.first_received_at;
+}
+
+/** When the scan ended, as THOR's completion record says; none while it runs. */
+export function scanEndedAt(scan: IngestScanSummary): string | undefined {
+  if (!scanIsComplete(scan)) return undefined;
+  return scan.finish_end_time || scan.finish_observed_at;
+}
+
+/**
+ * How long the scan ran, in milliseconds: from its start to its end, or to
+ * its last record where THOR named no end. `running` is set until the scan
+ * finished.
+ */
+export function scanRuntime(scan: IngestScanSummary): { milliseconds: number; running: boolean } | undefined {
+  const started = Date.parse(scanStartedAt(scan) ?? '');
+  const ended = scanEndedAt(scan);
+  const until = Date.parse(ended ?? scan.last_received_at ?? '');
+  if (!Number.isFinite(started) || !Number.isFinite(until) || until < started) return undefined;
+  return { milliseconds: until - started, running: !scanIsComplete(scan) };
+}
+
+/** A scan's runtime: "45s", "14m 03s", "2h 14m". */
+export function formatScanRuntime(milliseconds: number): string {
+  const totalSeconds = Math.round(milliseconds / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const pad = (value: number) => String(value).padStart(2, '0');
+  if (hours > 0) return `${hours}h ${pad(minutes)}m`;
+  if (minutes > 0) return `${minutes}m ${pad(seconds)}s`;
+  return `${seconds}s`;
+}
+
+function moduleNames(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const names: string[] = [];
+  for (const entry of value) {
+    const name = typeof entry === 'string' ? entry.trim() : '';
+    if (name && !names.includes(name)) names.push(name);
+  }
+  return names;
+}
+
+export type ScanModuleState = 'finished' | 'running' | 'pending';
+
+/** How far a scan is, by the modules THOR said it runs. */
+export interface ScanModuleProgress {
+  // Every module of the scan in THOR's order, each with what it does. A
+  // module that started without being announced follows the announced ones.
+  modules: Array<{ name: string; state: ScanModuleState }>;
+  finished: number;
+  // The modules that run now: one, as THOR runs them one after another.
+  running: string[];
+  // How many modules the scan runs, when THOR announced them.
+  total?: number;
+}
+
+/**
+ * How far a scan is: THOR announces the modules it runs in its "Scan
+ * Information" record and writes "Starting module" and "Finished module" for
+ * each. A scan that sent none of these (a file import, a scan received by an
+ * earlier version) has no progress. The count says how many modules are done,
+ * not how long the others take.
+ */
+export function scanModuleProgress(scan: IngestScanSummary): ScanModuleProgress | undefined {
+  const active = moduleNames(scan.active_modules);
+  const finished = moduleNames(scan.finished_modules);
+  const running = moduleNames(scan.running_modules).filter((name) => !finished.includes(name));
+  if (active.length === 0 && finished.length === 0 && running.length === 0) return undefined;
+  const names = [...active];
+  for (const name of [...finished, ...running]) {
+    if (!names.includes(name)) names.push(name);
+  }
+  return {
+    modules: names.map((name) => ({
+      name,
+      state: finished.includes(name) ? 'finished' : running.includes(name) ? 'running' : 'pending',
+    })),
+    finished: finished.length,
+    running,
+    total: active.length > 0 ? names.length : undefined,
+  };
+}
+
+/** "6 of 10", or "6 finished" when THOR announced no modules. */
+export function formatModuleProgress(progress: ScanModuleProgress): string {
+  return progress.total !== undefined
+    ? `${progress.finished} of ${progress.total}`
+    : `${progress.finished} finished`;
+}
+
+/**
+ * The module a scan is in: the one that runs, else the module of its last
+ * record; none once the scan finished.
+ */
+export function scanCurrentModule(scan: IngestScanSummary): string | undefined {
+  if (scanIsComplete(scan)) return undefined;
+  const running = scanModuleProgress(scan)?.running ?? [];
+  return running[running.length - 1] || scan.last_module?.trim() || undefined;
+}

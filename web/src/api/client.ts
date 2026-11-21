@@ -22,6 +22,8 @@ import type {
   ImportDiagnosticsResponse,
   NetworkIngestResponse,
   OperationsResponse,
+  ReceivedLogsResponse,
+  ScanInitResponse,
   IngestFinalizeCleanupScan,
   IngestScanRemovalPreview,
   TagOrigin,
@@ -237,6 +239,33 @@ export async function getNetworkIngest(signal?: AbortSignal): Promise<NetworkIng
     cache: 'no-store',
     signal,
   });
+}
+
+// The THOR logs a case was received as: one per scan. A case that was
+// imported from files has none, and the request fails with 404.
+export async function getReceivedLogs(caseName: string, signal?: AbortSignal): Promise<ReceivedLogsResponse> {
+  return fetchJSON<ReceivedLogsResponse>(`${receivedLogsBase(caseName)}`, { cache: 'no-store', signal });
+}
+
+function receivedLogsBase(caseName: string): string {
+  return `${API_BASE}/cases/${encodeURIComponent(caseName)}/received-logs`;
+}
+
+// The address a browser downloads the log of one scan from. A link to it
+// needs no script: the browser sends the sign-in cookie itself and writes the
+// file to disk as it arrives, however large it is.
+export function receivedLogURL(caseName: string, fileName: string): string {
+  return `${receivedLogsBase(caseName)}/files/${encodeURIComponent(fileName)}`;
+}
+
+// What the scan of a received log said about its system and its start.
+export function getScanInit(caseName: string, fileName: string, signal?: AbortSignal): Promise<ScanInitResponse> {
+  return fetchJSON<ScanInitResponse>(`${receivedLogURL(caseName, fileName)}/init`, { cache: 'no-store', signal });
+}
+
+// The address of a ZIP archive with the logs of all scans of a case.
+export function receivedLogArchiveURL(caseName: string): string {
+  return `${receivedLogsBase(caseName)}/archive`;
 }
 
 // The receiver status unless it is still the one etag names: the status and

@@ -79,6 +79,12 @@ is wrong.`,
 				return err
 			}
 		}
+		// export-logs finds the cases of a container's service the same way.
+		if cmd == exportLogsCmd {
+			if err := applyFlagEnvironmentTo(cmd, "data-dir", "cases-dir"); err != nil {
+				return err
+			}
+		}
 		if err := configureLogging(); err != nil {
 			return err
 		}
@@ -187,5 +193,6 @@ func init() {
 	rootCmd.AddCommand(importCmd)
 	rootCmd.AddCommand(serveCmd)
 	rootCmd.AddCommand(infoCmd)
+	rootCmd.AddCommand(exportLogsCmd)
 	rootCmd.Version = version.Version
 }

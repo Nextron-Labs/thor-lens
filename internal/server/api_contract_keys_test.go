@@ -46,7 +46,13 @@ func TestAPIContractKeysMatchTheGoEncoding(t *testing.T) {
 		"IngestScanSummary":   encodedKeys(t, ingest.ScanSummary{}, timeline.IngestionScanMeta{}),
 		"IngestSourceSummary": encodedKeys(t, ingest.SourceSummary{}, timeline.IngestionSourceMeta{}),
 		"CaseIngestionMeta":   encodedKeys(t, timeline.IngestionMeta{}),
-		"CaseMeta":            metaResponseKeys(t),
+		// GET /api/cases/{name}/received-logs.
+		"ReceivedLogsResponse": encodedKeys(t, receivedLogsResponse{}),
+		"ReceivedLogInfo":      encodedKeys(t, receivedLogDTO{}),
+		// GET /api/cases/{name}/received-logs/files/{file}/init.
+		"ScanInitResponse": encodedKeys(t, scanInitResponse{}),
+		"ScanInitMessage":  encodedKeys(t, scanInitMessageDTO{}),
+		"CaseMeta":         metaResponseKeys(t),
 		// The rows of /api/events and /api/event/{id}; EventDetail extends
 		// EventSummary.
 		"EventDetail":  encodedKeys(t, storage.EventRow{}),
@@ -126,6 +132,11 @@ func fillEveryField(value reflect.Value) {
 			}
 		}
 	case reflect.Slice:
+		// Raw JSON must be JSON to be encoded.
+		if value.Type() == reflect.TypeFor[json.RawMessage]() {
+			value.Set(reflect.ValueOf(json.RawMessage(`{}`)))
+			return
+		}
 		value.Set(reflect.MakeSlice(value.Type(), 1, 1))
 		fillEveryField(value.Index(0))
 	case reflect.Map:

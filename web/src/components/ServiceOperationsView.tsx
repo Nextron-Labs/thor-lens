@@ -27,6 +27,7 @@ import {
   IconRobot,
   IconSend,
   IconServer,
+  IconTopologyStar3,
 } from '@tabler/icons-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as api from '../api/client';
@@ -57,16 +58,41 @@ import { Disclosure } from './Disclosure';
 import { Metric } from './Metric';
 import { StateDot } from './WindowFrame';
 import { NetworkIngestPanel } from './NetworkIngestPanel';
+import { useReceivedLogs } from '../hooks/useReceivedLogs';
 import { ReceivedScansTable } from './ReceivedScansTable';
+import { ReceiverLiveView } from './ReceiverLiveView';
 
 const POLL_INTERVAL_MS = 5_000;
-// The case's scans with their completion and health, as an overview.
+// The live view measures rates between two readings, so it reads more often.
+const LIVE_POLL_INTERVAL_MS = 2_500;
+// The scans of a case that no receiver writes to any more: when each ran,
+// what it sent, its completion and health, and its log.
 const CASE_SCAN_COLUMNS = [
+  { kind: 'expand', width: 36 },
   { kind: 'host' },
   { kind: 'scanId' },
-  { kind: 'records' },
-  { kind: 'completionHealth' },
+  { kind: 'scanStarted' },
   { kind: 'lastReceivedAgo' },
+  { kind: 'runtime' },
+  { kind: 'module' },
+  { kind: 'records' },
+  { kind: 'size' },
+  { kind: 'completionHealth' },
+  { kind: 'download', width: 48 },
+] as const;
+// The overview's scans: which hosts send, when each scan started and last
+// sent, how long it ran, where a running scan is and how much it sent.
+const OVERVIEW_SCAN_COLUMNS = [
+  { kind: 'expand', width: 36 },
+  { kind: 'hostAndScanId' },
+  { kind: 'scanStarted' },
+  { kind: 'lastReceivedAgo' },
+  { kind: 'runtime' },
+  { kind: 'module' },
+  { kind: 'records' },
+  { kind: 'size' },
+  { kind: 'status' },
+  { kind: 'download', width: 48 },
 ] as const;
 
 export interface ServiceOperationsViewProps {
@@ -294,7 +320,7 @@ export function ServiceOperationsView({
     polledCaseRef.current = caseName;
     return loadDashboard(initial, false, signal);
   }, [caseName, loadDashboard]);
-  usePolling(pollDashboard, { baseMs: POLL_INTERVAL_MS });
+  usePolling(pollDashboard, { baseMs: requestedTab === 'live' ? LIVE_POLL_INTERVAL_MS : POLL_INTERVAL_MS });
 
   // Leaving the view aborts a manual refresh that is still loading.
   useEffect(() => () => abortRef.current?.abort(), []);
@@ -317,6 +343,8 @@ export function ServiceOperationsView({
     () => caseReceiverSnapshot?.scans ?? historicalIngestion?.scans ?? [],
     [caseReceiverSnapshot?.scans, historicalIngestion?.scans],
   );
+  const caseSources = caseReceiverSnapshot?.sources ?? historicalIngestion?.sources;
+  const receivedLogs = useReceivedLogs(receiverHasCaseData ? meta?.case_name : undefined, caseScans.length);
   const caseHostnames = new Set([
     ...(meta?.hostnames ?? []),
     ...(caseReceiverSnapshot?.sources ?? []).map((source) => source.hostname ?? ''),
@@ -409,7 +437,7 @@ export function ServiceOperationsView({
   // receiver writes to has senders to set up. An address that names such a
   // section shows the overview.
   const showScansTab = receiverMatchesActiveCase || receiverHasCaseData;
-  const shownTab: OperationsTab = (requestedTab === 'scans' && !showScansTab)
+  const shownTab: OperationsTab = ((requestedTab === 'scans' || requestedTab === 'live') && !showScansTab)
     || (requestedTab === 'senders' && !receiverMatchesActiveCase)
     ? DEFAULT_OPERATIONS_TAB
     : requestedTab;
@@ -451,6 +479,9 @@ export function ServiceOperationsView({
         <nav className="lens-sidebar" aria-label="Operations">
           <Tabs.List aria-label="Operations sections">
             {section('overview', <IconLayoutDashboard size={15} />, 'Overview')}
+            {showScansTab
+              ? section('live', <IconTopologyStar3 size={15} />, 'Live view')
+              : null}
             {showScansTab
               ? section(
                 'scans',
@@ -702,11 +733,56 @@ export function ServiceOperationsView({
                     />
                   </SimpleGrid>
 
+                  {showScansTab ? (
+                    <>
+                      <Divider />
+                      <ReceivedScansTable
+                        scans={caseScans}
+                        columns={OVERVIEW_SCAN_COLUMNS}
+                        order="recent"
+                        layout="section"
+                        title="Scans by host"
+                        description="Each row is one THOR scan: when it ran, where a running scan is, and what it sent."
+                        scrollLabel="Scans of this case by host"
+                        minWidth={1020}
+                        sources={caseSources}
+                        logs={receivedLogs}
+                      />
+                    </>
+                  ) : null}
+
                   <Divider />
 
                   <StorageVolumeCard operations={currentOperations} />
                 </Stack>
               </Tabs.Panel>
+
+              {showScansTab ? (
+                <Tabs.Panel value="live">
+                  <ReceiverLiveView
+                    caseName={meta.case_name}
+                    scans={caseScans}
+                    sources={caseSources}
+                    logs={receivedLogs}
+                    receiver={{
+                      status: receiverMatchesActiveCase
+                        ? receiverStatus
+                        : { label: 'Not receiving', color: 'gray' },
+                      address: receiverMatchesActiveCase ? receiverAddress : undefined,
+                      records: finiteNumber(caseReceiverSnapshot?.records, historicalIngestion?.records),
+                      bytes: finiteNumber(caseReceiverSnapshot?.bytes, historicalIngestion?.bytes),
+                    }}
+                    mcp={{
+                      status: mcpPresentation,
+                      activeRequests: mcpInfo?.active_requests,
+                      agentRuns: mcpInfo?.active_agent_runs,
+                    }}
+                    readAt={lastRefreshAt}
+                    onShowScans={() => selectTab('scans')}
+                    onShowSenders={receiverMatchesActiveCase ? () => selectTab('senders') : undefined}
+                  />
+                </Tabs.Panel>
+              ) : null}
 
               {showScansTab ? (
                 <Tabs.Panel value="scans">
@@ -730,7 +806,9 @@ export function ServiceOperationsView({
                       title="Scans in this case"
                       description="Receiver progress by source host and THOR scan."
                       scrollLabel="Received scans in this case"
-                      minWidth={760}
+                      minWidth={1240}
+                      sources={caseSources}
+                      logs={receivedLogs}
                     />
                   )}
                 </Tabs.Panel>

@@ -888,8 +888,8 @@ describe('NetworkIngestPanel received case', () => {
     expect(within(table).getAllByRole('row').slice(1).map((row) => (
       [...row.querySelectorAll('td')].map((cell) => cell.textContent)
     ))).toEqual([
-      ['HOST-Ascan-a', expect.stringContaining('First record received'), expect.any(String), '—', '2', 'Complete', ''],
-      ['HOST-Bscan-b', expect.stringContaining('First record received'), expect.any(String), '—', '2', 'Receiving', ''],
+      ['', 'HOST-Ascan-a', expect.stringContaining('First record received'), '—', '—', '—', '2', '—', 'Complete', '', ''],
+      ['', 'HOST-Bscan-b', expect.stringContaining('First record received'), '—', '—', '—', '2', '—', 'Receiving', '', ''],
     ]);
     expect(textOf('2 scans', card)).toBeTruthy();
     expect(button('Delete scan scan-a from HOST-A').disabled).toBe(false);
@@ -1593,7 +1593,7 @@ describe('NetworkIngestPanel seal review', () => {
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Select cleanup candidates' }));
     expect(attemptCheckbox('attempt-a').checked).toBe(true);
-    expect(textOf('1 selected scan attempt and 2 received events will be permanently deleted before the case is sealed. This cannot be undone. If any safety check has changed, THOR Lens will not perform the cleanup or seal the case.', dialog)).toBeTruthy();
+    expect(textOf('1 selected scan attempt and 2 received events will be permanently deleted before the case is sealed, with the logs stored for them on disk. This cannot be undone. If any safety check has changed, THOR Lens will not perform the cleanup or seal the case.', dialog)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Clear cleanup selection' }));
     expect(attemptCheckbox('attempt-a').checked).toBe(false);
     fireEvent.click(attemptCheckbox('attempt-a'));
@@ -1846,7 +1846,7 @@ describe('NetworkIngestPanel received scans', () => {
     return [element.textContent ?? '', color?.[1]];
   }
 
-  it('lists each scan oldest first with its times, records, status and removal', async () => {
+  it('lists each scan oldest first with its times, runtime, module, records, size, status and removal', async () => {
     serveReceiver(tlsReceiver({}, {
       scans: [
         receivedScan('scan-b', 'HOST-B', {
@@ -1856,6 +1856,7 @@ describe('NetworkIngestPanel received scans', () => {
           startup_time_basis: 'thor_startup_record_meta_time',
           records: 1200,
           finish_observed: true,
+          finish_end_time: '2026-08-24T13:29:00.000Z',
         }),
         receivedScan('scan-c', ' HOST-C ', {
           first_received_at: '2026-08-24T14:00:00.000Z',
@@ -1867,9 +1868,12 @@ describe('NetworkIngestPanel received scans', () => {
           connected: true,
           startup_observed_at: '2026-08-24T11:59:00.000Z',
           startup_time_basis: 'log_line_time',
+          last_received_at: '2026-08-24T12:04:30.000Z',
+          last_module: 'Filescan',
         }),
         receivedScan('', '', { scan_id: '', first_received_at: undefined }),
       ],
+      sources: [{ hostname: 'HOST-A', scan_id: 'scan-a', records: 2, bytes: 1.5 * 1024 * 1024 }],
     }));
     renderReceiverPanel();
 
@@ -1892,7 +1896,7 @@ describe('NetworkIngestPanel received scans', () => {
         time.getAttribute('title'),
       ])),
       removal: rows.map((row) => {
-        const action = within(row).getByRole('button') as HTMLButtonElement;
+        const action = within(row).getByRole('button', { name: /^Delete scan/ }) as HTMLButtonElement;
         return [action.getAttribute('aria-label'), action.disabled];
       }),
     }).toEqual({
@@ -1901,51 +1905,71 @@ describe('NetworkIngestPanel received scans', () => {
       count: ['4 scans', 'gray'],
       scrollLabel: 1,
       sticky: true,
-      headers: ['Source host / scan ID', 'Scan started', 'First received', 'Last received', 'Records', 'Status', 'Action'],
+      headers: [
+        'Details', 'Source host / scan ID', 'Scan started', 'Last received', 'Runtime', 'Module', 'Records', 'Size',
+        'Status', 'Log', 'Action',
+      ],
       cells: [
+        // A connected scan runs: its runtime reaches to its last record, and
+        // its module is that of this record.
         [
+          '',
           'HOST-Ascan-a',
           `${shown('2026-08-24T11:59:00.000Z')}THOR startup · log line time`,
-          shown('2026-08-24T12:00:00.000Z'),
-          '—',
+          // How long ago the last record arrived, above its time of day.
+          expect.stringMatching(/^\d+[dhms] ago12:04:30 UTC$/),
+          '5m 30sso far',
+          'Filescan',
           '2',
+          '1.5 MiB',
           'Receiving',
           '',
+          '',
         ],
+        // THOR's completion record ends the runtime; a finished scan is in no module.
         [
+          '',
           'HOST-Bscan-b',
           `${shown('2026-08-24T12:59:00.000Z')}THOR startup record`,
-          shown('2026-08-24T13:00:00.000Z'),
-          shown('2026-08-24T13:30:00.000Z'),
+          expect.stringMatching(/^\d+[dhms] ago13:30:00 UTC$/),
+          '30m 00s',
+          '—',
           '1,200',
+          '—',
           'Complete',
+          '',
           '',
         ],
         [
+          '',
           'HOST-Cscan-c',
           `${shown('2026-08-24T14:00:00.000Z')}First record received`,
-          shown('2026-08-24T14:00:00.000Z'),
+          // A time that cannot be read is shown as it was sent.
           'not a time',
+          '—',
+          '—',
           '2',
+          '—',
           'Errordisk full',
           '',
+          '',
         ],
-        ['Unknown hostScan ID not identified', '—First record received', '—', '—', '2', 'Completion not observed', ''],
+        ['', 'Unknown hostScan ID not identified', '—', '—', '—', '—', '2', '—', 'Completion not observed', '', ''],
       ],
       status: [['Receiving', 'blue'], ['Complete', 'green'], ['Error', 'red'], ['Completion not observed', 'gray']],
       times: [
+        // The start carries its full time as a title; the last record shows it on hover.
         [
           ['2026-08-24T11:59:00.000Z', formatAbsoluteTime('2026-08-24T11:59:00.000Z')],
-          ['2026-08-24T12:00:00.000Z', formatAbsoluteTime('2026-08-24T12:00:00.000Z')],
+          ['2026-08-24T12:04:30.000Z', null],
         ],
         [
           ['2026-08-24T12:59:00.000Z', formatAbsoluteTime('2026-08-24T12:59:00.000Z')],
-          ['2026-08-24T13:00:00.000Z', formatAbsoluteTime('2026-08-24T13:00:00.000Z')],
-          ['2026-08-24T13:30:00.000Z', formatAbsoluteTime('2026-08-24T13:30:00.000Z')],
+          ['2026-08-24T13:30:00.000Z', null],
         ],
         [
           ['2026-08-24T14:00:00.000Z', formatAbsoluteTime('2026-08-24T14:00:00.000Z')],
-          ['2026-08-24T14:00:00.000Z', formatAbsoluteTime('2026-08-24T14:00:00.000Z')],
+          ['not a time', null],
         ],
         [],
       ],

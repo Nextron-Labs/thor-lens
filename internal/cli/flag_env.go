@@ -2,6 +2,7 @@ package cli
 
 import (
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -23,9 +24,17 @@ func flagEnvName(name string) string {
 // The command line wins, and a value a flag refuses is a usage error that
 // names the variable. A repeatable flag takes a comma-separated list.
 func applyFlagEnvironment(cmd *cobra.Command) error {
+	return applyFlagEnvironmentTo(cmd)
+}
+
+// applyFlagEnvironmentTo is applyFlagEnvironment for the flags that names
+// lists, or for every flag of cmd when it lists none. A command that shares
+// only some options with serve takes those from the environment of a
+// container and leaves the variables of the other serve options alone.
+func applyFlagEnvironmentTo(cmd *cobra.Command, names ...string) error {
 	var err error
 	cmd.Flags().VisitAll(func(flag *pflag.Flag) {
-		if err != nil || flag.Changed {
+		if err != nil || flag.Changed || (len(names) > 0 && !slices.Contains(names, flag.Name)) {
 			return
 		}
 		name := flagEnvName(flag.Name)

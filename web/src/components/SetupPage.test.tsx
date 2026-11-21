@@ -1752,6 +1752,10 @@ describe('SetupPage receiver tab', () => {
     } satisfies ServerAppState['ingestion'];
     route('GET /api/app-state', () => json({ ...setupState, ingestion, mcp: mcpInfo({ binding_mode: 'receiver' }) }));
     route('GET /api/ingest', () => json(ingestion));
+    // The received case lists its scans with their logs.
+    route('GET /api/cases/live/received-logs', () => json({
+      case_name: 'live', location: '.incoming/live/sources', records: 0, bytes: 0, logs: [],
+    }));
     renderSetupPage({ initialIngestion: ingestion, initialTab: 'receiver' });
     await settle();
 

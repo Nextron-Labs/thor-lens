@@ -331,6 +331,10 @@ func printReceiverSection(b banner, cfg server.Config, connection server.Connect
 			"--public-host <name> or --ingest-sender-address <name>:<port>")
 	}
 	b.row(caseNote, caseText)
+	// The scans stay usable outside THOR Lens: say where they are kept and
+	// how to get them.
+	b.row("Raw logs", "kept as received, one file per scan; copy them with")
+	b.row("", exportLogsCommand(cfg))
 	if cfg.IngestLogTimezone != "" && cfg.IngestLogTimezone != server.DefaultIngestLogTimezone {
 		b.row("Timezone", "log times without a zone are read as "+cfg.IngestLogTimezone)
 	}
@@ -357,6 +361,21 @@ func printReceiverSection(b banner, cfg server.Config, connection server.Connect
 	default:
 		b.row("Senders", "this system only")
 	}
+}
+
+// exportLogsCommand is the call of export-logs that copies the logs of the
+// receiver's case. It names the cases directory unless export-logs finds it
+// by itself: in ./cases of the directory serve was started in, or through the
+// environment that names it for serve.
+func exportLogsCommand(cfg server.Config) string {
+	command := "thorlens export-logs --case " + cfg.IngestCase + " --out <folder>"
+	if os.Getenv(flagEnvName("data-dir")) != "" || os.Getenv(flagEnvName("cases-dir")) != "" {
+		return command
+	}
+	if working, err := os.Getwd(); err == nil && cfg.CasesDir == filepath.Join(working, "cases") {
+		return command
+	}
+	return command + " --cases-dir " + cfg.CasesDir
 }
 
 // bearerHeader is the curl option that presents the access token, or empty

@@ -195,6 +195,10 @@ func TestPrintServeBannerShowsSafeIngestionEndpoint(t *testing.T) {
 		`Windows        .\thor64.exe --remote-log lens.example.org:9443:JSON:TCPTLS` + "\n",
 		"macOS          sudo ./thor-macosx --remote-log lens.example.org:9443:JSON:TCPTLS\n",
 		"Case           incoming, opens with the first scan\n",
+		// The received logs stay usable outside THOR Lens; the call names
+		// the cases directory, which is not ./cases here.
+		"Raw logs       kept as received, one file per scan; copy them with\n",
+		"               thorlens export-logs --case incoming --out <folder> --cases-dir /evidence/cases\n",
 		"Senders        10.20.0.0/16\n",
 	} {
 		if !strings.Contains(text, want) {
@@ -215,6 +219,26 @@ func TestPrintServeBannerShowsSafeIngestionEndpoint(t *testing.T) {
 	}
 	if stderr.Len() != 0 {
 		t.Fatalf("banner unexpectedly wrote to stderr: %s", stderr.String())
+	}
+}
+
+// export-logs finds ./cases, and the cases a container's environment names,
+// by itself, so the call the start output shows leaves the directory out.
+func TestExportLogsCommandNamesTheCasesDirectoryOnlyWhenNeeded(t *testing.T) {
+	working, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const plain = "thorlens export-logs --case incoming --out <folder>"
+	if got := exportLogsCommand(server.Config{IngestCase: "incoming", CasesDir: filepath.Join(working, "cases")}); got != plain {
+		t.Errorf("command for ./cases = %q, want %q", got, plain)
+	}
+	if got := exportLogsCommand(server.Config{IngestCase: "incoming", CasesDir: "/srv/lens/cases"}); got != plain+" --cases-dir /srv/lens/cases" {
+		t.Errorf("command for another cases directory = %q", got)
+	}
+	t.Setenv("THORLENS_DATA_DIR", "/srv/lens")
+	if got := exportLogsCommand(server.Config{IngestCase: "incoming", CasesDir: "/srv/lens/cases"}); got != plain {
+		t.Errorf("command with THORLENS_DATA_DIR = %q, want %q", got, plain)
 	}
 }
 

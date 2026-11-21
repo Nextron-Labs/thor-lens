@@ -102,6 +102,11 @@ export function ScanRemovalModal({ removal }: { removal: ScanRemoval }) {
                 ? 'THOR reported this scan complete. Continuing permanently deletes a complete evidence source and all of its received events from this network case. This action cannot be undone.'
                 : 'This permanently deletes the scan and all of its received events from this network case. This action cannot be undone.'}
             </Alert>
+            <Text size="sm">
+              The log that THOR Lens stored for this scan on disk is deleted too, so it can no
+              longer be downloaded or exported. To keep it, cancel and download the log from the
+              scan&rsquo;s row first.
+            </Text>
             <Text id="network-scan-removal-description" size="sm">
               Use this only for an abandoned or accidental scan. Other scans can continue
               receiving data while THOR Lens rebuilds the case without this scan.

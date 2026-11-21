@@ -417,7 +417,7 @@ export function SealReviewModal({
             {formatCount(selectedCleanupRequests.length)} selected scan{' '}
             {selectedCleanupRequests.length === 1 ? 'attempt' : 'attempts'} and{' '}
             {formatCount(selectedCleanupEventCount)} received events will be permanently deleted
-            before the case is sealed. This cannot be undone. If any safety check has changed,
+            before the case is sealed, with the logs stored for them on disk. This cannot be undone. If any safety check has changed,
             THOR Lens will not perform the cleanup or seal the case.
           </Alert>
         ) : null}

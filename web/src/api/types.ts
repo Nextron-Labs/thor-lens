@@ -67,6 +67,21 @@ export interface IngestScanSummary {
   startup_time_basis?: string;
   first_received_at?: string;
   last_received_at?: string;
+  // The THOR module of the last record the receiver took for the scan.
+  last_module?: string;
+  // The modules THOR said it will run, in its order ("active_modules" of
+  // its "Scan Information" record), those that have started and not yet
+  // finished, and those that have finished. THOR runs its modules one after
+  // another, so together they say how far a scan is.
+  active_modules?: string[];
+  running_modules?: string[];
+  finished_modules?: string[];
+  // "windows", "linux" or "macos", and the platform's name and version, as
+  // THOR's "System Information" record names them; the THOR version of its
+  // startup record. A scan whose records carry none has none.
+  os_family?: string;
+  os_name?: string;
+  thor_version?: string;
   last_error_message?: string;
   last_error_at?: string;
   last_error_time_basis?: string;
@@ -136,6 +151,51 @@ export interface IngestSourceSummary {
   // Set once the source holds records that carry scan_id with a sample
   // counter appended, as a THOR 11 Thunderstorm service logs them.
   sample_scan_ids?: boolean;
+}
+
+// The THOR log of one received scan, as the receiver keeps it on disk.
+export interface ReceivedLogInfo {
+  file_name: string;
+  hostname?: string;
+  scan_id?: string;
+  scan_ref?: string;
+  records: number;
+  bytes: number;
+}
+
+// GET /api/cases/{name}/received-logs. location is the folder of the logs
+// below the cases directory.
+export interface ReceivedLogsResponse {
+  case_name: string;
+  location: string;
+  records: number;
+  bytes: number;
+  logs: ReceivedLogInfo[];
+}
+
+// One startup message of a scan, beside its system and scan information.
+export interface ScanInitMessage {
+  time?: string;
+  level?: string;
+  module?: string;
+  message: string;
+  fields?: Record<string, unknown>;
+}
+
+// GET /api/cases/{name}/received-logs/files/{file}/init: what a received scan
+// said before its first module started. `system` and `scan` are THOR's
+// "system information" and "THOR invocation information" objects as it sent
+// them, so their fields depend on the THOR version and the platform; the
+// server removes the values of secret arguments and the license hash.
+export interface ScanInitResponse {
+  file_name: string;
+  hostname?: string;
+  scan_id?: string;
+  system?: Record<string, unknown>;
+  scan?: Record<string, unknown>;
+  disabled_components?: Record<string, unknown>;
+  messages: ScanInitMessage[];
+  more_messages?: boolean;
 }
 
 export interface CaseIngestionMeta {

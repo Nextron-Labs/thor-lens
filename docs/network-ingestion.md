@@ -487,9 +487,10 @@ not deleted.
 On Linux and macOS, the directory and evidence files use owner-only
 permissions. On Windows they inherit the access rules of the cases directory;
 restrict that directory where other local users must not read them. The manifest
-contains relative paths and aggregate evidence state; local filesystem paths,
-raw records, and certificates are not returned by the API, and peer addresses
-only as the first and last sender of each scan.
+contains relative paths and aggregate evidence state; local filesystem paths
+and certificates are not returned by the API, raw records only by the
+[download of the received logs](#getting-the-received-logs-out), and peer
+addresses only as the first and last sender of each scan.
 Received spools remain after publication as the canonical v3 JSON payloads
 accepted from the network. Transport framing and Syslog prefixes are removed.
 Rejected frames within the record size limit are retained byte-for-byte
@@ -775,13 +776,173 @@ counted as a rejected frame that was not kept: THOR does not resend it. A
 checkpoint that cannot be written on a full disk stops receipt as described
 above, which a restart resumes once there is room.
 
+### Getting the received logs out
+
+The receive spools are the THOR logs of the case: one JSON Lines file per
+scan, each line one record as THOR sent it, without the transport framing, a
+Syslog prefix or insignificant space. A THOR 10 record stays a JSON Log v2
+record. They are kept whether or not anyone asks for them, because THOR Lens
+rebuilds the case from them, so they cost no extra disk space. Other tools can
+read them, and `thorlens import` imports them again.
+
+Use one of these to get them, rather than reading `sources/` directly: the
+spool names carry a digest, and a spool can hold bytes beyond the last
+checkpoint while a scan is being received.
+
+- In the web interface, **Operations** lists the scans of the open case with a
+  download per scan and **Download all logs**, a ZIP archive with one file per
+  scan. The start page's **Network receiver** tab has the same for the case
+  the receiver writes to.
+- On the command line, `export-logs` copies them to a folder:
+
+  ```bash
+  thorlens export-logs --case live-thor-network-2026-11-20 --out ./thor-logs
+  thorlens export-logs --case incident-42 --out ./thor-logs --host SRV-DC01
+  docker exec thor-lens thorlens export-logs --case incident-42 --out /data/export
+  ```
+
+  `--data-dir` and `--cases-dir` name the cases as they do for `serve`, also
+  from `THORLENS_DATA_DIR` and `THORLENS_CASES_DIR`. `--host` limits the export
+  to the scans of a host and can be repeated. A file that already exists in
+  the folder is refused, and nothing is written, unless `--overwrite` is given.
+
+A file is named `<host>_<scan ID>.jsonl`; characters other than letters,
+digits, `.`, `_` and `-` become `_`, and a second scan that would get the same
+name gets `_2` before the extension. Records that named no host or no scan ID
+are in `unidentified-records.jsonl`. Both ways read the last committed
+checkpoint, take no lock and change nothing, so they work while the service
+receives into the case (each log then ends with the last record of that
+checkpoint) and after the case was sealed. A deleted scan has no log, and
+deleting the case deletes the logs with it: export them first if they are
+needed afterwards. Rejected frames are not part of the logs; they stay in
+`receiver-diagnostics.jsonl` of the session.
+
 ### Received scan management
 
 The setup page distinguishes **Hosts** from **Scans observed**. One host can
 contribute several scan IDs, for example after an interrupted THOR start was
 retried. The scrollable received-scans table shows the hostname and scan ID,
-the THOR-reported startup time when available, first and last receipt times,
-record count, completion state, and the latest THOR error message.
+the start of the scan as THOR reported it, when its last record arrived (how
+long ago, above the time of day), its runtime, the module that runs with how
+many of the scan's modules are done ([How far a scan is](#how-far-a-scan-is)),
+the record count, the size of the scan's log, the completion state with the
+latest THOR error message, and the download of the log. The arrow at the
+start of a row opens the scan's
+[system and scan details](#system-and-scan-details). A scan is **Complete** once THOR's closing record has arrived. A scan
+without a THOR startup record starts with its first received record. The
+runtime of a finished scan reaches from its start to the end THOR reported;
+that of a scan without an end reaches to its last record: **so far** while its
+sender is connected, **to last record** once it is not. The **Overview** of
+Operations shows the same table for the open case, with the most recent scans
+first.
+
+### Live view
+
+**Live view**, a section of Operations for a case that was received over the
+network, draws the receiver as a picture: THOR Lens in the middle, each host
+that sent a scan around it, and a line from each host to the service. It reads
+the same receiver status as the tables, every 2.5 seconds while it is open.
+
+A host stands for all scans it sent and shows the one that sends or is
+connected, else the one that sent last, so that a finished scan leads over an
+earlier attempt that broke off; `+1` beside its name counts the others. The line of a host says what
+its scan does:
+
+| Link | Meaning |
+| --- | --- |
+| **Sending** (accent, solid) | A record of an unfinished scan arrived in the last 5 minutes. Dots run along the line towards the service while records arrive, closer together and faster the more records a second. |
+| **Connected, quiet** (grey, solid) | The connection is open, and no record arrived for 5 minutes. THOR sends nothing while a module has nothing to report, so a long file scan can look like this. |
+| **No data** (grey, dashed) | No connection and no record for 5 minutes, and THOR reported no end. |
+| **Error** (red, dashed) | As **No data**, and the scan's last message was an error. |
+| **Complete** (faint, green dot) | THOR's closing record has arrived. |
+
+The service in the middle shows the records and bytes of the case, the records
+a second of all hosts with their course over the last readings, how many hosts
+are in each state, the address THOR sends to, and the state of MCP with its
+active requests and AI workers. Rates are measured in the browser between two
+readings of the status, so they start at zero when the view opens.
+
+With **Details**, a host is a card with its operating system (an icon, from
+the platform THOR's `System Information` record names), its state and module,
+records, log size and rate, its alerts, warnings and notices, and how far its
+scan is: a bar with one segment for each module of the scan, and the count
+beside it (`6/10`). See [How far a scan is](#how-far-a-scan-is).
+**Names only** shows each host as its name with a state dot. When the window
+cannot hold all hosts in the chosen form, hosts show less (a card with the
+state, a name, a dot); beyond a few hundred hosts the view draws the hosts that
+send first, then those that sent last, and says how many it leaves out.
+**Received scans** always lists all.
+
+Selecting a host opens its details over the canvas: system, THOR version,
+sender address, scan ID, start, last record, runtime, records, log size,
+findings, the modules of the scan in THOR's order (finished, running, not
+started), the [system and scan details](#system-and-scan-details) of the scan,
+the host's other scans, and the download of the scan's log. Escape closes them.
+
+The receiver records the platform and the THOR version as records arrive
+(`os_family`, `os_name` and `thor_version` of a scan in `GET /api/ingest`). A
+JSON log v2 record carries no platform object, so a THOR 10 scan shows a
+generic icon.
+
+### How far a scan is
+
+THOR reports no percentage of a scan, and it says what it needs to count
+modules. Its `Scan Information` record, written before the first module
+starts, lists the modules the scan runs (`active_modules`, 10 for a default
+THOR 11 scan of a mounted image), and every module writes `Starting module`
+and `Finished module`. THOR runs its modules one after another. The receiver
+keeps the three lists for each scan (`active_modules`, `running_modules` and
+`finished_modules` in `GET /api/ingest`, each at most 64 names), and the
+interface shows them as:
+
+- the **Module** column of the scan tables: the module that runs, and
+  `6 of 10 modules` below it;
+- the bar and the count on a host's card in the live view;
+- the list of modules in a host's details, each finished, running or not
+  started.
+
+The count says how many modules are done, **not how long the others take**:
+`Filescan` is usually the last module and takes most of a scan's time, so a
+scan can stand at 9 of 10 for hours. Features such as `Eventlog` or `WER` send
+records while a module runs; they are no modules and are not counted. A scan
+that announced no modules (a THOR 10 scan, whose JSON log v2 has no such list)
+shows how many modules finished, without a total. A scan received by an earlier
+version of THOR Lens shows no progress.
+
+### System and scan details
+
+The first column of every scan table opens, below the row of a scan, what the
+scan said before its first module started. The details of a host in the live
+view show the same. THOR Lens reads it from the head of the scan's stored log
+when it is opened, so it is there for every scan whose log is, also one
+received by an earlier version and one in a sealed case:
+
+- **Startup warnings**: the warnings and errors of the start, such as a scan
+  that was started without full access to the disk.
+- **System**: host name, domain, system type, operating system, architecture,
+  kernel, processor and logical CPUs, memory, uptime at the start, time zone,
+  language.
+- **Scan**: THOR version, build, signature and Sigma rule versions, the account
+  THOR ran as and whether it was **elevated** (a scan that was not is marked),
+  the THOR directory, threads, CPU, memory and file size limits, timeout, and
+  the type, owner and validity of the license.
+- **Network addresses**: each interface with a routable address, with its MAC
+  address. Interfaces with only a link-local address are counted, not listed.
+- **Volumes**: each local or network mount point with its file system and
+  device. THOR 11.0 sends no size of a volume; a version that does has it
+  shown.
+- **Command line**, **Outputs**, **Active modules**, **Active features** and
+  **Disabled components** with THOR's reason.
+- **Other startup messages**, closed at first: loaded rule sets and IOC files,
+  excludes, ThorDB.
+
+THOR sends its `system information` and `THOR invocation information` objects
+as they are in its version and on its platform. A field that this list does not
+name is shown too, under its own name, so nothing THOR says there is left out.
+Two things are: the value of a command-line argument whose name contains
+`key`, `token`, `passw`, `secret` or `credential` reads `(not shown)`, and the
+hash of the license is dropped. Both stay in the downloaded log. A THOR 10
+scan carries no such objects; its startup messages are listed instead.
 
 #### Identify an incomplete attempt
 
@@ -808,7 +969,9 @@ evidence.
 Any accidentally included scan can be deleted while the receiver case remains
 open, including one for which THOR reported completion. **Delete scan** first
 previews the exact number of affected events and then requires a separate
-confirmation; the deletion cannot be undone.
+confirmation; the deletion cannot be undone. It deletes the scan's stored log
+from the disk as well, and the confirmation says so: download or export the
+log first if it is still needed.
 Deletion remains unavailable while a sender connection is associated with that
 scan, or while an AI run is active for the case. It is also blocked while
 saved work that still stands refers to an event from the scan, and the refusal
@@ -916,6 +1079,25 @@ The browser uses these loopback-only control-plane endpoints:
   received records after its preview, even while the removal is checking the
   token, is not removed: the request answers `412 Precondition Failed`, and a
   new preview is needed.
+- `GET /api/cases/{name}/received-logs` lists the THOR logs the case was
+  received as: `location` (the folder below the cases directory), the total
+  `records` and `bytes`, and per log `file_name`, `hostname`, `scan_id`,
+  `scan_ref`, `records` and `bytes` as of the last checkpoint. A case without
+  a receive session answers `404 Not Found`.
+- `GET /api/cases/{name}/received-logs/files/{file_name}` downloads one log
+  (`application/x-ndjson`), and `GET /api/cases/{name}/received-logs/archive`
+  all of them as a ZIP archive, `<case>-thor-logs.zip`. Both are attachments
+  that a browser link saves without a script. They need the access token of a
+  service like every other request.
+- `GET /api/cases/{name}/received-logs/files/{file_name}/init` answers with
+  what the scan of that log said before its first module started
+  ([System and scan details](#system-and-scan-details)): `system` and `scan`,
+  THOR's `system information` and `THOR invocation information` objects as it
+  sent them, the second without the values of secret arguments and the license
+  hash; `disabled_components`; and `messages`, the other startup messages with
+  `time`, `level`, `module`, `message` and small `fields`, at most 300
+  (`more_messages` says that there were more). It reads the head of the log:
+  at most 2000 records or 8 MiB, up to the first `Starting module`.
 - `POST /api/ingest/stop` stops receiving without sealing: it closes the
   listener and every sender connection and returns the status, as
   `GET /api/ingest` does. A receiver that is not receiving is left as it is.

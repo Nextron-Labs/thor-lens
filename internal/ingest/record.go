@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -398,6 +399,139 @@ func normalizedLevel(level string) string {
 	default:
 		return "unknown"
 	}
+}
+
+// maxModuleNameBytes bounds the module name the receiver keeps of a scan's
+// last record; THOR's module names are far shorter.
+const maxModuleNameBytes = 64
+
+// maxScanModules bounds each list of modules the receiver keeps of a scan. A
+// THOR scan runs about 30; the limit keeps a sender from growing a list.
+const maxScanModules = 64
+
+// The messages with which a THOR module says that it starts and that it is
+// done. THOR 10 and THOR 11 write the same.
+const (
+	moduleStartMessage  = "Starting module"
+	moduleFinishMessage = "Finished module"
+)
+
+// moduleEvent returns the module that the record says starts or is finished.
+func (envelope recordEnvelope) moduleEvent() (module string, finished, ok bool) {
+	if envelope.Type != "THOR message" ||
+		(envelope.Message != moduleStartMessage && envelope.Message != moduleFinishMessage) {
+		return "", false, false
+	}
+	module = strings.TrimSpace(envelope.Meta.Module)
+	if module == "" {
+		return "", false, false
+	}
+	return truncateText(module, maxModuleNameBytes), envelope.Message == moduleFinishMessage, true
+}
+
+// activeModules returns the modules that the "Scan Information" record of
+// THOR's Init module says the scan will run, in THOR's order and without
+// repeats. A JSON log v2 record carries no such list.
+func (envelope recordEnvelope) activeModules() ([]string, bool) {
+	if envelope.Type != "THOR message" || envelope.Meta.Module != "Init" ||
+		envelope.Message != "Scan Information" || len(envelope.Fields) == 0 {
+		return nil, false
+	}
+	var fields struct {
+		Object struct {
+			ActiveModules []string `json:"active_modules"`
+		} `json:"object"`
+	}
+	if json.Unmarshal(envelope.Fields, &fields) != nil {
+		return nil, false
+	}
+	active := make([]string, 0, min(len(fields.Object.ActiveModules), maxScanModules))
+	for _, name := range fields.Object.ActiveModules {
+		name = truncateText(strings.TrimSpace(name), maxModuleNameBytes)
+		if name == "" || slices.Contains(active, name) {
+			continue
+		}
+		if len(active) == maxScanModules {
+			break
+		}
+		active = append(active, name)
+	}
+	return active, len(active) > 0
+}
+
+// maxPlatformNameBytes and maxVersionBytes bound the platform name and the
+// THOR version the receiver keeps of a scan.
+const (
+	maxPlatformNameBytes = 96
+	maxVersionBytes      = 64
+)
+
+// thorVersionPrefix starts the message of the startup record that names the
+// THOR version.
+const thorVersionPrefix = "Thor Version: "
+
+// thorVersion returns the THOR version a startup record names.
+func (envelope recordEnvelope) thorVersion() (string, bool) {
+	if envelope.Type != "THOR message" || envelope.Meta.Module != "Startup" {
+		return "", false
+	}
+	version, found := strings.CutPrefix(envelope.Message, thorVersionPrefix)
+	version = strings.TrimSpace(version)
+	if !found || version == "" {
+		return "", false
+	}
+	return truncateText(version, maxVersionBytes), true
+}
+
+// systemPlatform returns the platform that the "System Information" record
+// of THOR's Init module names: its family ("windows", "linux", "macos", or
+// "" for another) and its name with its version. A JSON log v2 record carries
+// no such object.
+func (envelope recordEnvelope) systemPlatform() (family, name string, ok bool) {
+	if envelope.Type != "THOR message" || envelope.Meta.Module != "Init" ||
+		envelope.Message != "System Information" || len(envelope.Fields) == 0 {
+		return "", "", false
+	}
+	var fields struct {
+		Object struct {
+			Platform struct {
+				Type       string `json:"type"`
+				Name       string `json:"name"`
+				Version    string `json:"version"`
+				KernelName string `json:"kernel_name"`
+			} `json:"platform"`
+		} `json:"object"`
+	}
+	if json.Unmarshal(envelope.Fields, &fields) != nil {
+		return "", "", false
+	}
+	platform := fields.Object.Platform
+	name = strings.TrimSpace(platform.Name)
+	if version := strings.TrimSpace(platform.Version); version != "" && !strings.Contains(name, version) {
+		name = strings.TrimSpace(name + " " + version)
+	}
+	family = platformFamily(platform.Type, platform.Name, platform.KernelName)
+	if name == "" && family == "" {
+		return "", "", false
+	}
+	return family, truncateText(name, maxPlatformNameBytes), true
+}
+
+// platformFamily names the family of a platform from the type of its record,
+// its name and its kernel, in that order.
+func platformFamily(values ...string) string {
+	for _, value := range values {
+		value = strings.ToLower(value)
+		switch {
+		case strings.Contains(value, "windows"):
+			return "windows"
+		case strings.Contains(value, "macos"), strings.Contains(value, "mac os"), strings.Contains(value, "darwin"):
+			return "macos"
+		case strings.Contains(value, "linux"):
+			return "linux"
+		}
+	}
+	return ""
 }
 
 // maxErrorMessageBytes bounds the last error text the receiver keeps of a
