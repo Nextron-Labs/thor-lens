@@ -7,15 +7,22 @@ import {
 } from '@mantine/core';
 import { isScoreBandColor, scoreBandColorName, THOR_SCORE_BANDS } from './utils/thorScore';
 
+// The colours of the interface are pastels: light, with little chroma, so
+// that a screen full of marks stays calm. Each scale runs from a tint (0)
+// to a deep shade (9) of one hue; marks and text use the light shades 3 to
+// 5, filled controls the deeper ones.
+//
 // The accent of the interface: the selection, the focus ring, links and the
-// main action of a dialog. It is a cyan, 40 degrees of hue from the blue of
-// the Notice score band, so that a selected row never looks like a score.
+// main action of a dialog, and what an AI agent added. It is a cyan, 40
+// degrees of hue from the blue of the Notice score band, so that a selected
+// row never looks like a score. Its deeper shades, which fill controls, keep
+// white text readable.
 const signalBlue: MantineColorsTuple = [
-  '#e8f8fc',
-  '#c6edf6',
-  '#94dcec',
-  '#62c9e0',
-  '#3bb6d2',
+  '#e6f9fe',
+  '#caf2fc',
+  '#a8e7f6',
+  '#88dbef',
+  '#69cee6',
   '#2aa0bd',
   '#2494b0',
   '#1f88a3',
@@ -24,55 +31,55 @@ const signalBlue: MantineColorsTuple = [
 ];
 
 const evidenceGreen: MantineColorsTuple = [
-  '#efffe8',
-  '#d9ffc8',
-  '#a9ff82',
-  '#74f54b',
-  '#42e925',
-  '#22d90e',
-  '#18ad0c',
-  '#16870f',
-  '#146615',
-  '#0b3d0d',
+  '#eafaec',
+  '#d5f3da',
+  '#bbe8c3',
+  '#a2ddad',
+  '#8bd19a',
+  '#76be86',
+  '#60a46f',
+  '#4b8759',
+  '#376742',
+  '#27492e',
 ];
 
 const cautionAmber: MantineColorsTuple = [
-  '#fff9db',
-  '#fff0a3',
-  '#ffe45c',
-  '#ffd21f',
-  '#ffbd00',
-  '#f59b00',
-  '#c77700',
-  '#985a00',
-  '#6d4100',
-  '#422700',
+  '#fef4e3',
+  '#f9e7c8',
+  '#f2d7a6',
+  '#eac788',
+  '#e0b76c',
+  '#cda454',
+  '#b28b3f',
+  '#93712d',
+  '#71561f',
+  '#503c16',
 ];
 
 const alertRed: MantineColorsTuple = [
-  '#ffe8f2',
-  '#ffc5dc',
-  '#ff8bb7',
-  '#ff4f92',
-  '#ff2678',
-  '#f20b63',
-  '#c3004d',
-  '#95003c',
-  '#69002c',
-  '#42001b',
+  '#fef2f1',
+  '#fee2e1',
+  '#ffcccb',
+  '#feb7b6',
+  '#fea09f',
+  '#ed8a8b',
+  '#cf7475',
+  '#ac5c5d',
+  '#854546',
+  '#5e3031',
 ];
 
 const investigationViolet: MantineColorsTuple = [
-  '#f8ebff',
-  '#efccff',
-  '#df99ff',
-  '#cc5cff',
-  '#b82cff',
-  '#a300f5',
-  '#8100c3',
-  '#620094',
-  '#47006b',
-  '#2b0042',
+  '#f8f2fe',
+  '#f1e3fe',
+  '#e7cffe',
+  '#dcbdfa',
+  '#d0acf2',
+  '#be98e0',
+  '#a480c4',
+  '#8768a3',
+  '#674e7d',
+  '#493758',
 ];
 
 // The colours that say nothing about what a control does: the accent, which
@@ -405,32 +412,33 @@ export const cssVariablesResolver: CSSVariablesResolver = () => ({
   },
 });
 
-// One colour per object type, from green through blue to violet. None is the
-// amber of a Warning or the red of an Alert, or the pink next to red: a type
-// never looks like a high score. Black badge text reads on each. Execution evidence (process, AmCache, shim cache)
-// is green, the registry blue and persistence violet.
+// One colour per object type, from green through blue to violet, each a
+// pastel. None is the amber of a Warning or the red of an Alert, or the pink
+// next to red: a type never looks like a high score. Black badge text reads
+// on each. Execution evidence (process, AmCache, shim cache) is green, the
+// registry blue and persistence violet.
 const objectTypeColors: Record<string, string> = {
-  file: '#35dcff',
-  process: '#11c558',
-  'registry key': '#0584dc',
-  'registry value': '#3dbadb',
-  'registry scheduled task': '#748cc6',
-  'windows service': '#b82cff',
-  'scheduled task': '#ae60da',
-  'autorun entry': '#dcbcf1',
-  'eventlog entry': '#7b8cff',
+  file: '#7bdff9',
+  process: '#83ce91',
+  'registry key': '#68a7e3',
+  'registry value': '#72c7e1',
+  'registry scheduled task': '#9aadde',
+  'windows service': '#bb90da',
+  'scheduled task': '#d4a4f3',
+  'autorun entry': '#e1c5f3',
+  'eventlog entry': '#8c93e5',
   'log line': '#8da2b0',
-  'wmi element': '#b88cff',
-  'amcache entry': '#7aee93',
-  'powershell module analysis cache module entry': '#54d6a0',
-  'shim cache entry': '#a7e0ad',
-  'shim cache': '#affebf',
-  'shim database entry': '#65ae7c',
-  'shellbag entry': '#956dad',
-  'srum resource usage entry': '#df99ff',
-  'jump list entry': '#80ebff',
-  'web page visit': '#00f0c8',
-  'web download': '#309745',
+  'wmi element': '#c6b5de',
+  'amcache entry': '#a1eaad',
+  'powershell module analysis cache module entry': '#7dddc1',
+  'shim cache entry': '#c5e0c7',
+  'shim cache': '#bffccb',
+  'shim database entry': '#99bea3',
+  'shellbag entry': '#a588b7',
+  'srum resource usage entry': '#f0dcf9',
+  'jump list entry': '#83f6fd',
+  'web page visit': '#51c7b4',
+  'web download': '#74b37b',
 };
 
 export function getObjectTypeColor(type: string): string {
@@ -458,34 +466,39 @@ export function getObjectTypeColor(type: string): string {
   return '#8da2b0';
 }
 
-// The colours of the (at most four) hosts the timeline compares: magenta,
-// lavender, mint and pale yellow. The score colours, which the strip sits on,
-// are THOR's green, blue, amber and red, so each host colour takes a hue
-// between two of those, at least 30 degrees from both. They stay apart from
-// the score colours and from each other under protanopia, deuteranopia and
-// tritanopia, by lightness where the hues fall together. Hosts outside the
-// comparison are grouped as Other in a lighter grey than the unscored band.
+// The colours of the (at most four) hosts the timeline compares: plum, pale
+// lavender, steel teal and olive. The score colours, which the strip sits on,
+// are THOR's green, blue, amber and red as pastels, so each host colour takes
+// a hue between two of those, at least 30 degrees from both. They stay apart
+// from the score colours and from each other under protanopia, deuteranopia
+// and tritanopia. Beside pastel score colours that takes lightness: the plum
+// and the olive are deeper than a pastel, because the light end is where the
+// score colours are. Hosts outside the comparison are grouped as Other in a
+// lighter grey than the unscored band.
 const hostnameComparisonColors = [
-  '#c54ebe',
-  '#bca8fd',
-  '#83cfbd',
-  '#e9e9ab',
+  '#9653b5',
+  '#e7d1fc',
+  '#439cb9',
+  '#908d1a',
 ] as const;
 
 // The host swatches outside the timeline: the four comparison colours, then
-// a paler or deeper shade of each (pale pink, mauve, pale aqua and khaki), so
+// a paler or deeper shade of each (soft violet, slate, aqua and mustard), so
 // a host's swatch is the colour its name prefers in the timeline or a shade
-// of it. The four shades keep the comparison colours' distance from the
-// score colours and stay apart from each other under each dichromacy.
+// of it. All eight stay apart from each other under each dichromacy and keep
+// off the hues of the score colours. Only the four comparison colours also
+// keep their distance from the score colours with every vision: they alone
+// are drawn on score colours, and beside pastel score colours there is no
+// room for eight.
 const hostnameColors = [
   ...hostnameComparisonColors,
-  '#f2c8ef',
-  '#ab88c1',
-  '#b4fbfa',
-  '#b4ab88',
+  '#b990f2',
+  '#75728f',
+  '#86c8cf',
+  '#d6c044',
 ] as const;
 
-export const NEUTRAL_HOST_COLOR = '#949698';
+export const NEUTRAL_HOST_COLOR = '#bababa';
 
 function hostnameHash(normalized: string): number {
   let hash = 2166136261;

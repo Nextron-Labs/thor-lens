@@ -54,9 +54,18 @@ describe('host swatch colours', () => {
     expect(hostColors).toHaveLength(8);
   });
 
-  it('uses no score band hue, and no colour near a band with any vision', () => {
-    for (const color of hostColors) {
-      expectOffBandHues('host', color);
+  it('uses no score band hue', () => {
+    for (const color of hostColors) expectOffBandHues('host', color);
+  });
+
+  // The timeline draws the hosts it compares on the score colours, so their
+  // four colours keep a distance from every band with any vision. The other
+  // four swatches stand in lists, away from scores: beside pastel score
+  // colours there is no room to keep all eight that far.
+  it('keeps the colours of compared hosts away from every band with any vision', () => {
+    const compared = [...new Set(HOSTS.map((hostname) => getComparisonHostnameColor(hostname, [hostname])))];
+    expect(compared).toHaveLength(4);
+    for (const color of compared) {
       for (const band of BANDS) {
         for (const vision of VISIONS) {
           expect(colorDistance(color, band.hex, vision), `${color} and ${band.band}, ${vision}`).toBeGreaterThanOrEqual(9);
@@ -83,7 +92,7 @@ describe('host swatch colours', () => {
     expect(getHostnameColor('  ')).toBe('#8da2b0');
     // Two hosts of the review's network case and two that hash to comparison colours.
     expect(['colossus', 'rune', 'ws-042', 'gamma'].map(getHostnameColor))
-      .toEqual(['#f2c8ef', '#ab88c1', '#c54ebe', '#83cfbd']);
+      .toEqual(['#b990f2', '#75728f', '#9653b5', '#439cb9']);
   });
 
   it('gives a host the colour it prefers in the timeline, or a shade of that colour', () => {
