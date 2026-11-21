@@ -123,7 +123,7 @@ export function ImportForm({
   }, [caseNameError]);
 
   return (
-    <Paper component="section" p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
+    <Box component="section">
       <form onSubmit={(event) => void startImport(event)}>
         <Stack gap="lg">
           <Box>
@@ -363,11 +363,12 @@ export function ImportForm({
               || tooManyFiles
               || !caseName.trim()}
             leftSection={<IconFileImport size={16} />}
+            style={{ alignSelf: 'flex-start' }}
           >
             Import and create case
           </Button>
         </Stack>
       </form>
-    </Paper>
+    </Box>
   );
 }

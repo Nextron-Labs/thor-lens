@@ -256,7 +256,7 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
 
   if (explicitlyDisabled) {
     return (
-      <Paper component="section" p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
+      <Box component="section">
         <Stack gap="xl">
           {panelHeader}
           <Alert color="orange" variant="light" icon={<IconPlugConnected size={17} />}>
@@ -264,12 +264,12 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
             enabled before adding the endpoint to an AI client.
           </Alert>
         </Stack>
-      </Paper>
+      </Box>
     );
   }
 
   return (
-    <Paper component="section" p={{ base: 'md', sm: 'xl' }} withBorder shadow="md">
+    <Box component="section">
       <Stack gap="xl">
         {panelHeader}
 
@@ -610,6 +610,6 @@ export function ConnectAIPanel({ info, activeCaseName }: ConnectAIPanelProps) {
           </Stack>
         </Disclosure>
       </Stack>
-    </Paper>
+    </Box>
   );
 }

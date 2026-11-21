@@ -2,7 +2,7 @@ import { useState } from 'react';
 import {
   ActionIcon,
   Alert,
-  Badge,
+  Box,
   Button,
   Group,
   Loader,
@@ -22,20 +22,26 @@ import {
   IconSettings,
 } from '@tabler/icons-react';
 import type { CaseMeta, MCPInfo } from '../api/types';
-import { APP_VERSION } from '../version';
-import thorLensLogo from '../assets/thor-lens-logo.png';
-import thorLensLogoRetina from '../assets/thor-lens-logo@2x.png';
-import { modeAccent, type OperatingMode } from '../utils/operatingMode';
+import type { OperatingMode } from '../utils/operatingMode';
 import { useOperatingMode } from '../utils/operatingModeContext';
 import { CaseCloseImpact } from './CaseCloseImpact';
 import { ModeBadge } from './ModeBadge';
 import { SignOutButton } from './SignOutButton';
 import { SwitchCaseModal } from './SwitchCaseModal';
+import { ToolbarBrand, ToolbarSeparator } from './WindowFrame';
+
+// The views of a case, in the order of the toolbar.
+const VIEWS = [
+  { view: 'timeline', label: 'Timeline', Icon: IconListSearch },
+  { view: 'case', label: 'Case', Icon: IconBriefcase },
+  { view: 'agents', label: 'Agents', Icon: IconRobot },
+  { view: 'operations', label: 'Operations', Icon: IconActivity },
+] as const;
 
 interface HeaderProps {
   meta: CaseMeta | null;
   mcpInfo?: MCPInfo;
-  // The mode this THOR Lens runs in, shown by its color and badge.
+  // The mode this THOR Lens runs in, named in the toolbar.
   // Default: the one the root component provides.
   mode?: OperatingMode;
   onSettingsClick: () => void;
@@ -74,6 +80,13 @@ export function Header({
   const caseName = meta?.case_name || 'Loading...';
   const providedMode = useOperatingMode();
   const mode = modeOverride ?? providedMode;
+
+  const navigate = {
+    timeline: onNavigateTimeline,
+    case: onNavigateCase,
+    agents: onNavigateAgents,
+    operations: onNavigateOperations,
+  };
 
   const handleCloseCase = async () => {
     if (closingCase) return;
@@ -133,38 +146,38 @@ export function Header({
 
   return (
     <>
-      <Group
-        h={42}
-        px="md"
-        justify="space-between"
-        wrap="nowrap"
-        style={{
-          background: 'var(--mantine-color-dark-7)',
-          borderBottom: '1px solid var(--mantine-color-dark-5)',
-          // The edge carries the mode's color on every view.
-          boxShadow: `inset 0 2px 0 ${modeAccent(mode)}`,
-        }}
-      >
-        <Group gap="xs" visibleFrom="sm" wrap="nowrap">
-          <img
-            src={thorLensLogo}
-            srcSet={`${thorLensLogo} 1x, ${thorLensLogoRetina} 2x`}
-            width={302}
-            height={94}
-            alt="THOR Lens"
-            style={{ display: 'block', width: 'auto', height: 26, flexShrink: 0 }}
-          />
-          <Badge variant="outline" size="xs" color="gray">
-            v{APP_VERSION}
-          </Badge>
-          <ModeBadge mode={mode} size="xs" />
+      <div className="lens-toolbar">
+        <Group gap="sm" wrap="nowrap" style={{ minWidth: 0 }}>
+          <Box visibleFrom="sm">
+            <ToolbarBrand />
+          </Box>
+          <Box visibleFrom="sm">
+            <ToolbarSeparator />
+          </Box>
+          <Group component="nav" aria-label="Case views" gap={2} wrap="nowrap">
+            {VIEWS.map(({ view, label, Icon }) => (
+              <Button
+                key={view}
+                className="lens-view-button"
+                variant="subtle"
+                color="gray"
+                size="xs"
+                px={{ base: 6, md: 'sm' }}
+                leftSection={<Icon size={14} />}
+                onClick={navigate[view]}
+                aria-current={currentView === view ? 'page' : undefined}
+                aria-label={label}
+              >
+                <Text span size="xs" visibleFrom="md">{label}</Text>
+              </Button>
+            ))}
+          </Group>
         </Group>
 
-        <Group gap={0} wrap="nowrap" style={{ gap: 'clamp(0.25rem, 1.2vw, 1rem)' }}>
-          <Group gap="xs" wrap="nowrap">
+        <Group gap="sm" wrap="nowrap" style={{ minWidth: 0 }}>
+          <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
             <Text size="xs" c="dimmed" visibleFrom="lg">Current case:</Text>
             <Menu
-              shadow="md"
               width={280}
               position="bottom-end"
               opened={caseMenuOpened}
@@ -174,10 +187,9 @@ export function Header({
             >
               <Menu.Target>
                 <Button
-                  variant="light"
+                  variant="default"
                   size="xs"
                   px="xs"
-                  color="gray"
                   rightSection={<IconChevronDown size={12} aria-hidden="true" />}
                   aria-label={`Current case ${caseName}. Show case actions`}
                   disabled={!meta}
@@ -217,70 +229,24 @@ export function Header({
             </Menu>
           </Group>
 
-          <Group component="nav" aria-label="Case views" gap={2} wrap="nowrap">
-            <Button
-              variant={currentView === 'timeline' ? 'filled' : 'subtle'}
-              color={currentView === 'timeline' ? 'forensicBlue' : 'gray'}
-              size="xs"
-              px={{ base: 4, md: 'sm' }}
-              leftSection={<IconListSearch size={14} />}
-              onClick={onNavigateTimeline}
-              aria-current={currentView === 'timeline' ? 'page' : undefined}
-              aria-label="Timeline"
+          <Box visibleFrom="sm">
+            <ModeBadge mode={mode} />
+          </Box>
+          <Group gap={2} wrap="nowrap">
+            <ActionIcon
+              variant="subtle"
+              color="gray"
+              size={26}
+              onClick={onSettingsClick}
+              title="Settings"
+              aria-label="Settings"
             >
-              <Text span size="xs" visibleFrom="md">Timeline</Text>
-            </Button>
-            <Button
-              variant={currentView === 'case' ? 'filled' : 'subtle'}
-              color={currentView === 'case' ? 'forensicBlue' : 'gray'}
-              size="xs"
-              px={{ base: 4, md: 'sm' }}
-              leftSection={<IconBriefcase size={14} />}
-              onClick={onNavigateCase}
-              aria-current={currentView === 'case' ? 'page' : undefined}
-              aria-label="Case"
-            >
-              <Text span size="xs" visibleFrom="md">Case</Text>
-            </Button>
-            <Button
-              variant={currentView === 'agents' ? 'filled' : 'subtle'}
-              color={currentView === 'agents' ? 'forensicBlue' : 'gray'}
-              size="xs"
-              px={{ base: 4, md: 'sm' }}
-              leftSection={<IconRobot size={14} />}
-              onClick={onNavigateAgents}
-              aria-current={currentView === 'agents' ? 'page' : undefined}
-              aria-label="Agents"
-            >
-              <Text span size="xs" visibleFrom="md">Agents</Text>
-            </Button>
-            <Button
-              variant={currentView === 'operations' ? 'filled' : 'subtle'}
-              color={currentView === 'operations' ? 'forensicBlue' : 'gray'}
-              size="xs"
-              px={{ base: 4, md: 'sm' }}
-              leftSection={<IconActivity size={14} />}
-              onClick={onNavigateOperations}
-              aria-current={currentView === 'operations' ? 'page' : undefined}
-              aria-label="Operations"
-            >
-              <Text span size="xs" visibleFrom="md">Operations</Text>
-            </Button>
+              <IconSettings size={16} />
+            </ActionIcon>
+            <SignOutButton size={26} />
           </Group>
-
-          <ActionIcon
-            variant="subtle"
-            color="gray"
-            size={30}
-            onClick={onSettingsClick}
-            title="Settings"
-            aria-label="Settings"
-          >
-            <IconSettings size={16} />
-          </ActionIcon>
-          <SignOutButton />
         </Group>
-      </Group>
+      </div>
 
       <Modal
         opened={deactivateConfirmationOpen}

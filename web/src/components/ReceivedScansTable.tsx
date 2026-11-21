@@ -3,7 +3,6 @@ import {
   Badge,
   Box,
   Group,
-  Paper,
   ScrollArea,
   Table,
   Text,
@@ -93,8 +92,8 @@ const COLUMN_ALIGN: Partial<Record<ScanColumnKind, 'right' | 'center'>> = {
 export type ScansTableLayout = 'card' | 'section';
 
 const LAYOUTS = {
-  card: { bg: 'dark.8', px: 'sm', py: 'xs', titleSize: 'sm', verticalSpacing: 'xs', horizontalSpacing: 'sm' },
-  section: { bg: 'dark.7', px: 'md', py: 'sm', titleSize: undefined, verticalSpacing: 'sm', horizontalSpacing: 'md' },
+  card: { px: 'sm', py: 'xs', titleSize: 'sm', verticalSpacing: 'xs', horizontalSpacing: 'sm' },
+  section: { px: 'md', py: 'sm', titleSize: undefined, verticalSpacing: 'sm', horizontalSpacing: 'md' },
 } as const;
 
 const EMPTY_SCAN_LIST_HEIGHT = 220;
@@ -551,10 +550,10 @@ export function ReceivedScansTable({
   } as const;
 
   return (
-    <Paper component="section" bg={style.bg} withBorder style={{ overflow: 'hidden' }} aria-labelledby={headingId}>
-      <Group justify="space-between" gap="sm" px={style.px} py={style.py} wrap="wrap">
+    <Box component="section" aria-labelledby={headingId}>
+      <Group justify="space-between" gap="sm" pb={style.py} wrap="wrap">
         <Box>
-          <Text id={headingId} size={style.titleSize} fw={700}>{title}</Text>
+          <Text id={headingId} size={style.titleSize} fw={600}>{title}</Text>
           <Text size="xs" c="dimmed">{description}</Text>
         </Box>
         <Badge color="gray" variant="light">
@@ -566,6 +565,6 @@ export function ReceivedScansTable({
       ) : rows ? (
         <ScrollArea.Autosize mah={MAX_SECTION_LIST_HEIGHT} {...scrollProps}>{rows}</ScrollArea.Autosize>
       ) : emptyNote}
-    </Paper>
+    </Box>
   );
 }

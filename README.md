@@ -54,14 +54,15 @@ for a workstation, **green** for a service.
 
 - The start output of `thorlens serve` names it in its first line,
   `workstation mode` or `service mode`, with who reaches the web interface.
-- The web interface carries the color on the upper edge of its header and
-  names the mode in a badge next to the logo, on every view.
-- The start page names the mode on one row, with what reaches the web
-  interface and MCP, whether it asks for the access token, and how evidence
-  arrives; **About this mode** says what the mode is. A service then shows
-  where to connect, on two cards: the address THOR sends scans to and the MCP
-  endpoint for AI clients, each with its status. Its tabs list the network
-  receiver and **Connect AI** first, a workstation's the importer.
+- The web interface names the mode in its toolbar, with the mode's icon in
+  the mode's color, on every view.
+- The start page lists its tasks in a sidebar: a service's the network
+  receiver and **Connect AI** first, a workstation's the importer. Below the
+  tasks the sidebar names the mode, with what reaches the web interface and
+  MCP, whether it asks for the access token, and how evidence arrives;
+  **About this mode** says what the mode is. The status bar at the bottom of
+  the window says where to connect, whichever task is shown: the address THOR
+  sends scans to and the MCP endpoint for AI clients, each with its status.
 - The address of a service (`http://<host>:8080/`) shows the start page, also
   while a case is open, such as the receiver's: the page names the open case,
   and **Return to active analysis** opens it. A workstation with an open case

@@ -1,30 +1,28 @@
-import { Badge, Tooltip } from '@mantine/core';
+import { Tooltip } from '@mantine/core';
 import { IconDeviceDesktop, IconServer2 } from '@tabler/icons-react';
-import { OPERATING_MODES, type OperatingMode } from '../utils/operatingMode';
+import { OPERATING_MODES, modeAccent, type OperatingMode } from '../utils/operatingMode';
+import './WindowFrame.css';
 
 interface ModeBadgeProps {
   mode: OperatingMode;
-  size?: 'xs' | 'sm' | 'md';
 }
 
-// ModeBadge names the mode this THOR Lens runs in, in the mode's
-// color. It sits next to the logo on every page.
-export function ModeBadge({ mode, size = 'sm' }: ModeBadgeProps) {
-  const { label, color, description } = OPERATING_MODES[mode];
+// ModeBadge names the mode this THOR Lens runs in, with the mode's icon in
+// the mode's color. It sits in the toolbar of every page and is no control.
+export function ModeBadge({ mode }: ModeBadgeProps) {
+  const { label, description } = OPERATING_MODES[mode];
   const Icon = mode === 'service' ? IconServer2 : IconDeviceDesktop;
   return (
     <Tooltip label={description} withArrow multiline maw={280}>
-      <Badge
-        variant="light"
-        color={color}
-        size={size}
-        leftSection={<Icon size={size === 'xs' ? 11 : 13} aria-hidden="true" />}
+      <span
+        className="lens-mode"
         aria-label={description}
         data-mode={mode}
-        style={{ flexShrink: 0, cursor: 'default' }}
+        style={{ '--lens-mode-color': modeAccent(mode) } as React.CSSProperties}
       >
+        <Icon size={15} aria-hidden="true" />
         {label}
-      </Badge>
+      </span>
     </Tooltip>
   );
 }

@@ -3,10 +3,14 @@ import { Alert, Box, Button, Group, Text, VisuallyHidden } from '@mantine/core';
 import { IconAlertTriangle } from '@tabler/icons-react';
 import type { ViewMode } from '../App';
 import type { CaseMeta, ExclusionFilter, MCPInfo, UIConfig } from '../api/types';
+import { formatCount } from '../utils/format';
+import { mcpConnection } from '../utils/mcpEndpoint';
+import { mcpStatus } from '../utils/mcpStatus';
 import { Header } from './Header';
 import { LiveCaseStatus } from './LiveCaseStatus';
 import { SettingsModal } from './SettingsModal';
 import { UndoToast } from './UndoToast';
+import { StatusBar, type StatusBarItem } from './WindowFrame';
 import './PageShell.css';
 
 export type UndoNotice = {
@@ -80,8 +84,33 @@ export function PageShell({
   const headingId = useId();
   const viewHeading = meta ? `${VIEW_NAMES[currentView]}: ${meta.case_name}` : VIEW_NAMES[currentView];
 
+  // The status bar names the open case and says whether MCP serves it,
+  // whichever view is open.
+  const statusItems: StatusBarItem[] = [];
+  if (meta) {
+    const hosts = meta.hostnames?.length ?? 0;
+    statusItems.push({
+      key: 'case',
+      text: `Case: ${meta.case_name}`,
+    });
+    statusItems.push({
+      key: 'size',
+      text: `${formatCount(meta.source_records ?? meta.input_lines)} records`
+        + (hosts > 0 ? ` · ${formatCount(hosts)} ${hosts === 1 ? 'host' : 'hosts'}` : ''),
+    });
+  }
+  if (mcpInfo) {
+    const mcp = mcpStatus(mcpInfo, meta?.case_name);
+    statusItems.push({
+      key: 'mcp',
+      color: mcp.color,
+      text: `MCP: ${mcp.label}`,
+      detail: mcpInfo.enabled !== false ? mcpConnection(mcpInfo).endpoint : undefined,
+    });
+  }
+
   return (
-    <Box style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
+    <Box className="lens-window">
       {/* The link moves the focus itself: following the fragment would add
           it to the address. */}
       <a
@@ -155,6 +184,8 @@ export function PageShell({
         onRemoveExclusionFilter={onRemoveExclusionFilter}
         onClearAllTags={onClearAllTags}
       />
+
+      <StatusBar items={statusItems} />
 
       {undoNotice ? (
         <UndoToast {...undoNotice} onDismiss={onDismissUndo} />

@@ -26,6 +26,7 @@ import { getScenario, listScenarios, saveScenario } from '../api/agents';
 import type { ScenarioInfo } from '../api/types';
 import { useAgentsViewMemory } from '../hooks/useAgentsViewMemory';
 import { ScenarioOverview } from './ScenarioOverview';
+import './WindowFrame.css';
 
 function scenarioFileName(path: string): string {
   return path.split(/[\\/]/).pop() || path;
@@ -302,7 +303,7 @@ export function ScenarioManager() {
           {loadingList && scenarios.length === 0 ? (
             <Group justify="center" py="xl"><Loader size="sm" /></Group>
           ) : (
-            <Stack gap="xs">
+            <Stack gap={2}>
               {scenarios.map((scenario) => {
                 const selected = scenario.path === selectedPath;
                 return (
@@ -312,20 +313,8 @@ export function ScenarioManager() {
                     key={scenario.path}
                     onClick={() => selectScenario(scenario.path)}
                     aria-current={selected ? 'true' : undefined}
+                    className="lens-list-row"
                     p="sm"
-                    style={{
-                      width: '100%',
-                      border: selected
-                        ? '1px solid var(--mantine-color-forensicBlue-5)'
-                        : '1px solid var(--mantine-color-dark-5)',
-                      borderRadius: 'var(--mantine-radius-sm)',
-                      background: selected
-                        ? 'var(--mantine-color-dark-5)'
-                        : 'var(--mantine-color-dark-6)',
-                      color: 'inherit',
-                      cursor: 'pointer',
-                      textAlign: 'left',
-                    }}
                   >
                     <Group justify="space-between" gap="xs" wrap="nowrap">
                       <Text size="sm" fw={600} lineClamp={1}>{scenario.name}</Text>

@@ -1467,7 +1467,11 @@ describe('SetupPage header', () => {
     await settle();
     const main = screen.getByRole('main');
     expect(within(main).getByRole('heading', { level: 1, name: 'Start or continue an investigation' })).toBeTruthy();
-    expect(within(main).getByRole('tab', { name: /Import/ })).toBeTruthy();
+    expect(within(main).getByRole('heading', { level: 2, name: 'Import THOR evidence' })).toBeTruthy();
+    // The tasks are the rows of the sidebar, beside the main region.
+    const sidebar = screen.getByRole('navigation', { name: 'Tasks' });
+    expect(within(sidebar).getByRole('tab', { name: /Import/ })).toBeTruthy();
+    expect(within(main).queryByRole('tab')).toBeNull();
   });
 
   it('says a case is open in the glossary of the rest of the app', async () => {
@@ -1497,16 +1501,17 @@ describe('SetupPage mode', () => {
     renderWithMode('workstation');
     await settle();
     const header = screen.getByRole('banner');
-    expect(within(header).getByText('Workstation').closest('[data-mode]')?.getAttribute('data-mode')).toBe('workstation');
-    expect(header.getAttribute('style')).toContain('forensicBlue');
+    const modeName = within(header).getByText('Workstation').closest('[data-mode]');
+    expect(modeName?.getAttribute('data-mode')).toBe('workstation');
+    expect(modeName?.getAttribute('style')).toContain('forensicBlue');
     expect(screen.getByRole('heading', { level: 1, name: 'Start or continue an investigation' })).toBeTruthy();
 
-    // One row: the mode and its three facts. What a mode is opens on request.
+    // The sidebar's foot: the mode and its three facts. What a mode is opens
+    // on request.
     const card = screen.getByRole('region', { name: 'Workstation mode' });
     expect(within(card).getByRole('button', { name: 'About this mode' }).getAttribute('aria-expanded')).toBe('false');
     expect(within(card).getByText('This THOR Lens runs on a workstation.')).toBeTruthy();
     expect(within(card).getByText('This system only')).toBeTruthy();
-    expect(card.getAttribute('style')).toContain('forensicBlue');
 
     expect(within(card).getByText('File import')).toBeTruthy();
 
@@ -1514,7 +1519,6 @@ describe('SetupPage mode', () => {
     const order = screen.getAllByRole('tab').map((tab) => tab.textContent ?? '');
     expect(order.map((text) => text.replace(/\d+|Waiting.*|Status.*|…/g, '').trim()))
       .toEqual(['Import logs', 'Open case', 'Connect AI']);
-    expect(screen.getByText('Import THOR logs or reopen a saved case. Connect an AI assistant after opening a case.')).toBeTruthy();
     expect(screen.queryByText(/receive scans over the network\. Connect/)).toBeNull();
     expect(screen.queryByText('Network receiving')).toBeNull();
     // A workstation has nothing to connect to before a case is open.
@@ -1558,8 +1562,9 @@ describe('SetupPage mode', () => {
     });
     await settle();
     const header = screen.getByRole('banner');
-    expect(within(header).getByText('Service').closest('[data-mode]')?.getAttribute('data-mode')).toBe('service');
-    expect(header.getAttribute('style')).toContain('forensicGreen');
+    const modeName = within(header).getByText('Service').closest('[data-mode]');
+    expect(modeName?.getAttribute('data-mode')).toBe('service');
+    expect(modeName?.getAttribute('style')).toContain('forensicGreen');
     expect(screen.getByRole('heading', { level: 1, name: 'Collect THOR scans and serve them to AI clients' })).toBeTruthy();
 
     const card = screen.getByRole('region', { name: 'Service mode' });
@@ -1567,7 +1572,6 @@ describe('SetupPage mode', () => {
     expect(within(card).getByText('Other systems on the network')).toBeTruthy();
     expect(within(card).getByText('Access token')).toBeTruthy();
     expect(within(card).getByText('Network receiver and file import')).toBeTruthy();
-    expect(card.getAttribute('style')).toContain('forensicGreen');
 
     const order = screen.getAllByRole('tab').map((tab) => tab.textContent ?? '');
     expect(order[0]).toContain('Network receiver');
@@ -1576,9 +1580,10 @@ describe('SetupPage mode', () => {
     expect(screen.getByRole('tab', { name: /Network receiver/ }).getAttribute('aria-selected')).toBe('true');
   });
 
-  // The two places where something connects to a service come before the
-  // tabs: where THOR sends scans, and where AI clients connect.
-  it('leads a service with where THOR and AI clients connect', async () => {
+  // The two places where something connects to a service are named
+  // whichever task is shown: the status bar has the receiver's and MCP's
+  // state and address, and each task leads with its own.
+  it('names where THOR and AI clients connect on every task of a service', async () => {
     const serviceMCP = mcpInfo({
       local_only: true, authentication: 'none', endpoint: 'http://127.0.0.1:8080/mcp',
       status_reason: 'waiting_for_first_batch', binding_mode: 'receiver',
@@ -1597,24 +1602,26 @@ describe('SetupPage mode', () => {
     renderWithMode('service', { initialTab: 'receiver', initialMCP: serviceMCP, initialIngestion: ingestion });
     await settle();
 
-    const receiver = screen.getByRole('region', { name: 'Network receiver' });
-    expect(within(receiver).getByText('tcp://127.0.0.1:9443')).toBeTruthy();
-    expect(within(receiver).getByText('Listening')).toBeTruthy();
-    expect(within(receiver).getByText('TCP without TLS encryption · Local machine only')).toBeTruthy();
-    expect(within(receiver).getByText('No scans received yet. They arrive in case live.')).toBeTruthy();
-    const mcp = screen.getByRole('region', { name: 'MCP for AI clients' });
-    expect(within(mcp).getByText('http://127.0.0.1:8080/mcp')).toBeTruthy();
-    expect(within(mcp).getByText('Waiting for receiver data')).toBeTruthy();
-    expect(within(mcp).getByText('Answers once the first scan has arrived.')).toBeTruthy();
+    const status = screen.getByRole('contentinfo', { name: 'Status' });
+    expect(within(status).getByText('Receiver: Listening')).toBeTruthy();
+    expect(within(status).getByText('tcp://127.0.0.1:9443')).toBeTruthy();
+    expect(within(status).getByText('MCP: Waiting for receiver data')).toBeTruthy();
+    expect(within(status).getByText('http://127.0.0.1:8080/mcp')).toBeTruthy();
+    expect(within(status).getByText('No case open')).toBeTruthy();
 
-    // The cards come before the tabs, and their buttons open the tab with
-    // the command or the client setup.
-    const tabs = screen.getByRole('tablist', { name: 'Investigation workspace tasks' });
-    expect(receiver.compareDocumentPosition(tabs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    fireEvent.click(within(mcp).getByRole('button', { name: 'Connect an AI client' }));
-    expect(screen.getByRole('tab', { name: /Connect AI/ }).getAttribute('aria-selected')).toBe('true');
-    fireEvent.click(within(receiver).getByRole('button', { name: 'THOR sender command' }));
-    expect(screen.getByRole('tab', { name: /Network receiver/ }).getAttribute('aria-selected')).toBe('true');
+    // The receiver's task leads with its address and how THOR reaches it.
+    const receiver = screen.getByRole('tabpanel', { name: /Network receiver/ });
+    expect(within(receiver).getByText('tcp://127.0.0.1:9443')).toBeTruthy();
+    expect(within(receiver).getByText('TCP without TLS encryption')).toBeTruthy();
+
+    // The sidebar shows each state as a dot and names it for a screen reader.
+    const receiverTask = screen.getByRole('tab', { name: /Network receiver/ });
+    expect(receiverTask.textContent).toContain('Ready');
+    expect(receiverTask.querySelector('.lens-dot')?.getAttribute('data-tone')).toBe('green');
+
+    fireEvent.click(screen.getByRole('tab', { name: /Connect AI/ }));
+    const connect = screen.getByRole('tabpanel', { name: /Connect AI/ });
+    expect(within(connect).getAllByText('http://127.0.0.1:8080/mcp').length).toBeGreaterThan(0);
   });
 });
 
@@ -1639,7 +1646,7 @@ describe('SetupPage with an open case', () => {
     expect(onReady).toHaveBeenCalledTimes(1);
     expect(onReady).toHaveBeenCalledWith('alpha', 'timeline');
     expect(screen.getByText(/Import is paused while case/)).toBeTruthy();
-    expect(screen.getByText('Monitor receiver operations and AI access without closing the case.')).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 1, name: 'Monitor this THOR Lens service' })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Close case…' }));
     const dialog = await screen.findByRole('dialog', { name: 'Close this case?' });
@@ -1660,9 +1667,6 @@ describe('SetupPage with an open case', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.queryByText(/Import is paused while case/)).toBeNull();
     expect(screen.getByRole('heading', { name: 'Start or continue an investigation' })).toBeTruthy();
-    expect(screen.getByText(
-      'Import THOR logs or reopen a saved case. Connect an AI assistant after opening a case.',
-    )).toBeTruthy();
   });
 
   it('keeps the dialog open when the service refuses to close the case', async () => {
@@ -1799,11 +1803,14 @@ describe('SetupPage Connect AI tab', () => {
     renderSetupPage({ initialMCP: mcp && mcpInfo(mcp) });
     await settle();
 
-    const badge = screen.getByRole('tab', { name: /Connect AI/ }).querySelector('.mantine-Badge-root')!;
+    // The sidebar shows the state as a dot in its colour and names it for a
+    // screen reader; the status bar spells it out.
+    const trail = screen.getByRole('tab', { name: /Connect AI/ }).querySelector('.lens-source-trail')!;
     expect([
-      badge.textContent,
-      /--badge-color:\s*var\(--mantine-color-([a-zA-Z]+)/.exec(badge.getAttribute('style') ?? '')?.[1],
+      trail.textContent,
+      trail.querySelector('.lens-dot')?.getAttribute('data-tone'),
     ]).toEqual(status);
+    expect(within(screen.getByRole('contentinfo', { name: 'Status' })).getByText(`MCP: ${status[0]}`)).toBeTruthy();
   });
 });
 
@@ -2282,7 +2289,7 @@ describe('SetupPage import progress', () => {
       }),
     });
     const heading = await screen.findByRole('heading', { name: 'Import completed' });
-    const summary = heading.closest<HTMLElement>('.mantine-Paper-root')!;
+    const summary = heading.closest<HTMLElement>('[role="tabpanel"]')!;
     expect(within(summary).getByText('Ready')).toBeTruthy();
     expect(summary.textContent).toContain('Case host-a is ready.');
     expect(metric('Records lost')).toBe('0');

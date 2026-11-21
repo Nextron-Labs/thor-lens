@@ -65,7 +65,7 @@ export function KeyboardHints({ visible = true }: KeyboardHintsProps) {
       <Tooltip label="Show keyboard shortcuts" withArrow>
         <ActionIcon
           pos="fixed"
-          bottom={8}
+          bottom={32}
           right={8}
           size="lg"
           variant="light"
@@ -83,7 +83,7 @@ export function KeyboardHints({ visible = true }: KeyboardHintsProps) {
   return (
     <Box
       pos="fixed"
-      bottom={8}
+      bottom={32}
       right={8}
       px="sm"
       py="xs"
@@ -91,8 +91,8 @@ export function KeyboardHints({ visible = true }: KeyboardHintsProps) {
         zIndex: 200,
         // A narrow window wraps the hints instead of pushing them off screen.
         maxWidth: 'calc(100vw - 16px)',
-        background: 'var(--mantine-color-dark-7)',
-        border: '1px solid var(--mantine-color-dark-5)',
+        background: 'var(--mantine-color-dark-6)',
+        border: '1px solid var(--mantine-color-dark-4)',
         borderRadius: 'var(--mantine-radius-sm)',
       }}
     >

@@ -90,7 +90,7 @@ export function AnnotationOnlyRuns({
           justify="space-between"
           wrap="nowrap"
           p="xs"
-          style={{ background: 'var(--mantine-color-dark-7)', borderRadius: 'var(--mantine-radius-sm)' }}
+          style={{ border: '1px solid var(--mantine-color-dark-5)', borderRadius: 'var(--mantine-radius-sm)' }}
         >
           <Box style={{ minWidth: 0 }}>
             <Text size="sm" ff="monospace" style={{ overflowWrap: 'anywhere' }}>{run.run_id}</Text>

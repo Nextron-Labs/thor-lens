@@ -1,4 +1,5 @@
-import { Box, Paper, Text } from '@mantine/core';
+import { Box, Text } from '@mantine/core';
+import './WindowFrame.css';
 import { formatCount } from '../utils/format';
 
 // A labelled figure with an optional detail line, as the import summary, the
@@ -8,9 +9,11 @@ import { formatCount } from '../utils/format';
 // page sets for all text: a figure is read as a number, not character by
 // character.
 //
-// A tile is framed. In a dense grid its value and detail stay on one line
-// each and show their full text on hover; `wrap` lets them take more lines.
-// Without a frame, the figure sits in its section and its lines wrap.
+// A figure of a row of figures is `framed`: a line on its left sets it apart
+// from the figure before it. In a dense grid its value and detail stay on
+// one line each and show their full text on hover; `wrap` lets them take
+// more lines. Without a frame, the figure sits in its section and its lines
+// wrap.
 export function Metric({
   label,
   value,
@@ -18,7 +21,6 @@ export function Metric({
   detailColor = 'dimmed',
   valueColor,
   size = 'md',
-  bg = 'dark.8',
   framed = true,
   wrap = false,
 }: {
@@ -29,7 +31,6 @@ export function Metric({
   detailColor?: string;
   valueColor?: string;
   size?: 'sm' | 'md' | 'lg' | 'xl';
-  bg?: string;
   framed?: boolean;
   wrap?: boolean;
 }) {
@@ -56,10 +57,5 @@ export function Metric({
     </>
   );
   if (!framed) return <Box>{lines}</Box>;
-  // The largest figures get more room.
-  return (
-    <Paper p={size === 'xl' ? 'md' : 'sm'} bg={bg} withBorder mih={82}>
-      {lines}
-    </Paper>
-  );
+  return <Box className="lens-metric">{lines}</Box>;
 }

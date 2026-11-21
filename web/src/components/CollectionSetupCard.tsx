@@ -110,18 +110,11 @@ export function CollectionSetupCard({
   };
 
   return (
-    <Paper
-      component="section"
-      p={{ base: 'sm', sm: 'md' }}
-      bg="dark.8"
-      withBorder
-      aria-labelledby="network-collection-setup-heading"
-      style={{ borderTop: '2px solid var(--mantine-color-forensicBlue-6)' }}
-    >
+    <Box component="section" aria-labelledby="network-collection-setup-heading">
       <Stack gap="md">
         <Group justify="space-between" align="flex-start" gap="md" wrap="wrap">
           <Box style={{ minWidth: 0 }}>
-            <Text id="network-collection-setup-heading" size="sm" fw={700}>
+            <Text id="network-collection-setup-heading" size="md" fw={600}>
               Send THOR scans to this receiver
             </Text>
             {state === 'published' ? (
@@ -370,6 +363,6 @@ export function CollectionSetupCard({
           </Text>
         ) : null}
       </Stack>
-    </Paper>
+    </Box>
   );
 }

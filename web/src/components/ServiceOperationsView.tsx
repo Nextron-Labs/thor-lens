@@ -4,22 +4,20 @@ import {
   Badge,
   Box,
   Button,
+  Divider,
   Group,
   Loader,
-  Paper,
   Progress,
   SimpleGrid,
   Stack,
   Tabs,
   Text,
-  ThemeIcon,
   Title,
   Tooltip,
+  VisuallyHidden,
 } from '@mantine/core';
 import {
-  IconActivity,
   IconAlertTriangle,
-  IconCheck,
   IconDatabase,
   IconLayoutDashboard,
   IconListDetails,
@@ -57,6 +55,7 @@ import { ConnectAIPanel } from './ConnectAIPanel';
 import { ConnectionCard } from './ConnectionCard';
 import { Disclosure } from './Disclosure';
 import { Metric } from './Metric';
+import { StateDot } from './WindowFrame';
 import { NetworkIngestPanel } from './NetworkIngestPanel';
 import { ReceivedScansTable } from './ReceivedScansTable';
 
@@ -127,13 +126,13 @@ function ServiceSectionHeader({
 }) {
   return (
     <Group justify="space-between" align="flex-start" gap="md" wrap="wrap">
-      <Group align="flex-start" gap="sm" wrap="nowrap">
-        <ThemeIcon variant="light" color="forensicBlue" size="lg">{icon}</ThemeIcon>
-        <Box>
-          <Text id={headingId} fw={700}>{title}</Text>
-          <Text size="xs" c="dimmed" mt={2}>{description}</Text>
-        </Box>
-      </Group>
+      <Box>
+        <Group gap={8} wrap="nowrap">
+          <Box c="dark.2" style={{ display: 'flex' }} aria-hidden="true">{icon}</Box>
+          <Text id={headingId} fw={600}>{title}</Text>
+        </Group>
+        <Text size="xs" c="dimmed" mt={2}>{description}</Text>
+      </Box>
       {status ? <Badge variant="light" color={status.color}>{status.label}</Badge> : null}
     </Group>
   );
@@ -157,7 +156,7 @@ function StorageVolumeCard({ operations }: { operations: OperationsResponse | nu
         : 'forensicBlue';
 
   return (
-    <Paper component="section" p="md" bg="dark.7" withBorder aria-labelledby="storage-volume-heading">
+    <Box component="section" aria-labelledby="storage-volume-heading">
       <Stack gap="md">
         <ServiceSectionHeader
           icon={<IconServer size={18} />}
@@ -203,7 +202,7 @@ function StorageVolumeCard({ operations }: { operations: OperationsResponse | nu
           </>
         )}
       </Stack>
-    </Paper>
+    </Box>
   );
 }
 
@@ -420,329 +419,343 @@ export function ServiceOperationsView({
       ? formatAbsoluteTime(lastRefreshAt.toISOString())
       : undefined;
 
+  // The sections of the view are the rows of its sidebar, as the tasks of
+  // the start page are. A row names its section and, where the section has
+  // a state or a count, shows it behind the name.
+  const section = (
+    value: OperationsTab,
+    icon: React.ReactNode,
+    label: string,
+    trail?: React.ReactNode,
+  ) => (
+    <Tabs.Tab value={value} leftSection={<span className="lens-source-icon">{icon}</span>}>
+      <span className="lens-source-label">
+        <span>{label}</span>
+        {trail !== undefined ? <span className="lens-source-trail">{trail}</span> : null}
+      </span>
+    </Tabs.Tab>
+  );
+
   return (
-    <Box style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
-      <Stack gap="md" p={{ base: 'sm', md: 'md' }} maw={1480} mx="auto">
-        <Group justify="space-between" align="flex-start" gap="md" wrap="wrap">
-          <Group align="flex-start" gap="sm" wrap="nowrap">
-            <ThemeIcon color="forensicBlue" variant="light" size={42}>
-              <IconActivity size={23} />
-            </ThemeIcon>
+    <Tabs
+      className="lens-body"
+      classNames={{ list: 'lens-source-list', tab: 'lens-source-item' }}
+      styles={{ tab: { fontWeight: 'inherit' } }}
+      orientation="vertical"
+      unstyled
+      value={shownTab}
+      onChange={(value) => { if (value) selectTab(value as OperationsTab); }}
+      keepMounted={false}
+    >
+      {meta ? (
+        <nav className="lens-sidebar" aria-label="Operations">
+          <Tabs.List aria-label="Operations sections">
+            {section('overview', <IconLayoutDashboard size={15} />, 'Overview')}
+            {showScansTab
+              ? section(
+                'scans',
+                <IconListDetails size={15} />,
+                'Received scans',
+                scanCount !== undefined ? formatCount(scanCount) : undefined,
+              )
+              : null}
+            {receiverMatchesActiveCase
+              ? section('senders', <IconSend size={15} />, 'Send scans')
+              : null}
+            {section(
+              'connect',
+              <IconRobot size={15} />,
+              'Connect AI',
+              <><VisuallyHidden>{mcpPresentation.label}</VisuallyHidden><StateDot color={mcpPresentation.color} /></>,
+            )}
+          </Tabs.List>
+        </nav>
+      ) : null}
+
+      <div className="lens-content">
+        <Stack gap="lg" className="lens-pane lens-pane--wide">
+          <Group justify="space-between" align="flex-start" gap="md" wrap="wrap">
             <Box style={{ minWidth: 0 }}>
-              <Group gap="xs" wrap="wrap">
-                <Title id="service-operations-title" order={2} size="lg" fw={600}>Operations</Title>
-                <Badge color={meta ? 'green' : 'gray'} variant="light" leftSection={meta ? <IconCheck size={11} /> : undefined}>
+              <Group gap="sm" wrap="wrap">
+                <Title id="service-operations-title" order={2} size="h3">Operations</Title>
+                <Badge color={meta ? 'green' : 'gray'} variant="light">
                   {meta ? 'Open' : 'No case open'}
                 </Badge>
               </Group>
-              <Text size="sm" c="dimmed" mt={3}>
+              <Text size="xs" c="dimmed" mt={2}>
                 {meta
-                  ? <>Operational health and capacity for <Text component="span" inherit fw={700}>{meta.case_name}</Text>.</>
+                  ? <>Operational health and capacity for <Text component="span" inherit fw={600}>{meta.case_name}</Text>.</>
                   : 'Operational status is available after a case is opened.'}
               </Text>
             </Box>
-          </Group>
-          <Group gap="xs" wrap="nowrap">
-            {refreshTime ? <Text size="xs" c="dimmed">Storage measured {refreshTime}</Text> : null}
-            <Tooltip label="Refresh operations status" withArrow>
-              <ActionIcon
-                variant="light"
-                color="gray"
-                size={30}
-                loading={refreshing}
-                disabled={initialLoading}
-                onClick={() => void loadDashboard(false, true)}
-                aria-label="Refresh operations status"
-              >
-                <IconRefresh size={16} />
-              </ActionIcon>
-            </Tooltip>
-          </Group>
-        </Group>
-
-        {refreshError ? (
-          <Group gap="xs" role="alert" wrap="wrap">
-            <IconAlertTriangle size={15} color="var(--mantine-color-orange-4)" />
-            <Text size="xs" c="orange.3">Some live metrics could not be refreshed: {refreshError}</Text>
-            <ActionIcon
-              size="sm"
-              variant="subtle"
-              color="orange"
-              loading={refreshing}
-              onClick={() => void loadDashboard(false, true)}
-              aria-label="Retry loading operations metrics"
-            >
-              <IconRefresh size={14} />
-            </ActionIcon>
-          </Group>
-        ) : null}
-
-        {!meta ? (
-          <Alert color="gray" variant="light" icon={initialLoading ? <Loader size={16} /> : <IconDatabase size={17} />}>
-            {initialLoading ? 'Loading case status…' : 'No case metadata is available.'}
-          </Alert>
-        ) : (
-          <Tabs
-            value={shownTab}
-            onChange={(value) => { if (value) selectTab(value as OperationsTab); }}
-            keepMounted={false}
-            variant="outline"
-          >
-            <Tabs.List aria-label="Operations sections" mb="md">
-              <Tabs.Tab value="overview" leftSection={<IconLayoutDashboard size={15} />}>
-                Overview
-              </Tabs.Tab>
-              {showScansTab ? (
-                <Tabs.Tab
-                  value="scans"
-                  leftSection={<IconListDetails size={15} />}
-                  rightSection={scanCount !== undefined
-                    ? <Badge size="xs" variant="light" color="gray">{formatCount(scanCount)}</Badge>
-                    : undefined}
+            <Group gap="xs" wrap="nowrap">
+              {refreshTime ? <Text size="xs" c="dimmed">Storage measured {refreshTime}</Text> : null}
+              <Tooltip label="Refresh operations status" withArrow>
+                <ActionIcon
+                  variant="light"
+                  color="gray"
+                  size={26}
+                  loading={refreshing}
+                  disabled={initialLoading}
+                  onClick={() => void loadDashboard(false, true)}
+                  aria-label="Refresh operations status"
                 >
-                  Received scans
-                </Tabs.Tab>
-              ) : null}
-              {receiverMatchesActiveCase ? (
-                <Tabs.Tab value="senders" leftSection={<IconSend size={15} />}>
-                  Send scans
-                </Tabs.Tab>
-              ) : null}
-              <Tabs.Tab
-                value="connect"
-                leftSection={<IconRobot size={15} />}
-                rightSection={(
-                  <Badge size="xs" variant="light" color={mcpPresentation.color}>{mcpPresentation.label}</Badge>
-                )}
-              >
-                Connect AI
-              </Tabs.Tab>
-            </Tabs.List>
+                  <IconRefresh size={15} />
+                </ActionIcon>
+              </Tooltip>
+            </Group>
+          </Group>
 
-            <Tabs.Panel value="overview">
-              <Stack gap="md">
-                <SimpleGrid cols={{ base: 1, lg: showReceiverCard ? 2 : 1 }} spacing="md" aria-label="Where to connect">
-                  {showReceiverCard ? (
-                    <ConnectionCard
-                      icon={<IconNetwork size={18} />}
-                      title="Network receiver"
-                      headingId="receiver-operations-heading"
-                      status={receiverStatus}
-                      addressLabel="THOR sends scans to"
-                      address={receiverAddress}
-                      copyLabel="receiver address"
-                      copyDisabledReason={access?.instructions?.usesPlaceholder
-                        ? 'Put the name or IP address under which the source systems reach this system in place of <THOR_LENS_HOST>.'
-                        : undefined}
-                      unavailable={receiverUnavailable}
-                      facts={receiverAddress && access
-                        ? [
-                          access.port ? `Port ${access.port}` : '',
-                          access.transmission,
-                          access.sourceAccess,
-                        ].filter(Boolean)
-                        : []}
-                      notes={receiverNotes}
-                      warning={receiverErrors > 0
-                        ? `${formatCount(receiverErrors)} receiver ${receiverErrors === 1 ? 'error' : 'errors'}: ${receiverErrorDetail}`
-                        : snapshot?.error}
-                      actions={showScansTab || receiverMatchesActiveCase ? (
-                        <Group gap="xs" wrap="wrap">
-                          {receiverMatchesActiveCase ? (
+          {refreshError ? (
+            <Group gap="xs" role="alert" wrap="wrap">
+              <IconAlertTriangle size={15} color="var(--mantine-color-orange-4)" />
+              <Text size="xs" c="orange.3">Some live metrics could not be refreshed: {refreshError}</Text>
+              <ActionIcon
+                size="sm"
+                variant="subtle"
+                color="orange"
+                loading={refreshing}
+                onClick={() => void loadDashboard(false, true)}
+                aria-label="Retry loading operations metrics"
+              >
+                <IconRefresh size={14} />
+              </ActionIcon>
+            </Group>
+          ) : null}
+
+          {!meta ? (
+            <Alert color="gray" variant="light" icon={initialLoading ? <Loader size={16} /> : <IconDatabase size={17} />}>
+              {initialLoading ? 'Loading case status…' : 'No case metadata is available.'}
+            </Alert>
+          ) : (
+            <>
+              <Tabs.Panel value="overview">
+                <Stack gap="lg">
+                  <div className="lens-columns" data-columns={showReceiverCard ? 2 : 1} aria-label="Where to connect" role="group">
+                    {showReceiverCard ? (
+                      <ConnectionCard
+                        icon={<IconNetwork size={18} />}
+                        title="Network receiver"
+                        headingId="receiver-operations-heading"
+                        status={receiverStatus}
+                        addressLabel="THOR sends scans to"
+                        address={receiverAddress}
+                        copyLabel="receiver address"
+                        copyDisabledReason={access?.instructions?.usesPlaceholder
+                          ? 'Put the name or IP address under which the source systems reach this system in place of <THOR_LENS_HOST>.'
+                          : undefined}
+                        unavailable={receiverUnavailable}
+                        facts={receiverAddress && access
+                          ? [
+                            access.port ? `Port ${access.port}` : '',
+                            access.transmission,
+                            access.sourceAccess,
+                          ].filter(Boolean)
+                          : []}
+                        notes={receiverNotes}
+                        warning={receiverErrors > 0
+                          ? `${formatCount(receiverErrors)} receiver ${receiverErrors === 1 ? 'error' : 'errors'}: ${receiverErrorDetail}`
+                          : snapshot?.error}
+                        actions={showScansTab || receiverMatchesActiveCase ? (
+                          <Group gap="xs" wrap="wrap">
+                            {receiverMatchesActiveCase ? (
+                              <Button
+                                size="xs"
+                                variant="light"
+                                color="forensicBlue"
+                                leftSection={<IconSend size={14} />}
+                                onClick={() => selectTab('senders')}
+                              >
+                                THOR sender command
+                              </Button>
+                          ) : null}
+                          {showScansTab ? (
                             <Button
                               size="xs"
-                              variant="light"
-                              color="forensicBlue"
-                              leftSection={<IconSend size={14} />}
-                              onClick={() => selectTab('senders')}
+                              variant="subtle"
+                              color="gray"
+                              leftSection={<IconListDetails size={14} />}
+                              onClick={() => selectTab('scans')}
                             >
-                              THOR sender command
+                              Received scans
                             </Button>
-                        ) : null}
-                        {showScansTab ? (
-                          <Button
-                            size="xs"
-                            variant="subtle"
-                            color="gray"
-                            leftSection={<IconListDetails size={14} />}
-                            onClick={() => selectTab('scans')}
-                          >
-                            Received scans
-                          </Button>
-                        ) : null}
-                      </Group>
-                    ) : undefined}
-                    details={(
-                      <Stack gap="sm">
-                        {receiverMatchesActiveCase ? (
-                          <Text size="xs" c="dimmed">{receiverDescription}</Text>
-                        ) : null}
-                        <SimpleGrid cols={{ base: 2, sm: 3 }} spacing="sm">
-                          <Metric framed={false} size="sm" label="Active connections" value={formatCount(activeConnections)} />
-                          <Metric framed={false} size="sm" label="Records received" value={formatCount(receiverRecords)} />
-                          <Metric framed={false} size="sm" label="Data received" value={formatBytes(receiverBytes)} />
-                          <Metric
-                            framed={false}
-                            size="sm"
-                            label="Last input"
-                            value={formatRelativeTime(lastReceivedAt, { short: true })}
-                            detail={lastReceivedAt ? formatAbsoluteTime(lastReceivedAt) : undefined}
-                          />
-                          <Metric
-                            framed={false}
-                            size="sm"
-                            label="Errors"
-                            value={ingestResponse || historicalReceiverMetrics ? formatCount(receiverErrors) : '—'}
-                            detail={receiverErrorDetail || snapshot?.error}
-                          />
-                        </SimpleGrid>
-                      </Stack>
-                    )}
-                  />
-                  ) : null}
+                          ) : null}
+                        </Group>
+                      ) : undefined}
+                      details={(
+                        <Stack gap="sm">
+                          {receiverMatchesActiveCase ? (
+                            <Text size="xs" c="dimmed">{receiverDescription}</Text>
+                          ) : null}
+                          <SimpleGrid cols={{ base: 2, sm: 3 }} spacing="sm">
+                            <Metric framed={false} size="sm" label="Active connections" value={formatCount(activeConnections)} />
+                            <Metric framed={false} size="sm" label="Records received" value={formatCount(receiverRecords)} />
+                            <Metric framed={false} size="sm" label="Data received" value={formatBytes(receiverBytes)} />
+                            <Metric
+                              framed={false}
+                              size="sm"
+                              label="Last input"
+                              value={formatRelativeTime(lastReceivedAt, { short: true })}
+                              detail={lastReceivedAt ? formatAbsoluteTime(lastReceivedAt) : undefined}
+                            />
+                            <Metric
+                              framed={false}
+                              size="sm"
+                              label="Errors"
+                              value={ingestResponse || historicalReceiverMetrics ? formatCount(receiverErrors) : '—'}
+                              detail={receiverErrorDetail || snapshot?.error}
+                            />
+                          </SimpleGrid>
+                        </Stack>
+                      )}
+                    />
+                    ) : null}
 
-                  <ConnectionCard
-                    icon={<IconRobot size={18} />}
-                    color="forensicPurple"
-                    title="MCP for AI clients"
-                    headingId="mcp-operations-heading"
-                    status={mcpPresentation}
-                    addressLabel="AI clients connect to"
-                    address={mcpInfo?.enabled === false ? undefined : mcp.endpoint}
-                    copyLabel="MCP endpoint"
-                    unavailable="MCP access is disabled for this THOR Lens service."
-                    facts={mcpInfo?.enabled === false
-                      ? []
-                      : [
-                        displayTransport(mcpInfo?.transport),
-                        mcp.needsToken ? 'Access token required' : 'No access token',
-                        Number.isFinite(mcpInfo?.tool_count) ? `${formatCount(mcpInfo?.tool_count)} tools` : '',
-                      ].filter(Boolean)}
-                    notes={mcpInfo?.enabled === false
-                      ? []
-                      : [
-                        mcp.localOnly
-                          ? 'Answers AI clients on this system only. From another system, connect through an SSH tunnel.'
-                          : mcp.loopbackForRemote
-                            ? 'From another system, put this system\u2019s name or IP address in place of the host.'
-                            : '',
-                      ]}
-                    actions={(
-                      <Button
-                        size="xs"
-                        variant="light"
-                        color="forensicPurple"
-                        leftSection={<IconPlugConnected size={14} />}
-                        onClick={() => selectTab('connect')}
-                      >
-                        Connect an AI client
-                      </Button>
-                    )}
-                    details={(
-                      <Stack gap="sm">
-                        <Text size="xs" c="dimmed">
-                          {mcp.needsToken ? 'The access token and the' : 'The'} setup command for Codex,
-                          Claude Code and other MCP clients are under Connect AI. The AI workers that
-                          run inside THOR Lens (Agents) need no setup.
-                        </Text>
-                        <SimpleGrid cols={{ base: 2, sm: 3 }} spacing="sm">
-                          <Metric
-                            framed={false}
-                            size="sm"
-                            label="Case binding"
-                            value={mcpBindingLabel(mcpInfo)}
-                            detail={mcpInfo?.active_case || 'No MCP data source'}
-                          />
-                          <Metric
-                            framed={false}
-                            size="sm"
-                            label="Active MCP requests"
-                            value={formatCount(mcpInfo?.active_requests)}
-                          />
-                          <Metric
-                            framed={false}
-                            size="sm"
-                            label="Running AI workers"
-                            value={formatCount(mcpInfo?.active_agent_runs)}
-                          />
-                        </SimpleGrid>
-                      </Stack>
-                    )}
-                  />
-                </SimpleGrid>
+                    <ConnectionCard
+                      icon={<IconRobot size={18} />}
+                      title="MCP for AI clients"
+                      headingId="mcp-operations-heading"
+                      status={mcpPresentation}
+                      addressLabel="AI clients connect to"
+                      address={mcpInfo?.enabled === false ? undefined : mcp.endpoint}
+                      copyLabel="MCP endpoint"
+                      unavailable="MCP access is disabled for this THOR Lens service."
+                      facts={mcpInfo?.enabled === false
+                        ? []
+                        : [
+                          displayTransport(mcpInfo?.transport),
+                          mcp.needsToken ? 'Access token required' : 'No access token',
+                          Number.isFinite(mcpInfo?.tool_count) ? `${formatCount(mcpInfo?.tool_count)} tools` : '',
+                        ].filter(Boolean)}
+                      notes={mcpInfo?.enabled === false
+                        ? []
+                        : [
+                          mcp.localOnly
+                            ? 'Answers AI clients on this system only. From another system, connect through an SSH tunnel.'
+                            : mcp.loopbackForRemote
+                              ? 'From another system, put this system\u2019s name or IP address in place of the host.'
+                              : '',
+                        ]}
+                      actions={(
+                        <Button
+                          size="xs"
+                          variant="light"
+                          leftSection={<IconPlugConnected size={14} />}
+                          onClick={() => selectTab('connect')}
+                        >
+                          Connect an AI client
+                        </Button>
+                      )}
+                      details={(
+                        <Stack gap="sm">
+                          <Text size="xs" c="dimmed">
+                            {mcp.needsToken ? 'The access token and the' : 'The'} setup command for Codex,
+                            Claude Code and other MCP clients are under Connect AI. The AI workers that
+                            run inside THOR Lens (Agents) need no setup.
+                          </Text>
+                          <SimpleGrid cols={{ base: 2, sm: 3 }} spacing="sm">
+                            <Metric
+                              framed={false}
+                              size="sm"
+                              label="Case binding"
+                              value={mcpBindingLabel(mcpInfo)}
+                              detail={mcpInfo?.active_case || 'No MCP data source'}
+                            />
+                            <Metric
+                              framed={false}
+                              size="sm"
+                              label="Active MCP requests"
+                              value={formatCount(mcpInfo?.active_requests)}
+                            />
+                            <Metric
+                              framed={false}
+                              size="sm"
+                              label="Running AI workers"
+                              value={formatCount(mcpInfo?.active_agent_runs)}
+                            />
+                          </SimpleGrid>
+                        </Stack>
+                      )}
+                    />
+                  </div>
 
-                <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="sm" aria-label="Case summary">
-                  <Metric
-                    size="lg"
-                    label="Case storage"
-                    value={formatBytes(currentOperations?.case_storage_bytes)}
-                    detail={currentOperations
-                      ? `Source input ${formatBytes(currentOperations.input_bytes)}${storageGrowth !== undefined ? ` · ${storageGrowth.toFixed(1)}× on disk` : ''}`
-                      : initialLoading ? 'Measuring case files…' : 'Capacity unavailable'}
-                  />
-                  <Metric size="lg" label="Source records" value={formatCount(sourceRecords)} />
-                  <Metric size="lg" label="Timeline points" value={formatCount(timelinePoints)} />
-                  <Metric
-                    size="lg"
-                    label={isNetworkCase ? 'Hosts / scans' : 'Hosts'}
-                    value={isNetworkCase
-                      ? `${formatCount(displayedHostCount)} / ${formatCount(scanCount)}`
-                      : formatCount(displayedHostCount)}
-                    detail={isNetworkCase ? 'Observed hosts / receiver scans' : fileHostDetail}
-                  />
-                </SimpleGrid>
+                  <Divider />
 
-                <StorageVolumeCard operations={currentOperations} />
-              </Stack>
-            </Tabs.Panel>
+                  <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="sm" aria-label="Case summary">
+                    <Metric
+                      size="lg"
+                      label="Case storage"
+                      value={formatBytes(currentOperations?.case_storage_bytes)}
+                      detail={currentOperations
+                        ? `Source input ${formatBytes(currentOperations.input_bytes)}${storageGrowth !== undefined ? ` · ${storageGrowth.toFixed(1)}× on disk` : ''}`
+                        : initialLoading ? 'Measuring case files…' : 'Capacity unavailable'}
+                    />
+                    <Metric size="lg" label="Source records" value={formatCount(sourceRecords)} />
+                    <Metric size="lg" label="Timeline points" value={formatCount(timelinePoints)} />
+                    <Metric
+                      size="lg"
+                      label={isNetworkCase ? 'Hosts / scans' : 'Hosts'}
+                      value={isNetworkCase
+                        ? `${formatCount(displayedHostCount)} / ${formatCount(scanCount)}`
+                        : formatCount(displayedHostCount)}
+                      detail={isNetworkCase ? 'Observed hosts / receiver scans' : fileHostDetail}
+                    />
+                  </SimpleGrid>
 
-            {showScansTab ? (
-              <Tabs.Panel value="scans">
-                {receiverMatchesActiveCase ? (
-                  // The receiver writes to this case: the received case with
-                  // its scans and the controls to seal it or to stop receiving.
+                  <Divider />
+
+                  <StorageVolumeCard operations={currentOperations} />
+                </Stack>
+              </Tabs.Panel>
+
+              {showScansTab ? (
+                <Tabs.Panel value="scans">
+                  {receiverMatchesActiveCase ? (
+                    // The receiver writes to this case: the received case with
+                    // its scans and the controls to seal it or to stop receiving.
+                    <NetworkIngestPanel
+                      section="scans"
+                      initialState={ingestResponse ?? undefined}
+                      activeServiceCaseName={meta.case_name}
+                      mcpInfo={mcpInfo}
+                      onCasesChanged={ignoreCasesChanged}
+                      onOpenCase={showTimeline}
+                    />
+                  ) : (
+                    <ReceivedScansTable
+                      scans={caseScans}
+                      columns={CASE_SCAN_COLUMNS}
+                      order="recent"
+                      layout="section"
+                      title="Scans in this case"
+                      description="Receiver progress by source host and THOR scan."
+                      scrollLabel="Received scans in this case"
+                      minWidth={760}
+                    />
+                  )}
+                </Tabs.Panel>
+              ) : null}
+
+              {receiverMatchesActiveCase ? (
+                <Tabs.Panel value="senders">
                   <NetworkIngestPanel
-                    section="scans"
+                    section="setup"
                     initialState={ingestResponse ?? undefined}
                     activeServiceCaseName={meta.case_name}
                     mcpInfo={mcpInfo}
                     onCasesChanged={ignoreCasesChanged}
                     onOpenCase={showTimeline}
                   />
-                ) : (
-                  <ReceivedScansTable
-                    scans={caseScans}
-                    columns={CASE_SCAN_COLUMNS}
-                    order="recent"
-                    layout="section"
-                    title="Scans in this case"
-                    description="Receiver progress by source host and THOR scan."
-                    scrollLabel="Received scans in this case"
-                    minWidth={760}
-                  />
-                )}
-              </Tabs.Panel>
-            ) : null}
+                </Tabs.Panel>
+              ) : null}
 
-            {receiverMatchesActiveCase ? (
-              <Tabs.Panel value="senders">
-                <NetworkIngestPanel
-                  section="setup"
-                  initialState={ingestResponse ?? undefined}
-                  activeServiceCaseName={meta.case_name}
-                  mcpInfo={mcpInfo}
-                  onCasesChanged={ignoreCasesChanged}
-                  onOpenCase={showTimeline}
-                />
+              <Tabs.Panel value="connect">
+                <ConnectAIPanel info={mcpInfo} activeCaseName={meta.case_name} />
               </Tabs.Panel>
-            ) : null}
-
-            <Tabs.Panel value="connect">
-              <ConnectAIPanel info={mcpInfo} activeCaseName={meta.case_name} />
-            </Tabs.Panel>
-          </Tabs>
-        )}
-      </Stack>
-    </Box>
+            </>
+          )}
+        </Stack>
+      </div>
+    </Tabs>
   );
 }

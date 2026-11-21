@@ -30,7 +30,7 @@ export function UndoToast({ id, message, onUndo, onDismiss }: UndoToastProps) {
       role={failure ? 'alert' : 'status'}
       aria-live={failure ? undefined : 'polite'}
       pos="fixed"
-      bottom={16}
+      bottom={40}
       left="50%"
       px="md"
       py="sm"

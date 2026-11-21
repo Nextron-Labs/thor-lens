@@ -1,17 +1,26 @@
-import { colorsTuple, createTheme, defaultVariantColorsResolver, type MantineColorsTuple } from '@mantine/core';
+import {
+  colorsTuple,
+  createTheme,
+  defaultVariantColorsResolver,
+  type CSSVariablesResolver,
+  type MantineColorsTuple,
+} from '@mantine/core';
 import { isScoreBandColor, scoreBandColorName, THOR_SCORE_BANDS } from './utils/thorScore';
 
+// The accent of the interface: the selection, the focus ring, links and the
+// main action of a dialog. It is a cyan, 40 degrees of hue from the blue of
+// the Notice score band, so that a selected row never looks like a score.
 const signalBlue: MantineColorsTuple = [
-  '#e6fbff',
-  '#bff5ff',
-  '#80ebff',
-  '#3ddcff',
-  '#12cdf4',
-  '#00b8e6',
-  '#0094ba',
-  '#087392',
-  '#0d5269',
-  '#073443',
+  '#e8f8fc',
+  '#c6edf6',
+  '#94dcec',
+  '#62c9e0',
+  '#3bb6d2',
+  '#2aa0bd',
+  '#2494b0',
+  '#1f88a3',
+  '#1b7790',
+  '#166379',
 ];
 
 const evidenceGreen: MantineColorsTuple = [
@@ -66,6 +75,12 @@ const investigationViolet: MantineColorsTuple = [
   '#2b0042',
 ];
 
+// The colours that say nothing about what a control does: the accent, which
+// is the default, and grey.
+function isNeutralColor(color: string | undefined): boolean {
+  return color === undefined || color === 'forensicBlue' || color === 'gray';
+}
+
 export const theme = createTheme({
   primaryColor: 'forensicBlue',
   colors: {
@@ -76,17 +91,28 @@ export const theme = createTheme({
     forensicPurple: investigationViolet,
     // One colour per score band, such as scoreAlert, from utils/thorScore.ts.
     ...Object.fromEntries(THOR_SCORE_BANDS.map(({ band, color }) => [scoreBandColorName(band), colorsTuple(color)])),
+    // The greys of the interface, of one hue, each with one role:
+    //   0-3  text: primary, strong secondary, secondary, placeholder
+    //   4    the edge of a control, such as a field or a button
+    //   5    the line between two regions
+    //   6    the window's frame (toolbar, sidebar, status bar) and what
+    //        floats above the window (dialogs, menus)
+    //   7    the content, where the work is
+    //   8    what is set into a surface: fields, code, a table's head
+    //   9    the darkest inset, for a value shown to be copied
+    // A region is told from its neighbour by a line (5), not by a box of
+    // another grey: only 6, 7 and 8 are surfaces.
     dark: [
-      '#f1f5f7',
-      '#d5dde1',
-      '#9daab0',
-      '#68757b',
-      '#424c51',
-      '#2b3338',
-      '#20272b',
-      '#171d20',
-      '#101416',
-      '#090c0e',
+      '#e4e5e9',
+      '#c9cbd1',
+      '#a2a5ad',
+      '#73767e',
+      '#454850',
+      '#33353b',
+      '#25262b',
+      '#1b1c1f',
+      '#141517',
+      '#101113',
     ],
   },
   // THOR Lens ships its two fonts (main.tsx loads them), so the interface
@@ -99,11 +125,31 @@ export const theme = createTheme({
     '"Inter Variable", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans", sans-serif',
   fontFamilyMonospace:
     '"JetBrains Mono Variable", ui-monospace, "SF Mono", SFMono-Regular, "Cascadia Mono", Menlo, Consolas, "Liberation Mono", monospace',
+  // Headings have the sizes of a window's titles, not of a page's headlines.
   headings: {
-    fontWeight: '650',
+    fontWeight: '600',
+    sizes: {
+      h1: { fontSize: '20px', lineHeight: '1.3' },
+      h2: { fontSize: '17px', lineHeight: '1.35' },
+      h3: { fontSize: '15px', lineHeight: '1.4' },
+      h4: { fontSize: '13px', lineHeight: '1.45' },
+      h5: { fontSize: '12px', lineHeight: '1.5' },
+      h6: { fontSize: '11px', lineHeight: '1.5' },
+    },
+  },
+  // Controls have the 6px corners of a desktop control; `xs` is for what
+  // sits inside one.
+  radius: {
+    xs: '4px',
+    sm: '6px',
+    md: '8px',
+    lg: '10px',
+    xl: '14px',
   },
   defaultRadius: 'sm',
-  cursorType: 'pointer',
+  // A control keeps the arrow, as in a desktop application; only a link
+  // shows the hand (index.css).
+  cursorType: 'default',
   // A filled badge or button in a score colour has black text, as the score
   // badges of the table and the inspector have: white does not read on the
   // light score colours.
@@ -114,25 +160,67 @@ export const theme = createTheme({
       : colors;
   },
   components: {
+    // A button is a neutral control. The one filled button of a view or a
+    // dialog is its main action, in the accent, or in red when it destroys
+    // something. A `light` button is drawn as a neutral control too, and
+    // keeps its colour only in its text, when that colour says something:
+    // red for what removes, orange for what warns.
     Button: {
       defaultProps: {
         size: 'xs',
       },
+      vars: (_theme: unknown, props: { variant?: string; color?: string }) => ({
+        root: props.variant === 'light'
+          ? {
+            '--button-bg': 'var(--mantine-color-default)',
+            '--button-hover': 'var(--mantine-color-default-hover)',
+            '--button-bd': '1px solid var(--mantine-color-default-border)',
+            ...(isNeutralColor(props.color) ? { '--button-color': 'var(--mantine-color-dark-0)' } : {}),
+          }
+          : {},
+      }),
       styles: {
-        // Controls are flat: a glow around every button and badge competes
-        // with the score colours, which are the signal on these pages.
         root: {
           letterSpacing: 0,
-          fontWeight: 600,
+          fontWeight: 500,
         },
       },
     },
-    // A filled badge in a score colour glows in that colour: the score is the
-    // signal of these pages, and the only thing on them that glows.
+    ActionIcon: {
+      vars: (_theme: unknown, props: { variant?: string; color?: string }) => ({
+        root: props.variant === 'light'
+          ? {
+            '--ai-bg': 'var(--mantine-color-default)',
+            '--ai-hover': 'var(--mantine-color-default-hover)',
+            '--ai-bd': '1px solid var(--mantine-color-default-border)',
+            ...(isNeutralColor(props.color) ? { '--ai-color': 'var(--mantine-color-dark-1)' } : {}),
+          }
+          : {},
+      }),
+    },
+    // A filled badge is a label, in the case its text is written in, with
+    // the corners of a control. A filled badge in a score colour glows in that
+    // colour: the score is the signal of these pages, and the only thing on
+    // them that glows.
     Badge: {
+      defaultProps: {
+        radius: 'xs',
+      },
+      // A light or outlined badge names a state or a kind: it is drawn as a
+      // dot in its colour with the name beside it (index.css), and a grey
+      // one as its name alone. A badge that is a control keeps its shape.
+      classNames: (_theme: unknown, props: { color?: string; variant?: string; component?: unknown; onClick?: unknown }) => ({
+        root: (props.variant === 'light' || props.variant === 'outline') && !props.component && !props.onClick
+          ? isNeutralColor(props.color) && props.color !== 'forensicBlue'
+            ? 'lens-label lens-label--plain'
+            : 'lens-label'
+          : undefined,
+      }),
       styles: (_theme: unknown, props: { color?: string; variant?: string }) => ({
         root: {
-          letterSpacing: '0.02em',
+          letterSpacing: 0,
+          textTransform: 'none' as const,
+          fontWeight: 600,
           boxShadow: (props.variant ?? 'filled') === 'filled' && isScoreBandColor(props.color)
             ? '0 0 12px color-mix(in srgb, var(--badge-bg) 55%, transparent)'
             : undefined,
@@ -220,21 +308,75 @@ export const theme = createTheme({
         withColumnBorders: false,
       },
     },
-    // A dialog's close button shows only an ×; this names it for screen
-    // readers. A dialog that names its own keeps that name.
+    // A dialog floats above the window on the frame's grey, with an edge
+    // and a shadow, and dims the window without blurring it. Its close
+    // button shows only an ×; this names it for screen readers. A dialog
+    // that names its own keeps that name.
     Modal: {
       defaultProps: {
         centered: true,
+        radius: 'lg',
+        shadow: '0 24px 60px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35)',
         overlayProps: {
-          backgroundOpacity: 0.78,
-          blur: 2,
+          backgroundOpacity: 0.45,
+          blur: 0,
         },
         closeButtonProps: { 'aria-label': 'Close dialog' },
+      },
+      styles: {
+        content: {
+          background: 'var(--mantine-color-dark-6)',
+          border: '1px solid var(--mantine-color-dark-4)',
+        },
+        header: {
+          background: 'var(--mantine-color-dark-6)',
+          minHeight: 44,
+          paddingBlock: 10,
+        },
+        title: {
+          fontSize: 13,
+          fontWeight: 600,
+        },
       },
     },
     Drawer: {
       defaultProps: {
         closeButtonProps: { 'aria-label': 'Close dialog' },
+        overlayProps: {
+          backgroundOpacity: 0.45,
+          blur: 0,
+        },
+      },
+    },
+    // Menus, popovers and tooltips float as dialogs do.
+    Menu: {
+      defaultProps: {
+        shadow: '0 12px 32px rgba(0, 0, 0, 0.5)',
+      },
+      styles: {
+        dropdown: {
+          borderColor: 'var(--mantine-color-dark-4)',
+        },
+      },
+    },
+    Popover: {
+      defaultProps: {
+        shadow: '0 12px 32px rgba(0, 0, 0, 0.5)',
+      },
+      styles: {
+        dropdown: {
+          borderColor: 'var(--mantine-color-dark-4)',
+        },
+      },
+    },
+    Tooltip: {
+      styles: {
+        tooltip: {
+          background: 'var(--mantine-color-dark-5)',
+          color: 'var(--mantine-color-dark-0)',
+          border: '1px solid var(--mantine-color-dark-4)',
+          fontSize: 12,
+        },
       },
     },
     Tabs: {
@@ -247,6 +389,19 @@ export const theme = createTheme({
         },
       },
     },
+  },
+});
+
+// A button, a field and the fill of a selected segment sit on all three
+// surfaces, so they have a grey of their own, lighter than each. A field is
+// set into its surface.
+export const cssVariablesResolver: CSSVariablesResolver = () => ({
+  variables: {},
+  light: {},
+  dark: {
+    '--mantine-color-default': '#2e3036',
+    '--mantine-color-default-hover': '#383a41',
+    '--mantine-color-default-border': 'var(--mantine-color-dark-4)',
   },
 });
 

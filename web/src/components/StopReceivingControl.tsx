@@ -49,7 +49,7 @@ export function StopReceivingControl({ ingestResponse, onStopped, announce }: St
   if (session.receipt_stopped) {
     return (
       <Tooltip label="No THOR sender can connect until THOR Lens restarts. The case can be sealed.">
-        <Badge color="gray" variant="light" tabIndex={0}>Receiving stopped</Badge>
+        <Badge color="gray" variant="light" tabIndex={0} style={{ alignSelf: 'flex-start' }}>Receiving stopped</Badge>
       </Tooltip>
     );
   }
@@ -82,6 +82,7 @@ export function StopReceivingControl({ ingestResponse, onStopped, announce }: St
         color="red"
         leftSection={<IconPlayerStop size={16} />}
         onClick={() => setConfirming(true)}
+        style={{ alignSelf: 'flex-start' }}
       >
         Stop receiving…
       </Button>
