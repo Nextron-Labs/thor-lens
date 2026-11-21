@@ -843,6 +843,8 @@ network, draws the receiver as a picture: THOR Lens in the middle, each host
 that sent a scan around it, and a line from each host to the service. It reads
 the same receiver status as the tables, every 2.5 seconds while it is open.
 
+![Live view: the service in the middle and eleven invented hosts around it, sending, quiet, without data, stopped after an error and complete](../images/live-view.png)
+
 A host stands for all scans it sent and shows the one that sends or is
 connected, else the one that sent last, so that a finished scan leads over an
 earlier attempt that broke off; `+1` beside its name counts the others. The line of a host says what
@@ -917,6 +919,8 @@ view show the same. THOR Lens reads it from the head of the scan's stored log
 when it is opened, so it is there for every scan whose log is, also one
 received by an earlier version and one in a sealed case:
 
+![System and scan details below the row of a received scan: system, scan, network addresses, volumes, command line, outputs and active modules of an invented host](../images/scan-details.png)
+
 - **Startup warnings**: the warnings and errors of the start, such as a scan
   that was started without full access to the disk.
 - **System**: host name, domain, system type, operating system, architecture,
@@ -964,7 +968,7 @@ that host has another complete scan. Population analysis still treats the two
 scan attempts separately: absence from an incomplete scan is never negative
 evidence.
 
-![Network receiver: received scans, among them one whose completion was not observed and a Thunderstorm service with a collection](../images/network-receiver.png)
+![Network receiver: received scans with their module progress, among them a complete scan, running scans and a Thunderstorm service with a collection](../images/network-receiver.png)
 
 Any accidentally included scan can be deleted while the receiver case remains
 open, including one for which THOR reported completion. **Delete scan** first

@@ -133,11 +133,20 @@ that a workstation.
 
 ### Network Receiver
 
-![THOR Lens network receiver: received scans, among them a running scan and a Thunderstorm service with a collection](images/network-receiver.png)
+![THOR Lens network receiver: received scans with their module progress, among them a complete scan, running scans and a Thunderstorm service with a collection](images/network-receiver.png)
+
+### System and Scan Details
+
+![THOR Lens scan details: below the row of a received scan, the system it ran on and how THOR was started](images/scan-details.png)
+
+### Live View
+
+![THOR Lens live view: the service in the middle and the hosts that send scans around it, sending, quiet, without data, stopped after an error and complete](images/live-view.png)
 
 The timeline and the Case review show the
 [approved shared audit trail](testdata/audit/README.md#the-approved-shared-audit-trail).
-The hosts of the two service pictures are invented.
+The hosts of the four service pictures, their systems and their findings are
+invented.
 
 ## Prerequisites
 
