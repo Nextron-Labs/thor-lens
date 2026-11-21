@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { IngestScanSummary } from '../api/types';
 import {
+  formatModuleProgress,
   formatScanRuntime,
   scanCompletion,
   scanCurrentModule,
@@ -10,6 +11,7 @@ import {
   scanIsConnected,
   scanKindDescription,
   scanKindLabel,
+  scanModuleProgress,
   scanRowKey,
   scanRuntime,
   scanState,
@@ -167,6 +169,41 @@ describe('scan times', () => {
     expect(scanCurrentModule({ last_module: ' Filescan ' })).toBe('Filescan');
     expect(scanCurrentModule({ last_module: 'Report', finish_observed: true })).toBeUndefined();
     expect(scanCurrentModule({})).toBeUndefined();
+    // The module that runs, not the feature that sent the last record.
+    expect(scanCurrentModule({ last_module: 'WER', running_modules: ['Filescan'] })).toBe('Filescan');
+    expect(scanCurrentModule({ last_module: 'WER', running_modules: ['Filescan'], finished_modules: ['Filescan'] })).toBe('WER');
+  });
+
+  it('says how far a scan is by the modules THOR said it runs', () => {
+    const progress = scanModuleProgress({
+      active_modules: ['Autoruns', 'ProcessCheck', ' Filescan ', 'Users', 'Autoruns'],
+      finished_modules: ['Autoruns', 'ProcessCheck'],
+      running_modules: ['Filescan'],
+    });
+    expect(progress).toEqual({
+      modules: [
+        { name: 'Autoruns', state: 'finished' },
+        { name: 'ProcessCheck', state: 'finished' },
+        { name: 'Filescan', state: 'running' },
+        { name: 'Users', state: 'pending' },
+      ],
+      finished: 2,
+      running: ['Filescan'],
+      total: 4,
+    });
+    expect(formatModuleProgress(progress!)).toBe('2 of 4');
+  });
+
+  it('counts a module THOR did not announce, and knows no total without an announcement', () => {
+    // A module that ran without being announced follows the announced ones.
+    expect(scanModuleProgress({ active_modules: ['Autoruns'], finished_modules: ['Autoruns', 'Extra'] }))
+      .toMatchObject({ total: 2, finished: 2, modules: [{ name: 'Autoruns', state: 'finished' }, { name: 'Extra', state: 'finished' }] });
+    // THOR 10 writes when a module starts and ends, and names no list.
+    const unannounced = scanModuleProgress({ finished_modules: ['Autoruns'], running_modules: ['Filescan'] });
+    expect(unannounced).toMatchObject({ total: undefined, finished: 1, running: ['Filescan'] });
+    expect(formatModuleProgress(unannounced!)).toBe('1 finished');
+    expect(scanModuleProgress({})).toBeUndefined();
+    expect(scanModuleProgress({ active_modules: 'Filescan' } as unknown as IngestScanSummary)).toBeUndefined();
   });
 
   it('joins a scan with its source and its log by host and scan ID', () => {

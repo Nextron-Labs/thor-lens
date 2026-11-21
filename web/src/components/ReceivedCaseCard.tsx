@@ -34,9 +34,10 @@ import { RoleAlert } from './RoleAlert';
 
 // Each received scan with its times, status and removal action.
 const RECEIVED_SCAN_COLUMNS = [
+  { kind: 'expand', width: 36 },
   { kind: 'hostAndScanId', width: 170 },
   { kind: 'scanStarted', width: 140 },
-  { kind: 'scanEnded', width: 115 },
+  { kind: 'lastReceivedAgo', width: 115 },
   { kind: 'runtime', width: 100 },
   { kind: 'module', width: 110 },
   { kind: 'records', width: 75 },
@@ -331,7 +332,7 @@ export function ReceivedCaseCard({
           title="Received scans"
           description="Each row is one THOR scan. A host can contribute more than one scan."
           scrollLabel="Received THOR scans"
-          minWidth={1070}
+          minWidth={1110}
           sources={snapshot.sources}
           logs={receivedLogs}
           onRequestRemoval={(scan) => void requestScanRemoval(scan)}

@@ -8,9 +8,11 @@ import {
   Table,
   Text,
   Tooltip,
+  VisuallyHidden,
 } from '@mantine/core';
-import { IconDownload, IconTrash } from '@tabler/icons-react';
+import { IconChevronRight, IconDownload, IconTrash } from '@tabler/icons-react';
 import {
+  Fragment,
   memo,
   useCallback,
   useEffect,
@@ -18,6 +20,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
   type ReactNode,
 } from 'react';
 import { receivedLogArchiveURL, receivedLogURL } from '../api/client';
@@ -26,16 +29,17 @@ import { getHostnameColor } from '../theme';
 import { formatUtcDate, formatUtcTime, parseAsUtc } from '../utils/eventTime';
 import { formatAbsoluteTime, formatBytes, formatCount, formatRelativeTime } from '../utils/format';
 import {
+  formatModuleProgress,
   formatScanRuntime,
   recentScanOrder,
   scanCompletion,
   scanCurrentModule,
-  scanEndedAt,
   scanIdentityKey,
   scanIsConnected,
   scanRuntime,
   scanKindDescription,
   scanKindLabel,
+  scanModuleProgress,
   scanHealth,
   scanIsComplete,
   scanRowKey,
@@ -44,6 +48,7 @@ import {
 } from '../utils/ingestScan';
 import { scanRemovalBlockReason, scanStartBasis } from '../utils/ingestView';
 import { shallowEqual } from '../utils/shallowEqual';
+import { ScanInitDetails } from './ScanInitDetails';
 
 // The table of received scans, one row per THOR scan, that the Receiver
 // panel and the Operations view share. Each picks its columns, row order and
@@ -51,18 +56,20 @@ import { shallowEqual } from '../utils/shallowEqual';
 
 /**
  * A column of the table. `lastReceived` shows the date and time of the last
- * record, `lastReceivedAgo` how long ago it arrived. `status` is one badge
+ * record, `lastReceivedAgo` how long ago it arrived, above its time of day. `status` is one badge
  * with the latest error below it; `completionHealth` shows completion and
- * health as two badges. `scanEnded` and `runtime` follow THOR's own start and
- * completion records, `module` is where a running scan is, `size` the size of
- * the scan's log on disk and `download` the link to that log.
+ * health as two badges. `runtime` follows THOR's own start and completion
+ * records, `module` is the module that runs and how many of the scan's
+ * modules are done, `size` the size of the scan's log on disk and `download`
+ * the link to that log. `expand` opens, below the row, what the scan said
+ * about its system and its start.
  */
 export type ScanColumnKind =
+  | 'expand'
   | 'hostAndScanId'
   | 'host'
   | 'scanId'
   | 'scanStarted'
-  | 'scanEnded'
   | 'runtime'
   | 'module'
   | 'firstReceived'
@@ -81,11 +88,11 @@ export interface ScanColumn {
 }
 
 const COLUMN_HEADERS: Record<ScanColumnKind, string> = {
+  expand: '',
   hostAndScanId: 'Source host / scan ID',
   host: 'Host',
   scanId: 'Scan ID',
   scanStarted: 'Scan started',
-  scanEnded: 'Scan ended',
   runtime: 'Runtime',
   module: 'Module',
   firstReceived: 'First received',
@@ -100,6 +107,7 @@ const COLUMN_HEADERS: Record<ScanColumnKind, string> = {
 };
 
 const COLUMN_ALIGN: Partial<Record<ScanColumnKind, 'right' | 'center'>> = {
+  expand: 'center',
   records: 'right',
   size: 'right',
   download: 'center',
@@ -123,6 +131,9 @@ const MAX_SCAN_LIST_HEIGHT = 496;
 const SCAN_TABLE_HEADER_HEIGHT = 56;
 const ESTIMATED_SCAN_ROW_HEIGHT = 88;
 const MAX_SECTION_LIST_HEIGHT = 440;
+// The room a list gains while the details of a scan are open, and its limit.
+const OPEN_DETAILS_HEIGHT = 420;
+const MAX_OPEN_LIST_HEIGHT = 920;
 
 // A scan time in UTC: the date above the time of day.
 export function ScanTime({ value }: { value?: string }) {
@@ -202,6 +213,10 @@ interface ScanRowContext {
   // The size of the scan's log, and where its download is.
   sizeBytes?: number;
   downloadHref?: string;
+  // Whether the scan's startup details can be shown, and whether they are.
+  expandable: boolean;
+  expanded: boolean;
+  onToggleDetails: () => void;
   removalDisabledReason?: string;
   onRequestRemoval: (scan: IngestScanSummary) => void;
 }
@@ -220,6 +235,34 @@ function ScanKindBadge({ scan }: { scan: IngestScanSummary }) {
 function scanCell(kind: ScanColumnKind, scan: IngestScanSummary, row: ScanRowContext): ReactNode {
   const { hostname } = row;
   switch (kind) {
+    case 'expand': {
+      const name = `scan ${scan.scan_id || 'with unknown ID'} from ${hostname}`;
+      return (
+        <Table.Td key={kind} px={4}>
+          <Box ta="center">
+            <Tooltip
+              label={row.expandable
+                ? 'System and scan details: operating system, memory, addresses, account, command line'
+                : 'The details can be shown once the receiver has stored the first records of the scan'}
+            >
+              <span>
+                <ActionIcon
+                  size="sm"
+                  variant="subtle"
+                  color="gray"
+                  disabled={!row.expandable}
+                  aria-expanded={row.expanded}
+                  aria-label={`System and scan details of ${name}`}
+                  onClick={row.onToggleDetails}
+                >
+                  <IconChevronRight size={14} style={{ transform: row.expanded ? 'rotate(90deg)' : undefined }} />
+                </ActionIcon>
+              </span>
+            </Tooltip>
+          </Box>
+        </Table.Td>
+      );
+    }
     case 'hostAndScanId':
       return (
         <Table.Td key={kind}>
@@ -273,16 +316,6 @@ function scanCell(kind: ScanColumnKind, scan: IngestScanSummary, row: ScanRowCon
             : null}
         </Table.Td>
       );
-    case 'scanEnded': {
-      const ended = scanEndedAt(scan);
-      return (
-        <Table.Td key={kind}>
-          {ended
-            ? <ScanTime value={ended} />
-            : <Text size="xs" c="dimmed">{scanIsConnected(scan) ? 'Running' : '—'}</Text>}
-        </Table.Td>
-      );
-    }
     case 'runtime': {
       const runtime = scanRuntime(scan);
       return (
@@ -304,11 +337,31 @@ function scanCell(kind: ScanColumnKind, scan: IngestScanSummary, row: ScanRowCon
     }
     case 'module': {
       const module = scanCurrentModule(scan);
+      const progress = scanModuleProgress(scan);
       return (
         <Table.Td key={kind}>
-          {module
-            ? <Text size="xs" ff="monospace" truncate title={`Module of the last record received: ${module}`}>{module}</Text>
-            : <Text size="xs" c="dimmed">—</Text>}
+          {module ? (
+            <Text
+              size="xs"
+              ff="monospace"
+              truncate
+              title={progress?.running.includes(module) ? `${module} runs now` : `Module of the last record received: ${module}`}
+            >
+              {module}
+            </Text>
+          ) : null}
+          {progress ? (
+            <Text
+              size="xs"
+              c="dimmed"
+              mt={module ? 2 : 0}
+              style={{ whiteSpace: 'nowrap' }}
+              title="Modules that finished, of the modules THOR said it runs. It says how many are done, not how long the others take."
+            >
+              {formatModuleProgress(progress)} modules
+            </Text>
+          ) : null}
+          {!module && !progress ? <Text size="xs" c="dimmed">—</Text> : null}
         </Table.Td>
       );
     }
@@ -329,6 +382,12 @@ function scanCell(kind: ScanColumnKind, scan: IngestScanSummary, row: ScanRowCon
                 style={{ whiteSpace: 'nowrap' }}
               >
                 {row.lastReceivedAgo}
+                {Number.isNaN(parseAsUtc(scan.last_received_at).getTime()) ? null : (
+                  <>
+                    <br />
+                    <Text component="span" inherit c="dimmed">{formatUtcTime(scan.last_received_at)}</Text>
+                  </>
+                )}
               </Text>
             </Tooltip>
           ) : <Text size="xs" c="dimmed">—</Text>}
@@ -462,30 +521,66 @@ function scanCell(kind: ScanColumnKind, scan: IngestScanSummary, row: ScanRowCon
 
 const ScanRow = memo(function ScanRow({
   scan,
+  rowKey,
   columns,
   lastReceivedAgo,
   sizeBytes,
   downloadHref,
+  caseName,
+  fileName,
+  expanded,
+  onToggleDetails,
   removalDisabledReason,
   onRequestRemoval,
 }: {
   scan: IngestScanSummary;
+  rowKey: string;
   columns: readonly ScanColumn[];
   lastReceivedAgo?: string;
   sizeBytes?: number;
   downloadHref?: string;
+  // The case and the file of the scan's log, which hold its startup details.
+  caseName?: string;
+  fileName?: string;
+  expanded: boolean;
+  onToggleDetails: (rowKey: string) => void;
   removalDisabledReason?: string;
   onRequestRemoval: (scan: IngestScanSummary) => void;
 }) {
+  const expandable = Boolean(caseName && fileName);
   const row: ScanRowContext = {
     hostname: scan.hostname?.trim() || 'Unknown host',
     lastReceivedAgo,
     sizeBytes,
     downloadHref,
+    expandable,
+    expanded: expandable && expanded,
+    onToggleDetails: () => onToggleDetails(rowKey),
     removalDisabledReason,
     onRequestRemoval,
   };
-  return <Table.Tr>{columns.map(({ kind }) => scanCell(kind, scan, row))}</Table.Tr>;
+  return (
+    <Fragment>
+      <Table.Tr>{columns.map(({ kind }) => scanCell(kind, scan, row))}</Table.Tr>
+      {row.expanded && caseName && fileName ? (
+        <Table.Tr data-scan-details="">
+          <Table.Td
+            colSpan={columns.length}
+            style={{ background: 'var(--mantine-color-dark-8)', borderLeft: '2px solid var(--mantine-color-dark-4)' }}
+          >
+            <Box
+              py={6}
+              px="xs"
+              role="region"
+              aria-label={`System and scan details of scan ${scan.scan_id || 'with unknown ID'} from ${row.hostname}`}
+            >
+              <ScanInitDetails caseName={caseName} fileName={fileName} />
+            </Box>
+          </Table.Td>
+        </Table.Tr>
+      ) : null}
+    </Fragment>
+  );
 });
 
 interface ScanRowsTableProps {
@@ -498,6 +593,12 @@ interface ScanRowsTableProps {
   // One size and one download address per scan, for `size` and `download`.
   sizes?: Array<number | undefined>;
   downloads?: Array<string | undefined>;
+  // The case and one log file per scan, for the startup details of a row,
+  // and the keys of the rows whose details are open.
+  caseName?: string;
+  fileNames?: Array<string | undefined>;
+  expandedKeys: ReadonlySet<string>;
+  onToggleDetails: (rowKey: string) => void;
   removalDisabledReason?: string;
   onRequestRemoval: (scan: IngestScanSummary) => void;
 }
@@ -511,12 +612,19 @@ function sameValues<T>(left: T[] | undefined, right: T[] | undefined): boolean {
 }
 
 function sameRowsTableProps(previous: ScanRowsTableProps, next: ScanRowsTableProps): boolean {
-  const { lastReceivedAgo: previousLabels, sizes: previousSizes, downloads: previousDownloads, ...previousRest } = previous;
-  const { lastReceivedAgo: nextLabels, sizes: nextSizes, downloads: nextDownloads, ...nextRest } = next;
+  const {
+    lastReceivedAgo: previousLabels, sizes: previousSizes, downloads: previousDownloads, fileNames: previousFiles,
+    ...previousRest
+  } = previous;
+  const {
+    lastReceivedAgo: nextLabels, sizes: nextSizes, downloads: nextDownloads, fileNames: nextFiles,
+    ...nextRest
+  } = next;
   return shallowEqual(previousRest, nextRest)
     && sameValues(previousLabels, nextLabels)
     && sameValues(previousSizes, nextSizes)
-    && sameValues(previousDownloads, nextDownloads);
+    && sameValues(previousDownloads, nextDownloads)
+    && sameValues(previousFiles, nextFiles);
 }
 
 // Mantine hands every Table.Tr and Table.Td a new context value whenever the
@@ -531,6 +639,10 @@ const ScanRowsTable = memo(function ScanRowsTable({
   lastReceivedAgo,
   sizes,
   downloads,
+  caseName,
+  fileNames,
+  expandedKeys,
+  onToggleDetails,
   removalDisabledReason,
   onRequestRemoval,
 }: ScanRowsTableProps) {
@@ -547,23 +659,33 @@ const ScanRowsTable = memo(function ScanRowsTable({
       <Table.Thead>
         <Table.Tr>
           {columns.map(({ kind, width }) => (
-            <Table.Th key={kind} w={width} ta={COLUMN_ALIGN[kind]}>{COLUMN_HEADERS[kind]}</Table.Th>
+            <Table.Th key={kind} w={width} ta={COLUMN_ALIGN[kind]} px={kind === 'expand' ? 4 : undefined}>
+              {kind === 'expand' ? <VisuallyHidden>Details</VisuallyHidden> : COLUMN_HEADERS[kind]}
+            </Table.Th>
           ))}
         </Table.Tr>
       </Table.Thead>
       <Table.Tbody>
-        {scans.map((scan, index) => (
-          <ScanRow
-            key={scanRowKey(scan, index)}
-            scan={scan}
-            columns={columns}
-            lastReceivedAgo={lastReceivedAgo?.[index]}
-            sizeBytes={sizes?.[index]}
-            downloadHref={downloads?.[index]}
-            removalDisabledReason={removalDisabledReason}
-            onRequestRemoval={onRequestRemoval}
-          />
-        ))}
+        {scans.map((scan, index) => {
+          const rowKey = scanRowKey(scan, index);
+          return (
+            <ScanRow
+              key={rowKey}
+              scan={scan}
+              rowKey={rowKey}
+              columns={columns}
+              lastReceivedAgo={lastReceivedAgo?.[index]}
+              sizeBytes={sizes?.[index]}
+              downloadHref={downloads?.[index]}
+              caseName={caseName}
+              fileName={fileNames?.[index]}
+              expanded={expandedKeys.has(rowKey)}
+              onToggleDetails={onToggleDetails}
+              removalDisabledReason={removalDisabledReason}
+              onRequestRemoval={onRequestRemoval}
+            />
+          );
+        })}
       </Table.Tbody>
     </Table>
   );
@@ -626,17 +748,29 @@ export function ReceivedScansTable({
     }
     return orderedScans.map((scan) => bytes.get(scanIdentityKey(scan.hostname, scan.scan_id)));
   }, [columns, logs, sources, orderedScans]);
-  const downloads = useMemo(() => {
-    if (!logs || !columns.some(({ kind }) => kind === 'download')) return undefined;
+  // The file of each scan's log: its download and its startup details.
+  const fileNames = useMemo(() => {
+    if (!logs || !columns.some(({ kind }) => kind === 'download' || kind === 'expand')) return undefined;
     const names = new Map<string, string>();
     for (const log of logs.logs) {
       if (log.scan_ref) names.set(scanIdentityKey(log.hostname, log.scan_id), log.file_name);
     }
-    return orderedScans.map((scan) => {
-      const fileName = names.get(scanIdentityKey(scan.hostname, scan.scan_id));
-      return fileName ? receivedLogURL(logs.case_name, fileName) : undefined;
-    });
+    return orderedScans.map((scan) => names.get(scanIdentityKey(scan.hostname, scan.scan_id)));
   }, [columns, logs, orderedScans]);
+  const downloads = useMemo(() => {
+    if (!logs || !fileNames || !columns.some(({ kind }) => kind === 'download')) return undefined;
+    return fileNames.map((fileName) => (fileName ? receivedLogURL(logs.case_name, fileName) : undefined));
+  }, [columns, logs, fileNames]);
+  const [expandedKeys, setExpandedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleDetails = useCallback((rowKey: string) => {
+    setExpandedKeys((current) => {
+      const next = new Set(current);
+      if (!next.delete(rowKey)) next.add(rowKey);
+      return next;
+    });
+  }, []);
+  // Open details need room: the list then grows with them.
+  const detailsOpen = orderedScans.some((scan, index) => expandedKeys.has(scanRowKey(scan, index)));
   const headingId = useId();
   const viewportRef = useRef<HTMLDivElement>(null);
   const scrollPositionRef = useRef({ x: 0, y: 0 });
@@ -674,6 +808,10 @@ export function ReceivedScansTable({
       lastReceivedAgo={lastReceivedAgo}
       sizes={sizes}
       downloads={downloads}
+      caseName={logs?.case_name}
+      fileNames={fileNames}
+      expandedKeys={expandedKeys}
+      onToggleDetails={toggleDetails}
       removalDisabledReason={removalDisabledReason}
       onRequestRemoval={requestRemoval}
     />
@@ -735,9 +873,16 @@ export function ReceivedScansTable({
         </Group>
       </Group>
       {layout === 'card' ? (
-        <ScrollArea h={scanListHeight} {...scrollProps}>{rows ?? emptyNote}</ScrollArea>
+        <ScrollArea
+          h={detailsOpen ? Math.min(scanListHeight + OPEN_DETAILS_HEIGHT, MAX_OPEN_LIST_HEIGHT) : scanListHeight}
+          {...scrollProps}
+        >
+          {rows ?? emptyNote}
+        </ScrollArea>
       ) : rows ? (
-        <ScrollArea.Autosize mah={MAX_SECTION_LIST_HEIGHT} {...scrollProps}>{rows}</ScrollArea.Autosize>
+        <ScrollArea.Autosize mah={detailsOpen ? MAX_OPEN_LIST_HEIGHT : MAX_SECTION_LIST_HEIGHT} {...scrollProps}>
+          {rows}
+        </ScrollArea.Autosize>
       ) : emptyNote}
       {logs && logs.logs.length > 0 ? (
         <Text size="xs" c="dimmed" mt="xs">

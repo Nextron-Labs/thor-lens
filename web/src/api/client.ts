@@ -23,6 +23,7 @@ import type {
   NetworkIngestResponse,
   OperationsResponse,
   ReceivedLogsResponse,
+  ScanInitResponse,
   IngestFinalizeCleanupScan,
   IngestScanRemovalPreview,
   TagOrigin,
@@ -255,6 +256,11 @@ function receivedLogsBase(caseName: string): string {
 // file to disk as it arrives, however large it is.
 export function receivedLogURL(caseName: string, fileName: string): string {
   return `${receivedLogsBase(caseName)}/files/${encodeURIComponent(fileName)}`;
+}
+
+// What the scan of a received log said about its system and its start.
+export function getScanInit(caseName: string, fileName: string, signal?: AbortSignal): Promise<ScanInitResponse> {
+  return fetchJSON<ScanInitResponse>(`${receivedLogURL(caseName, fileName)}/init`, { cache: 'no-store', signal });
 }
 
 // The address of a ZIP archive with the logs of all scans of a case.

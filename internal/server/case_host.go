@@ -193,6 +193,7 @@ func (h *caseHost) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/cases/{name}/received-logs", h.handleListReceivedLogs)
 	mux.HandleFunc("GET /api/cases/{name}/received-logs/archive", h.handleDownloadReceivedLogArchive)
 	mux.HandleFunc("GET /api/cases/{name}/received-logs/files/{file}", h.handleDownloadReceivedLog)
+	mux.HandleFunc("GET /api/cases/{name}/received-logs/files/{file}/init", h.handleReceivedScanInit)
 	mux.HandleFunc("DELETE /api/cases/{name}", h.handleRemoveCase)
 	mux.HandleFunc("POST /api/cases/{name}/activate", h.handleActivateCase)
 	mux.HandleFunc("POST /api/case/close", h.handleCloseCase)

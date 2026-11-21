@@ -92,6 +92,19 @@ const goldenIngestionState = `{
 				"startup_observed_at": "2026-10-01T09:00:03Z",
 				"startup_time_basis": "thor_startup_record_meta_time",
 				"last_module": "Filescan",
+				"active_modules": [
+					"Autoruns",
+					"Filescan"
+				],
+				"running_modules": [
+					"Filescan"
+				],
+				"finished_modules": [
+					"Autoruns"
+				],
+				"os_family": "windows",
+				"os_name": "Windows Server 2025",
+				"thor_version": "11.0.0",
 				"last_error_message": "lock failed",
 				"last_error_at": "2026-10-01T09:00:40Z",
 				"last_error_time_basis": "thor_record_meta_time",
@@ -240,6 +253,19 @@ const goldenIngestionMeta = `{
 			"startup_observed_at": "2026-10-01T09:00:03Z",
 			"startup_time_basis": "thor_startup_record_meta_time",
 			"last_module": "Filescan",
+			"active_modules": [
+				"Autoruns",
+				"Filescan"
+			],
+			"running_modules": [
+				"Filescan"
+			],
+			"finished_modules": [
+				"Autoruns"
+			],
+			"os_family": "windows",
+			"os_name": "Windows Server 2025",
+			"thor_version": "11.0.0",
 			"last_error_message": "lock failed",
 			"last_error_at": "2026-10-01T09:00:40Z",
 			"last_error_time_basis": "thor_record_meta_time",
@@ -334,7 +360,10 @@ func goldenIngestionSnapshot() ingest.Snapshot {
 						Kind: timeline.ScanKindThunderstormCollection, ServiceHostname: "HOST-S",
 						FirstReceivedAt: goldenIngestionTime(2), LastReceivedAt: goldenIngestionTime(50),
 						StartupObservedAt: goldenIngestionTime(3), StartupTimeBasis: ingest.ScanTimeBasisTHORStartupRecord,
-						LastModule: "Filescan", LastErrorMessage: "lock failed", LastErrorAt: goldenIngestionTime(40),
+						LastModule: "Filescan", ActiveModules: []string{"Autoruns", "Filescan"},
+						RunningModules: []string{"Filescan"}, FinishedModules: []string{"Autoruns"},
+						OSFamily: "windows", OSName: "Windows Server 2025", THORVersion: "11.0.0",
+						LastErrorMessage: "lock failed", LastErrorAt: goldenIngestionTime(40),
 						LastErrorTimeBasis: ingest.ScanTimeBasisTHORRecord,
 						Assessments:        map[string]int64{"alerts": 2, "warnings": 1}, Messages: map[string]int64{"infos": 4},
 						ReportedAssessments: map[string]int64{"alerts": 2, "warnings": 1},

@@ -3,6 +3,7 @@ package server
 import (
 	"archive/zip"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -109,6 +110,68 @@ func (h *caseHost) handleDownloadReceivedLog(w http.ResponseWriter, r *http.Requ
 		if _, err := io.Copy(w, reader); err != nil && r.Context().Err() == nil {
 			logInternalError(r, "could not send the received THOR log", err)
 		}
+		return
+	}
+	writeError(w, http.StatusNotFound, "received THOR log not found; the scan may have been deleted")
+}
+
+// scanInitResponse is what a received scan said before its first module
+// started. System and Scan are THOR's "system information" and "THOR
+// invocation information" objects as it sent them, the second without the
+// values of secret arguments and the license hash; DisabledComponents are
+// the fields of its "Disabled components" record.
+type scanInitResponse struct {
+	FileName           string               `json:"file_name"`
+	Hostname           string               `json:"hostname,omitempty"`
+	ScanID             string               `json:"scan_id,omitempty"`
+	System             json.RawMessage      `json:"system,omitempty"`
+	Scan               json.RawMessage      `json:"scan,omitempty"`
+	DisabledComponents json.RawMessage      `json:"disabled_components,omitempty"`
+	Messages           []scanInitMessageDTO `json:"messages"`
+	MoreMessages       bool                 `json:"more_messages,omitempty"`
+}
+
+// scanInitMessageDTO is one other startup message of a scan.
+type scanInitMessageDTO struct {
+	Time    string          `json:"time,omitempty"`
+	Level   string          `json:"level,omitempty"`
+	Module  string          `json:"module,omitempty"`
+	Message string          `json:"message"`
+	Fields  json.RawMessage `json:"fields,omitempty"`
+}
+
+// handleReceivedScanInit answers
+// GET /api/cases/{name}/received-logs/files/{file}/init with what the scan
+// of that log said about its system and its start. It reads the head of the
+// stored log, so it also answers for a scan that was received by an earlier
+// version, and for a sealed case.
+func (h *caseHost) handleReceivedScanInit(w http.ResponseWriter, r *http.Request) {
+	_, logs, ok := h.receivedLogsOf(w, r)
+	if !ok {
+		return
+	}
+	fileName := r.PathValue("file")
+	for _, received := range logs {
+		if received.FileName != fileName {
+			continue
+		}
+		init, err := received.ReadInit()
+		if errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		if err != nil {
+			writeInternalError(w, r, "could not read the received THOR log", err)
+			return
+		}
+		response := scanInitResponse{
+			FileName: received.FileName, Hostname: received.Hostname, ScanID: received.ScanID,
+			System: init.System, Scan: init.Scan, DisabledComponents: init.DisabledComponents,
+			Messages: make([]scanInitMessageDTO, 0, len(init.Messages)), MoreMessages: init.MoreMessages,
+		}
+		for _, message := range init.Messages {
+			response.Messages = append(response.Messages, scanInitMessageDTO(message))
+		}
+		writeJSON(w, response)
 		return
 	}
 	writeError(w, http.StatusNotFound, "received THOR log not found; the scan may have been deleted")

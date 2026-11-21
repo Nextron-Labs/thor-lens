@@ -14,12 +14,13 @@ without deleting it. Both say what closing stops: MCP requests, AI workers, and
 the analysis in other tabs.
 
 The **Operations** view is the operator dashboard for the open case. It has
-up to four sections, as tabs, and the address keeps the open one
+up to five sections, as tabs, and the address keeps the open one
 (`&tab=connect`), so that a link leads straight to it:
 
 | Section | What it holds |
 |---------|---------------|
 | **Overview** | Where to connect, first: the address THOR sends scans to and the MCP endpoint for AI clients, each with its status. Below them the case and source size, source records, timed timeline points, observed hosts and scans, and the free capacity of the volume containing the case. Fits on one screen. |
+| **Live view** | The hosts that send scans, drawn around the service, each with the state of its link (`&tab=live`). Shown when the case holds receiver data. See [Live view](network-ingestion.md#live-view). |
 | **Received scans** | The scans of the case. Shown when the case holds receiver data. |
 | **Send scans** | The THOR sender command and the receiver's address and settings. Shown when the receiver writes to the open case. |
 | **Connect AI** | How to connect Codex, Claude Code or another MCP client, with the access token; see [Connect AI](#connect-ai). |

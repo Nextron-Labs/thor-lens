@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1016,6 +1017,33 @@ func (r *Receiver) updateScanLocked(key, hostname, scanID string, envelope recor
 	scan.Records++
 	if module := strings.TrimSpace(envelope.Meta.Module); module != "" {
 		scan.LastModule = truncateText(module, maxModuleNameBytes)
+	}
+	if active, ok := envelope.activeModules(); ok {
+		scan.ActiveModules = active
+	}
+	if module, finished, ok := envelope.moduleEvent(); ok {
+		// A snapshot may share a list, so each change makes a new one.
+		without := func(list []string) []string {
+			return slices.DeleteFunc(slices.Clone(list), func(name string) bool { return name == module })
+		}
+		if finished {
+			scan.RunningModules = without(scan.RunningModules)
+			if len(scan.FinishedModules) < maxScanModules && !slices.Contains(scan.FinishedModules, module) {
+				scan.FinishedModules = append(slices.Clip(scan.FinishedModules), module)
+			}
+		} else {
+			// A module that starts again runs again.
+			scan.FinishedModules = without(scan.FinishedModules)
+			if len(scan.RunningModules) < maxScanModules && !slices.Contains(scan.RunningModules, module) {
+				scan.RunningModules = append(slices.Clip(scan.RunningModules), module)
+			}
+		}
+	}
+	if version, ok := envelope.thorVersion(); ok {
+		scan.THORVersion = version
+	}
+	if family, name, ok := envelope.systemPlatform(); ok {
+		scan.OSFamily, scan.OSName = family, name
 	}
 	if envelope.Type == "THOR assessment" || envelope.Type == "THOR finding" {
 		appendCount(scan.Assessments, normalizedLevel(envelope.Meta.Level))

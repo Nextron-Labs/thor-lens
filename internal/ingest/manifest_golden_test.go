@@ -47,7 +47,7 @@ const goldenManifestFile = `{
 	"unstored_diagnostics": 19,
 	"scan_log": {
 		"file": "manifest-scans-00000000000000aa.jsonl",
-		"bytes": 1682,
+		"bytes": 1864,
 		"base": 17
 	},
 	"diagnostic_source": {
@@ -106,6 +106,19 @@ const goldenScanLog = `{
 		"startup_observed_at": "2026-10-01T08:00:03Z",
 		"startup_time_basis": "thor_startup_record_meta_time",
 		"last_module": "Filescan",
+		"active_modules": [
+			"Autoruns",
+			"Filescan"
+		],
+		"running_modules": [
+			"Filescan"
+		],
+		"finished_modules": [
+			"Autoruns"
+		],
+		"os_family": "windows",
+		"os_name": "Windows Server 2025",
+		"thor_version": "11.0.0",
 		"last_error_message": "lock failed",
 		"last_error_at": "2026-10-01T08:00:40Z",
 		"last_error_time_basis": "thor_record_meta_time",
@@ -202,6 +215,19 @@ const goldenManifest = `{
 			"startup_observed_at": "2026-10-01T08:00:03Z",
 			"startup_time_basis": "thor_startup_record_meta_time",
 			"last_module": "Filescan",
+			"active_modules": [
+				"Autoruns",
+				"Filescan"
+			],
+			"running_modules": [
+				"Filescan"
+			],
+			"finished_modules": [
+				"Autoruns"
+			],
+			"os_family": "windows",
+			"os_name": "Windows Server 2025",
+			"thor_version": "11.0.0",
 			"last_error_message": "lock failed",
 			"last_error_at": "2026-10-01T08:00:40Z",
 			"last_error_time_basis": "thor_record_meta_time",
@@ -318,6 +344,19 @@ const goldenManifestSummary = `{
 			"startup_observed_at": "2026-10-01T08:00:03Z",
 			"startup_time_basis": "thor_startup_record_meta_time",
 			"last_module": "Filescan",
+			"active_modules": [
+				"Autoruns",
+				"Filescan"
+			],
+			"running_modules": [
+				"Filescan"
+			],
+			"finished_modules": [
+				"Autoruns"
+			],
+			"os_family": "windows",
+			"os_name": "Windows Server 2025",
+			"thor_version": "11.0.0",
 			"last_error_message": "lock failed",
 			"last_error_at": "2026-10-01T08:00:40Z",
 			"last_error_time_basis": "thor_record_meta_time",
@@ -484,7 +523,7 @@ func goldenManifestFixture() manifest {
 		FirstReceivedAt: goldenTime(1), LastReceivedAt: goldenTime(59), FinalizedAt: goldenTime(58),
 		AllowPartial: true, Error: "finalization did not complete and must be retried",
 		RefusedRecords: 18, UnstoredDiagnostics: 19,
-		ScanLog: &manifestScanLog{File: goldenScanLogFile, Bytes: 1682, Base: 17},
+		ScanLog: &manifestScanLog{File: goldenScanLogFile, Bytes: 1864, Base: 17},
 		Sources: map[string]*manifestSource{key: {
 			Key: key, RelativePath: "sources/HOST-A_scan-a_00aa.jsonl", SourceEvidence: timeline.SourceEvidence{
 				Name: "HOST-A_scan-a_00aa.jsonl", Hostname: "HOST-A", ScanID: "scan-a",
@@ -498,7 +537,10 @@ func goldenManifestFixture() manifest {
 				Kind: timeline.ScanKindThunderstormCollection, ServiceHostname: "HOST-S",
 				FirstReceivedAt: goldenTime(2), LastReceivedAt: goldenTime(50),
 				StartupObservedAt: goldenTime(3), StartupTimeBasis: ScanTimeBasisTHORStartupRecord,
-				LastModule: "Filescan", LastErrorMessage: "lock failed", LastErrorAt: goldenTime(40), LastErrorTimeBasis: ScanTimeBasisTHORRecord,
+				LastModule: "Filescan", ActiveModules: []string{"Autoruns", "Filescan"},
+				RunningModules: []string{"Filescan"}, FinishedModules: []string{"Autoruns"},
+				OSFamily: "windows", OSName: "Windows Server 2025", THORVersion: "11.0.0",
+				LastErrorMessage: "lock failed", LastErrorAt: goldenTime(40), LastErrorTimeBasis: ScanTimeBasisTHORRecord,
 				Assessments: map[string]int64{"alerts": 2, "warnings": 1}, Messages: map[string]int64{"infos": 4},
 				ReportedAssessments: map[string]int64{"alerts": 2, "warnings": 1}, ReportedMessages: map[string]int64{"infos": 5},
 				FinishObserved: true, CompletionMarkerCount: 2,

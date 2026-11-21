@@ -888,8 +888,8 @@ describe('NetworkIngestPanel received case', () => {
     expect(within(table).getAllByRole('row').slice(1).map((row) => (
       [...row.querySelectorAll('td')].map((cell) => cell.textContent)
     ))).toEqual([
-      ['HOST-Ascan-a', expect.stringContaining('First record received'), '—', '—', '—', '2', '—', 'Complete', '', ''],
-      ['HOST-Bscan-b', expect.stringContaining('First record received'), 'Running', '—', '—', '2', '—', 'Receiving', '', ''],
+      ['', 'HOST-Ascan-a', expect.stringContaining('First record received'), '—', '—', '—', '2', '—', 'Complete', '', ''],
+      ['', 'HOST-Bscan-b', expect.stringContaining('First record received'), '—', '—', '—', '2', '—', 'Receiving', '', ''],
     ]);
     expect(textOf('2 scans', card)).toBeTruthy();
     expect(button('Delete scan scan-a from HOST-A').disabled).toBe(false);
@@ -1593,7 +1593,7 @@ describe('NetworkIngestPanel seal review', () => {
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Select cleanup candidates' }));
     expect(attemptCheckbox('attempt-a').checked).toBe(true);
-    expect(textOf('1 selected scan attempt and 2 received events will be permanently deleted before the case is sealed. This cannot be undone. If any safety check has changed, THOR Lens will not perform the cleanup or seal the case.', dialog)).toBeTruthy();
+    expect(textOf('1 selected scan attempt and 2 received events will be permanently deleted before the case is sealed, with the logs stored for them on disk. This cannot be undone. If any safety check has changed, THOR Lens will not perform the cleanup or seal the case.', dialog)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Clear cleanup selection' }));
     expect(attemptCheckbox('attempt-a').checked).toBe(false);
     fireEvent.click(attemptCheckbox('attempt-a'));
@@ -1906,16 +1906,18 @@ describe('NetworkIngestPanel received scans', () => {
       scrollLabel: 1,
       sticky: true,
       headers: [
-        'Source host / scan ID', 'Scan started', 'Scan ended', 'Runtime', 'Module', 'Records', 'Size',
+        'Details', 'Source host / scan ID', 'Scan started', 'Last received', 'Runtime', 'Module', 'Records', 'Size',
         'Status', 'Log', 'Action',
       ],
       cells: [
         // A connected scan runs: its runtime reaches to its last record, and
         // its module is that of this record.
         [
+          '',
           'HOST-Ascan-a',
           `${shown('2026-08-24T11:59:00.000Z')}THOR startup · log line time`,
-          'Running',
+          // How long ago the last record arrived, above its time of day.
+          expect.stringMatching(/^\d+[dhms] ago12:04:30 UTC$/),
           '5m 30sso far',
           'Filescan',
           '2',
@@ -1924,11 +1926,12 @@ describe('NetworkIngestPanel received scans', () => {
           '',
           '',
         ],
-        // THOR's completion record names the end; a finished scan is in no module.
+        // THOR's completion record ends the runtime; a finished scan is in no module.
         [
+          '',
           'HOST-Bscan-b',
           `${shown('2026-08-24T12:59:00.000Z')}THOR startup record`,
-          shown('2026-08-24T13:29:00.000Z'),
+          expect.stringMatching(/^\d+[dhms] ago13:30:00 UTC$/),
           '30m 00s',
           '—',
           '1,200',
@@ -1938,9 +1941,11 @@ describe('NetworkIngestPanel received scans', () => {
           '',
         ],
         [
+          '',
           'HOST-Cscan-c',
           `${shown('2026-08-24T14:00:00.000Z')}First record received`,
-          '—',
+          // A time that cannot be read is shown as it was sent.
+          'not a time',
           '—',
           '—',
           '2',
@@ -1949,16 +1954,23 @@ describe('NetworkIngestPanel received scans', () => {
           '',
           '',
         ],
-        ['Unknown hostScan ID not identified', '—', '—', '—', '—', '2', '—', 'Completion not observed', '', ''],
+        ['', 'Unknown hostScan ID not identified', '—', '—', '—', '—', '2', '—', 'Completion not observed', '', ''],
       ],
       status: [['Receiving', 'blue'], ['Complete', 'green'], ['Error', 'red'], ['Completion not observed', 'gray']],
       times: [
-        [['2026-08-24T11:59:00.000Z', formatAbsoluteTime('2026-08-24T11:59:00.000Z')]],
+        // The start carries its full time as a title; the last record shows it on hover.
+        [
+          ['2026-08-24T11:59:00.000Z', formatAbsoluteTime('2026-08-24T11:59:00.000Z')],
+          ['2026-08-24T12:04:30.000Z', null],
+        ],
         [
           ['2026-08-24T12:59:00.000Z', formatAbsoluteTime('2026-08-24T12:59:00.000Z')],
-          ['2026-08-24T13:29:00.000Z', formatAbsoluteTime('2026-08-24T13:29:00.000Z')],
+          ['2026-08-24T13:30:00.000Z', null],
         ],
-        [['2026-08-24T14:00:00.000Z', formatAbsoluteTime('2026-08-24T14:00:00.000Z')]],
+        [
+          ['2026-08-24T14:00:00.000Z', formatAbsoluteTime('2026-08-24T14:00:00.000Z')],
+          ['not a time', null],
+        ],
         [],
       ],
       removal: [
