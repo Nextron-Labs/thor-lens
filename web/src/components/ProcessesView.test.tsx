@@ -223,6 +223,33 @@ describe('ProcessesView', () => {
 
     fireEvent.change(screen.getByRole('textbox', { name: 'Filter processes' }), { target: { value: 'nothing' } });
     expect(screen.getByText('No process matches.')).toBeTruthy();
+    // The empty table names what narrows it, and clears it on request.
+    expect(screen.getByRole('status').textContent)
+      .toContain('3 filters narrow this view: the text “nothing”, Network, Memory findings.');
+    fireEvent.click(screen.getByRole('button', { name: 'Clear the filters' }));
+    expect(processNames()).toHaveLength(5);
+    expect((screen.getByRole('textbox', { name: 'Filter processes' }) as HTMLInputElement).value).toBe('');
+  });
+
+  it('says that the account the system is narrowed to leaves the tree empty', async () => {
+    const onClearUser = vi.fn();
+    render(
+      <MantineProvider theme={theme} defaultColorScheme="dark">
+        <ProcessesView
+          systemKey={HOST_A.key}
+          scanEventId={HOST_A.event}
+          focusEventId={null}
+          user={'BUILTIN\\Administrators'}
+          onClearUser={onClearUser}
+          onSelectProcess={() => {}}
+          onTreeScan={onTreeScan}
+        />
+      </MantineProvider>,
+    );
+    const empty = await screen.findByRole('status');
+    expect(empty.textContent).toContain('One filter narrows this view: the account BUILTIN\\Administrators.');
+    fireEvent.click(screen.getByRole('button', { name: 'Clear the filter' }));
+    expect(onClearUser).toHaveBeenCalledTimes(1);
   });
 
   it('collapses and expands a process, also with the arrow keys', async () => {

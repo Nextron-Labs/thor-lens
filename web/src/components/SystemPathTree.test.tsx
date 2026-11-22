@@ -125,7 +125,7 @@ beforeEach(() => {
         const more = [node(`${path}/page-${offset}.dll`)];
         return json({ kind: 'files', system: params.get('system'), path, nodes: more, offset, total: LEVELS[path]?.total ?? 0, truncated: true });
       }
-      const level = LEVELS[path] ?? { nodes: [] };
+      const level = params.get('system') === 'empty' ? { nodes: [] } : LEVELS[path] ?? { nodes: [] };
       // Referenced only keeps the folders that lead to gone.exe.
       const nodes = level.nodes.filter((entry) => (!scored || entry.max_score > 0)
         && (!referenced || entry.referenced || 'c:/xampp/htdocs/gone.exe'.startsWith(`${entry.path}/`)));
@@ -259,31 +259,60 @@ describe('SystemPathTree', () => {
     expect(screen.queryByRole('button', { name: 'Referenced only' })).toBeNull();
   });
 
-  it('lets a column be widened by its left edge, with the keys, and reset', async () => {
+  it('lets a column be widened by its right edge, with the keys, and reset', async () => {
     window.localStorage.clear();
     render(tree());
     await screen.findByRole('button', { name: 'Expand C:' });
     const handle = screen.getByRole('separator', { name: 'Resize Below column' });
-    const width = () => (handle.closest('th') as HTMLElement).style.width;
+    const width = (resized = handle) => (resized.closest('th') as HTMLElement).style.width;
+    const typesWidth = () => width(screen.getByRole('separator', { name: 'Resize Logged as column' }));
     expect(width()).toBe('88px');
 
-    // The edge moved 40 px to the left: the column is 40 px wider.
+    // The edge moved 40 px to the right: this column is 40 px wider, and no
+    // other column changed.
     fireEvent.mouseDown(handle, { clientX: 500 });
-    fireEvent.mouseMove(document, { clientX: 460 });
+    fireEvent.mouseMove(document, { clientX: 540 });
     fireEvent.mouseUp(document);
     expect(width()).toBe('128px');
     expect(handle.getAttribute('aria-valuenow')).toBe('128');
+    expect(typesWidth()).toBe('240px');
 
-    fireEvent.keyDown(handle, { key: 'ArrowRight' });
+    fireEvent.keyDown(handle, { key: 'ArrowLeft' });
     expect(width()).toBe('118px');
     // Not below its minimum.
     fireEvent.mouseDown(handle, { clientX: 500 });
-    fireEvent.mouseMove(document, { clientX: 900 });
+    fireEvent.mouseMove(document, { clientX: 100 });
     fireEvent.mouseUp(document);
     expect(width()).toBe('36px');
 
     fireEvent.doubleClick(handle);
     expect(width()).toBe('88px');
+
+    // The tree itself is a column like the others.
+    const name = screen.getByRole('separator', { name: 'Resize Name column' });
+    fireEvent.mouseDown(name, { clientX: 400 });
+    fireEvent.mouseMove(document, { clientX: 500 });
+    fireEvent.mouseUp(document);
+    expect(width(name)).toBe('520px');
+    expect(width()).toBe('88px');
+  });
+
+  it('names the filters that leave the tree empty and clears them', async () => {
+    const onClearUser = vi.fn();
+    render(
+      <MantineProvider theme={theme} defaultColorScheme="dark">
+        <SystemPathTree kind="files" system="empty" owner="nobody" onClearUser={onClearUser} onSelectEvent={() => {}} />
+      </MantineProvider>,
+    );
+    const empty = await screen.findByRole('status');
+    expect(empty.textContent).toContain('No entry of this tree matches.');
+    expect(empty.textContent).toContain('One filter narrows this view: the owner nobody.');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Scored' }));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('2 filters narrow this view: Scored, the owner nobody.'));
+    fireEvent.click(screen.getByRole('button', { name: 'Clear the filters' }));
+    expect(onClearUser).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: 'Scored' }).getAttribute('aria-pressed')).toBe('false');
   });
 
   it('loads the next entries of a level that has more than one page', async () => {

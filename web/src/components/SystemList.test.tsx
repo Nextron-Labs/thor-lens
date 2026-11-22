@@ -171,6 +171,10 @@ describe('SystemList', () => {
 
     fireEvent.change(screen.getByRole('textbox', { name: 'Filter services' }), { target: { value: 'bits' } });
     expect(screen.getByText('No row matches.')).toBeTruthy();
+    // The empty list names what narrows it, and clears it on request.
+    expect(screen.getByRole('status').textContent).toContain('2 filters narrow this view: the text “bits”, Scored.');
+    fireEvent.click(screen.getByRole('button', { name: 'Clear the filters' }));
+    expect(names()).toEqual(['oxhgad', 'BITS', 'Spooler']);
   });
 
   it('says which object type a row is in a list of several, and that it was cut', async () => {

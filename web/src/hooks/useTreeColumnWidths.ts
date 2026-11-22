@@ -1,8 +1,8 @@
 import { useLocalStorage } from '@mantine/hooks';
 import { useCallback, useMemo, useState } from 'react';
 
-// A column of a tree table that the analyst can widen. The first column of
-// such a table, the tree itself, takes the room the others leave.
+// A column of a tree table that the analyst can widen or narrow by its right
+// edge. The room the columns leave is to the right of the last one.
 export interface TreeColumn {
   id: string;
   label: string;
@@ -21,6 +21,7 @@ export function minimumTreeColumnWidth(column: TreeColumn): number {
 
 export interface TreeColumnWidths {
   widths: Record<string, number>;
+  total: number;
   resizing: string | null;
   startResize: (column: TreeColumn, press: React.MouseEvent) => void;
   adjust: (column: TreeColumn, delta: number) => void;
@@ -53,14 +54,14 @@ export function useTreeColumnWidths(storageKey: string, columns: readonly TreeCo
     setStored((previous) => ({ ...(previous ?? {}), [column.id]: Math.max(minimumTreeColumnWidth(column), Math.round(width)) }));
   }, [setStored]);
 
-  // The handle is on a column's left edge: the tree to its left gives and
-  // takes the room, so moving the edge to the left widens the column.
+  // The handle is on a column's right edge, and moving it moves that edge:
+  // the column grows or shrinks, and the columns after it move along.
   const startResize = useCallback((column: TreeColumn, press: React.MouseEvent) => {
     press.preventDefault();
     press.stopPropagation();
     const startX = press.clientX;
     const startWidth = widths[column.id];
-    const move = (moved: MouseEvent) => setWidth(column, startWidth - (moved.clientX - startX));
+    const move = (moved: MouseEvent) => setWidth(column, startWidth + (moved.clientX - startX));
     const stop = () => {
       setResizing(null);
       document.removeEventListener('mousemove', move);
@@ -83,5 +84,9 @@ export function useTreeColumnWidths(storageKey: string, columns: readonly TreeCo
     });
   }, [setStored]);
 
-  return { widths, resizing, startResize, adjust, reset };
+  // The width of the table's columns together: a table narrower than that
+  // scrolls sideways.
+  const total = useMemo(() => columns.reduce((sum, column) => sum + widths[column.id], 0), [columns, widths]);
+
+  return { widths, total, resizing, startResize, adjust, reset };
 }

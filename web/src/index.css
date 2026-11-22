@@ -932,17 +932,22 @@ button.process-view-open:disabled.system-tree-unlogged {
   color: var(--mantine-color-text);
 }
 
-/* The left edge of a column that can be widened: a 24 px target centred on
+/* The right edge of a column that can be widened: a 24 px target centred on
    the edge, which shows as a line on hover, on keyboard focus and while the
    column is resized. */
 .tree-resize-handle {
   position: absolute;
   z-index: 2;
   top: 0;
+  right: -12px;
   bottom: 0;
-  left: -12px;
   width: 24px;
   cursor: col-resize;
+}
+
+/* The room to the right of a tree table's columns. */
+.process-view-table th.tree-filler {
+  padding: 0;
 }
 
 .tree-resize-handle::after {

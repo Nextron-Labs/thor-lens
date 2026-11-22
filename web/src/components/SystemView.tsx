@@ -178,6 +178,7 @@ export function SystemView({
         focusEventId={focusEventId}
         user={user}
         onUser={chooseUser}
+        onClearUser={() => setUser(null)}
         onSelectProcess={onSelectProcess}
         onTreeScan={onSystemChange}
       />
@@ -191,6 +192,7 @@ export function SystemView({
         reveal={reveal}
         owner={user}
         onUser={chooseUser}
+        onClearUser={() => setUser(null)}
         standardLog={standardLog}
         onSelectEvent={onSelectEvent}
       />
@@ -204,6 +206,7 @@ export function SystemView({
         label={shown?.label ?? section}
         user={user}
         onUser={chooseUser}
+        onClearUser={() => setUser(null)}
         onShowPath={onShowPath}
         onSelectEvent={onSelectEvent}
       />

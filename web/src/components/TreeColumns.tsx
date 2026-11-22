@@ -3,7 +3,7 @@ import { minimumTreeColumnWidth, type TreeColumn, type TreeColumnWidths } from '
 
 const KEY_STEP = 10;
 
-// The heading of a column that can be widened: its left edge is a handle to
+// The heading of a column that can be widened: its right edge is a handle to
 // drag, to move with the arrow keys, and to double-click for the default
 // width.
 export function ResizableTreeTh({
@@ -40,15 +40,21 @@ export function ResizableTreeTh({
         onKeyDown={(press) => {
           if (press.key === 'ArrowLeft') {
             press.preventDefault();
-            columns.adjust(column, KEY_STEP);
+            columns.adjust(column, -KEY_STEP);
           }
           if (press.key === 'ArrowRight') {
             press.preventDefault();
-            columns.adjust(column, -KEY_STEP);
+            columns.adjust(column, KEY_STEP);
           }
         }}
       />
       {children ?? column.label}
     </th>
   );
+}
+
+// The last heading of a tree table: it takes the room the columns leave, so
+// that their widths are the ones the analyst set.
+export function TreeFillerTh() {
+  return <th aria-hidden="true" className="tree-filler" />;
 }

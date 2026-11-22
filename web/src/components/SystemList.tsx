@@ -9,8 +9,9 @@ import { formatUtcDateTime } from '../utils/eventTime';
 import { formatCount } from '../utils/format';
 import { fileTreePathOf, sameAccount } from '../utils/systemTree';
 import { getThorScoreColor, getThorScoreLabel } from '../utils/thorScore';
+import { FilteredEmpty } from './FilteredEmpty';
 import type { SystemUserHandler } from './SystemUserMenu';
-import { ResizableTreeTh } from './TreeColumns';
+import { ResizableTreeTh, TreeFillerTh } from './TreeColumns';
 
 type ListState =
   | { key: string; status: 'ready'; list: SystemListResponse }
@@ -25,9 +26,8 @@ interface Order {
 
 // The rows of one page of a list (internal/storage/system_lists.go).
 const PAGE_ROWS = 5000;
-// The room the first column keeps when the others are wide: the table then
-// scrolls sideways.
-const FIRST_COLUMN_MIN_WIDTH = 240;
+// The first column names the row, so it starts wider than its values need.
+const FIRST_COLUMN_MIN_WIDTH = 200;
 // A column is as wide as its longest value among the first rows, within
 // these bounds; a character of the table's font is about 6.7 px wide.
 const MIN_DEFAULT_WIDTH = 64;
@@ -75,6 +75,7 @@ export function SystemList({
   label,
   user = null,
   onUser,
+  onClearUser,
   onShowPath,
   onSelectEvent,
 }: {
@@ -89,6 +90,8 @@ export function SystemList({
   // file paths.
   onUser?: SystemUserHandler;
   onShowPath?: (displayPath: string) => void;
+  // Shows every account again.
+  onClearUser?: () => void;
   onSelectEvent: (event: EventDetail) => void | Promise<void>;
 }) {
   const key = `${system}|${listId}`;
@@ -121,9 +124,16 @@ export function SystemList({
     () => new Set(list?.rows.map((row) => row.object_type)).size > 1,
     [list],
   );
-  // The first column takes the room the others leave.
+  // The columns as the table has them: the name, the score beside it, in
+  // view however wide the list is, then the other values.
   const sized = useMemo<TreeColumn[]>(() => [
-    // The score stays beside the name, in view however wide the list is.
+    ...(list ? [{
+      id: `~first:${list.columns[0].id}`,
+      label: list.columns[0].label,
+      width: Math.max(FIRST_COLUMN_MIN_WIDTH, defaultWidth(list.columns[0], 0, list.rows) + 24),
+      minWidth: 120,
+      className: 'process-view-name',
+    }] : []),
     SCORE_COLUMN,
     ...(list?.columns.slice(1) ?? []).map((column, index) => ({
       id: column.id,
@@ -313,19 +323,21 @@ export function SystemList({
         <table
           ref={tableRef}
           className="process-view-table system-list-table"
-          style={{ minWidth: FIRST_COLUMN_MIN_WIDTH + sized.reduce((sum, column) => sum + columns.widths[column.id], 0) }}
+          // A window narrower than the columns scrolls sideways.
+          style={{ minWidth: columns.total }}
           onKeyDown={handleKeyDown}
         >
           <thead>
             <tr>
-              <th scope="col" className="process-view-name">{sortButton(0, first.label)}</th>
+              <ResizableTreeTh column={sized[0]} columns={columns}>{sortButton(0, first.label)}</ResizableTreeTh>
               <ResizableTreeTh column={SCORE_COLUMN} columns={columns} />
               {list.columns.slice(1).map((column, index) => (
-                <ResizableTreeTh key={column.id} column={sized[index + 1]} columns={columns}>
+                <ResizableTreeTh key={column.id} column={sized[index + 2]} columns={columns}>
                   {sortButton(index + 1, column.label)}
                 </ResizableTreeTh>
               ))}
               {mixed ? <ResizableTreeTh column={TYPE_COLUMN} columns={columns} /> : null}
+              <TreeFillerTh />
             </tr>
           </thead>
           <tbody>
@@ -387,7 +399,21 @@ export function SystemList({
             })}
           </tbody>
         </table>
-        {rows.length === 0 ? <Text size="xs" c="dimmed" p="sm">No row matches.</Text> : null}
+        {rows.length === 0 ? (
+          <FilteredEmpty
+            message="No row matches."
+            filters={[
+              ...(query.trim() ? [`the text “${query.trim()}”`] : []),
+              ...(scoredOnly ? ['Scored'] : []),
+              ...(narrowed ? [`the account ${user}`] : []),
+            ]}
+            onClear={() => {
+              setQuery('');
+              setScoredOnly(false);
+              if (narrowed) onClearUser?.();
+            }}
+          />
+        ) : null}
         {list.total > list.rows.length ? (
           <Group gap="sm" p="sm" wrap="wrap">
             <Text size="xs" c="dimmed">

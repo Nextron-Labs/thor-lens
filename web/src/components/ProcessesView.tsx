@@ -15,16 +15,19 @@ import {
 } from '../utils/processTree';
 import { getThorScoreColor, getThorScoreLabel } from '../utils/thorScore';
 import { useTreeColumnWidths, type TreeColumn } from '../hooks/useTreeColumnWidths';
+import { FilteredEmpty } from './FilteredEmpty';
 import type { SystemUserHandler } from './SystemUserMenu';
-import { ResizableTreeTh } from './TreeColumns';
+import { ResizableTreeTh, TreeFillerTh } from './TreeColumns';
 
 // The tree of the scan that the process event `anchor` belongs to.
 type TreeState =
   | { anchor: string; status: 'ready'; tree: ProcessTreeResponse }
   | { anchor: string; status: 'error'; message: string };
 
-// The columns beside the tree, which the analyst can widen.
+// The columns, which the analyst can widen: the tree, then what THOR
+// recorded about each process.
 const COLUMNS: TreeColumn[] = [
+  { id: 'process', label: 'Process', width: 380, minWidth: 160, className: 'process-view-name' },
   { id: 'pid', label: 'PID', width: 62, className: 'process-view-number' },
   { id: 'user', label: 'User', width: 200, className: 'process-view-user' },
   { id: 'session', label: 'Session', width: 96, className: 'process-view-session' },
@@ -190,6 +193,7 @@ export function ProcessesView({
   focusEventId,
   user = null,
   onUser,
+  onClearUser,
   onSelectProcess,
   onTreeScan,
 }: {
@@ -205,6 +209,8 @@ export function ProcessesView({
   user?: string | null;
   // An account was chosen in the User column.
   onUser?: SystemUserHandler;
+  // Shows every account again.
+  onClearUser?: () => void;
   // A process was chosen: its event, to show in the evidence details.
   onSelectProcess: (event: EventDetail) => void | Promise<void>;
   // The shown tree is that of another scan than the chosen system's.
@@ -370,17 +376,16 @@ export function ProcessesView({
         <table
           ref={tableRef}
           className="process-view-table"
-          // The tree keeps room when the columns beside it are wide: the
-          // table then scrolls sideways.
-          style={{ minWidth: 260 + COLUMNS.reduce((sum, column) => sum + columns.widths[column.id], 0) }}
+          // A window narrower than the columns scrolls sideways.
+          style={{ minWidth: columns.total }}
           onKeyDown={handleKeyDown}
         >
           <thead>
             <tr>
-              <th scope="col" className="process-view-name">Process</th>
               {COLUMNS.map((column) => (
                 <ResizableTreeTh key={column.id} column={column} columns={columns} />
               ))}
+              <TreeFillerTh />
             </tr>
           </thead>
           <tbody>
@@ -401,7 +406,19 @@ export function ProcessesView({
           </tbody>
         </table>
         {rows.length === 0 ? (
-          <Text size="xs" c="dimmed" p="sm">No process matches.</Text>
+          <FilteredEmpty
+            message="No process matches."
+            filters={[
+              ...(query.trim() ? [`the text “${query.trim()}”`] : []),
+              ...FLAGS.filter(({ flag }) => flags[flag]).map(({ label }) => label),
+              ...(user ? [`the account ${user}`] : []),
+            ]}
+            onClear={() => {
+              setQuery('');
+              setFlags({});
+              onClearUser?.();
+            }}
+          />
         ) : null}
       </Box>
     );

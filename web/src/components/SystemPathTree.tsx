@@ -14,8 +14,9 @@ import {
 } from '../utils/systemTree';
 import { getThorScoreColor, getThorScoreLabel } from '../utils/thorScore';
 import { useTreeColumnWidths, type TreeColumn } from '../hooks/useTreeColumnWidths';
+import { FilteredEmpty } from './FilteredEmpty';
 import type { SystemUserHandler } from './SystemUserMenu';
-import { ResizableTreeTh } from './TreeColumns';
+import { ResizableTreeTh, TreeFillerTh } from './TreeColumns';
 
 // An entry the tree is asked to show: it expands down to it and marks it.
 // Each request has a new token.
@@ -29,7 +30,6 @@ export interface SystemTreeReveal {
 const TEXT: Record<SystemTreeKind, {
   label: string;
   placeholder: string;
-  name: string;
   limits: string;
   standardLog: string;
   empty: string;
@@ -37,7 +37,6 @@ const TEXT: Record<SystemTreeKind, {
   files: {
     label: 'File system',
     placeholder: 'Search the paths of this system',
-    name: 'Name',
     limits: 'Only the files and folders in the log are shown. The system can hold others that THOR did not log.',
     standardLog: ' A standard log names the files with findings, not every file THOR examined.',
     empty: 'The log of this system names no file paths.',
@@ -45,15 +44,14 @@ const TEXT: Record<SystemTreeKind, {
   registry: {
     label: 'Registry',
     placeholder: 'Search the keys and values of this system',
-    name: 'Key or value',
     limits: 'Only the keys and values in the log are shown. THOR logs those its modules examine, not the whole registry, and writes each key as its module reads it, so the roots are not the hives.',
     standardLog: ' A standard log names the ones with findings.',
     empty: 'The log of this system names no registry keys.',
   },
 };
 
-// The columns beside the tree, which the analyst can widen. The search
-// results have the first and the last of them.
+// The columns, which the analyst can widen. The tree and the search results
+// each have a first column of their own.
 const TYPES_COLUMN: TreeColumn = { id: 'types', label: 'Logged as', width: 240, className: 'system-tree-types' };
 const BELOW_COLUMN: TreeColumn = {
   id: 'below',
@@ -65,13 +63,18 @@ const BELOW_COLUMN: TreeColumn = {
 const SCORE_COLUMN: TreeColumn = { id: 'score', label: 'Score', width: 58, className: 'process-view-score' };
 const OWNER_COLUMN: TreeColumn = { id: 'owner', label: 'Owner', width: 190, className: 'system-tree-owner' };
 // The file tree names owners; the registry has none.
+const NAME_COLUMNS: Record<SystemTreeKind, TreeColumn> = {
+  files: { id: 'name', label: 'Name', width: 420, minWidth: 160, className: 'process-view-name' },
+  registry: { id: 'name', label: 'Key or value', width: 420, minWidth: 160, className: 'process-view-name' },
+};
+const PATH_COLUMN: TreeColumn = { id: 'path', label: 'Path', width: 620, minWidth: 200, className: 'process-view-name' };
 const COLUMNS: Record<SystemTreeKind, TreeColumn[]> = {
-  files: [TYPES_COLUMN, OWNER_COLUMN, BELOW_COLUMN, SCORE_COLUMN],
-  registry: [TYPES_COLUMN, BELOW_COLUMN, SCORE_COLUMN],
+  files: [NAME_COLUMNS.files, TYPES_COLUMN, OWNER_COLUMN, BELOW_COLUMN, SCORE_COLUMN],
+  registry: [NAME_COLUMNS.registry, TYPES_COLUMN, BELOW_COLUMN, SCORE_COLUMN],
 };
 const FOUND_COLUMNS: Record<SystemTreeKind, TreeColumn[]> = {
-  files: [TYPES_COLUMN, OWNER_COLUMN, SCORE_COLUMN],
-  registry: [TYPES_COLUMN, SCORE_COLUMN],
+  files: [PATH_COLUMN, TYPES_COLUMN, OWNER_COLUMN, SCORE_COLUMN],
+  registry: [PATH_COLUMN, TYPES_COLUMN, SCORE_COLUMN],
 };
 
 // The pages of a level and of a search (internal/storage/system_tree.go).
@@ -129,6 +132,7 @@ export function SystemPathTree({
   reveal,
   owner = null,
   onUser,
+  onClearUser,
   standardLog = false,
   onSelectEvent,
 }: {
@@ -141,6 +145,8 @@ export function SystemPathTree({
   owner?: string | null;
   // An account was chosen in the Owner column.
   onUser?: SystemUserHandler;
+  // Shows every account again.
+  onClearUser?: () => void;
   standardLog?: boolean;
   // An entry was chosen: the event of its object with the highest score.
   onSelectEvent: (event: EventDetail) => void | Promise<void>;
@@ -170,6 +176,7 @@ export function SystemPathTree({
   // The level, or the search (SEARCH_MORE), whose next page is being read.
   const [loadingMore, setLoadingMore] = useState<string | null>(null);
   const columns = useTreeColumnWidths(kind, COLUMNS[kind]);
+  const foundColumns = useTreeColumnWidths(`${kind}:found`, FOUND_COLUMNS[kind]);
   const ownerFilter = kind === 'files' ? owner ?? undefined : undefined;
   // The entry a request could not show, because the tree has none there.
   const [missing, setMissing] = useState<string | null>(null);
@@ -371,6 +378,21 @@ export function SystemPathTree({
     }
   };
 
+  // The filters besides the search text, as an empty table names them.
+  const activeFilters = [
+    ...(scoredOnly ? ['Scored'] : []),
+    ...(referencedOnly ? ['Referenced only'] : []),
+    ...(ownerFilter ? [`the owner ${ownerFilter}`] : []),
+  ];
+  const clearFilters = () => {
+    if (scoredOnly || referencedOnly) {
+      setScoredOnly(false);
+      setReferencedOnly(false);
+      setLevels((previous) => ({ generation: previous.generation + 1, map: new Map() }));
+    }
+    if (ownerFilter) onClearUser?.();
+  };
+
   const typesCell = (node: SystemTreeNode) => node.types?.join(', ') ?? '';
   const ownerCell = (node: SystemTreeNode) => (kind === 'files' ? (
     <td className="system-tree-owner" title={node.owner}>
@@ -389,6 +411,8 @@ export function SystemPathTree({
       ) : node.owner ?? ''}
     </td>
   ) : null);
+  // The rows that stand for missing entries span the columns and the room
+  // beside them.
   const span = COLUMNS[kind].length + 1;
 
   let body: React.ReactNode;
@@ -399,25 +423,30 @@ export function SystemPathTree({
     } else if (state.status === 'error') {
       body = <Text size="sm" c="red" role="alert" p="md">{state.message}</Text>;
     } else if (state.status === 'ready' && state.nodes.length === 0) {
-      body = <Text size="sm" c="dimmed" p="md">No path of this system contains “{search}”.</Text>;
+      body = (
+        <FilteredEmpty
+          message={`No path of this system contains “${search}”.`}
+          filters={activeFilters}
+          onClear={activeFilters.length > 0 ? clearFilters : undefined}
+        />
+      );
     } else if (state.status === 'ready') {
       body = (
         <Box className="process-view-scroll">
           <table
           ref={tableRef}
           className="process-view-table system-tree-table"
-          // The tree keeps room when the columns beside it are wide: the
-          // table then scrolls sideways.
-          style={{ minWidth: 260 + COLUMNS[kind].reduce((sum, column) => sum + columns.widths[column.id], 0) }}
+          // A window narrower than the columns scrolls sideways.
+          style={{ minWidth: foundColumns.total + 34 }}
           onKeyDown={handleKeyDown}
         >
             <thead>
               <tr>
-                <th scope="col" className="process-view-name">Path</th>
                 {FOUND_COLUMNS[kind].map((column) => (
-                  <ResizableTreeTh key={column.id} column={column} columns={columns} />
+                  <ResizableTreeTh key={column.id} column={column} columns={foundColumns} />
                 ))}
                 <th scope="col" className="system-tree-action"><VisuallyHidden>Show in tree</VisuallyHidden></th>
+                <TreeFillerTh />
               </tr>
             </thead>
             <tbody>
@@ -486,14 +515,10 @@ export function SystemPathTree({
       );
     }
   } else if (rows.length === 0) {
-    body = (
-      <Text size="sm" c="dimmed" p="md">
-        {ownerFilter && !scoredOnly && !referencedOnly
-          ? `The log names no file or folder that ${ownerFilter} owns.`
-          : referencedOnly
-          ? 'Every path of this tree has a file or an MFT entry in the log.'
-          : scoredOnly ? 'No entry of this tree has a score.' : text.empty}
-      </Text>
+    body = activeFilters.length > 0 ? (
+      <FilteredEmpty message="No entry of this tree matches." filters={activeFilters} onClear={clearFilters} />
+    ) : (
+      <Text size="sm" c="dimmed" p="md">{text.empty}</Text>
     );
   } else {
     body = (
@@ -501,17 +526,16 @@ export function SystemPathTree({
         <table
           ref={tableRef}
           className="process-view-table system-tree-table"
-          // The tree keeps room when the columns beside it are wide: the
-          // table then scrolls sideways.
-          style={{ minWidth: 260 + COLUMNS[kind].reduce((sum, column) => sum + columns.widths[column.id], 0) }}
+          // A window narrower than the columns scrolls sideways.
+          style={{ minWidth: columns.total }}
           onKeyDown={handleKeyDown}
         >
           <thead>
             <tr>
-              <th scope="col" className="process-view-name">{text.name}</th>
               {COLUMNS[kind].map((column) => (
                 <ResizableTreeTh key={column.id} column={column} columns={columns} />
               ))}
+              <TreeFillerTh />
             </tr>
           </thead>
           <tbody>

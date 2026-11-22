@@ -818,9 +818,16 @@ first 500 paths; each says how many there are, and **Load … more** adds the
 next ones. **Up**, **Down**, **Left**
 and **Right** work as in the process tree.
 
-The columns beside a tree can be widened, in the process tree too: drag the
-left edge of a column's heading, or focus it and press **Left** or **Right**;
-a double-click restores the default. The browser keeps the widths.
+Every column can be widened or narrowed, the tree itself too, in the process
+tree and the lists as well: drag the right edge of a column's heading, or
+focus it and press **Left** or **Right**; a double-click restores the
+default. The column grows or shrinks and the columns after it move along;
+the room that is left is to the right of the last one, and a window narrower
+than the columns scrolls sideways. The browser keeps the widths.
+
+A table that a filter leaves empty says so: it names the filters that narrow
+the view, the text, **Scored**, **Referenced only** and the account, and
+**Clear the filters** removes them.
 
 ### Lists
 
