@@ -219,8 +219,9 @@ type SystemTreeQuery struct {
 	// Search finds the paths that contain it, whatever their level; Path is
 	// then ignored.
 	Search string
-	// ScoredOnly keeps the entries with a score, at or below them.
-	ScoredOnly bool
+	// MinScore keeps the entries that have this score or a higher one, at or
+	// below them; zero keeps every entry.
+	MinScore int
 	// ReferencedOnly keeps the entries of a file tree that are referenced
 	// only (SystemTreeNode.Referenced), at or below them.
 	ReferencedOnly bool
@@ -464,8 +465,8 @@ func (e *DuckDBEngine) GetSystemTreeLevelContext(ctx context.Context, q SystemTr
 	var err error
 	if search != "" {
 		var having []string
-		if q.ScoredOnly {
-			having = append(having, "MAX(score) > 0")
+		if q.MinScore > 0 {
+			having = append(having, "MAX(score) >= "+strconv.Itoa(q.MinScore))
 		}
 		if referencedOnly {
 			having = append(having, "MAX(priority) = 0")
@@ -494,8 +495,8 @@ func (e *DuckDBEngine) GetSystemTreeLevelContext(ctx context.Context, q SystemTr
 			LIMIT `+strconv.Itoa(maxSystemTreeFound)+` OFFSET `+strconv.Itoa(offset), args...)
 	} else {
 		var where []string
-		if q.ScoredOnly {
-			where = append(where, "max_score > 0")
+		if q.MinScore > 0 {
+			where = append(where, "max_score >= "+strconv.Itoa(q.MinScore))
 		}
 		// Whether a path is referenced only is a property of all its objects,
 		// so the level is told for every row what its path is.

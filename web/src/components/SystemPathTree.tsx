@@ -12,8 +12,9 @@ import {
   systemTreeRows,
   type SystemTreeLevelState,
 } from '../utils/systemTree';
-import { getThorScoreColor, getThorScoreLabel } from '../utils/thorScore';
+import { getThorScoreColor, getThorScoreLabel, minScoreFilterLabel } from '../utils/thorScore';
 import { useTreeColumnWidths, type TreeColumn } from '../hooks/useTreeColumnWidths';
+import { MinScoreControl } from './MinScoreControl';
 import { FilteredEmpty } from './FilteredEmpty';
 import type { SystemUserHandler } from './SystemUserMenu';
 import { ResizableTreeTh, TreeFillerTh } from './TreeColumns';
@@ -133,9 +134,15 @@ export function SystemPathTree({
   owner = null,
   onUser,
   onClearUser,
+  initialMinScore = 0,
+  onMinScoreChange,
   standardLog = false,
   onSelectEvent,
 }: {
+  // The minimum score the tree starts with, and a change of it by the
+  // analyst.
+  initialMinScore?: number;
+  onMinScoreChange?: (minScore: number) => void;
   kind: SystemTreeKind;
   // The key of the system's scan. The parent keys the tree by it, and by
   // the owner.
@@ -162,7 +169,7 @@ export function SystemPathTree({
   const [seenToken, setSeenToken] = useState(revealed?.token ?? null);
   const [query, setQuery] = useState('');
   const [debouncedQuery] = useDebouncedValue(query, 250);
-  const [scoredOnly, setScoredOnly] = useState(false);
+  const [minScore, setMinScore] = useState(initialMinScore);
   const [referencedWanted, setReferencedOnly] = useState(false);
   // A standard log names the files with findings, so nearly every other path
   // in it is referenced only: there the mark and the filter say nothing.
@@ -190,8 +197,9 @@ export function SystemPathTree({
     setSelectedPath(revealed.path);
     setExpanded((previous) => new Set([...previous, ...systemTreeAncestors(kind, revealed.path)]));
     setQuery('');
-    if (scoredOnly || referencedOnly) {
-      setScoredOnly(false);
+    // The parent, which gave the request, forgets its minimum score itself.
+    if (minScore > 0 || referencedOnly) {
+      setMinScore(0);
       setReferencedOnly(false);
       setLevels((previous) => ({ generation: previous.generation + 1, map: new Map() }));
     }
@@ -229,21 +237,21 @@ export function SystemPathTree({
             : previous
         ));
       };
-      api.getSystemTree({ kind, system, path, scoredOnly, referencedOnly, owner: ownerFilter })
+      api.getSystemTree({ kind, system, path, minScore, referencedOnly, owner: ownerFilter })
         .then((level) => settle({ status: 'ready', nodes: level.nodes, total: level.total }))
         .catch((error: unknown) => settle({
           status: 'error',
           message: error instanceof Error ? error.message : 'The entries could not be loaded',
         }));
     }
-  }, [expanded, kind, levels, ownerFilter, referencedOnly, scoredOnly, system]);
+  }, [expanded, kind, levels, minScore, ownerFilter, referencedOnly, system]);
 
   const search = debouncedQuery.trim();
-  const searchKey = `${scoredOnly}|${referencedOnly}|${search}`;
+  const searchKey = `${minScore}|${referencedOnly}|${search}`;
   useEffect(() => {
     if (!search) return;
     const controller = new AbortController();
-    api.getSystemTree({ kind, system, search, scoredOnly, referencedOnly, owner: ownerFilter }, controller.signal)
+    api.getSystemTree({ kind, system, search, minScore, referencedOnly, owner: ownerFilter }, controller.signal)
       .then((level) => setFound({ key: searchKey, state: { status: 'ready', nodes: level.nodes, total: level.total } }))
       .catch((error: unknown) => {
         if (isAbortError(error)) return;
@@ -253,7 +261,7 @@ export function SystemPathTree({
         });
       });
     return () => controller.abort();
-  }, [kind, ownerFilter, referencedOnly, scoredOnly, search, searchKey, system]);
+  }, [kind, minScore, ownerFilter, referencedOnly, search, searchKey, system]);
 
   const rows = useMemo(() => systemTreeRows(levels.map, expanded), [expanded, levels.map]);
 
@@ -277,7 +285,7 @@ export function SystemPathTree({
   const loadMoreOf = useCallback((path: string, loaded: number) => {
     const generation = levels.generation;
     setLoadingMore(path);
-    api.getSystemTree({ kind, system, path, scoredOnly, referencedOnly, owner: ownerFilter, offset: loaded })
+    api.getSystemTree({ kind, system, path, minScore, referencedOnly, owner: ownerFilter, offset: loaded })
       .then((page) => setLevels((previous) => {
         const level = previous.map.get(path);
         if (previous.generation !== generation || level?.status !== 'ready' || level.nodes.length !== loaded) return previous;
@@ -288,12 +296,12 @@ export function SystemPathTree({
       }))
       .catch((error: unknown) => setOpenError(error instanceof Error ? error.message : 'The entries could not be loaded'))
       .finally(() => setLoadingMore(null));
-  }, [kind, levels.generation, ownerFilter, referencedOnly, scoredOnly, system]);
+  }, [kind, levels.generation, minScore, ownerFilter, referencedOnly, system]);
 
   const loadMoreFound = useCallback((loaded: number) => {
     const wanted = searchKey;
     setLoadingMore(SEARCH_MORE);
-    api.getSystemTree({ kind, system, search, scoredOnly, referencedOnly, owner: ownerFilter, offset: loaded })
+    api.getSystemTree({ kind, system, search, minScore, referencedOnly, owner: ownerFilter, offset: loaded })
       .then((page) => setFound((previous) => (
         previous?.key === wanted && previous.state.status === 'ready' && previous.state.nodes.length === loaded
           ? { key: wanted, state: { status: 'ready', nodes: [...previous.state.nodes, ...page.nodes], total: page.total || previous.state.total } }
@@ -301,7 +309,7 @@ export function SystemPathTree({
       )))
       .catch((error: unknown) => setOpenError(error instanceof Error ? error.message : 'The paths could not be loaded'))
       .finally(() => setLoadingMore(null));
-  }, [kind, ownerFilter, referencedOnly, scoredOnly, search, searchKey, system]);
+  }, [kind, minScore, ownerFilter, referencedOnly, search, searchKey, system]);
 
   const open = useCallback(async (node: SystemTreeNode) => {
     if (!node.event_id) return;
@@ -323,15 +331,18 @@ export function SystemPathTree({
     setSelectedPath(node.path);
     setPendingReveal({ kind, path: node.path, displayPath: node.display_path, token: -1 });
     setExpanded((previous) => new Set([...previous, ...systemTreeAncestors(kind, node.path)]));
-    if ((scoredOnly && !(node.max_score > 0)) || (referencedOnly && !node.referenced)) {
-      setScoredOnly(false);
+    if ((minScore > 0 && !(node.max_score >= minScore)) || (referencedOnly && !node.referenced)) {
+      setMinScore(0);
+      onMinScoreChange?.(0);
       setReferencedOnly(false);
       setLevels((previous) => ({ generation: previous.generation + 1, map: new Map() }));
     }
-  }, [kind, referencedOnly, scoredOnly]);
+  }, [kind, minScore, onMinScoreChange, referencedOnly]);
 
-  const toggleScored = () => {
-    setScoredOnly((previous) => !previous);
+  const changeMinScore = (value: number) => {
+    if (value === minScore) return;
+    setMinScore(value);
+    onMinScoreChange?.(value);
     setLevels((previous) => ({ generation: previous.generation + 1, map: new Map() }));
   };
   const toggleReferenced = () => {
@@ -380,13 +391,14 @@ export function SystemPathTree({
 
   // The filters besides the search text, as an empty table names them.
   const activeFilters = [
-    ...(scoredOnly ? ['Scored'] : []),
+    ...(minScore > 0 ? [minScoreFilterLabel(minScore)] : []),
     ...(referencedOnly ? ['Referenced only'] : []),
     ...(ownerFilter ? [`the owner ${ownerFilter}`] : []),
   ];
   const clearFilters = () => {
-    if (scoredOnly || referencedOnly) {
-      setScoredOnly(false);
+    if (minScore > 0 || referencedOnly) {
+      setMinScore(0);
+      onMinScoreChange?.(0);
       setReferencedOnly(false);
       setLevels((previous) => ({ generation: previous.generation + 1, map: new Map() }));
     }
@@ -657,16 +669,11 @@ export function SystemPathTree({
           aria-label={text.placeholder}
           leftSection={<IconSearch size={14} />}
         />
-        <Button
-          size="xs"
-          variant={scoredOnly ? 'light' : 'subtle'}
-          color={scoredOnly ? 'forensicBlue' : 'gray'}
-          title="Keep the entries that have a score, or hold one that has"
-          aria-pressed={scoredOnly}
-          onClick={toggleScored}
-        >
-          Scored
-        </Button>
+        <MinScoreControl
+          value={minScore}
+          onChange={changeMinScore}
+          title="Keep the entries that have this score or a higher one, or hold one that has"
+        />
         {marksReferenced ? (
           <Button
             size="xs"

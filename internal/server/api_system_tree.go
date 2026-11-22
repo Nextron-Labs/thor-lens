@@ -51,11 +51,10 @@ type systemTreeResponse struct {
 func (h *APIHandler) HandleSystemTree(w http.ResponseWriter, r *http.Request) {
 	values := r.URL.Query()
 	query := storage.SystemTreeQuery{
-		Kind:       strings.TrimSpace(values.Get("kind")),
-		ScanKey:    values.Get("system"),
-		Path:       values.Get("path"),
-		Search:     strings.TrimSpace(values.Get("q")),
-		ScoredOnly: values.Get("scored") == "1",
+		Kind:    strings.TrimSpace(values.Get("kind")),
+		ScanKey: values.Get("system"),
+		Path:    values.Get("path"),
+		Search:  strings.TrimSpace(values.Get("q")),
 		// Of a file tree: the paths other objects name without a file or an
 		// MFT entry in the log.
 		ReferencedOnly: values.Get("referenced") == "1",
@@ -72,6 +71,11 @@ func (h *APIHandler) HandleSystemTree(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query.Offset = offset
+	// The entries with this score or a higher one, at or below them.
+	if query.MinScore, err = parseIntQuery(r, "min_score", 0, 0, 100); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	level, err := h.query.GetSystemTreeLevelContext(r.Context(), query)
 	if err != nil {
 		switch {

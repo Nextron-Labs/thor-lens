@@ -92,10 +92,15 @@ export function SystemView({
   const [user, setUser] = useState<string | null>(null);
   const [userMenu, setUserMenu] = useState<{ account: string; x: number; y: number } | null>(null);
   const [seenRevealToken, setSeenRevealToken] = useState(reveal?.token ?? null);
-  // An entry the file tree is asked to show may be another account's.
+  // The lowest score the sections show: one choice for the whole view, kept
+  // from one section to the next.
+  const [minScore, setMinScore] = useState(0);
+  // An entry the file tree is asked to show may be another account's, and
+  // may have a lower score.
   if (reveal && reveal.token !== seenRevealToken) {
     setSeenRevealToken(reveal.token);
     setUser(null);
+    setMinScore(0);
   }
 
   useEffect(() => {
@@ -179,6 +184,8 @@ export function SystemView({
         user={user}
         onUser={chooseUser}
         onClearUser={() => setUser(null)}
+        initialMinScore={minScore}
+        onMinScoreChange={setMinScore}
         onSelectProcess={onSelectProcess}
         onTreeScan={onSystemChange}
       />
@@ -193,6 +200,8 @@ export function SystemView({
         owner={user}
         onUser={chooseUser}
         onClearUser={() => setUser(null)}
+        initialMinScore={minScore}
+        onMinScoreChange={setMinScore}
         standardLog={standardLog}
         onSelectEvent={onSelectEvent}
       />
@@ -207,6 +216,8 @@ export function SystemView({
         user={user}
         onUser={chooseUser}
         onClearUser={() => setUser(null)}
+        initialMinScore={minScore}
+        onMinScoreChange={setMinScore}
         onShowPath={onShowPath}
         onSelectEvent={onSelectEvent}
       />

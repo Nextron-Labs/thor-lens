@@ -47,6 +47,7 @@ let requests: string[];
 let fail: Set<string>;
 
 let onUser: ReturnType<typeof vi.fn<(account: string, at: { x: number; y: number }) => void>>;
+let onMinScoreChange: ReturnType<typeof vi.fn<(minScore: number) => void>>;
 
 function tree(
   reveal: SystemTreeReveal | null = null,
@@ -62,6 +63,7 @@ function tree(
         reveal={reveal}
         owner={owner}
         onUser={onUser}
+        onMinScoreChange={onMinScoreChange}
         standardLog={standardLog}
         onSelectEvent={onSelectEvent}
       />
@@ -100,19 +102,21 @@ beforeEach(() => {
   requests = [];
   fail = new Set();
   onUser = vi.fn<(account: string, at: { x: number; y: number }) => void>();
+  onMinScoreChange = vi.fn<(minScore: number) => void>();
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), window.location.origin);
     if (url.pathname === '/api/system-tree') {
       const params = url.searchParams;
-      const scored = params.get('scored') === '1';
+      const minScore = Number(params.get('min_score') ?? 0);
+      const scored = minScore > 0;
       const referenced = params.get('referenced') === '1';
       const search = params.get('q');
       const owned = params.get('owner');
-      const flags = `${scored ? ' scored' : ''}${referenced ? ' referenced' : ''}${owned ? ` owner=${owned}` : ''}`;
+      const flags = `${scored ? ` score ${minScore}+` : ''}${referenced ? ' referenced' : ''}${owned ? ` owner=${owned}` : ''}`;
       requests.push(search ? `search ${search}${flags}` : `level ${params.get('path') ?? ''}${flags}`);
       if (search) {
         const all = Object.values(LEVELS).flatMap((level) => level.nodes)
-          .filter((entry) => entry.path.includes(search.toLowerCase()) && (!scored || entry.score > 0))
+          .filter((entry) => entry.path.includes(search.toLowerCase()) && (!scored || entry.score >= minScore))
           .map((entry) => ({ ...entry, name: entry.display_path }));
         return json({ kind: 'files', system: params.get('system'), path: '', search, nodes: all, total: all.length, truncated: false });
       }
@@ -127,7 +131,7 @@ beforeEach(() => {
       }
       const level = params.get('system') === 'empty' ? { nodes: [] } : LEVELS[path] ?? { nodes: [] };
       // Referenced only keeps the folders that lead to gone.exe.
-      const nodes = level.nodes.filter((entry) => (!scored || entry.max_score > 0)
+      const nodes = level.nodes.filter((entry) => (!scored || entry.max_score >= minScore)
         && (!referenced || entry.referenced || 'c:/xampp/htdocs/gone.exe'.startsWith(`${entry.path}/`)));
       return json({ kind: 'files', system: params.get('system'), path, nodes, total: level.total ?? nodes.length, truncated: false });
     }
@@ -141,6 +145,15 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
+
+// Sets the minimum score with the shortcut of a score band.
+async function chooseMinScore(shortcut: string) {
+  // The slider's popover stays open after the first choice.
+  if (!screen.queryByRole('button', { name: shortcut })) {
+    fireEvent.click(screen.getByRole('button', { name: /^Minimum score: / }));
+  }
+  fireEvent.click(await screen.findByRole('button', { name: shortcut }));
+}
 
 describe('SystemPathTree', () => {
   it('shows the roots and reads a level when its entry is expanded', async () => {
@@ -228,11 +241,11 @@ describe('SystemPathTree', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Expand C:' }));
     await screen.findByRole('button', { name: 'Expand xampp' });
 
-    const scored = screen.getByRole('button', { name: 'Scored' });
-    fireEvent.click(scored);
-    expect(scored.getAttribute('aria-pressed')).toBe('true');
-    await waitFor(() => expect(requests).toContain('level c: scored'));
+    await chooseMinScore('Minimum score 60+: Warning and above');
+    expect(screen.getByRole('button', { name: 'Minimum score: 60+ (Warning)' }).textContent).toBe('Score 60+');
+    await waitFor(() => expect(requests).toContain('level c: score 60+'));
     await waitFor(() => expect(names()).toEqual(['C:', 'xampp']));
+    expect(onMinScoreChange).toHaveBeenLastCalledWith(60);
   });
 
   it('marks a path that is referenced only and keeps those paths on request', async () => {
@@ -308,11 +321,11 @@ describe('SystemPathTree', () => {
     expect(empty.textContent).toContain('No entry of this tree matches.');
     expect(empty.textContent).toContain('One filter narrows this view: the owner nobody.');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Scored' }));
-    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('2 filters narrow this view: Scored, the owner nobody.'));
+    await chooseMinScore('Minimum score 40+: Notice and above');
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('2 filters narrow this view: the minimum score 40, the owner nobody.'));
     fireEvent.click(screen.getByRole('button', { name: 'Clear the filters' }));
     expect(onClearUser).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole('button', { name: 'Scored' }).getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByRole('button', { name: 'Minimum score: none' }).textContent).toBe('Min score');
   });
 
   it('loads the next entries of a level that has more than one page', async () => {

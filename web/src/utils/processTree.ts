@@ -48,8 +48,8 @@ export function unloggedProcessNote(node: ProcessTreeNode): string | undefined {
 export interface ProcessFlags {
   // Listens on a port or holds a connection to a remote address.
   network?: boolean;
-  // THOR scored the process.
-  scored?: boolean;
+  // The process has this score or a higher one.
+  minScore?: number;
   // PE-Sieve reported something for its memory.
   memory?: boolean;
   // The process runs as this account.
@@ -68,7 +68,7 @@ function matchesProcess(node: ProcessTreeNode, needle: string): boolean {
 
 function hasProcessFlags(node: ProcessTreeNode, flags: ProcessFlags): boolean {
   if (flags.network && !(node.listen_ports?.length || node.remote_connections)) return false;
-  if (flags.scored && !(node.score > 0)) return false;
+  if (flags.minScore && !(node.score >= flags.minScore)) return false;
   if (flags.memory && !node.memory_findings) return false;
   if (flags.owner && !sameAccount(node.owner, flags.owner)) return false;
   return true;
@@ -84,7 +84,7 @@ export function filterProcessTree(
   flags: ProcessFlags = {},
 ): { nodes: ProcessTreeNode[]; matches: number } {
   const needle = query.trim().toLowerCase();
-  if (!needle && !flags.network && !flags.scored && !flags.memory && !flags.owner) return { nodes, matches: nodes.length };
+  if (!needle && !flags.network && !flags.minScore && !flags.memory && !flags.owner) return { nodes, matches: nodes.length };
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const kept = new Set<number>();
   let matches = 0;

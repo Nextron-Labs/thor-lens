@@ -153,6 +153,26 @@ describe('SystemView', () => {
     expect(await screen.findByText('The log of this system has no process objects.')).toBeTruthy();
   });
 
+  it('keeps the minimum score from one section to the next', async () => {
+    const { rerender } = render(view('files'));
+    await screen.findByRole('region', { name: 'File system' });
+    fireEvent.click(screen.getByRole('button', { name: 'Minimum score: none' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Minimum score 60+: Warning and above' }));
+    await waitFor(() => expect(requests).toContain('/api/system-tree?kind=files&system=host-a%7Cscan-a%7C&min_score=60'));
+
+    // The registry is asked for with it, and the lists and the process tree
+    // start with it.
+    rerender(view('registry'));
+    await waitFor(() => expect(requests).toContain('/api/system-tree?kind=registry&system=host-a%7Cscan-a%7C&min_score=60'));
+    rerender(view('users'));
+    await screen.findByRole('region', { name: 'Users' });
+    expect(await screen.findByText('No row matches.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Minimum score: 60+ (Warning)' })).toBeTruthy();
+    rerender(view('processes'));
+    await screen.findByRole('region', { name: 'Processes' });
+    expect(await screen.findByRole('button', { name: 'Minimum score: 60+ (Warning)' })).toBeTruthy();
+  });
+
   it('shows a list of the system', async () => {
     render(view('users', 'host-b|scan-b|'));
     await screen.findByRole('region', { name: 'Users' });

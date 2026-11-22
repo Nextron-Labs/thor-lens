@@ -692,6 +692,23 @@ file tree at the image of a process.
 No section applies the saved exclusion filters or the date window: they show
 what the scan logged about the system.
 
+### Minimum score
+
+**Min score** in the toolbar of every section opens the slider and the
+shortcuts of the Timeline's filters: any score from 0 to 100, or the start of
+a score band (21+, 40+, 60+, 81+). The button then names the choice, such as
+**Score 60+**, in the colour of its band. The choice holds for the whole
+view: the process tree, the file system, the registry and every list keep it
+from one section to the next. It ends when the view is asked to show one
+entry (**System** in the evidence details, a file path of a list), which may
+have a lower score, and with **Clear the filters** of an empty table.
+
+In a tree a folder, a key or a parent process stays when something below it
+reaches the score. This thins a file tree in which one frequent rule scores
+thousands of files: in a Windows audit trail two Sigma rules with the score
+50 gave about 2,300 of the 3,600 scored objects, and **60+** leaves the branches
+with the other findings.
+
 ### From one section to another
 
 Two kinds of value lead from a row to the other sections of the same system:
@@ -742,9 +759,10 @@ open in the details, it shows that process's system with its row marked.
 A row opens the process in the evidence details, and the address then names
 it (`view=system&event=<event ID>`). The field above the tree filters by
 name, path, command line, user, session, PID or listening port (`:443`), and
-**Network**, **Scored** and **Memory findings** keep the processes that
-listen or connect, that THOR scored, and that PE-Sieve reported on; each
-shows how many of the scan's processes it holds. A filter keeps the
+**Network** and **Memory findings** keep the processes that listen or
+connect and that PE-Sieve reported on; each shows how many of the scan's
+processes it holds. **Min score** keeps the processes that reach a score
+(see [Minimum score](#minimum-score)). A filter keeps the
 processes that started a match, so that it stays in its place. With the
 focus on a process, **Up** and **Down** move to the next one, and **Left**
 and **Right** collapse and expand it.
@@ -809,9 +827,9 @@ filter are left out.
 
 Choosing an entry opens the object with the highest score that THOR logged
 for it, a file before the MFT entry of the same path; choosing a folder or
-key without an object of its own expands it. **Scored** keeps the entries
-that have a score or hold one that has, which leaves the branches that lead
-to findings. The search field lists the paths that contain its text,
+key without an object of its own expands it. **Min score** keeps the entries
+that reach a score or hold one that does, which leaves the branches that
+lead to findings (see [Minimum score](#minimum-score)). The search field lists the paths that contain its text,
 whatever their level, the highest score first; the tree icon of a result
 shows it in the tree. A level shows its first 2,000 entries and a search its
 first 500 paths; each says how many there are, and **Load … more** adds the
@@ -826,7 +844,7 @@ the room that is left is to the right of the last one, and a window narrower
 than the columns scrolls sideways. The browser keeps the widths.
 
 A table that a filter leaves empty says so: it names the filters that narrow
-the view, the text, **Scored**, **Referenced only** and the account, and
+the view, the text, the minimum score, **Referenced only** and the account, and
 **Clear the filters** removes them.
 
 ### Lists
@@ -847,8 +865,8 @@ as columns, the highest score first:
 | System | **Kernel modules and eBPF programs**, **Mutexes, pipes and events**, **Antivirus exclusions**, **Environment variables** | As THOR lists them. |
 
 A row opens its object in the evidence details. The field above a list
-filters its rows by any of their values, **Scored** keeps the rows with a
-score, and a click on a column's heading sorts by it, a second one the other
+filters its rows by any of their values, **Min score** keeps the rows that
+reach a score, and a click on a column's heading sorts by it, a second one the other
 way round, a third one by score again. The columns can be widened as in the
 trees. A list of several object types has the column **Logged as**. A list
 shows its 5,000 rows with the highest score first; when it has more, it says

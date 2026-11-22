@@ -231,6 +231,25 @@ describe('ProcessesView', () => {
     expect((screen.getByRole('textbox', { name: 'Filter processes' }) as HTMLInputElement).value).toBe('');
   });
 
+  it('keeps the processes that reach a minimum score, with their parents', async () => {
+    render(view(null));
+    await screen.findByRole('table');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Minimum score: none' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Minimum score 81+: Alert' }));
+    // test.exe has the score 89; the processes above it lead to it.
+    expect(processNames()).toEqual(['explorer.exe', 'httpd.exe', 'cmd.exenot logged', 'test.exe']);
+    expect(screen.getByText('1 of 5 match')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Minimum score: 81+ (Alert)' }).textContent).toBe('Score 81+');
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Filter processes' }), { target: { value: 'svchost' } });
+    expect(screen.getByRole('status').textContent)
+      .toContain('2 filters narrow this view: the text “svchost”, the minimum score 81.');
+    fireEvent.click(screen.getByRole('button', { name: 'Clear the filters' }));
+    expect(processNames()).toHaveLength(5);
+    expect(screen.getByRole('button', { name: 'Minimum score: none' })).toBeTruthy();
+  });
+
   it('says that the account the system is narrowed to leaves the tree empty', async () => {
     const onClearUser = vi.fn();
     render(

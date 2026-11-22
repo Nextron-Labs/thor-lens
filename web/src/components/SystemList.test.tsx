@@ -112,6 +112,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+// Sets the minimum score with the shortcut of a score band.
+async function chooseMinScore(shortcut: string) {
+  // The slider's popover stays open after the first choice.
+  if (!screen.queryByRole('button', { name: shortcut })) {
+    fireEvent.click(screen.getByRole('button', { name: /^Minimum score: / }));
+  }
+  fireEvent.click(await screen.findByRole('button', { name: shortcut }));
+}
+
 describe('SystemList', () => {
   it('shows a row for each object with the columns of the list, the highest score first', async () => {
     render(list());
@@ -166,13 +175,18 @@ describe('SystemList', () => {
     expect(screen.getByText('1 of 3 match')).toBeTruthy();
 
     fireEvent.change(screen.getByRole('textbox', { name: 'Filter services' }), { target: { value: '' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Scored' }));
+    await chooseMinScore('Minimum score 60+: Warning and above');
     expect(names()).toEqual(['oxhgad']);
+    expect(screen.getByRole('button', { name: 'Minimum score: 60+ (Warning)' }).textContent).toBe('Score 60+');
+    // A score the service does not reach leaves nothing.
+    await chooseMinScore('Minimum score 81+: Alert');
+    expect(screen.getByText('No row matches.')).toBeTruthy();
+    await chooseMinScore('Minimum score 60+: Warning and above');
 
     fireEvent.change(screen.getByRole('textbox', { name: 'Filter services' }), { target: { value: 'bits' } });
     expect(screen.getByText('No row matches.')).toBeTruthy();
     // The empty list names what narrows it, and clears it on request.
-    expect(screen.getByRole('status').textContent).toContain('2 filters narrow this view: the text “bits”, Scored.');
+    expect(screen.getByRole('status').textContent).toContain('2 filters narrow this view: the text “bits”, the minimum score 60.');
     fireEvent.click(screen.getByRole('button', { name: 'Clear the filters' }));
     expect(names()).toEqual(['oxhgad', 'BITS', 'Spooler']);
   });

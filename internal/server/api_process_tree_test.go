@@ -189,6 +189,14 @@ func TestHandleSystemTreeReturnsALevelAndASearch(t *testing.T) {
 	if got := names(apache); len(got) != 1 || got[0] != "httpd.exe" || apache.Nodes[0].Objects != 2 || apache.Nodes[0].EventID == "" || apache.Path != "c:/xampp/apache/bin" {
 		t.Fatalf("level = %+v", apache)
 	}
+	// A minimum score keeps the entries that reach it; no file of this log
+	// has a score.
+	if scored := level("kind=files&min_score=1"); len(scored.Nodes) != 0 {
+		t.Fatalf("level with a minimum score = %+v", scored)
+	}
+	if all := level("kind=files&min_score=0"); len(all.Nodes) != 1 {
+		t.Fatalf("level with the minimum score 0 = %+v", all)
+	}
 	found := level("kind=files&q=FILE.EXE")
 	if got := names(found); len(got) != 1 || got[0] != `C:\case\file.exe` || found.Search != "FILE.EXE" || found.Path != "" || found.Total != 1 {
 		t.Fatalf("search = %+v", found)
@@ -335,11 +343,13 @@ func TestHandleSystemSectionsAndListReturnTheListsOfAScan(t *testing.T) {
 	}
 
 	for path, want := range map[string]string{
-		"/api/system-list?list=handles&system=" + system:         "list must be an id",
-		"/api/system-list?list=users":                            "system is required",
-		"/api/system-list?list=users&offset=-1&system=" + system: "offset must be an integer",
-		"/api/system-tree?kind=files&offset=x&system=" + system:  "offset must be an integer",
-		"/api/system-sections":                                   "system is required",
+		"/api/system-list?list=handles&system=" + system:              "list must be an id",
+		"/api/system-list?list=users":                                 "system is required",
+		"/api/system-list?list=users&offset=-1&system=" + system:      "offset must be an integer",
+		"/api/system-tree?kind=files&offset=x&system=" + system:       "offset must be an integer",
+		"/api/system-tree?kind=files&min_score=101&system=" + system:  "min_score must be an integer between 0 and 100",
+		"/api/system-tree?kind=files&min_score=high&system=" + system: "min_score must be an integer between 0 and 100",
+		"/api/system-sections":                                        "system is required",
 	} {
 		response := requestProcessAPI(handler, path)
 		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), want) {

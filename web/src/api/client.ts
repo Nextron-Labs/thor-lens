@@ -744,7 +744,8 @@ export async function getSystemTree(
     system: string;
     path?: string;
     search?: string;
-    scoredOnly?: boolean;
+    // The entries with this score or a higher one, at or below them.
+    minScore?: number;
     referencedOnly?: boolean;
     // Of a file tree: the files and folders this account owns.
     owner?: string;
@@ -756,7 +757,7 @@ export async function getSystemTree(
   const params = new URLSearchParams({ kind: query.kind, system: query.system });
   if (query.search) params.set('q', query.search);
   else if (query.path) params.set('path', query.path);
-  if (query.scoredOnly) params.set('scored', '1');
+  if (query.minScore) params.set('min_score', String(query.minScore));
   if (query.referencedOnly) params.set('referenced', '1');
   if (query.owner) params.set('owner', query.owner);
   if (query.offset) params.set('offset', String(query.offset));

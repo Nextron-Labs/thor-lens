@@ -8,7 +8,8 @@ import { isAbortError } from '../utils/abort';
 import { formatUtcDateTime } from '../utils/eventTime';
 import { formatCount } from '../utils/format';
 import { fileTreePathOf, sameAccount } from '../utils/systemTree';
-import { getThorScoreColor, getThorScoreLabel } from '../utils/thorScore';
+import { getThorScoreColor, getThorScoreLabel, minScoreFilterLabel } from '../utils/thorScore';
+import { MinScoreControl } from './MinScoreControl';
 import { FilteredEmpty } from './FilteredEmpty';
 import type { SystemUserHandler } from './SystemUserMenu';
 import { ResizableTreeTh, TreeFillerTh } from './TreeColumns';
@@ -76,9 +77,15 @@ export function SystemList({
   user = null,
   onUser,
   onClearUser,
+  initialMinScore = 0,
+  onMinScoreChange,
   onShowPath,
   onSelectEvent,
 }: {
+  // The minimum score the list starts with, and a change of it by the
+  // analyst.
+  initialMinScore?: number;
+  onMinScoreChange?: (minScore: number) => void;
   // The key of the system's scan, and the ID and name of the list.
   system: string;
   list: string;
@@ -97,7 +104,11 @@ export function SystemList({
   const key = `${system}|${listId}`;
   const [state, setState] = useState<ListState | null>(null);
   const [query, setQuery] = useState('');
-  const [scoredOnly, setScoredOnly] = useState(false);
+  const [minScore, setMinScore] = useState(initialMinScore);
+  const changeMinScore = (value: number) => {
+    setMinScore(value);
+    onMinScoreChange?.(value);
+  };
   const [order, setOrder] = useState<Order | null>(null);
   const [selectedRow, setSelectedRow] = useState<number | null>(null);
   const [opening, setOpening] = useState<number | null>(null);
@@ -159,7 +170,7 @@ export function SystemList({
     if (!list) return [];
     const needle = query.trim().toLowerCase();
     let shown = list.rows.map((row, index) => ({ row, index }));
-    if (scoredOnly) shown = shown.filter(({ row }) => row.score > 0);
+    if (minScore > 0) shown = shown.filter(({ row }) => row.score >= minScore);
     if (user && userColumns.length > 0) {
       shown = shown.filter(({ row }) => userColumns.some((column) => sameAccount(row.cells[column], user)));
     }
@@ -179,7 +190,7 @@ export function SystemList({
       });
     }
     return shown;
-  }, [list, order, query, scoredOnly, user, userColumns]);
+  }, [list, minScore, order, query, user, userColumns]);
 
   const open = useCallback(async (row: SystemListRow, index: number) => {
     setOpening(index);
@@ -404,12 +415,12 @@ export function SystemList({
             message="No row matches."
             filters={[
               ...(query.trim() ? [`the text “${query.trim()}”`] : []),
-              ...(scoredOnly ? ['Scored'] : []),
+              ...(minScore > 0 ? [minScoreFilterLabel(minScore)] : []),
               ...(narrowed ? [`the account ${user}`] : []),
             ]}
             onClear={() => {
               setQuery('');
-              setScoredOnly(false);
+              changeMinScore(0);
               if (narrowed) onClearUser?.();
             }}
           />
@@ -430,7 +441,7 @@ export function SystemList({
     );
   }
 
-  const filtering = Boolean(query.trim() || scoredOnly || narrowed);
+  const filtering = Boolean(query.trim() || minScore > 0 || narrowed);
   return (
     <Box component="section" className="process-view" aria-label={label}>
       <Group className="process-view-toolbar" gap="xs" wrap="wrap">
@@ -444,17 +455,12 @@ export function SystemList({
           leftSection={<IconSearch size={14} />}
           disabled={!list}
         />
-        <Button
-          size="xs"
-          variant={scoredOnly ? 'light' : 'subtle'}
-          color={scoredOnly ? 'forensicBlue' : 'gray'}
-          title="Keep the rows that have a score"
-          aria-pressed={scoredOnly}
+        <MinScoreControl
+          value={minScore}
+          onChange={changeMinScore}
           disabled={!list}
-          onClick={() => setScoredOnly((previous) => !previous)}
-        >
-          Scored
-        </Button>
+          title="Keep the rows that have this score or a higher one"
+        />
         {list ? (
           <Text size="xs" c="dimmed" ml="auto" aria-live="polite">
             {filtering

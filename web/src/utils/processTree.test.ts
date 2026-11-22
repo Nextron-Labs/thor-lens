@@ -90,8 +90,8 @@ describe('filterProcessTree with flags', () => {
     expect(filterProcessTree(FLAGGED, '', { network: true }).nodes.map((entry) => entry.pid)).toEqual([10, 20, 30]);
     expect(filterProcessTree(FLAGGED, '', { network: true }).matches).toBe(2);
     expect(filterProcessTree(FLAGGED, '', { network: true, memory: true }).nodes.map((entry) => entry.pid)).toEqual([10, 30]);
-    expect(filterProcessTree(FLAGGED, '', { scored: true }).nodes.map((entry) => entry.pid)).toEqual([10, 30]);
-    expect(filterProcessTree(FLAGGED, 'httpd', { scored: true })).toEqual({ nodes: [], matches: 0 });
+    expect(filterProcessTree(FLAGGED, '', { minScore: 1 }).nodes.map((entry) => entry.pid)).toEqual([10, 30]);
+    expect(filterProcessTree(FLAGGED, 'httpd', { minScore: 1 })).toEqual({ nodes: [], matches: 0 });
   });
 
   it('finds a process by a port it listens on and by its session', () => {

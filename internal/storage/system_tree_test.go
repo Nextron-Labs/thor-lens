@@ -166,8 +166,14 @@ func TestFileTreeLevelsOfAWindowsScan(t *testing.T) {
 		t.Fatalf("page total = %d, want 2", page.Total)
 	}
 
-	scored := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeFiles, ScanKey: hostAKey, Path: "c:/xampp", ScoredOnly: true})
-	assertLevel(t, scored, "htdocs [1 file 0 e06] (2 below, max 84)")
+	// A minimum score keeps the entries that reach it, at or below them.
+	for _, minScore := range []int{1, 84} {
+		scored := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeFiles, ScanKey: hostAKey, Path: "c:/xampp", MinScore: minScore})
+		assertLevel(t, scored, "htdocs [1 file 0 e06] (2 below, max 84)")
+	}
+	if above := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeFiles, ScanKey: hostAKey, Path: "c:/xampp", MinScore: 85}); len(above.Nodes) != 0 || above.Total != 0 {
+		t.Fatalf("level above every score = %v", treeOutline(above))
+	}
 
 	// The other host has its own tree.
 	other := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeFiles, ScanKey: hostBKey, Path: "c:/xampp/htdocs"})
@@ -237,10 +243,12 @@ func TestSystemTreeSearchFindsPathsAtAnyLevel(t *testing.T) {
 	if rest.Total != 3 {
 		t.Fatalf("search page total = %d, want 3", rest.Total)
 	}
-	scored := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeFiles, ScanKey: hostAKey, Search: "htdocs", ScoredOnly: true})
+	scored := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeFiles, ScanKey: hostAKey, Search: "htdocs", MinScore: 1})
 	if len(scored.Nodes) != 2 {
 		t.Fatalf("scored search = %v", treeOutline(scored))
 	}
+	assertLevel(t, systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeFiles, ScanKey: hostAKey, Search: "htdocs", MinScore: 71}),
+		`C:\xampp\htdocs\test.exe [2 file+process start 84 e04]`)
 	keys := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeRegistry, ScanKey: hostAKey, Search: "currentversion\\run"})
 	assertLevel(t, keys,
 		`SOFTWARE\Microsoft\Windows\CurrentVersion\Run [1 registry key 85 e14]`,

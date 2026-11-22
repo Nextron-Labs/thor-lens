@@ -13,8 +13,9 @@ import {
   processRowTitle,
   type ProcessFlags,
 } from '../utils/processTree';
-import { getThorScoreColor, getThorScoreLabel } from '../utils/thorScore';
+import { getThorScoreColor, getThorScoreLabel, minScoreFilterLabel } from '../utils/thorScore';
 import { useTreeColumnWidths, type TreeColumn } from '../hooks/useTreeColumnWidths';
+import { MinScoreControl } from './MinScoreControl';
 import { FilteredEmpty } from './FilteredEmpty';
 import type { SystemUserHandler } from './SystemUserMenu';
 import { ResizableTreeTh, TreeFillerTh } from './TreeColumns';
@@ -44,17 +45,15 @@ const COLUMNS: TreeColumn[] = [
 ];
 
 // The flags the toolbar offers; the account comes from the system.
-type FlagKey = 'network' | 'scored' | 'memory';
+type FlagKey = 'network' | 'memory';
 
 const FLAGS: Array<{ flag: FlagKey; label: string; title: string }> = [
   { flag: 'network', label: 'Network', title: 'Processes that listen on a port or hold a connection to a remote address' },
-  { flag: 'scored', label: 'Scored', title: 'Processes THOR gave a score' },
   { flag: 'memory', label: 'Memory findings', title: 'Processes for whose memory PE-Sieve reported something' },
 ];
 
 function hasFlag(node: ProcessTreeNode, flag: FlagKey): boolean {
   if (flag === 'network') return Boolean(node.listen_ports?.length || node.remote_connections);
-  if (flag === 'scored') return node.score > 0;
   return Boolean(node.memory_findings);
 }
 
@@ -194,9 +193,15 @@ export function ProcessesView({
   user = null,
   onUser,
   onClearUser,
+  initialMinScore = 0,
+  onMinScoreChange,
   onSelectProcess,
   onTreeScan,
 }: {
+  // The minimum score the view starts with, and a change of it by the
+  // analyst.
+  initialMinScore?: number;
+  onMinScoreChange?: (minScore: number) => void;
   // The key of the chosen system's scan, and the process event that opens
   // its tree; null for a scan without process objects.
   systemKey: string | null;
@@ -225,6 +230,11 @@ export function ProcessesView({
   const [seenSystem, setSeenSystem] = useState(systemKey);
   const [query, setQuery] = useState('');
   const [flags, setFlags] = useState<ProcessFlags>({});
+  const [minScore, setMinScore] = useState(initialMinScore);
+  const changeMinScore = (value: number) => {
+    setMinScore(value);
+    onMinScoreChange?.(value);
+  };
   const [collapsed, setCollapsed] = useState<ReadonlySet<number>>(new Set());
   const [openingId, setOpeningId] = useState<number | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
@@ -277,17 +287,17 @@ export function ProcessesView({
   }, [onTreeScan, shownScanKey, systemKey]);
 
   const filtered = useMemo(
-    () => filterProcessTree(tree?.nodes ?? [], query, { ...flags, owner: user }),
-    [tree, query, flags, user],
+    () => filterProcessTree(tree?.nodes ?? [], query, { ...flags, minScore, owner: user }),
+    [tree, query, flags, minScore, user],
   );
-  const filtering = Boolean(query.trim() || flags.network || flags.scored || flags.memory || user);
+  const filtering = Boolean(query.trim() || flags.network || minScore > 0 || flags.memory || user);
   // A filter shows its matches whatever is collapsed.
   const rows = useMemo(
     () => (filtering ? filtered.nodes : expandedProcesses(filtered.nodes, collapsed)),
     [collapsed, filtered, filtering],
   );
   const flagCounts = useMemo(() => {
-    const counts: Record<FlagKey, number> = { network: 0, scored: 0, memory: 0 };
+    const counts: Record<FlagKey, number> = { network: 0, memory: 0 };
     for (const node of tree?.nodes ?? []) {
       for (const { flag } of FLAGS) {
         if (hasFlag(node, flag)) counts[flag] += 1;
@@ -411,11 +421,13 @@ export function ProcessesView({
             filters={[
               ...(query.trim() ? [`the text “${query.trim()}”`] : []),
               ...FLAGS.filter(({ flag }) => flags[flag]).map(({ label }) => label),
+              ...(minScore > 0 ? [minScoreFilterLabel(minScore)] : []),
               ...(user ? [`the account ${user}`] : []),
             ]}
             onClear={() => {
               setQuery('');
               setFlags({});
+              changeMinScore(0);
               onClearUser?.();
             }}
           />
@@ -453,6 +465,12 @@ export function ProcessesView({
               <Text span size="xs" c="dimmed" ml={5}>{flagCounts[flag]}</Text>
             </Button>
           ))}
+          <MinScoreControl
+            value={minScore}
+            onChange={changeMinScore}
+            disabled={!tree}
+            title="Keep the processes that have this score or a higher one, with their parents"
+          />
         </Group>
         {tree ? (
           <Text
