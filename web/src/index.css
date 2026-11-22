@@ -694,15 +694,6 @@ button.process-tree-row:disabled {
   border-bottom: 1px solid var(--mantine-color-dark-5);
 }
 
-.system-tree-types {
-  width: 26%;
-}
-
-.process-view-table th.system-tree-below,
-.process-view-table td.system-tree-below {
-  width: 13ch;
-}
-
 .system-tree-action {
   width: 4ch;
 }
@@ -801,38 +792,44 @@ button.process-view-open:disabled.system-tree-unlogged {
 
 .process-view-table th.process-view-number,
 .process-view-table td.process-view-number {
-  width: 7ch;
   text-align: right;
-}
-
-.process-view-table th.process-view-memory,
-.process-view-table td.process-view-memory {
-  width: 9ch;
 }
 
 .process-view-table td.process-view-memory {
   color: var(--mantine-color-text);
 }
 
-.process-view-user {
-  width: 20%;
+/* The left edge of a column that can be widened: a 24 px target centred on
+   the edge, which shows as a line on hover, on keyboard focus and while the
+   column is resized. */
+.tree-resize-handle {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  bottom: 0;
+  left: -12px;
+  width: 24px;
+  cursor: col-resize;
 }
 
-.process-view-session {
-  width: 13ch;
+.tree-resize-handle::after {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 11px;
+  width: 2px;
+  content: '';
 }
 
-.process-view-started {
-  width: 22ch;
+.tree-resize-handle:hover::after,
+.tree-resize-handle:focus-visible::after {
+  background: var(--mantine-color-dark-3);
 }
 
-.process-view-network {
-  width: 17%;
+.tree-resize-handle[data-resizing]::after {
+  background: var(--mantine-color-forensicBlue-5);
 }
 
-.process-view-score {
-  width: 7ch;
-}
 
 .process-view-table td.process-view-name {
   display: flex;
@@ -919,10 +916,6 @@ button.process-view-open:disabled {
   .process-view-session,
   .process-view-started {
     display: none;
-  }
-
-  .process-view-network {
-    width: 30%;
   }
 }
 

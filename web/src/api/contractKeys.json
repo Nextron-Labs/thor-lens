@@ -363,6 +363,7 @@
     "name",
     "objects",
     "path",
+    "referenced",
     "score",
     "types"
   ],

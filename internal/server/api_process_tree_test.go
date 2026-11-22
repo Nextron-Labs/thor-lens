@@ -184,12 +184,20 @@ func TestHandleSystemTreeReturnsALevelAndASearch(t *testing.T) {
 		t.Fatalf("roots = %+v", roots)
 	}
 	apache := level("kind=files&path=" + url.QueryEscape("c:/xampp/apache/bin"))
-	if got := names(apache); len(got) != 1 || got[0] != "httpd.exe" || apache.Nodes[0].Objects != 1 || apache.Nodes[0].EventID == "" || apache.Path != "c:/xampp/apache/bin" {
+	if got := names(apache); len(got) != 1 || got[0] != "httpd.exe" || apache.Nodes[0].Objects != 2 || apache.Nodes[0].EventID == "" || apache.Path != "c:/xampp/apache/bin" {
 		t.Fatalf("level = %+v", apache)
 	}
 	found := level("kind=files&q=FILE.EXE")
 	if got := names(found); len(got) != 1 || got[0] != `C:\case\file.exe` || found.Search != "FILE.EXE" || found.Path != "" || found.Total != 1 {
 		t.Fatalf("search = %+v", found)
+	}
+	// The process's image is a path of the tree too. No path of this log is
+	// referenced only: each has its file.
+	if got := apache.Nodes[0].Types; len(got) != 2 || got[0] != "file" || got[1] != "process" || apache.Nodes[0].Referenced {
+		t.Fatalf("httpd.exe = %+v", apache.Nodes[0])
+	}
+	if referenced := level("kind=files&referenced=1"); len(referenced.Nodes) != 0 {
+		t.Fatalf("referenced only = %+v", referenced)
 	}
 	// A case without registry objects has an empty tree, as an empty list.
 	response := requestProcessAPI(handler, "/api/system-tree?kind=registry&system="+system)

@@ -804,6 +804,9 @@ export interface SystemTreeNode {
   event_id?: string;
   // The highest score of the entry and everything below it.
   max_score: number;
+  // A path of a file tree that other objects name while the log has neither
+  // a file nor an MFT entry for it.
+  referenced?: boolean;
 }
 
 // GET /api/system-tree: the entries below a path, or what a search found.

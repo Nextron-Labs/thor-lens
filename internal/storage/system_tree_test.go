@@ -306,3 +306,139 @@ func TestListSystemsDropsRowsThatLackTheIdentityOfTheirFile(t *testing.T) {
 		t.Fatalf("systems = %+v\nwant    %+v", systems, want)
 	}
 }
+
+func TestFileTreePlacesPathsFromInsideObjectsAndMarksReferencedOnes(t *testing.T) {
+	caseDir := t.TempDir()
+	writer, err := NewParquetWriter(filepath.Join(caseDir, "events"))
+	if err != nil {
+		t.Fatalf("NewParquetWriter() error = %v", err)
+	}
+	start := time.Date(2026, 8, 3, 18, 0, 0, 0, time.UTC)
+	count := 0
+	write := func(objectType, entity string, score int, rawObject string) {
+		t.Helper()
+		count++
+		if err := writer.Write(timeline.Event{
+			EventID: fmt.Sprintf("e%02d", count), ObjectID: fmt.Sprintf("o%02d", count), Ts: start, TsPrecision: "second",
+			TimeKind: "MODIFIED", ObjectType: objectType, Title: objectType, Entity: entity, RawObject: rawObject, Score: score,
+			Hostname: "HOST-A", ScanID: "scan-a", SourceFile: "a.jsonl",
+		}); err != nil {
+			t.Fatalf("write %q: %v", entity, err)
+		}
+	}
+	// A running program with its file, and what else names that file.
+	write("file", `C:\Tools\agent.exe`, 0, `{}`)                                                                            // e01
+	write("process", `C:\Tools\agent.exe --service`, 75, `{"pid":7,"image":{"type":"file","path":"C:\\Tools\\agent.exe"}}`) // e02
+	write("firewall rule", `Agent · IN · TCP`, 0, `{"path":"C:\\TOOLS\\agent.exe","name":"Agent"}`)                         // e03
+	write("autorun entry", `%ProgramFiles%\agent.exe`, 0, `{"image":{"type":"file","path":"C:\\Tools\\agent.exe"}}`)        // e04
+	// Paths the log has no file for: a program the shim cache remembers, a
+	// process whose image THOR could not find, a folder a user browsed, a
+	// share, and a PowerShell module.
+	write("shim cache entry", `C:\Windows\Temp\mimikatz.exe`, 60, `{}`)                                                       // e05
+	write("process", `ghost.exe`, 0, `{"pid":8,"image":{"type":"file","path":"C:\\Users\\bob\\ghost.exe"}}`)                  // e06
+	write("shellbag entry", `x`, 0, `{"path":"\\{INTERNET_EXPLORER}: 088e\\E:\\\\Loot\\dump","name":"dump"}`)                 // e07
+	write("network share", `Data → C:\Share`, 0, `{"name":"Data","path":"C:\\Share"}`)                                        // e08
+	write("PowerShell module analysis cache module entry", `Get-X`, 0, `{"path":"C:\\Tools\\Mod\\x.psd1","command":"Get-X"}`) // e09
+	// What carries no usable path: a rule for a program named by a variable,
+	// a process without an image, an event log entry of whatever computer.
+	write("firewall rule", `Sys · IN`, 0, `{"path":"%SystemRoot%\\system32\\svchost.exe"}`)                                    // e10
+	write("process", `System`, 0, `{"pid":4}`)                                                                                 // e11
+	write("eventlog entry", `Sigma rule`, 80, `{"entry":{"Image":"C:\\Users\\other\\evil.exe","NewProcessName":"C:\\x.exe"}}`) // e12
+	if err := writer.Flush(); err != nil {
+		t.Fatalf("Flush() error = %v", err)
+	}
+	engine, err := NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatalf("NewDuckDBEngine() error = %v", err)
+	}
+	defer engine.Close()
+	key := "host-a|scan-a|"
+
+	// One entry for the file and everything that names it; the event is the
+	// file's, and the score that of the process.
+	tools := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeFiles, ScanKey: key, Path: "c:/tools"})
+	assertLevel(t, tools, "Mod (1 below, max 0)", "agent.exe [4 autorun entry+file+firewall rule+process 75 e02]")
+	if tools.Nodes[1].Referenced || tools.Nodes[1].DisplayPath != `C:\Tools\agent.exe` {
+		t.Fatalf("agent.exe = %+v", tools.Nodes[1])
+	}
+
+	roots := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeFiles, ScanKey: key})
+	assertLevel(t, roots, "C: (5 below, max 75)", "E: (1 below, max 0)")
+	// The shellbag's folder, without the shell's prefix and doubled backslash.
+	loot := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeFiles, ScanKey: key, Path: "e:/loot"})
+	assertLevel(t, loot, "dump [1 shellbag entry 0 e07]")
+	if !loot.Nodes[0].Referenced || loot.Nodes[0].DisplayPath != `E:\Loot\dump` {
+		t.Fatalf("dump = %+v", loot.Nodes[0])
+	}
+
+	// Referenced only: every path that has neither a file nor an MFT entry,
+	// and the folders that lead to one.
+	referenced := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeFiles, ScanKey: key, Path: "c:", ReferencedOnly: true})
+	assertLevel(t, referenced,
+		"Tools (2 below, max 75)",
+		"Users (1 below, max 0)",
+		"Windows (1 below, max 60)",
+		"Share [1 network share 0 e08]",
+	)
+	if !referenced.Nodes[3].Referenced || referenced.Nodes[0].Referenced {
+		t.Fatalf("referenced flags = %+v", referenced.Nodes)
+	}
+	inTools := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeFiles, ScanKey: key, Path: "c:/tools", ReferencedOnly: true})
+	assertLevel(t, inTools, "Mod (1 below, max 0)")
+
+	found := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeFiles, ScanKey: key, Search: ".exe", ReferencedOnly: true})
+	assertLevel(t, found,
+		`C:\Windows\Temp\mimikatz.exe [1 shim cache entry 60 e05]`,
+		`C:\Users\bob\ghost.exe [1 process 0 e06]`,
+	)
+	// A search without the filter marks them.
+	all := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeFiles, ScanKey: key, Search: ".exe"})
+	marked := map[string]bool{}
+	for _, node := range all.Nodes {
+		marked[node.Name] = node.Referenced
+	}
+	if want := map[string]bool{`C:\Tools\agent.exe`: false, `C:\Windows\Temp\mimikatz.exe`: true, `C:\Users\bob\ghost.exe`: true}; !reflect.DeepEqual(marked, want) {
+		t.Fatalf("marked = %v, want %v", marked, want)
+	}
+
+	// A process is in the process tree; an object that carries its path
+	// inside is placed by it.
+	for eventID, want := range map[string]SystemLocation{
+		"e02": {ScanKey: key, Kind: SystemTreeProcesses},
+		"e03": {ScanKey: key, Kind: SystemTreeFiles, Path: "c:/tools/agent.exe", DisplayPath: `C:\TOOLS\agent.exe`},
+		"e07": {ScanKey: key, Kind: SystemTreeFiles, Path: "e:/loot/dump", DisplayPath: `E:\Loot\dump`},
+		"e10": {ScanKey: key},
+		"e12": {ScanKey: key},
+	} {
+		got, err := engine.GetSystemLocationContext(t.Context(), eventID)
+		if err != nil || *got != want {
+			t.Errorf("location of %s = %+v, error %v; want %+v", eventID, got, err, want)
+		}
+	}
+
+	// The registry tree has no referenced entries.
+	if registry := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeRegistry, ScanKey: key, ReferencedOnly: true}); len(registry.Nodes) != 0 {
+		t.Fatalf("registry = %v", treeOutline(registry))
+	}
+}
+
+func TestSystemTreeExtraIsBuiltOncePerQueryGeneration(t *testing.T) {
+	engine := systemTreeFixture(t)
+	if _, err := engine.GetSystemTreeLevelContext(t.Context(), SystemTreeQuery{Kind: SystemTreeFiles, ScanKey: hostAKey}); err != nil {
+		t.Fatal(err)
+	}
+	built := engine.systemTreeExtra.generation
+	if built == 0 || built != engine.CurrentQueryGeneration() {
+		t.Fatalf("built for generation %d, current %d", built, engine.CurrentQueryGeneration())
+	}
+	// A publication advances the generation, and the next level builds anew.
+	if _, err := engine.CommitQueryGeneration(nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.GetSystemTreeLevelContext(t.Context(), SystemTreeQuery{Kind: SystemTreeFiles, ScanKey: hostAKey}); err != nil {
+		t.Fatal(err)
+	}
+	if engine.systemTreeExtra.generation != engine.CurrentQueryGeneration() || engine.systemTreeExtra.generation == built {
+		t.Fatalf("after a publication: built for %d, current %d", engine.systemTreeExtra.generation, engine.CurrentQueryGeneration())
+	}
+}

@@ -53,6 +53,9 @@ func (h *APIHandler) HandleSystemTree(w http.ResponseWriter, r *http.Request) {
 		Path:       values.Get("path"),
 		Search:     strings.TrimSpace(values.Get("q")),
 		ScoredOnly: values.Get("scored") == "1",
+		// Of a file tree: the paths other objects name without a file or an
+		// MFT entry in the log.
+		ReferencedOnly: values.Get("referenced") == "1",
 	}
 	if query.ScanKey == "" {
 		writeError(w, http.StatusBadRequest, "system is required: a key from GET /api/systems")

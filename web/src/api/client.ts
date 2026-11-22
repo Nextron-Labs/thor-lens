@@ -737,13 +737,21 @@ export async function getSystems(signal?: AbortSignal): Promise<SystemsResponse>
 // One level of a system's file or registry tree, or, with search, the paths
 // that contain it.
 export async function getSystemTree(
-  query: { kind: SystemTreeKind; system: string; path?: string; search?: string; scoredOnly?: boolean },
+  query: {
+    kind: SystemTreeKind;
+    system: string;
+    path?: string;
+    search?: string;
+    scoredOnly?: boolean;
+    referencedOnly?: boolean;
+  },
   signal?: AbortSignal,
 ): Promise<SystemTreeResponse> {
   const params = new URLSearchParams({ kind: query.kind, system: query.system });
   if (query.search) params.set('q', query.search);
   else if (query.path) params.set('path', query.path);
   if (query.scoredOnly) params.set('scored', '1');
+  if (query.referencedOnly) params.set('referenced', '1');
   return fetchJSON<SystemTreeResponse>(`${API_BASE}/system-tree?${params}`, { cache: 'no-store', signal });
 }
 

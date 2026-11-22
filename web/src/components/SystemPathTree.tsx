@@ -13,6 +13,8 @@ import {
   type SystemTreeLevelState,
 } from '../utils/systemTree';
 import { getThorScoreColor, getThorScoreLabel } from '../utils/thorScore';
+import { useTreeColumnWidths, type TreeColumn } from '../hooks/useTreeColumnWidths';
+import { ResizableTreeTh } from './TreeColumns';
 
 // An entry the tree is asked to show: it expands down to it and marks it.
 // Each request has a new token.
@@ -49,8 +51,24 @@ const TEXT: Record<SystemTreeKind, {
   },
 };
 
-// The levels of one tree as they were asked for with one setting of Scored.
-// A change of the setting starts a new generation, and an answer for an
+// The columns beside the tree, which the analyst can widen. The search
+// results have the first and the last of them.
+const TYPES_COLUMN: TreeColumn = { id: 'types', label: 'Logged as', width: 240, className: 'system-tree-types' };
+const BELOW_COLUMN: TreeColumn = {
+  id: 'below',
+  label: 'Below',
+  width: 88,
+  className: 'process-view-number system-tree-below',
+  title: 'The paths below the entry that the log names',
+};
+const SCORE_COLUMN: TreeColumn = { id: 'score', label: 'Score', width: 58, className: 'process-view-score' };
+const COLUMNS = [TYPES_COLUMN, BELOW_COLUMN, SCORE_COLUMN];
+
+const REFERENCED_TITLE = 'Other objects name this path, but the log has neither a file nor an MFT entry for it: '
+  + 'the file may be gone, or THOR did not examine its folder.';
+
+// The levels of one tree as they were asked for with one setting of Scored
+// and Referenced only. A change of a setting starts a new generation, and an answer for an
 // earlier one is dropped.
 interface Levels {
   generation: number;
@@ -117,11 +135,17 @@ export function SystemPathTree({
   const [query, setQuery] = useState('');
   const [debouncedQuery] = useDebouncedValue(query, 250);
   const [scoredOnly, setScoredOnly] = useState(false);
+  const [referencedWanted, setReferencedOnly] = useState(false);
+  // A standard log names the files with findings, so nearly every other path
+  // in it is referenced only: there the mark and the filter say nothing.
+  const marksReferenced = kind === 'files' && !standardLog;
+  const referencedOnly = referencedWanted && marksReferenced;
   const [found, setFound] = useState<{ key: string; state: SystemTreeLevelState } | null>(null);
   const [openingPath, setOpeningPath] = useState<string | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
   const tableRef = useRef<HTMLTableElement>(null);
   const inFlight = useRef(new Set<string>());
+  const columns = useTreeColumnWidths(kind, COLUMNS);
 
   // A new request to show an entry: expand down to it, with every entry
   // shown, and leave the search.
@@ -131,8 +155,9 @@ export function SystemPathTree({
     setSelectedPath(revealed.path);
     setExpanded((previous) => new Set([...previous, ...systemTreeAncestors(kind, revealed.path)]));
     setQuery('');
-    if (scoredOnly) {
+    if (scoredOnly || referencedOnly) {
       setScoredOnly(false);
+      setReferencedOnly(false);
       setLevels((previous) => ({ generation: previous.generation + 1, map: new Map() }));
     }
   }
@@ -168,21 +193,21 @@ export function SystemPathTree({
             : previous
         ));
       };
-      api.getSystemTree({ kind, system, path, scoredOnly })
+      api.getSystemTree({ kind, system, path, scoredOnly, referencedOnly })
         .then((level) => settle({ status: 'ready', nodes: level.nodes, total: level.total }))
         .catch((error: unknown) => settle({
           status: 'error',
           message: error instanceof Error ? error.message : 'The entries could not be loaded',
         }));
     }
-  }, [expanded, kind, levels, scoredOnly, system]);
+  }, [expanded, kind, levels, referencedOnly, scoredOnly, system]);
 
   const search = debouncedQuery.trim();
-  const searchKey = `${scoredOnly}|${search}`;
+  const searchKey = `${scoredOnly}|${referencedOnly}|${search}`;
   useEffect(() => {
     if (!search) return;
     const controller = new AbortController();
-    api.getSystemTree({ kind, system, search, scoredOnly }, controller.signal)
+    api.getSystemTree({ kind, system, search, scoredOnly, referencedOnly }, controller.signal)
       .then((level) => setFound({ key: searchKey, state: { status: 'ready', nodes: level.nodes, total: level.total } }))
       .catch((error: unknown) => {
         if (isAbortError(error)) return;
@@ -192,7 +217,7 @@ export function SystemPathTree({
         });
       });
     return () => controller.abort();
-  }, [kind, scoredOnly, search, searchKey, system]);
+  }, [kind, referencedOnly, scoredOnly, search, searchKey, system]);
 
   const rows = useMemo(() => systemTreeRows(levels.map, expanded), [expanded, levels.map]);
 
@@ -231,16 +256,24 @@ export function SystemPathTree({
     setSelectedPath(node.path);
     setPendingReveal({ kind, path: node.path, displayPath: node.display_path, token: -1 });
     setExpanded((previous) => new Set([...previous, ...systemTreeAncestors(kind, node.path)]));
-    if (scoredOnly && !(node.max_score > 0)) {
+    if ((scoredOnly && !(node.max_score > 0)) || (referencedOnly && !node.referenced)) {
       setScoredOnly(false);
+      setReferencedOnly(false);
       setLevels((previous) => ({ generation: previous.generation + 1, map: new Map() }));
     }
-  }, [kind, scoredOnly]);
+  }, [kind, referencedOnly, scoredOnly]);
 
   const toggleScored = () => {
     setScoredOnly((previous) => !previous);
     setLevels((previous) => ({ generation: previous.generation + 1, map: new Map() }));
   };
+  const toggleReferenced = () => {
+    setReferencedOnly((previous) => !previous);
+    setLevels((previous) => ({ generation: previous.generation + 1, map: new Map() }));
+  };
+  const referencedTag = (node: SystemTreeNode) => (marksReferenced && node.referenced ? (
+    <span className="process-tree-tag" title={REFERENCED_TITLE}>referenced</span>
+  ) : null);
 
   // Brings the marked entry into view once its row is there.
   const scrolledTo = useRef<string | null>(null);
@@ -296,8 +329,8 @@ export function SystemPathTree({
             <thead>
               <tr>
                 <th scope="col" className="process-view-name">Path</th>
-                <th scope="col" className="system-tree-types">Logged as</th>
-                <th scope="col" className="process-view-score">Score</th>
+                <ResizableTreeTh column={TYPES_COLUMN} columns={columns} />
+                <ResizableTreeTh column={SCORE_COLUMN} columns={columns} />
                 <th scope="col" className="system-tree-action"><VisuallyHidden>Show in tree</VisuallyHidden></th>
               </tr>
             </thead>
@@ -323,6 +356,7 @@ export function SystemPathTree({
                     >
                       {node.display_path}
                     </button>
+                    {referencedTag(node)}
                   </td>
                   <td className="system-tree-types">{typesCell(node)}</td>
                   <td className="process-view-score"><ScoreCell node={node} /></td>
@@ -357,7 +391,9 @@ export function SystemPathTree({
   } else if (rows.length === 0) {
     body = (
       <Text size="sm" c="dimmed" p="md">
-        {scoredOnly ? 'No entry of this tree has a score.' : text.empty}
+        {referencedOnly
+          ? 'Every path of this tree has a file or an MFT entry in the log.'
+          : scoredOnly ? 'No entry of this tree has a score.' : text.empty}
       </Text>
     );
   } else {
@@ -367,15 +403,9 @@ export function SystemPathTree({
           <thead>
             <tr>
               <th scope="col" className="process-view-name">{text.name}</th>
-              <th scope="col" className="system-tree-types">Logged as</th>
-              <th
-                scope="col"
-                className="process-view-number system-tree-below"
-                title="The paths below the entry that the log names"
-              >
-                Below
-              </th>
-              <th scope="col" className="process-view-score">Score</th>
+              {COLUMNS.map((column) => (
+                <ResizableTreeTh key={column.id} column={column} columns={columns} />
+              ))}
             </tr>
           </thead>
           <tbody>
@@ -458,6 +488,7 @@ export function SystemPathTree({
                     >
                       {node.name}
                     </button>
+                    {referencedTag(node)}
                   </td>
                   <td className="system-tree-types">{typesCell(node)}</td>
                   <td className="process-view-number system-tree-below">
@@ -495,6 +526,18 @@ export function SystemPathTree({
         >
           Scored
         </Button>
+        {marksReferenced ? (
+          <Button
+            size="xs"
+            variant={referencedOnly ? 'light' : 'subtle'}
+            color={referencedOnly ? 'forensicBlue' : 'gray'}
+            title={`Keep the paths that are referenced only, and the folders that lead to them. ${REFERENCED_TITLE}`}
+            aria-pressed={referencedOnly}
+            onClick={toggleReferenced}
+          >
+            Referenced only
+          </Button>
+        ) : null}
       </Group>
       <Text size="xs" c="dimmed" px="sm" py={5} className="system-tree-limits">
         {text.limits}

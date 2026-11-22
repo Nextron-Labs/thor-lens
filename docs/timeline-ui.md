@@ -735,12 +735,32 @@ keys that THOR did not log, and the view says so above each tree:
 | **Below** | The number of logged paths below the entry. |
 | **Score** | The highest score of the entry's own objects, filled, or, outlined, the highest score below it. |
 
-The file tree places an object by its path when that path is its entity: a
-file, an MFT entry, an AmCache or shim cache entry, a process start, a
-service's image, a scheduled task's file, a jump list entry, a download and
-an antivirus exclusion. A process is in the process tree, and its image has
-its own file object. The registry tree places registry keys and values, and
-a service at its key; a value is the last part of its path.
+The file tree places every object that names one file or folder at that
+path, so an entry shows all that the log knows about it:
+
+- by its entity: a file, an MFT entry, an AmCache or shim cache entry, a
+  process start, a service's image, a scheduled task's file, a jump list
+  entry, a download and an antivirus exclusion;
+- by a path inside the object: a process and an autorun entry at their
+  image, a firewall rule at its program, a network share and a shellbag at
+  their folder, a PowerShell module at its file, and on Linux a kernel
+  module at its file, a systemd service at its unit and a user at the home
+  directory.
+
+A path given with a variable, such as `%SystemRoot%\…`, or inside a command
+line is not placed. Event log entries are no source either: THOR logs the
+entries with findings, not the log, and an event log found on a disk can be
+that of another computer, whose paths would then appear in this system's
+tree. The registry tree places registry keys and values, and a service at
+its key; a value is the last part of its path.
+
+In an audit trail, a path that such objects name while the log has neither a
+file nor an MFT entry for it is marked **referenced**: a program the shim
+cache or the AmCache remembers, a folder a shellbag names, the image of a
+process. The file may be gone, or THOR did not examine its folder.
+**Referenced only** keeps these paths and the folders that lead to them. A
+standard log has file objects for findings only, so there the mark and the
+filter are left out.
 
 Choosing an entry opens the object with the highest score that THOR logged
 for it, a file before the MFT entry of the same path; choosing a folder or
@@ -752,10 +772,15 @@ of a result shows it in the tree. A level shows at most 2,000 entries and
 says how many it has; the search finds the others. **Up**, **Down**, **Left**
 and **Right** work as in the process tree.
 
+The columns beside a tree can be widened, in the process tree too: drag the
+left edge of a column's heading, or focus it and press **Left** or **Right**;
+a double-click restores the default. The browser keeps the widths.
+
 Each level is computed from the events when it is asked for; nothing is
-stored for the trees. In a scan with about two million rows the top two
-levels of a file tree take a second or more, a level further down a few
-tenths of a second.
+stored for the trees in the case. In a scan with about two million rows the
+top two levels of a file tree take a second or more, a level further down a
+few tenths of a second. The paths inside objects are read once for each
+state of the case's data and kept in memory.
 
 ### Pivots
 

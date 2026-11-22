@@ -150,7 +150,8 @@ type DuckDBEngine struct {
 	caseDir string
 	gate    queryGenerationGate
 
-	scanEvidence populationScanEvidenceCache
+	scanEvidence    populationScanEvidenceCache
+	systemTreeExtra systemTreeExtraCache
 }
 
 var ErrQueryGenerationChanged = errors.New("query generation changed")

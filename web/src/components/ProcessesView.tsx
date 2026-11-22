@@ -14,11 +14,30 @@ import {
   type ProcessFlags,
 } from '../utils/processTree';
 import { getThorScoreColor, getThorScoreLabel } from '../utils/thorScore';
+import { useTreeColumnWidths, type TreeColumn } from '../hooks/useTreeColumnWidths';
+import { ResizableTreeTh } from './TreeColumns';
 
 // The tree of the scan that the process event `anchor` belongs to.
 type TreeState =
   | { anchor: string; status: 'ready'; tree: ProcessTreeResponse }
   | { anchor: string; status: 'error'; message: string };
+
+// The columns beside the tree, which the analyst can widen.
+const COLUMNS: TreeColumn[] = [
+  { id: 'pid', label: 'PID', width: 62, className: 'process-view-number' },
+  { id: 'user', label: 'User', width: 200, className: 'process-view-user' },
+  { id: 'session', label: 'Session', width: 96, className: 'process-view-session' },
+  { id: 'started', label: 'Started (UTC)', width: 150, className: 'process-view-started' },
+  { id: 'network', label: 'Network', width: 160, className: 'process-view-network' },
+  {
+    id: 'memory',
+    label: 'Memory',
+    width: 72,
+    className: 'process-view-number process-view-memory',
+    title: "What PE-Sieve reported for the process's memory: implanted, replaced, patched or hooked modules",
+  },
+  { id: 'score', label: 'Score', width: 58, className: 'process-view-score' },
+];
 
 const FLAGS: Array<{ flag: keyof ProcessFlags; label: string; title: string }> = [
   { flag: 'network', label: 'Network', title: 'Processes that listen on a port or hold a connection to a remote address' },
@@ -177,6 +196,7 @@ export function ProcessesView({
   const [openingId, setOpeningId] = useState<number | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
   const tableRef = useRef<HTMLTableElement>(null);
+  const columns = useTreeColumnWidths('processes', COLUMNS);
 
   const tree = treeState?.status === 'ready' ? treeState.tree : null;
 
@@ -324,19 +344,9 @@ export function ProcessesView({
           <thead>
             <tr>
               <th scope="col" className="process-view-name">Process</th>
-              <th scope="col" className="process-view-number">PID</th>
-              <th scope="col" className="process-view-user">User</th>
-              <th scope="col" className="process-view-session">Session</th>
-              <th scope="col" className="process-view-started">Started (UTC)</th>
-              <th scope="col" className="process-view-network">Network</th>
-              <th
-                scope="col"
-                className="process-view-number process-view-memory"
-                title="What PE-Sieve reported for the process's memory: implanted, replaced, patched or hooked modules"
-              >
-                Memory
-              </th>
-              <th scope="col" className="process-view-score">Score</th>
+              {COLUMNS.map((column) => (
+                <ResizableTreeTh key={column.id} column={column} columns={columns} />
+              ))}
             </tr>
           </thead>
           <tbody>

@@ -35,6 +35,8 @@ const LEVELS: Record<string, { nodes: SystemTreeNode[]; total?: number }> = {
     nodes: [
       node('c:/xampp/htdocs/shell.php', { types: ['MFT entry', 'file'], objects: 2, score: 70, max_score: 70 }),
       node('c:/xampp/htdocs/test.exe', { score: 84, max_score: 84 }),
+      // The shim cache remembers a program the log has no file for.
+      node('c:/xampp/htdocs/gone.exe', { types: ['shim cache entry'], referenced: true }),
     ],
   },
   // A folder with more entries than one level holds.
@@ -91,8 +93,10 @@ beforeEach(() => {
     if (url.pathname === '/api/system-tree') {
       const params = url.searchParams;
       const scored = params.get('scored') === '1';
+      const referenced = params.get('referenced') === '1';
       const search = params.get('q');
-      requests.push(search ? `search ${search}${scored ? ' scored' : ''}` : `level ${params.get('path') ?? ''}${scored ? ' scored' : ''}`);
+      const flags = `${scored ? ' scored' : ''}${referenced ? ' referenced' : ''}`;
+      requests.push(search ? `search ${search}${flags}` : `level ${params.get('path') ?? ''}${flags}`);
       if (search) {
         const all = Object.values(LEVELS).flatMap((level) => level.nodes)
           .filter((entry) => entry.path.includes(search.toLowerCase()) && (!scored || entry.score > 0))
@@ -102,7 +106,9 @@ beforeEach(() => {
       const path = params.get('path') ?? '';
       if (fail.has(path)) return json({ error: 'Failed to load the tree' }, 500);
       const level = LEVELS[path] ?? { nodes: [] };
-      const nodes = scored ? level.nodes.filter((entry) => entry.max_score > 0) : level.nodes;
+      // Referenced only keeps the folders that lead to gone.exe.
+      const nodes = level.nodes.filter((entry) => (!scored || entry.max_score > 0)
+        && (!referenced || entry.referenced || 'c:/xampp/htdocs/gone.exe'.startsWith(`${entry.path}/`)));
       return json({ kind: 'files', system: params.get('system'), path, nodes, total: level.total ?? nodes.length, truncated: false });
     }
     const event = /^\/api\/event\/(.+)$/.exec(url.pathname);
@@ -164,7 +170,7 @@ describe('SystemPathTree', () => {
     const { rerender } = render(tree({ kind: 'files', path: 'c:/xampp/htdocs/test.exe', token: 1 }));
     const marked = await screen.findByRole('button', { name: 'test.exe' });
     expect(marked.getAttribute('aria-current')).toBe('true');
-    expect(names()).toEqual(['C:', 'Windows', 'xampp', 'htdocs', 'shell.php', 'test.exe']);
+    expect(names()).toEqual(['C:', 'Windows', 'xampp', 'htdocs', 'shell.php', 'test.exe', 'gone.exereferenced']);
 
     // A request for the registry tree is not for this tree.
     rerender(tree({ kind: 'registry', path: 'software\\run', token: 2 }));
@@ -183,13 +189,18 @@ describe('SystemPathTree', () => {
 
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'htdocs' } });
     await screen.findByRole('button', { name: 'c:\\xampp\\htdocs\\test.exe' });
-    expect(names()).toEqual(['c:\\xampp\\htdocs', 'c:\\xampp\\htdocs\\shell.php', 'c:\\xampp\\htdocs\\test.exe']);
+    expect(names()).toEqual([
+      'c:\\xampp\\htdocs',
+      'c:\\xampp\\htdocs\\shell.php',
+      'c:\\xampp\\htdocs\\test.exe',
+      'c:\\xampp\\htdocs\\gone.exereferenced',
+    ]);
 
     fireEvent.click(screen.getByRole('button', { name: 'Show c:\\xampp\\htdocs\\shell.php in the tree' }));
     const marked = await screen.findByRole('button', { name: 'shell.php' });
     expect(marked.getAttribute('aria-current')).toBe('true');
     expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('');
-    expect(names()).toEqual(['C:', 'Windows', 'xampp', 'htdocs', 'shell.php', 'test.exe']);
+    expect(names()).toEqual(['C:', 'Windows', 'xampp', 'htdocs', 'shell.php', 'test.exe', 'gone.exereferenced']);
   });
 
   it('keeps the entries with a score on request, and what is expanded', async () => {
@@ -202,6 +213,57 @@ describe('SystemPathTree', () => {
     expect(scored.getAttribute('aria-pressed')).toBe('true');
     await waitFor(() => expect(requests).toContain('level c: scored'));
     await waitFor(() => expect(names()).toEqual(['C:', 'xampp']));
+  });
+
+  it('marks a path that is referenced only and keeps those paths on request', async () => {
+    render(tree({ kind: 'files', path: 'c:/xampp/htdocs/test.exe', token: 1 }));
+    const gone = await screen.findByRole('button', { name: 'gone.exe' });
+    const tag = within(gone.closest('tr') as HTMLElement).getByText('referenced');
+    expect(tag.getAttribute('title')).toContain('neither a file nor an MFT entry');
+
+    const referenced = screen.getByRole('button', { name: 'Referenced only' });
+    fireEvent.click(referenced);
+    expect(referenced.getAttribute('aria-pressed')).toBe('true');
+    await waitFor(() => expect(requests).toContain('level c:/xampp/htdocs referenced'));
+    await waitFor(() => expect(names()).toEqual(['C:', 'xampp', 'htdocs', 'gone.exereferenced']));
+
+    // Showing an entry that is not referenced only leaves the filter.
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'xampp' } });
+    await waitFor(() => expect(requests).toContain('search xampp referenced'));
+  });
+
+  it('has neither the mark nor the filter for a standard log, where most paths have no file object', async () => {
+    render(tree({ kind: 'files', path: 'c:/xampp/htdocs/test.exe', token: 1 }, () => {}, true));
+    const gone = await screen.findByRole('button', { name: 'gone.exe' });
+    expect(within(gone.closest('tr') as HTMLElement).queryByText('referenced')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Referenced only' })).toBeNull();
+  });
+
+  it('lets a column be widened by its left edge, with the keys, and reset', async () => {
+    window.localStorage.clear();
+    render(tree());
+    await screen.findByRole('button', { name: 'Expand C:' });
+    const handle = screen.getByRole('separator', { name: 'Resize Below column' });
+    const width = () => (handle.closest('th') as HTMLElement).style.width;
+    expect(width()).toBe('88px');
+
+    // The edge moved 40 px to the left: the column is 40 px wider.
+    fireEvent.mouseDown(handle, { clientX: 500 });
+    fireEvent.mouseMove(document, { clientX: 460 });
+    fireEvent.mouseUp(document);
+    expect(width()).toBe('128px');
+    expect(handle.getAttribute('aria-valuenow')).toBe('128');
+
+    fireEvent.keyDown(handle, { key: 'ArrowRight' });
+    expect(width()).toBe('118px');
+    // Not below its minimum.
+    fireEvent.mouseDown(handle, { clientX: 500 });
+    fireEvent.mouseMove(document, { clientX: 900 });
+    fireEvent.mouseUp(document);
+    expect(width()).toBe('36px');
+
+    fireEvent.doubleClick(handle);
+    expect(width()).toBe('88px');
   });
 
   it('says why a level could not be read and reads it again on request', async () => {
