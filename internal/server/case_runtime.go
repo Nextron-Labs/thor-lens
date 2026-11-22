@@ -387,6 +387,7 @@ func registerCaseAPIRoutes(mux *http.ServeMux, api *APIHandler, agentsAvailable 
 	mux.HandleFunc("GET /api/event/{id}/process-tree", api.HandleProcessTree)
 	mux.HandleFunc("GET /api/event/{id}/process", api.HandleProcessDetail)
 	mux.HandleFunc("GET /api/event/{id}/system-location", api.HandleSystemLocation)
+	mux.HandleFunc("GET /api/event/{id}/investigation", api.HandleEventInvestigation)
 	mux.HandleFunc("GET /api/systems", api.HandleSystems)
 	mux.HandleFunc("GET /api/system-tree", api.HandleSystemTree)
 	mux.HandleFunc("GET /api/system-sections", api.HandleSystemSections)

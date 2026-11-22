@@ -164,6 +164,26 @@ async function dialog() {
 }
 
 describe('AgentTaskModal before a start', () => {
+  it('does not offer a scenario that starts from an event', async () => {
+    const investigation: ScenarioInfo = {
+      ...persistence,
+      id: 'event-investigation',
+      path: 'built-in/event-investigation.yaml',
+      name: 'Event investigation',
+      starts_from_event: true,
+    };
+    vi.mocked(fetch).mockImplementationOnce(async () => new Response(JSON.stringify({
+      scenarios: [investigation, neighborhood], directory: 'scenarios', count: 2,
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    renderModal();
+    const modal = await dialog();
+
+    // The first scenario offered is the first that starts on its own.
+    expect((within(modal).getByRole('textbox', { name: 'Scenario' }) as HTMLInputElement).value).toBe(neighborhood.name);
+    fireEvent.click(within(modal).getByRole('textbox', { name: 'Scenario' }));
+    expect(screen.queryByRole('option', { name: 'Event investigation' })).toBeNull();
+  });
+
   it('shows the scenario description, its limits and an estimate from past runs', async () => {
     renderModal();
     const modal = await dialog();

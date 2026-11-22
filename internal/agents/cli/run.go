@@ -321,6 +321,11 @@ func loadRunScenario() (*scenario.Scenario, error) {
 	if !hasMission && hasSteps {
 		return nil, fmt.Errorf("step-based scenarios are not implemented; use a mission-based scenario")
 	}
+	// Such a scenario names no search of its own: THOR Lens derives them from
+	// an event of the open case, which this command cannot read.
+	if sc.EventInvestigation != nil {
+		return nil, fmt.Errorf("scenario %q starts from an event: start it with Investigate in the details of an event in THOR Lens", sc.ID)
+	}
 	if err := agentruntime.ValidateLimits(sc, runMaxActions, "--max-actions"); err != nil {
 		return nil, err
 	}

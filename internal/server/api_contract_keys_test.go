@@ -73,6 +73,9 @@ func TestAPIContractKeysMatchTheGoEncoding(t *testing.T) {
 		"SystemListResponse":     encodedKeys(t, systemListResponse{}),
 		"SystemListColumn":       encodedKeys(t, storage.SystemListColumn{}),
 		"SystemListRow":          encodedKeys(t, storage.SystemListRow{}),
+		// GET /api/event/{id}/investigation.
+		"EventInvestigation":          encodedKeys(t, eventInvestigationResponse{}),
+		"EventInvestigationDimension": encodedKeys(t, eventInvestigationDimension{}),
 		// GET /api/event/{id}/process.
 		"ProcessDetail":        encodedKeys(t, storage.ProcessDetail{}),
 		"ProcessConnection":    encodedKeys(t, storage.ProcessConnection{}),

@@ -112,6 +112,8 @@ interface DetailPaneProps {
   onShowInSystem?: () => void;
   // Shows the image of a process in the file tree of its system.
   onShowImageInFileTree?: () => void;
+  // Opens the dialog that starts an AI investigation of the event.
+  onInvestigate?: () => void;
   onOpenContextMenu?: (event: EventDetail, position: { x: number; y: number }) => void;
 }
 
@@ -813,6 +815,7 @@ export function DetailPane({
   onOpenProcesses,
   onShowInSystem,
   onShowImageInFileTree,
+  onInvestigate,
   onOpenContextMenu,
 }: DetailPaneProps) {
   // Drafts and tabs outlive the pane: a view switch or another row unmounts it.
@@ -1143,6 +1146,18 @@ export function DetailPane({
             onClick={onShowInSystem}
           >
             System
+          </Button>
+        ) : null}
+        {onInvestigate ? (
+          <Button
+            size="compact-xs"
+            variant="subtle"
+            color="gray"
+            leftSection={<IconRobot size={13} />}
+            title="Let an AI agent investigate this event: the time around it, its folder, its account and its rules elsewhere in the case"
+            onClick={onInvestigate}
+          >
+            Investigate
           </Button>
         ) : null}
       </Group>

@@ -16,6 +16,7 @@ import (
 // repositoryBuiltInScenarios are the built-in scenarios of the repository, by
 // their path below the scenario directory.
 var repositoryBuiltInScenarios = []string{
+	"built-in/event-investigation.yaml",
 	"built-in/highlights-rabbit-hole-investigation.yaml",
 	"built-in/multi-host-outlier-triage.yaml",
 	"built-in/persistence-sweep.yaml",

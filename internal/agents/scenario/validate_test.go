@@ -116,6 +116,7 @@ func TestBuiltInScenariosValidate(t *testing.T) {
 		t.Errorf("invalid built-in scenario: %v", err)
 	}
 	want := []string{
+		"built-in/event-investigation.yaml",
 		"built-in/highlights-rabbit-hole-investigation.yaml",
 		"built-in/multi-host-outlier-triage.yaml",
 		"built-in/persistence-sweep.yaml",

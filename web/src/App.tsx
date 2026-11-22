@@ -19,6 +19,7 @@ import { ResizableLayout } from './components/ResizableLayout';
 import { TextSelectionMenu } from './components/TextSelectionMenu';
 import { EventContextMenu } from './components/EventContextMenu';
 import { AgentManagementPage } from './components/AgentManagementPage';
+import { EventInvestigationModal } from './components/EventInvestigationModal';
 import { CaseView, type CaseRunFilter } from './components/CaseView';
 import { CompactDetailDrawer } from './components/CompactDetailDrawer';
 import { CaseWarnings } from './components/CaseWarnings';
@@ -240,6 +241,8 @@ function App({
     initialUrlState?.view === 'system' ? initialUrlState.eventId : null,
   );
   const [systemReveal, setSystemReveal] = useState<SystemTreeReveal | null>(null);
+  // The event whose AI investigation dialog is open.
+  const [investigatedEvent, setInvestigatedEvent] = useState<EventDetail | null>(null);
   // Each time the System view is opened it lists the systems again.
   const [systemVisit, setSystemVisit] = useState(0);
   const [systemWasShown, setSystemWasShown] = useState(systemShown);
@@ -1762,6 +1765,7 @@ function App({
       onOpenProcesses={systemShown && systemSection === 'processes' ? undefined : openProcesses}
       onShowInSystem={() => void openInSystem(inspectedEvent)}
       onShowImageInFileTree={() => void openInSystem(inspectedEvent, 'files')}
+      onInvestigate={() => setInvestigatedEvent(inspectedEvent)}
       onOpenContextMenu={(event, position) => openContextMenu(event, position.x, position.y)}
     />
   ) : undefined;
@@ -1923,6 +1927,15 @@ function App({
           {notice.message}
         </RoleAlert>
       ) : null}
+
+      <EventInvestigationModal
+        event={investigatedEvent}
+        onClose={() => setInvestigatedEvent(null)}
+        onStarted={() => {
+          setInvestigatedEvent(null);
+          navigate('agents');
+        }}
+      />
 
       <ViewRouter
         view={viewMode}

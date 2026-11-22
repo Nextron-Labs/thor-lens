@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useId } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import {
   Modal,
   Stack,
@@ -12,10 +12,9 @@ import {
   Text,
   Box,
   Alert,
-  Badge,
   Divider,
 } from '@mantine/core';
-import { IconAlertCircle, IconCloud, IconInfoCircle, IconShield } from '@tabler/icons-react';
+import { IconAlertCircle, IconInfoCircle } from '@tabler/icons-react';
 import {
   getAgentConfig,
   listScenarios,
@@ -25,7 +24,8 @@ import {
 } from '../api/agents';
 import type { AgentConfigResponse, AgentRun, ScenarioInfo } from '../api/types';
 import { costEstimate, formatCount, formatTokenCount, limitsText } from '../utils/agentBudget';
-import { runDestination, type RunDestination } from '../utils/agentDestination';
+import { runDestination } from '../utils/agentDestination';
+import { EvidenceDestination } from './EvidenceDestination';
 
 interface AgentTaskModalProps {
   opened: boolean;
@@ -100,52 +100,6 @@ function totalEstimateText(selected: ScenarioInfo[], runs: AgentRun[]): string |
 
 type ExecutionMode = 'single' | 'multiple';
 
-// Where the run sends the case's evidence: the provider and model, the
-// endpoint's host, whether it is local or cloud, and what is redacted.
-function EvidenceDestination({ destination }: { destination: Extract<RunDestination, { ready: true }> }) {
-  const { provider, model, host, local, redacted, sentAsIs } = destination;
-  const headingId = useId();
-  return (
-    <Box
-      role="group"
-      aria-labelledby={headingId}
-      p="sm"
-      style={{
-        background: local ? 'var(--mantine-color-forensicBlue-light)' : 'var(--mantine-color-orange-light)',
-        borderRadius: 'var(--mantine-radius-sm)',
-      }}
-    >
-      <Group gap={6} mb={6} wrap="nowrap">
-        {local ? <IconShield size={16} /> : <IconCloud size={16} />}
-        <Text id={headingId} size="sm" fw={600}>Where evidence goes</Text>
-      </Group>
-      <Stack gap={4}>
-        <Text size="sm" fw={500}>{`Provider: ${provider}${model ? ` · ${model}` : ''}`}</Text>
-        <Group gap="xs">
-          <Text size="sm">{`Endpoint: ${host}`}</Text>
-          <Badge variant="light" color={local ? 'forensicGreen' : 'orange'} tt="none">
-            {local ? 'Local endpoint' : 'Cloud endpoint'}
-          </Badge>
-        </Group>
-        <Text size="sm">
-          {local
-            ? `Evidence from this case goes to ${host}, on this machine or its private network.`
-            : `Evidence from this case leaves this machine for ${host}.`}
-        </Text>
-        <Text size="sm">
-          {`Redacted: ${redacted.length > 0 ? redacted.join(', ') : 'nothing'}.`
-            + (sentAsIs.length > 0 ? ` Sent as they are: ${sentAsIs.join(', ')}.` : '')}
-        </Text>
-        <Text size="xs" c="dimmed">
-          Local means localhost or a loopback, private or link-local address (127.0.0.0/8, ::1, 10.0.0.0/8,
-          172.16.0.0/12, 192.168.0.0/16, fc00::/7); any other host counts as cloud. Change the provider and
-          redaction in Configure LLM.
-        </Text>
-      </Stack>
-    </Box>
-  );
-}
-
 export function AgentTaskModal({ opened, onClose, onStart, runs = [] }: AgentTaskModalProps) {
   const [scenarios, setScenarios] = useState<ScenarioInfo[]>([]);
   const [scenarioDir, setScenarioDir] = useState<string>('');
@@ -180,7 +134,9 @@ export function AgentTaskModal({ opened, onClose, onStart, runs = [] }: AgentTas
         }),
       ]);
       // Defensive: ensure scenarios is always an array (backend might return null)
-      const loadedScenarios = data.scenarios ?? [];
+      // A scenario that starts from an event is started in that event's
+      // details, which give it the event.
+      const loadedScenarios = (data.scenarios ?? []).filter((scenario) => !scenario.starts_from_event);
       const loadedErrors = data.errors ?? [];
       const loadedDir = data.directory ?? '';
 

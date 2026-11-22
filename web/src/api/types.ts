@@ -1317,6 +1317,35 @@ export interface ScenarioInfo {
   // The budget a run starts with: the declared limits, and the runtime
   // defaults for the others.
   effective_limits?: AgentRunLimits;
+  // The scenario investigates one event: it starts in the details of an
+  // event, not in Start Agent.
+  starts_from_event?: boolean;
+}
+
+// What an AI investigation that starts from an event searches the case for
+// besides the event itself.
+export type EventInvestigationDimensionId = 'folder' | 'user' | 'rule';
+
+export interface EventInvestigationDimension {
+  id: EventInvestigationDimensionId;
+  label: string;
+  // The text the dimension searches the case for; absent when the event has
+  // nothing for it.
+  value?: string;
+  available: boolean;
+}
+
+// GET /api/event/{id}/investigation: what an investigation of the event
+// would do, before it is started.
+export interface EventInvestigation {
+  event_id: string;
+  scenario_path: string;
+  // Whether the service can start it; reason says why not.
+  available: boolean;
+  reason?: string;
+  dimensions: EventInvestigationDimension[];
+  // The most events each dimension contributes.
+  quota: number;
 }
 
 export interface ScenariosResponse {

@@ -1,5 +1,7 @@
 import type {
   AgentRun,
+  EventInvestigation,
+  EventInvestigationDimensionId,
   AgentRunOutcome,
   AgentConfig,
   AgentConfigResponse,
@@ -38,9 +40,14 @@ export async function getAgentRun(runId: string, signal?: AbortSignal): Promise<
 }
 
 // Start a single agent run. A run uses the stored agent configuration; the
-// server refuses a request that brings its own.
+// server refuses a request that brings its own. With seed_event_id the run
+// investigates that event along the dimensions (all the event has when none
+// is named), with the built-in event investigation unless a scenario is
+// named.
 export async function startAgentRun(request: {
-  scenario_path: string;
+  scenario_path?: string;
+  seed_event_id?: string;
+  dimensions?: EventInvestigationDimensionId[];
   dry_run?: boolean;
   max_actions?: number;
 }): Promise<{ run_id: string }> {
@@ -49,6 +56,14 @@ export async function startAgentRun(request: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(request),
   });
+}
+
+// What an investigation that starts from an event would search the case for.
+export async function getEventInvestigation(eventId: string, signal?: AbortSignal): Promise<EventInvestigation> {
+  return fetchJSON<EventInvestigation>(
+    `${API_BASE}/event/${encodeURIComponent(eventId)}/investigation`,
+    { signal, cache: 'no-store' },
+  );
 }
 
 // A scenario of a batch request that did not start.

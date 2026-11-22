@@ -59,6 +59,7 @@ mission: |
 | `deterministic_discovery` | no | Optional bounded, scenario-owned literal discovery policy |
 | `score_shadow` | no | Optional deterministic score-shadow policy |
 | `population_triage` | no | Optional prevalence-first policy for a case with several hosts |
+| `event_investigation` | no | Marks a scenario that starts from one event the analyst chose |
 | `tagging` | no | Optional verdict-to-annotation mapping retained for compatibility |
 | `steps` | do not use for new scenarios | Legacy pipeline schema; validated beside a `mission` but not executed |
 
@@ -185,7 +186,8 @@ shows its tokens without one.
 
 The built-in scenarios set `max_runtime: 240m`, `max_llm_calls: 400` and
 `max_llm_tokens: 3000000` (score-shadow correlation: 600 calls and 4,500,000
-tokens). Their earlier limits were 1080 minutes and 1,080 or 2,700 calls; their
+tokens; the event investigation, which assesses a few dozen events: 20
+minutes, 80 calls and 600,000 tokens). Their earlier limits were 1080 minutes and 1,080 or 2,700 calls; their
 runs on a Windows service case that ended on their own used 195 and
 212 calls, 1.2 and 1.7 million tokens, and 38 and 42 minutes.
 
@@ -260,8 +262,8 @@ it.
 
 This policy changes scenario orchestration, not the ordinary MCP contract:
 interactive and model-issued `search_events` queries remain literal substring
-searches. `deterministic_discovery`, `score_shadow` and `population_triage`
-are mutually exclusive.
+searches. `deterministic_discovery`, `score_shadow`, `population_triage` and
+`event_investigation` are mutually exclusive.
 Use `modules` only when that metadata is guaranteed by every supported input
 format. Legacy Audit Trail records may omit it; the built-in persistence sweep
 therefore relies on exact object types and literal artifact paths instead.
@@ -399,6 +401,56 @@ annotations as deterministic discovery does, and the mission decides what
 justifies one. The seed stage needs the `count_conditions` MCP tool, so a
 `thorlens-agents` run against a THOR Lens server without it fails at that
 stage with an error that names the tool.
+
+## Event investigation
+
+`event_investigation` marks a scenario that does not choose its own starting
+point: a run starts from one event, the seed, which the analyst chooses with
+**Investigate** in the event's details.
+
+```yaml
+event_investigation:
+  quota: 10
+```
+
+| Field | Required | Meaning |
+|---|---:|---|
+| `quota` | no | The most events each dimension adds to the run: 1 to 50, default 10 |
+
+At the start THOR Lens turns the section into a deterministic discovery for
+that one run. Its families are fixed:
+
+| Family | Searches the case for | Quota |
+|---|---|---:|
+| `seed-event` | The object ID of the seed | 1 |
+| `same-folder` | The folder of the seed's file, or of a process's image, with its trailing separator | `quota` |
+| `same-account` | The account the seed names (`owner`, `user`, `run_as_user`, or the owner in `permissions`), without its domain | `quota` |
+| `same-rule` | The names of up to three rules that matched the seed | `quota` |
+
+A dimension is left out when the analyst did not choose it or when the seed
+has nothing for it: a file directly below a drive, the root, or a top-level
+folder has no folder of its own, and `System32`, `SysWOW64`, `/usr/bin` and
+the like hold too much to be a lead; `SYSTEM`, `root`, the service accounts and
+names shorter than four characters are no account; an event without a
+signature match has no rule. The time around the seed is no family: the
+engine reads the events around every candidate as context, as for any
+deterministic discovery.
+
+The searches are the literal substring searches of a deterministic discovery,
+so a common account or folder also brings ordinary events, and the annotation
+boundary is the same: the run may annotate the seed and the events its
+dimensions found, and reads the events around them only as context.
+
+The mission of the file is used as written, followed by a note that names the
+seed by its event ID and the families by their fixed names. No path, account
+or rule name of the event is put into the mission, because the mission is an
+instruction to the model and the event is evidence. A run's scenario name ends
+with `(event <event ID>)`.
+
+A scenario with this section cannot be started on its own, in a batch, or by
+`thorlens-agents run`, and **Start Agent** does not offer it. The built-in
+[`event-investigation.yaml`](built-in/event-investigation.yaml) is the
+scenario **Investigate** uses.
 
 ## Compatibility-only fields
 

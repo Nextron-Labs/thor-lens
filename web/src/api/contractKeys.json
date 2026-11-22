@@ -159,6 +159,20 @@
     "ts",
     "ts_precision"
   ],
+  "EventInvestigation": [
+    "available",
+    "dimensions",
+    "event_id",
+    "quota",
+    "reason",
+    "scenario_path"
+  ],
+  "EventInvestigationDimension": [
+    "available",
+    "id",
+    "label",
+    "value"
+  ],
   "ImportJob": [
     "assessment_source_records",
     "cancel_requested",

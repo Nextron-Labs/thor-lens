@@ -1267,7 +1267,7 @@ empty cases directory there on port `18090` (`THORLENS_E2E_PORT=...` to
 change it), and drives the installed Google Chrome: it imports
 `testdata/standard-log-seeds.jsonl` through the browser importer, filters the
 Timeline, opens the inspector on a row and bookmarks it, and checks the Case
-view, the four built-in scenarios on the Agents page, and the case in
+view, the built-in scenarios on the Agents page, and the case in
 Operations. With Go's build cache warm, it takes about 10 seconds. A failure
 prints the step and what it waited for, and keeps a screenshot and a trace in
 `web/test-results/` and the HTML report in `web/playwright-report/`; open them
@@ -1479,7 +1479,8 @@ Every run has a budget: its scenario's `max_runtime` of active time (pauses do
 not count), `max_llm_calls` requests to the model provider, retries included,
 and `max_llm_tokens` input and output tokens, checked before each request. The
 built-in scenarios allow 240 minutes, 400 calls and 3 million tokens (600 calls
-and 4.5 million tokens for score-shadow correlation); a run that reaches a
+and 4.5 million tokens for score-shadow correlation; 20 minutes, 80 calls and
+600,000 tokens for the investigation of one event); a run that reaches a
 limit ends partial and keeps its work. A run fails at once with the HTTP
 status and the provider's message when the provider refuses the API key, its
 access, or the model, and after five failed model calls in a row. At most four
@@ -1694,7 +1695,7 @@ The local HTTP API has these route groups; the web UI uses most of them:
 | Network ingestion health | `POST /api/ingest/health/acknowledge` (the session-level health causes the analyst saw; see [docs/network-ingestion.md](docs/network-ingestion.md#sender-provenance)) |
 | Case and counts | `GET /api/meta`, `/api/time-kinds`, `/api/hostname-counts`, `/api/filtered-counts` |
 | Buckets | `GET /api/buckets`, `/api/buckets-by-type`, `/api/buckets-by-score` |
-| Events | `GET /api/events`, `GET /api/event/{id}`, `GET /api/event/{id}/process-tree` (the processes of a process event's scan in tree order; `400` for another event), `GET /api/event/{id}/process` (a process's sockets, handles, PE-Sieve findings and memory ranges, and the other objects of the scan that name its image), `GET /api/systems` (the scans of the case, one per scanned system, each with the process event that opens its process tree), `GET /api/system-tree` (`kind=files` or `registry`, `system`: one level of that scan's file or registry tree below `path`, in pages of 2,000 entries, or with `q` the paths that contain it, in pages of 500; `offset` asks for a later page; `scored=1` keeps the entries with a score, `referenced=1` the paths of a file tree that other objects name without a file or MFT entry in the log, `owner` the files and folders one account owns), `GET /api/event/{id}/system-location` (the scan and the tree and path that hold an event; `tree=files` places a process by its image), `GET /api/system-sections` (`system`: the lists that scan has objects for, such as `services`, `connections` or `users`, with the number of objects), `GET /api/system-list` (`system`, `list`: one row for each object with the columns of the list, the highest score first, in pages of 5,000 rows; `offset` asks for a later page; a column with `link` `user` or `path` holds an account or a file path), `GET /api/reference-targets`, and lane-aware `GET /api/case-events` (`actionable`, `needs_review`, `ai_cleared`, or `dismissed`; annotation `types` include `assessment`; `run_id` keeps one agent run's events; a row that Needs review holds for a benign AI verdict on a score of 60 or higher carries `case_lane_reason: "benign_high_score"`) |
+| Events | `GET /api/events`, `GET /api/event/{id}`, `GET /api/event/{id}/process-tree` (the processes of a process event's scan in tree order; `400` for another event), `GET /api/event/{id}/process` (a process's sockets, handles, PE-Sieve findings and memory ranges, and the other objects of the scan that name its image), `GET /api/systems` (the scans of the case, one per scanned system, each with the process event that opens its process tree), `GET /api/system-tree` (`kind=files` or `registry`, `system`: one level of that scan's file or registry tree below `path`, in pages of 2,000 entries, or with `q` the paths that contain it, in pages of 500; `offset` asks for a later page; `scored=1` keeps the entries with a score, `referenced=1` the paths of a file tree that other objects name without a file or MFT entry in the log, `owner` the files and folders one account owns), `GET /api/event/{id}/system-location` (the scan and the tree and path that hold an event; `tree=files` places a process by its image), `GET /api/event/{id}/investigation` (what an AI investigation that starts from the event would search the case for: the `dimensions` `folder`, `user` and `rule`, each with its `value` or `available: false`, the `quota` of events one dimension adds, and `available` with a `reason` when the service cannot start it), `GET /api/system-sections` (`system`: the lists that scan has objects for, such as `services`, `connections` or `users`, with the number of objects), `GET /api/system-list` (`system`, `list`: one row for each object with the columns of the list, the highest score first, in pages of 5,000 rows; `offset` asks for a later page; a column with `link` `user` or `path` holds an account or a file path), `GET /api/reference-targets`, and lane-aware `GET /api/case-events` (`actionable`, `needs_review`, `ai_cleared`, or `dismissed`; annotation `types` include `assessment`; `run_id` keeps one agent run's events; a row that Needs review holds for a benign AI verdict on a score of 60 or higher carries `case_lane_reason: "benign_high_score"`) |
 | Tags and comments | `GET/POST /api/event/{id}/tags`, `DELETE /api/event/{id}/tags/{tag}`, `GET/POST /api/event/{id}/comments`, `DELETE /api/event/{id}/comments/{commentId}`, `POST /api/event/{id}/comments/{commentId}/restore`, `GET/DELETE /api/tags` |
 | Tag merge | `POST /api/tags/merge` (gives the chosen tags one name; see below) |
 | Tag merge Undo | `POST /api/tags/merge/{id}/undo` (reverts that merge) |
@@ -1900,6 +1901,17 @@ worker has not returned yet (a stop records the run as cancelled at once),
 and for a run whose annotations were undone already. The scenario editor's `GET` and `PUT
 /api/agents/scenarios/content` answer `404` for a missing file and `500` when
 the file cannot be read or written.
+
+`POST /api/agents/runs` with `seed_event_id` starts the investigation of one
+event (**Investigate** in the event's details): the built-in
+`built-in/event-investigation.yaml`, or the scenario `scenario_path` names when
+it has an `event_investigation` section. `dimensions` lists what is searched
+besides the event: `folder`, `user`, `rule`. Without the field every dimension
+the event has something for is searched; `[]` investigates the event alone.
+The start answers `404` for an unknown event and `400` for an unknown
+dimension, for `dimensions` without `seed_event_id`, and for a scenario that
+does not start from an event. A scenario that does is refused without
+`seed_event_id`, in a batch, and by the standalone CLI.
 
 A start answers `429` while `--max-agent-runs` runs (default 4) are active,
 and creates no run; the request succeeds unchanged once one has ended. A start

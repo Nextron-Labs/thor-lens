@@ -899,6 +899,36 @@ ctfmon.exe's `/QuitInfo:…`, offers its name from the title as the **Filename**
 The scope-bar views, **Reset table filters**, and **Reveal in timeline** remain
 deliberate resets: they start a new history and show no notice.
 
+### Investigate an event with AI
+
+**Investigate** in the same row of the details starts an AI agent run that is
+about this one event. The dialog shows:
+
+- **Time**, which is always on: the agent reads what happened around the
+  event, and around every event a dimension adds.
+- **Same folder**: up to ten events that name the folder of the event's file,
+  or of a process's image.
+- **Same account**: up to ten events that name the event's account.
+- **Same rule**: up to ten events that one of the event's rules also matched.
+
+Each dimension shows the value it searches the case for. One the event has
+nothing for is disabled and says why: a file directly below a drive or a
+top-level folder has no folder of its own and a system folder such as
+`System32` holds too much, a system account is no lead, and
+an event without a rule match has no rule. With every dimension off the agent
+assesses the event alone, with the time around it.
+
+The service selects these events with literal searches; the model does not
+choose what is searched, and a common account or folder also brings ordinary
+events. The agent may annotate the event and what the dimensions found; the
+events around them are context it reads. The dialog shows **Where evidence
+goes** and offers a **Dry run**, as Start Agent does, and **Start** is
+disabled with the reason when no model provider is set up. After the start
+the Agents page opens with the run, whose name ends with the event's ID; its
+verdicts and comments appear on the events as those of any run. A run is
+limited to 20 minutes, 80 model calls and 600,000 tokens. See
+[agent scenarios](agents/scenarios.md#event-investigation-scenarios).
+
 ## Case review
 
 The Case view is an assessment-aware chronological review rather than the
@@ -1065,6 +1095,12 @@ all their outcomes are loaded again: an analyst's decisions on a run's items
 change its outcome without changing the run. A card's trace panel shows the
 newest entries; **Open full trace** reads, filters, and exports the whole
 trace (see [Investigation trace](agents/trace.md)).
+
+A scenario that starts from one event, such as the built-in **Event
+investigation**, is listed under **Scenarios** and can be edited there, but
+**Start Agent** does not offer it: it starts with **Investigate** in the
+details of an event (see
+[Investigate an event with AI](#investigate-an-event-with-ai)).
 
 See [agent configuration](agents/config.md) and
 [agent scenarios](agents/scenarios.md) for setup and safety details.

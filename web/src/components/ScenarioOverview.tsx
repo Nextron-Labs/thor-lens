@@ -46,10 +46,18 @@ export function ScenarioOverview({ scenario }: { scenario: ScenarioInfo }) {
                 {goalCount} goal{goalCount === 1 ? '' : 's'}
               </Badge>
             ) : null}
+            {scenario.starts_from_event ? (
+              <Badge size="sm" variant="light" color="gray" tt="none">Starts from an event</Badge>
+            ) : null}
           </Group>
           <Text size="sm" c="gray.2">
             {scenario.description || 'This scenario does not include a description.'}
           </Text>
+          {scenario.starts_from_event ? (
+            <Text size="xs" c="dimmed" mt={4}>
+              Start Agent does not offer this scenario: start it with Investigate in the details of an event.
+            </Text>
+          ) : null}
         </Box>
 
         <Box>

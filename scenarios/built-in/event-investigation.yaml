@@ -1,0 +1,61 @@
+version: 1
+id: event-investigation
+name: Event investigation
+description: >
+  Investigate one event that the analyst chose: what happened around it, what
+  else its account did, what else lies in its folder, and where else its
+  rules matched. Start it with Investigate in the details of an event.
+annotation_context: all
+
+# The run starts from the event the analyst chose. The engine selects the
+# candidates itself: the event, and for each dimension up to this many events
+# that name the same folder, the same account or the same rule. The model
+# does not choose what is searched.
+event_investigation:
+  quota: 10
+
+goals:
+  - id: assess-seed
+    description: "Assess the seed event with the events around it in time"
+    success_criteria: "The seed has an assessment that says what happened, when, and how sure the evidence is"
+  - id: assess-dimensions
+    description: "Assess what the same folder, the same account and the same rule show elsewhere in the case"
+    success_criteria: "Each candidate is assessed on its own evidence; a link to the seed is claimed only where the evidence shows one"
+  - id: annotate-findings
+    description: "Annotate only what a human analyst needs to see"
+    success_criteria: "Suspicious or malicious activity has a short factual comment; a run without new annotations is acceptable"
+
+limits:
+  max_runtime: 20m
+  max_steps: 120
+  max_llm_calls: 80
+  max_llm_tokens: 600000
+  max_total_actions: 200
+  max_depth: 2
+  skip_pattern_threshold: 5
+
+mission: |
+  Goal:
+    Help an analyst understand one event, the seed, and what surrounds it.
+    This is a short, focused investigation of that event, not a triage of
+    the case.
+
+  What to work out:
+    - What the seed is and what happened around it in time: what came just
+      before it and just after it, and whether that fits one activity.
+    - What else the account of the seed did, where the candidates show it.
+    - What else lies in the folder of the seed's file: other tools, staging
+      files, web shells, archives, or only ordinary files.
+    - Where else in the case a rule of the seed matched, and whether those
+      matches belong to the same activity or are unrelated.
+
+  How to judge:
+    - Judge every event on its own evidence. Sharing a folder, an account or
+      a rule with the seed is a reason to look, not a finding.
+    - Say plainly when a candidate is ordinary or unrelated, and give it the
+      benign verdict; do not stretch it into a story.
+    - Prefer few, well-founded annotations. A comment says what the event
+      shows, how it relates to the seed if the evidence shows a relation, and
+      why that matters.
+    - Do not broaden the investigation beyond the candidates and their
+      context.

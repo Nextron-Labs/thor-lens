@@ -308,9 +308,10 @@ missing discovery work. A hit whose event the case no longer has is not a failed
 read: it is dropped with a trace entry.
 
 Use `deterministic_discovery` for fixed artifact-family sweeps,
-`score_shadow` for high-score-rooted low-score correlation, and
-`population_triage` for a case with several hosts. A scenario can enable only
-one of them. The built-in
+`score_shadow` for high-score-rooted low-score correlation,
+`population_triage` for a case with several hosts, and `event_investigation`
+for one event an analyst chose. A scenario can enable only one of them. The
+built-in
 [`persistence-sweep.yaml`](../../scenarios/built-in/persistence-sweep.yaml) is
 the complete deterministic-discovery example. It covers the native THOR
 persistence object types as well as bounded Windows Startup, Linux cron/systemd,
@@ -354,6 +355,31 @@ annotation. The built-in
 [`multi-host-outlier-triage.yaml`](../../scenarios/built-in/multi-host-outlier-triage.yaml)
 is the complete example. Field ranges and the classification rules are in the
 [canonical schema](../../scenarios/README.md#population-triage-policy).
+
+## Event-investigation scenarios
+
+The optional `event_investigation` section makes a scenario start from one
+event instead of choosing its own scope. An analyst starts it with
+**Investigate** in the details of an event and chooses the dimensions: the
+same folder, the same account, the same rule. THOR Lens then builds a
+deterministic discovery for that run: the event itself, and for each chosen
+dimension up to `quota` events (default 10) that name the folder of the
+event's file, its account, or one of its rules. The engine reads the events
+around every one of them in time, so "what happened around it" needs no
+dimension.
+
+Everything said above about deterministic discovery holds for such a run: the
+model does not choose what is searched, an empty search is a valid result, and
+only the event and what the dimensions found can be annotated. The values that
+are searched for come from the event, which is evidence; they go into the
+searches and never into the mission, which gets a note with the event's ID
+and the fixed names of the dimensions only.
+
+The built-in
+[`event-investigation.yaml`](../../scenarios/built-in/event-investigation.yaml)
+is short on purpose: 20 minutes, 80 model calls and 600,000 tokens for at most
+31 events. Its section and the rules for each dimension are in the
+[canonical schema](../../scenarios/README.md#event-investigation).
 
 ## View and edit in Agent Management
 
@@ -457,6 +483,15 @@ record (runs of the standalone CLI or another MCP client, and deleted runs)
 are listed under **Runs found only in annotations** in the **All** tab, and
 can be undone there.
 
+### From an event
+
+**Investigate** in the Related row of an event's details starts the built-in
+event investigation for that event. The dialog names the event, what each
+dimension would search for, and which dimensions the event has nothing for;
+it shows **Where evidence goes** as Start Agent does and offers a dry run.
+After the start the Agents page shows the run, whose name ends with the
+event's ID. See [Event-investigation scenarios](#event-investigation-scenarios).
+
 ### Standalone CLI
 
 Start the main server first, then run the optional CLI:
@@ -555,6 +590,8 @@ evidence.
 
 The repository currently includes:
 
+- **Event investigation** for one event an analyst chose, started in that
+  event's details;
 - **Highlights and rabbit hole investigation** for selective deep review;
 - **Multi-host outlier triage** for findings that few hosts of a case show;
 - **Persistence sweep triage** for suspicious persistence mechanisms;
