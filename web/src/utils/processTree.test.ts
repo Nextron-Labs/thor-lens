@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import type { ProcessScan, ProcessTreeNode } from '../api/types';
+import type { ProcessTreeNode, SystemScan } from '../api/types';
 import {
   expandedProcesses,
   filterProcessTree,
   listenPortsLabel,
   processLabel,
   processLineage,
-  processScanLabel,
+  systemLabel,
   unloggedProcessNote,
 } from './processTree';
 
@@ -124,9 +124,9 @@ describe('listenPortsLabel', () => {
   });
 });
 
-describe('processScanLabel', () => {
-  const scan = (key: string, overrides: Partial<ProcessScan>): ProcessScan => (
-    { key, process_count: 1, max_score: 0, event_id: key, ...overrides }
+describe('systemLabel', () => {
+  const scan = (key: string, overrides: Partial<SystemScan>): SystemScan => (
+    { key, rows: 1, process_count: 1, max_score: 0, ...overrides }
   );
 
   it('names a scan by its host, or by its file when THOR named no host', () => {
@@ -135,11 +135,11 @@ describe('processScanLabel', () => {
       scan('b', { source_file: '/cases/in/Win-2025_audit.jsonl.gz' }),
       scan('c', {}),
     ];
-    expect(scans.map((entry) => processScanLabel(entry, scans))).toEqual(['HOST-A', 'Win-2025_audit.jsonl.gz', 'Unnamed scan']);
+    expect(scans.map((entry) => systemLabel(entry, scans))).toEqual(['HOST-A', 'Win-2025_audit.jsonl.gz', 'Unnamed scan']);
   });
 
   it('adds the scan ID when two scans share a host', () => {
     const scans = [scan('a', { hostname: 'HOST-A', scan_id: 'S-1' }), scan('b', { hostname: 'HOST-A', scan_id: 'S-2' })];
-    expect(scans.map((entry) => processScanLabel(entry, scans))).toEqual(['HOST-A · S-1', 'HOST-A · S-2']);
+    expect(scans.map((entry) => systemLabel(entry, scans))).toEqual(['HOST-A · S-1', 'HOST-A · S-2']);
   });
 });

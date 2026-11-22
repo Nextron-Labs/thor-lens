@@ -6,7 +6,7 @@ Without an open case, the launcher offers **Import logs**, **Open case** and
 works on imported files and has no receiver (see
 [Two modes](../README.md#two-modes)). Once a case is open, the persistent
 case header names the **Current case** and switches between **Timeline**,
-**Case**, **Processes**, **Agents**, and **Operations** without leaving or
+**Case**, **System**, **Agents**, and **Operations** without leaving or
 closing that case.
 Its case-name menu has **Switch case…**, which lists the other stored cases,
 the most recently opened first, and closes this case and opens the chosen one
@@ -202,7 +202,7 @@ an MCP client or an agent run while Agents is not open, wait for the refresh
 button.
 
 The page's address holds the open case, the view, the event whose details are
-shown (in the Processes view, the process it shows), the Case view's lane, the section of Operations, and the Timeline's
+shown, the System view's tree and system (`&tree=files&system=…`), the Case view's lane, the section of Operations, and the Timeline's
 filters: the search text, the
 minimum score, the time range and **Show full case**, object types, hosts, tags,
 time kinds and bases, record roles, annotation authors and scan states, for
@@ -608,8 +608,8 @@ started by cmd.exe** that opens the processes its parent started beside it.
 Each row names the process, its PID, its score when it has one, and its owner;
 the command line is the row's tooltip. A row opens that process in the
 details, with **Back to** leading to the process it was opened from, and **Open
-full tree** shows every process of the scan in the [Processes](#processes)
-view, at this process.
+full tree** shows every process of the scan in the [System](#system) view, at
+this process.
 
 The tree is the list of processes that ran when THOR scanned, not a history of
 process starts: a process that had exited is not in it, and `process start`
@@ -660,14 +660,32 @@ itself:
 
 A list holds at most 500 entries and says so when it was cut.
 
-## Processes
+## System
 
-The **Processes** view shows the processes of one scan as a tree: what ran on
-the system when THOR scanned it and which process started which. It opens on
-the scan whose process has the highest score, or, from **Open full tree** or
-with a process open in the details, on that process's scan with its row
-marked. A case with several scans has a list of them above the tree, by host,
-or by file for an audit trail that names no host.
+The **System** view shows one system of the case as trees: the processes
+that ran when THOR scanned it, and its file system and registry as far as the
+log names them. Above the tree, **System** chooses the system, by host, or by
+file for an audit trail that names no host, and **Processes**, **File
+system** and **Registry** choose the tree. A system is one scan: a host that
+was scanned twice is listed twice, with its scan ID. The view opens on the
+system with the highest score; the list is read again each time the view is
+opened, so that a system a receiver added is there.
+
+An entry of a tree opens in the evidence details, where it can be tagged,
+commented and bookmarked as in the Timeline. In the details of an event,
+**System** in the **Related** row leads the other way: it opens this view at
+the event's place, the process in the process tree, the file in its folder,
+the key or value in the registry tree, with the tree expanded down to it. It
+is offered for the events that have such a place.
+
+None of the trees applies the saved exclusion filters or the date window:
+they show what the scan logged about the system.
+
+### Processes
+
+The process tree shows what ran on the system when THOR scanned it and which
+process started which. From **Open full tree**, **System**, or with a process
+open in the details, it shows that process's system with its row marked.
 
 | Column | What it shows |
 |--------|---------------|
@@ -677,9 +695,8 @@ or by file for an audit trail that names no host.
 | **Memory** | The number of PE-Sieve's findings for the process's memory. |
 | **Score** | The score of the process's event. |
 
-A row opens the process in the evidence details, where it can be tagged,
-commented and bookmarked as in the Timeline, and the address then names it
-(`view=processes&event=<event ID>`). The field above the tree filters by
+A row opens the process in the evidence details, and the address then names
+it (`view=system&event=<event ID>`). The field above the tree filters by
 name, path, command line, user, session, PID or listening port (`:443`), and
 **Network**, **Scored** and **Memory findings** keep the processes that
 listen or connect, that THOR scored, and that PE-Sieve reported on; each
@@ -688,13 +705,62 @@ processes that started a match, so that it stays in its place. With the
 focus on a process, **Up** and **Down** move to the next one, and **Left**
 and **Right** collapse and expand it.
 
-The view shows the same snapshot as the process tree, with the same limits:
-it is not a history of process starts, and saved exclusion filters and the
-date window do not apply to it.
+It is the same snapshot as the process tree in the details, with the same
+limits: it is not a history of process starts. THOR writes every running
+process to an audit trail and to a standard log, so this tree is complete in
+both.
+
+### File system and registry
+
+**File system** and **Registry** show the paths that the scan logged, as a
+tree that is read level by level: expanding a folder or key reads what is
+below it.
+
+**These trees hold only what is in the log.** The system can hold files and
+keys that THOR did not log, and the view says so above each tree:
+
+- An audit trail names the files THOR examined, so its file tree is dense. A
+  standard log names the files with findings; its tree is the folders that
+  lead to them.
+- THOR does not log the whole registry in either kind of log. The tree holds
+  the keys and values its modules examined, and the keys of the services.
+  THOR writes a key as the module read it, so the roots are names such as
+  `SOFTWARE`, `SYSTEM`, `ROOT` or a hive's GUID and not the hives of the
+  registry editor.
+
+| Column | What it shows |
+|--------|---------------|
+| **Name**, **Key or value** | The entry, indented below its parent. The arrow expands and collapses it. A Windows path or key is one entry whatever its casing; a Unix path is not. |
+| **Logged as** | The object types THOR logged for the entry itself, such as `file, MFT entry`. Empty for a folder or key that only leads to logged entries. |
+| **Below** | The number of logged paths below the entry. |
+| **Score** | The highest score of the entry's own objects, filled, or, outlined, the highest score below it. |
+
+The file tree places an object by its path when that path is its entity: a
+file, an MFT entry, an AmCache or shim cache entry, a process start, a
+service's image, a scheduled task's file, a jump list entry, a download and
+an antivirus exclusion. A process is in the process tree, and its image has
+its own file object. The registry tree places registry keys and values, and
+a service at its key; a value is the last part of its path.
+
+Choosing an entry opens the object with the highest score that THOR logged
+for it, a file before the MFT entry of the same path; choosing a folder or
+key without an object of its own expands it. **Scored** keeps the entries
+that have a score or hold one that has, which leaves the branches that lead
+to findings. The search field lists the paths that contain its text,
+whatever their level, the highest score first and at most 500; the tree icon
+of a result shows it in the tree. A level shows at most 2,000 entries and
+says how many it has; the search finds the others. **Up**, **Down**, **Left**
+and **Right** work as in the process tree.
+
+Each level is computed from the events when it is asked for; nothing is
+stored for the trees. In a scan with about two million rows the top two
+levels of a file tree take a second or more, a level further down a few
+tenths of a second.
 
 ### Pivots
 
-The inspector's **Location**, **±30 min**, and **Entity** buttons and the right
+The inspector's **Location**, **±30 min**, and **Entity** buttons (**System**
+beside them opens the [System](#system) view instead) and the right
 click's **Show related events** actions replace the filters with what the event
 relates to: its parent path, the 30 minutes on either side of it, or a value of
 it as the search. Saved exclusions stay. A notice names what the pivot shows and

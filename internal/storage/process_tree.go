@@ -104,7 +104,7 @@ type ProcessTree struct {
 	// Truncated reports that the scan has more process rows than one tree
 	// reads, so processes may be missing.
 	Truncated bool
-	// ScanKey names the scan as ProcessScan.Key does.
+	// ScanKey names the scan as SystemScan.Key does.
 	ScanKey string
 }
 

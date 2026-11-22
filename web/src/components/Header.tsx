@@ -14,7 +14,7 @@ import {
 import {
   IconActivity,
   IconArrowsExchange,
-  IconBinaryTree,
+  IconDeviceDesktopSearch,
   IconBriefcase,
   IconChevronDown,
   IconFolderOff,
@@ -35,7 +35,7 @@ import { ToolbarBrand, ToolbarSeparator } from './WindowFrame';
 const VIEWS = [
   { view: 'timeline', label: 'Timeline', Icon: IconListSearch },
   { view: 'case', label: 'Case', Icon: IconBriefcase },
-  { view: 'processes', label: 'Processes', Icon: IconBinaryTree },
+  { view: 'system', label: 'System', Icon: IconDeviceDesktopSearch },
   { view: 'agents', label: 'Agents', Icon: IconRobot },
   { view: 'operations', label: 'Operations', Icon: IconActivity },
 ] as const;
@@ -49,14 +49,14 @@ interface HeaderProps {
   onSettingsClick: () => void;
   onNavigateTimeline: () => void;
   onNavigateCase: () => void;
-  onNavigateProcesses: () => void;
+  onNavigateSystem: () => void;
   onNavigateAgents: () => void;
   onNavigateOperations: () => void;
   onRefreshServiceState?: () => Promise<void>;
   onCloseCase: (caseActivationID: string) => Promise<void>;
   // Closes the case with this activation ID and opens the named case.
   onSwitchCase: (caseActivationID: string, caseName: string) => Promise<void>;
-  currentView?: 'timeline' | 'case' | 'processes' | 'agents' | 'operations';
+  currentView?: 'timeline' | 'case' | 'system' | 'agents' | 'operations';
 }
 
 export function Header({
@@ -66,7 +66,7 @@ export function Header({
   onSettingsClick,
   onNavigateTimeline,
   onNavigateCase,
-  onNavigateProcesses,
+  onNavigateSystem,
   onNavigateAgents,
   onNavigateOperations,
   onRefreshServiceState,
@@ -88,7 +88,7 @@ export function Header({
   const navigate = {
     timeline: onNavigateTimeline,
     case: onNavigateCase,
-    processes: onNavigateProcesses,
+    system: onNavigateSystem,
     agents: onNavigateAgents,
     operations: onNavigateOperations,
   };

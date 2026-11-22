@@ -671,7 +671,67 @@ button.process-tree-row:disabled {
   overflow-y: auto;
 }
 
-/* The Processes view: a toolbar and the process tree of one scan as a table. */
+/* The System view: the system and its trees above the shown tree. */
+.system-view {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  background: var(--mantine-color-dark-7);
+}
+
+.system-view-bar {
+  flex: none;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--mantine-color-dark-5);
+  background: var(--mantine-color-dark-8);
+}
+
+/* A file or registry tree: its limits, and what a path was logged as. */
+.system-tree-limits {
+  flex: none;
+  border-bottom: 1px solid var(--mantine-color-dark-5);
+}
+
+.system-tree-types {
+  width: 26%;
+}
+
+.process-view-table th.system-tree-below,
+.process-view-table td.system-tree-below {
+  width: 13ch;
+}
+
+.system-tree-action {
+  width: 4ch;
+}
+
+.process-view-table td.process-view-name .system-tree-path {
+  font-weight: 400;
+}
+
+button.process-view-open.system-tree-unlogged {
+  font-weight: 400;
+}
+
+button.process-view-open:disabled.system-tree-unlogged {
+  cursor: default;
+  opacity: 1;
+}
+
+.system-tree-error {
+  color: var(--mantine-color-red-4);
+}
+
+.system-tree-inline {
+  display: inline;
+  width: auto;
+  min-height: 0;
+  padding: 0;
+}
+
+/* A tree of a system: a toolbar and the tree as a table. */
 .process-view {
   display: flex;
   min-width: 0;

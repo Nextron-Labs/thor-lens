@@ -1,4 +1,4 @@
-import type { ProcessConnection, ProcessMemoryFinding, ProcessScan, ProcessTreeNode } from '../api/types';
+import type { ProcessConnection, ProcessMemoryFinding, ProcessTreeNode, SystemScan } from '../api/types';
 
 // The processes around the pivot of a process tree: what started it, what it
 // started, and what its parent started beside it.
@@ -119,10 +119,11 @@ export function listenPortsLabel(ports: number[] | undefined, shown = 3): string
   return ports.length > shown ? `${listed} +${ports.length - shown}` : listed;
 }
 
-// What a scan is called in a list of scans: its host, or its file when THOR
-// named no host, and its scan ID when another listed scan has the same name.
-export function processScanLabel(scan: ProcessScan, scans: ProcessScan[]): string {
-  const name = (candidate: ProcessScan) => candidate.hostname || fileName(candidate.source_file) || 'Unnamed scan';
+// What a system is called in a list of systems: its host, or its file when
+// THOR named no host, and its scan ID when another listed scan has the same
+// name.
+export function systemLabel(scan: SystemScan, scans: SystemScan[]): string {
+  const name = (candidate: SystemScan) => candidate.hostname || fileName(candidate.source_file) || 'Unnamed scan';
   const label = name(scan);
   const shared = scans.some((other) => other.key !== scan.key && name(other) === label);
   return shared && scan.scan_id ? `${label} · ${scan.scan_id}` : label;

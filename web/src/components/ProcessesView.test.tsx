@@ -2,7 +2,7 @@
 import { MantineProvider } from '@mantine/core';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { EventDetail, ProcessScan, ProcessTreeNode, ProcessTreeResponse } from '../api/types';
+import type { EventDetail, ProcessTreeNode, ProcessTreeResponse } from '../api/types';
 import { theme } from '../theme';
 import { ProcessesView } from './ProcessesView';
 
@@ -43,18 +43,31 @@ function hostBTree(): ProcessTreeResponse {
   };
 }
 
-const SCANS: ProcessScan[] = [
-  { key: 'host-a|scan-a|', hostname: 'HOST-A', scan_id: 'scan-a', process_count: 4, max_score: 89, event_id: 'a-test' },
-  { key: 'host-b|scan-b|', hostname: 'HOST-B', scan_id: 'scan-b', process_count: 1, max_score: 0, event_id: 'b-init' },
-];
+// The chosen system: its scan key and the process event that opens its tree.
+interface Chosen {
+  key: string;
+  event: string | null;
+}
+const HOST_A: Chosen = { key: 'host-a|scan-a|', event: 'a-test' };
+const HOST_B: Chosen = { key: 'host-b|scan-b|', event: 'b-init' };
 
-let scans: ProcessScan[];
 let requests: string[];
+let onTreeScan: ReturnType<typeof vi.fn<(scanKey: string) => void>>;
 
-function view(focusEventId: string | null, onSelectProcess: (event: EventDetail) => void = () => {}, visit = 0) {
+function view(
+  focusEventId: string | null,
+  onSelectProcess: (event: EventDetail) => void = () => {},
+  system: Chosen = HOST_A,
+) {
   return (
     <MantineProvider theme={theme} defaultColorScheme="dark">
-      <ProcessesView focusEventId={focusEventId} visit={visit} onSelectProcess={onSelectProcess} />
+      <ProcessesView
+        systemKey={system.key}
+        scanEventId={system.event}
+        focusEventId={focusEventId}
+        onSelectProcess={onSelectProcess}
+        onTreeScan={onTreeScan}
+      />
     </MantineProvider>
   );
 }
@@ -91,12 +104,11 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
-  scans = SCANS;
   requests = [];
+  onTreeScan = vi.fn<(scanKey: string) => void>();
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), window.location.origin);
     requests.push(url.pathname);
-    if (url.pathname === '/api/process-scans') return json({ scans, truncated: false });
     const tree = /^\/api\/event\/([^/]+)\/process-tree$/.exec(url.pathname);
     if (tree) {
       if (tree[1].startsWith('a-')) return json(hostATree(tree[1]));
@@ -115,11 +127,11 @@ afterEach(() => {
 });
 
 describe('ProcessesView', () => {
-  it('shows the processes of the scan with the highest score as a tree', async () => {
+  it('shows the processes of the chosen system as a tree', async () => {
     render(view(null));
     await screen.findByRole('table');
 
-    expect(requests).toEqual(['/api/process-scans', '/api/event/a-test/process-tree']);
+    expect(requests).toEqual(['/api/event/a-test/process-tree']);
     expect(tableRows()).toEqual([
       ['explorer.exe', '10', 'HOST-A\\admin', 'Console', '', '', '', ''],
       ['httpd.exe', '20', '', '', '2026-08-03 18:43:25', ':80 :443', '', ''],
@@ -130,7 +142,7 @@ describe('ProcessesView', () => {
     expect(screen.getByText('4 processes · 1 more not logged')).toBeTruthy();
     // A process THOR did not log has no event to open.
     expect(screen.queryByRole('button', { name: 'cmd.exe' })).toBeNull();
-    expect((screen.getByRole('textbox', { name: 'Scan' }) as HTMLInputElement).value).toBe('HOST-A · 4 processes');
+    expect(onTreeScan).not.toHaveBeenCalled();
   });
 
   it('marks the process it is about and opens the event of a chosen one', async () => {
@@ -138,7 +150,7 @@ describe('ProcessesView', () => {
     render(view('a-httpd', onSelectProcess));
     const marked = await screen.findByRole('button', { name: 'httpd.exe' });
 
-    expect(requests).toContain('/api/event/a-httpd/process-tree');
+    expect(requests).toEqual(['/api/event/a-httpd/process-tree']);
     expect(marked.getAttribute('aria-current')).toBe('true');
     expect(screen.getByRole('button', { name: 'test.exe' }).getAttribute('aria-current')).toBeNull();
 
@@ -147,23 +159,35 @@ describe('ProcessesView', () => {
     expect(onSelectProcess.mock.calls[0][0]).toMatchObject({ event_id: 'a-test' });
   });
 
-  it('keeps the tree for a focus inside it and loads the scan of one outside', async () => {
+  it('keeps the tree for a focus inside it and shows the scan of one outside', async () => {
     const { rerender } = render(view('a-httpd'));
     await screen.findByRole('table');
     const trees = () => requests.filter((path) => path.endsWith('/process-tree'));
-    expect(trees()).toEqual(['/api/event/a-httpd/process-tree']);
 
     rerender(view('a-test'));
     await waitFor(() => expect(screen.getByRole('button', { name: 'test.exe' }).getAttribute('aria-current')).toBe('true'));
     expect(trees()).toHaveLength(1);
 
+    // A process of another system: its tree is shown, and the view says
+    // which system that is.
     rerender(view('b-init'));
     await screen.findByRole('button', { name: 'init' });
     expect(trees()).toEqual(['/api/event/a-httpd/process-tree', '/api/event/b-init/process-tree']);
     expect(processNames()).toEqual(['init']);
+    await waitFor(() => expect(onTreeScan).toHaveBeenCalledWith('host-b|scan-b|'));
   });
 
-  it('shows the first scan when its focus is no process', async () => {
+  it('shows the tree of another system when one is chosen, whatever the focus', async () => {
+    const { rerender } = render(view('a-httpd'));
+    await screen.findByRole('table');
+
+    rerender(view('a-httpd', () => {}, HOST_B));
+    await screen.findByRole('button', { name: 'init' });
+    expect(processNames()).toEqual(['init']);
+    expect(onTreeScan).not.toHaveBeenCalled();
+  });
+
+  it('shows the tree of the chosen system when its focus is no process', async () => {
     render(view('file-event'));
     await screen.findByRole('table');
     expect(requests.filter((path) => path.endsWith('/process-tree'))).toEqual([
@@ -219,34 +243,10 @@ describe('ProcessesView', () => {
     expect(document.activeElement).toBe(explorer);
   });
 
-  it('names the scan of a case that has one, without a list to choose from', async () => {
-    scans = [{ key: 'host-a|scan-a|', source_file: 'Win-2025_audit.jsonl.gz', process_count: 4, max_score: 89, event_id: 'a-test' }];
-    render(view(null));
-    await screen.findByRole('table');
-    expect(screen.queryByRole('textbox', { name: 'Scan' })).toBeNull();
-    expect(screen.getByText('Win-2025_audit.jsonl.gz')).toBeTruthy();
-  });
-
-  it('lists the scans again on a later visit and keeps the shown tree', async () => {
-    scans = [SCANS[0]];
-    const { rerender } = render(view(null));
-    await screen.findByRole('table');
-    expect(screen.queryByRole('textbox', { name: 'Scan' })).toBeNull();
-
-    // A receiver added the scan of another host meanwhile.
-    scans = SCANS;
-    rerender(view(null, () => {}, 1));
-    await screen.findByRole('textbox', { name: 'Scan' });
-    expect(requests.filter((path) => path === '/api/process-scans')).toHaveLength(2);
-    expect(requests.filter((path) => path.endsWith('/process-tree'))).toHaveLength(1);
-    expect(processNames()).toContain('test.exe');
-  });
-
-  it('says that a case has no processes', async () => {
-    scans = [];
-    render(view(null));
-    expect(await screen.findByText('This case has no process objects.')).toBeTruthy();
-    expect(requests).toEqual(['/api/process-scans']);
+  it('says that the log of a system has no processes', async () => {
+    render(view(null, () => {}, { key: 'host-c|scan-c|', event: null }));
+    expect(await screen.findByText('The log of this system has no process objects.')).toBeTruthy();
+    expect(requests).toEqual([]);
     expect(screen.queryByRole('table')).toBeNull();
   });
 });

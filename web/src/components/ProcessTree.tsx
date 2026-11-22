@@ -108,7 +108,7 @@ function ProcessRow({
 
 // The process tree of a process event: what started the process, what it
 // started and what ran beside it, from the processes THOR logged in the same
-// scan. A row opens that process's event; the Processes view lists every
+// scan. A row opens that process's event; the System view lists every
 // process of the scan.
 export function ProcessTreeSection({
   eventId,
@@ -117,7 +117,7 @@ export function ProcessTreeSection({
 }: {
   eventId: string;
   onSelectEvent: (event: EventDetail) => void | Promise<void>;
-  // Shows the scan's processes in the Processes view, at this process.
+  // Shows the scan's processes in the System view, at this process.
   // Without it the section has no such button.
   onOpenProcesses?: (eventId: string) => void;
 }) {
@@ -179,7 +179,7 @@ export function ProcessTreeSection({
           variant="subtle"
           color="gray"
           style={{ flexShrink: 0 }}
-          title="Show every process of this scan in the Processes view"
+          title="Show every process of this scan in the System view"
           onClick={() => onOpenProcesses(eventId)}
         >
           Open full tree

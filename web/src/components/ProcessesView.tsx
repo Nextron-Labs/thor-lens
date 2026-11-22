@@ -1,8 +1,8 @@
-import { Badge, Box, Button, Group, Select, Text, TextInput } from '@mantine/core';
+import { Badge, Box, Button, Group, Text, TextInput } from '@mantine/core';
 import { IconChevronDown, IconChevronRight, IconSearch } from '@tabler/icons-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as api from '../api/client';
-import type { EventDetail, ProcessScan, ProcessTreeNode, ProcessTreeResponse } from '../api/types';
+import type { EventDetail, ProcessTreeNode, ProcessTreeResponse } from '../api/types';
 import { isAbortError } from '../utils/abort';
 import { formatUtcDateTime } from '../utils/eventTime';
 import {
@@ -11,15 +11,9 @@ import {
   listenPortsLabel,
   processLabel,
   processRowTitle,
-  processScanLabel,
   type ProcessFlags,
 } from '../utils/processTree';
 import { getThorScoreColor, getThorScoreLabel } from '../utils/thorScore';
-
-type ScansState =
-  | { status: 'loading' }
-  | { status: 'ready'; scans: ProcessScan[]; truncated: boolean }
-  | { status: 'error'; message: string };
 
 // The tree of the scan that the process event `anchor` belongs to.
 type TreeState =
@@ -148,31 +142,35 @@ function ProcessTableRow({
   );
 }
 
-// The processes of one scan as a tree: what ran when THOR scanned, who
-// started what, which process listens or connects, and what PE-Sieve and the
-// signatures found. A row opens the process in the evidence details.
+// The processes of one system's scan as a tree: what ran when THOR scanned,
+// who started what, which process listens or connects, and what PE-Sieve and
+// the signatures found. A row opens the process in the evidence details.
 export function ProcessesView({
+  systemKey,
+  scanEventId,
   focusEventId,
-  visit = 0,
   onSelectProcess,
+  onTreeScan,
 }: {
-  // Counts how often the view was opened. It stays mounted while another
-  // view is shown, and each visit lists the scans again: a receiver adds
-  // scans to an open case.
-  visit?: number;
-  // The process event the view is about: its scan is shown and its row is
-  // marked. Without one the view shows the scan with the highest score.
+  // The key of the chosen system's scan, and the process event that opens
+  // its tree; null for a scan without process objects.
+  systemKey: string | null;
+  scanEventId: string | null;
+  // The process event the view is about: its scan is shown, whatever system
+  // is chosen, and its row is marked.
   focusEventId: string | null;
   // A process was chosen: its event, to show in the evidence details.
   onSelectProcess: (event: EventDetail) => void | Promise<void>;
+  // The shown tree is that of another scan than the chosen system's.
+  onTreeScan: (scanKey: string) => void;
 }) {
-  const [scansState, setScansState] = useState<ScansState>({ status: 'loading' });
   const [treeState, setTreeState] = useState<TreeState | null>(null);
-  // The process event whose scan the analyst asked for, by a focus or by the
-  // scan list, and the one that turned out to open no tree.
+  // The process event the analyst asked for by a focus, and the one that
+  // turned out to open no tree.
   const [chosenAnchor, setChosenAnchor] = useState<string | null>(focusEventId);
   const [rejectedAnchor, setRejectedAnchor] = useState<string | null>(null);
   const [seenFocus, setSeenFocus] = useState(focusEventId);
+  const [seenSystem, setSeenSystem] = useState(systemKey);
   const [query, setQuery] = useState('');
   const [flags, setFlags] = useState<ProcessFlags>({});
   const [collapsed, setCollapsed] = useState<ReadonlySet<number>>(new Set());
@@ -182,35 +180,22 @@ export function ProcessesView({
 
   const tree = treeState?.status === 'ready' ? treeState.tree : null;
 
-  // A new focus outside the shown tree shows its scan. A scan the analyst
-  // picked stays while the focus stays.
+  // A new focus outside the shown tree shows its scan.
   if (focusEventId !== seenFocus) {
     setSeenFocus(focusEventId);
     if (focusEventId && !tree?.nodes.some((node) => node.event_id === focusEventId)) {
       setChosenAnchor(focusEventId);
     }
   }
+  // Another system was chosen: its own tree replaces the one a focus opened.
+  if (systemKey !== seenSystem) {
+    setSeenSystem(systemKey);
+    if (tree?.scan_key !== systemKey) setChosenAnchor(null);
+  }
 
-  useEffect(() => {
-    const controller = new AbortController();
-    api.getProcessScans(controller.signal)
-      .then((listed) => setScansState({ status: 'ready', scans: listed.scans, truncated: listed.truncated }))
-      .catch((error: unknown) => {
-        if (isAbortError(error)) return;
-        // A list that was read stays when a later visit cannot renew it.
-        setScansState((previous) => (previous.status === 'ready' ? previous : {
-          status: 'error',
-          message: error instanceof Error ? error.message : 'The scans could not be listed',
-        }));
-      });
-    return () => controller.abort();
-  }, [visit]);
-
-  const scans = scansState.status === 'ready' ? scansState.scans : null;
-  const firstScanEvent = scans?.[0]?.event_id ?? null;
   // An event that is no process, such as one an address names, opens no
-  // tree: the first scan takes its place.
-  const anchor = chosenAnchor && chosenAnchor !== rejectedAnchor ? chosenAnchor : firstScanEvent;
+  // tree: the chosen system's takes its place.
+  const anchor = chosenAnchor && chosenAnchor !== rejectedAnchor ? chosenAnchor : scanEventId;
 
   useEffect(() => {
     if (!anchor) return;
@@ -231,6 +216,12 @@ export function ProcessesView({
       });
     return () => controller.abort();
   }, [anchor]);
+
+  // A focus can open the tree of another scan than the chosen system's.
+  const shownScanKey = treeState?.status === 'ready' && treeState.anchor === anchor ? treeState.tree.scan_key : null;
+  useEffect(() => {
+    if (shownScanKey && shownScanKey !== systemKey) onTreeScan(shownScanKey);
+  }, [onTreeScan, shownScanKey, systemKey]);
 
   const filtered = useMemo(
     () => filterProcessTree(tree?.nodes ?? [], query, flags),
@@ -309,33 +300,23 @@ export function ProcessesView({
     }
   };
 
-  const scanOptions = useMemo(
-    () => (scans ?? []).map((scan) => ({
-      value: scan.key,
-      label: `${processScanLabel(scan, scans ?? [])} · ${scan.process_count} ${scan.process_count === 1 ? 'process' : 'processes'}`,
-    })),
-    [scans],
-  );
-  const shownScan = scans?.find((scan) => scan.key === tree?.scan_key);
   const loadingTree = Boolean(anchor) && treeState?.anchor !== anchor;
+  const shownTree = anchor ? tree : null;
 
   let body: React.ReactNode;
-  if (scansState.status === 'error' && !tree) {
-    body = <Text size="sm" c="red" role="alert" p="md">{scansState.message}</Text>;
-  } else if (treeState?.status === 'error' && !loadingTree && treeState.anchor === anchor) {
-    body = <Text size="sm" c="red" role="alert" p="md">{treeState.message}</Text>;
-  } else if (!tree) {
-    body = scansState.status === 'ready' && !anchor ? (
+  if (!anchor) {
+    body = (
       <Box p="md" maw={560}>
-        <Text size="sm" fw={600}>This case has no process objects.</Text>
+        <Text size="sm" fw={600}>The log of this system has no process objects.</Text>
         <Text size="sm" c="dimmed" mt={4}>
-          THOR logs the processes that ran during a scan when its process check is on. Import or
-          receive such a log to see its processes here.
+          THOR logs the processes that ran during a scan when its process check is on.
         </Text>
       </Box>
-    ) : (
-      <Text size="sm" c="dimmed" p="md" aria-busy="true">Loading the processes…</Text>
     );
+  } else if (treeState?.status === 'error' && !loadingTree) {
+    body = <Text size="sm" c="red" role="alert" p="md">{treeState.message}</Text>;
+  } else if (!shownTree) {
+    body = <Text size="sm" c="dimmed" p="md" aria-busy="true">Loading the processes…</Text>;
   } else {
     body = (
       <Box className="process-view-scroll" aria-busy={loadingTree || undefined}>
@@ -384,28 +365,6 @@ export function ProcessesView({
   return (
     <Box component="section" className="process-view" aria-label="Processes">
       <Group className="process-view-toolbar" gap="xs" wrap="wrap">
-        {scanOptions.length > 1 ? (
-          <Select
-            size="xs"
-            w={280}
-            aria-label="Scan"
-            data={scanOptions}
-            value={tree?.scan_key ?? null}
-            onChange={(key) => {
-              const scan = scans?.find((candidate) => candidate.key === key);
-              if (scan) setChosenAnchor(scan.event_id);
-            }}
-            searchable
-            allowDeselect={false}
-            placeholder="Choose a scan"
-            nothingFoundMessage="No scan matches"
-            comboboxProps={{ withinPortal: true }}
-          />
-        ) : shownScan ? (
-          <Text size="xs" fw={600} className="process-view-scan" title={shownScan.source_file || shownScan.scan_id}>
-            {processScanLabel(shownScan, scans ?? [])}
-          </Text>
-        ) : null}
         <TextInput
           size="xs"
           className="process-view-filter"
@@ -453,12 +412,6 @@ export function ProcessesView({
       {tree?.truncated ? (
         <Text size="xs" c="dimmed" px="sm" pb={4}>
           This scan has more process rows than one tree reads, so processes may be missing.
-        </Text>
-      ) : null}
-      {scansState.status === 'ready' && scansState.truncated ? (
-        <Text size="xs" c="dimmed" px="sm" pb={4}>
-          The case has more scans with processes than the list holds. Open a process from the
-          Timeline to see its scan.
         </Text>
       ) : null}
       {openError ? <Text size="xs" c="red" role="alert" px="sm" pb={4}>{openError}</Text> : null}

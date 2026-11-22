@@ -747,7 +747,7 @@ export interface ProcessTreeNode {
 export interface ProcessTreeResponse {
   event_id: string;
   pivot_node_id: number;
-  // The key of the scan in GET /api/process-scans.
+  // The key of the scan in GET /api/systems.
   scan_key: string;
   // The processes THOR logged; nodes also holds the unlogged ancestors.
   process_count: number;
@@ -755,9 +755,9 @@ export interface ProcessTreeResponse {
   nodes: ProcessTreeNode[];
 }
 
-// A scan that logged processes. event_id names one of its process events,
-// the one with the highest score, and opens the scan's process tree.
-export interface ProcessScan {
+// One scan of one system: the unit whose processes, files and registry keys
+// the System view shows as trees.
+export interface SystemScan {
   // Names the scan among those of the case; ProcessTreeResponse.scan_key is
   // the key of a tree's scan.
   key: string;
@@ -765,15 +765,66 @@ export interface ProcessScan {
   scan_id?: string;
   // Set when host and scan ID do not identify the scan.
   source_file?: string;
-  process_count: number;
+  rows: number;
   max_score: number;
-  event_id: string;
+  process_count: number;
+  // The process event with the highest score, which opens the scan's process
+  // tree; absent for a scan without process objects.
+  process_event_id?: string;
 }
 
-// GET /api/process-scans.
-export interface ProcessScansResponse {
-  scans: ProcessScan[];
+// GET /api/systems.
+export interface SystemsResponse {
+  systems: SystemScan[];
   truncated: boolean;
+}
+
+// The trees of a system besides its processes.
+export type SystemTreeKind = 'files' | 'registry';
+// What the System view shows of a system.
+export type SystemTreeTab = 'processes' | SystemTreeKind;
+
+// An entry of a file or registry tree: a folder, a file, a key or a value,
+// as far as the log names it. An entry can be an object of its own and the
+// parent of others.
+export interface SystemTreeNode {
+  // The entry's own name; in a search result, its whole path.
+  name: string;
+  // Names the entry in a request for its children.
+  path: string;
+  // The whole path as the log writes it.
+  display_path: string;
+  // The paths below the entry that the scan logged.
+  descendants: number;
+  // The objects THOR logged for the entry itself, their types, their highest
+  // score and the event of the one with the highest score.
+  objects: number;
+  types?: string[];
+  score: number;
+  event_id?: string;
+  // The highest score of the entry and everything below it.
+  max_score: number;
+}
+
+// GET /api/system-tree: the entries below a path, or what a search found.
+export interface SystemTreeResponse {
+  kind: SystemTreeKind;
+  system: string;
+  path: string;
+  search?: string;
+  nodes: SystemTreeNode[];
+  // The entries before the limit; nodes holds fewer when truncated.
+  total: number;
+  truncated: boolean;
+}
+
+// GET /api/event/{id}/system-location: where an event is in the trees of its
+// scan. kind is absent for an event that has no place in a tree.
+export interface SystemLocation {
+  system: string;
+  kind?: SystemTreeTab;
+  path?: string;
+  display_path?: string;
 }
 
 export interface ProcessConnection {

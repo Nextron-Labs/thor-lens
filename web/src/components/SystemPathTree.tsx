@@ -1,0 +1,507 @@
+import { ActionIcon, Badge, Box, Button, Group, Text, TextInput, VisuallyHidden } from '@mantine/core';
+import { useDebouncedValue } from '@mantine/hooks';
+import { IconBinaryTree, IconChevronDown, IconChevronRight, IconSearch } from '@tabler/icons-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as api from '../api/client';
+import type { EventDetail, SystemTreeKind, SystemTreeNode } from '../api/types';
+import { isAbortError } from '../utils/abort';
+import { formatCount } from '../utils/format';
+import {
+  SYSTEM_TREE_ROOT,
+  systemTreeAncestors,
+  systemTreeRows,
+  type SystemTreeLevelState,
+} from '../utils/systemTree';
+import { getThorScoreColor, getThorScoreLabel } from '../utils/thorScore';
+
+// An entry the tree is asked to show: it expands down to it and marks it.
+// Each request has a new token.
+export interface SystemTreeReveal {
+  kind: SystemTreeKind;
+  path: string;
+  displayPath?: string;
+  token: number;
+}
+
+const TEXT: Record<SystemTreeKind, {
+  label: string;
+  placeholder: string;
+  name: string;
+  limits: string;
+  standardLog: string;
+  empty: string;
+}> = {
+  files: {
+    label: 'File system',
+    placeholder: 'Search the paths of this system',
+    name: 'Name',
+    limits: 'Only the files and folders in the log are shown. The system can hold others that THOR did not log.',
+    standardLog: ' A standard log names the files with findings, not every file THOR examined.',
+    empty: 'The log of this system names no file paths.',
+  },
+  registry: {
+    label: 'Registry',
+    placeholder: 'Search the keys and values of this system',
+    name: 'Key or value',
+    limits: 'Only the keys and values in the log are shown. THOR logs those its modules examine, not the whole registry, and writes each key as its module reads it, so the roots are not the hives.',
+    standardLog: ' A standard log names the ones with findings.',
+    empty: 'The log of this system names no registry keys.',
+  },
+};
+
+// The levels of one tree as they were asked for with one setting of Scored.
+// A change of the setting starts a new generation, and an answer for an
+// earlier one is dropped.
+interface Levels {
+  generation: number;
+  map: ReadonlyMap<string, SystemTreeLevelState>;
+}
+
+function ScoreCell({ node }: { node: SystemTreeNode }) {
+  if (node.score > 0) {
+    return (
+      <Badge
+        size="xs"
+        variant="filled"
+        className="process-tree-score"
+        title={getThorScoreLabel(node.score)}
+        style={{ backgroundColor: getThorScoreColor(node.score, 'css'), color: '#000' }}
+      >
+        {Math.round(node.score)}
+      </Badge>
+    );
+  }
+  if (node.max_score > 0) {
+    return (
+      <Badge
+        size="xs"
+        variant="outline"
+        className="process-tree-score"
+        title={`Highest score below: ${getThorScoreLabel(node.max_score)}`}
+        style={{ borderColor: getThorScoreColor(node.max_score, 'css'), color: getThorScoreColor(node.max_score, 'css') }}
+      >
+        {Math.round(node.max_score)}
+      </Badge>
+    );
+  }
+  return null;
+}
+
+// The file system or the registry of one system as a tree, from the paths
+// its scan logged. A level is read when its entry is expanded; the search
+// lists the paths that contain its text, whatever their level.
+export function SystemPathTree({
+  kind,
+  system,
+  reveal,
+  standardLog = false,
+  onSelectEvent,
+}: {
+  kind: SystemTreeKind;
+  // The key of the system's scan. The parent keys the tree by it.
+  system: string;
+  reveal?: SystemTreeReveal | null;
+  standardLog?: boolean;
+  // An entry was chosen: the event of its object with the highest score.
+  onSelectEvent: (event: EventDetail) => void | Promise<void>;
+}) {
+  const text = TEXT[kind];
+  const revealed = reveal?.kind === kind ? reveal : null;
+  const [levels, setLevels] = useState<Levels>({ generation: 0, map: new Map() });
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(
+    () => new Set(revealed ? systemTreeAncestors(kind, revealed.path) : []),
+  );
+  const [selectedPath, setSelectedPath] = useState<string | null>(revealed?.path ?? null);
+  const [pendingReveal, setPendingReveal] = useState(revealed);
+  const [seenToken, setSeenToken] = useState(revealed?.token ?? null);
+  const [query, setQuery] = useState('');
+  const [debouncedQuery] = useDebouncedValue(query, 250);
+  const [scoredOnly, setScoredOnly] = useState(false);
+  const [found, setFound] = useState<{ key: string; state: SystemTreeLevelState } | null>(null);
+  const [openingPath, setOpeningPath] = useState<string | null>(null);
+  const [openError, setOpenError] = useState<string | null>(null);
+  const tableRef = useRef<HTMLTableElement>(null);
+  const inFlight = useRef(new Set<string>());
+
+  // A new request to show an entry: expand down to it, with every entry
+  // shown, and leave the search.
+  if (revealed && revealed.token !== seenToken) {
+    setSeenToken(revealed.token);
+    setPendingReveal(revealed);
+    setSelectedPath(revealed.path);
+    setExpanded((previous) => new Set([...previous, ...systemTreeAncestors(kind, revealed.path)]));
+    setQuery('');
+    if (scoredOnly) {
+      setScoredOnly(false);
+      setLevels((previous) => ({ generation: previous.generation + 1, map: new Map() }));
+    }
+  }
+  // A folder with more entries than one level holds may leave the entry out:
+  // the search finds it then.
+  if (pendingReveal) {
+    const ancestors = systemTreeAncestors(kind, pendingReveal.path);
+    const parent = levels.map.get(ancestors[ancestors.length - 1] ?? SYSTEM_TREE_ROOT);
+    if (parent && parent.status !== 'loading') {
+      setPendingReveal(null);
+      if (
+        parent.status === 'ready'
+        && parent.total > parent.nodes.length
+        && !parent.nodes.some((node) => node.path === pendingReveal.path)
+      ) {
+        setQuery(pendingReveal.displayPath ?? pendingReveal.path);
+      }
+    }
+  }
+
+  // Reads the roots and the level of every expanded entry that is not there.
+  useEffect(() => {
+    const generation = levels.generation;
+    for (const path of [SYSTEM_TREE_ROOT, ...expanded]) {
+      const key = `${generation}|${path}`;
+      if (levels.map.has(path) || inFlight.current.has(key)) continue;
+      inFlight.current.add(key);
+      const settle = (state: SystemTreeLevelState) => {
+        inFlight.current.delete(key);
+        setLevels((previous) => (
+          previous.generation === generation
+            ? { generation, map: new Map(previous.map).set(path, state) }
+            : previous
+        ));
+      };
+      api.getSystemTree({ kind, system, path, scoredOnly })
+        .then((level) => settle({ status: 'ready', nodes: level.nodes, total: level.total }))
+        .catch((error: unknown) => settle({
+          status: 'error',
+          message: error instanceof Error ? error.message : 'The entries could not be loaded',
+        }));
+    }
+  }, [expanded, kind, levels, scoredOnly, system]);
+
+  const search = debouncedQuery.trim();
+  const searchKey = `${scoredOnly}|${search}`;
+  useEffect(() => {
+    if (!search) return;
+    const controller = new AbortController();
+    api.getSystemTree({ kind, system, search, scoredOnly }, controller.signal)
+      .then((level) => setFound({ key: searchKey, state: { status: 'ready', nodes: level.nodes, total: level.total } }))
+      .catch((error: unknown) => {
+        if (isAbortError(error)) return;
+        setFound({
+          key: searchKey,
+          state: { status: 'error', message: error instanceof Error ? error.message : 'The search failed' },
+        });
+      });
+    return () => controller.abort();
+  }, [kind, scoredOnly, search, searchKey, system]);
+
+  const rows = useMemo(() => systemTreeRows(levels.map, expanded), [expanded, levels.map]);
+
+  const toggle = useCallback((path: string) => {
+    setExpanded((previous) => {
+      const next = new Set(previous);
+      if (!next.delete(path)) next.add(path);
+      return next;
+    });
+  }, []);
+
+  const retry = useCallback((path: string) => {
+    setLevels((previous) => {
+      const map = new Map(previous.map);
+      map.delete(path);
+      return { generation: previous.generation, map };
+    });
+  }, []);
+
+  const open = useCallback(async (node: SystemTreeNode) => {
+    if (!node.event_id) return;
+    setOpeningPath(node.path);
+    setOpenError(null);
+    setSelectedPath(node.path);
+    try {
+      await onSelectEvent(await api.getEventDetail(node.event_id));
+    } catch (error) {
+      setOpenError(error instanceof Error ? error.message : 'The entry could not be opened');
+    } finally {
+      setOpeningPath(null);
+    }
+  }, [onSelectEvent]);
+
+  const showInTree = useCallback((node: SystemTreeNode) => {
+    setQuery('');
+    setSelectedPath(node.path);
+    setPendingReveal({ kind, path: node.path, displayPath: node.display_path, token: -1 });
+    setExpanded((previous) => new Set([...previous, ...systemTreeAncestors(kind, node.path)]));
+    if (scoredOnly && !(node.max_score > 0)) {
+      setScoredOnly(false);
+      setLevels((previous) => ({ generation: previous.generation + 1, map: new Map() }));
+    }
+  }, [kind, scoredOnly]);
+
+  const toggleScored = () => {
+    setScoredOnly((previous) => !previous);
+    setLevels((previous) => ({ generation: previous.generation + 1, map: new Map() }));
+  };
+
+  // Brings the marked entry into view once its row is there.
+  const scrolledTo = useRef<string | null>(null);
+  const selectedRef = useCallback((row: HTMLTableRowElement | null) => {
+    const key = `${seenToken}|${selectedPath}`;
+    if (!row || scrolledTo.current === key) return;
+    scrolledTo.current = key;
+    row.scrollIntoView?.({ block: 'center' });
+  }, [seenToken, selectedPath]);
+
+  // Up and Down move between the entries; Left and Right collapse and expand
+  // the one with the focus.
+  const handleKeyDown = (press: React.KeyboardEvent<HTMLTableElement>) => {
+    const button = press.target instanceof HTMLElement
+      ? press.target.closest<HTMLButtonElement>('button[data-tree-path]')
+      : null;
+    if (!button || press.altKey || press.ctrlKey || press.metaKey) return;
+    if (press.key === 'ArrowDown' || press.key === 'ArrowUp') {
+      const buttons = Array.from(
+        tableRef.current?.querySelectorAll<HTMLButtonElement>('button[data-tree-path]') ?? [],
+      );
+      const next = buttons[buttons.indexOf(button) + (press.key === 'ArrowDown' ? 1 : -1)];
+      if (next) {
+        press.preventDefault();
+        next.focus();
+      }
+      return;
+    }
+    if (press.key !== 'ArrowLeft' && press.key !== 'ArrowRight') return;
+    const path = button.dataset.treePath ?? '';
+    if (button.dataset.treeParent !== 'true') return;
+    if (expanded.has(path) === (press.key === 'ArrowLeft')) {
+      press.preventDefault();
+      toggle(path);
+    }
+  };
+
+  const typesCell = (node: SystemTreeNode) => node.types?.join(', ') ?? '';
+
+  let body: React.ReactNode;
+  if (search) {
+    const state = found?.key === searchKey ? found.state : null;
+    if (!state) {
+      body = <Text size="sm" c="dimmed" p="md" aria-busy="true">Searching…</Text>;
+    } else if (state.status === 'error') {
+      body = <Text size="sm" c="red" role="alert" p="md">{state.message}</Text>;
+    } else if (state.status === 'ready' && state.nodes.length === 0) {
+      body = <Text size="sm" c="dimmed" p="md">No path of this system contains “{search}”.</Text>;
+    } else if (state.status === 'ready') {
+      body = (
+        <Box className="process-view-scroll">
+          <table ref={tableRef} className="process-view-table system-tree-table" onKeyDown={handleKeyDown}>
+            <thead>
+              <tr>
+                <th scope="col" className="process-view-name">Path</th>
+                <th scope="col" className="system-tree-types">Logged as</th>
+                <th scope="col" className="process-view-score">Score</th>
+                <th scope="col" className="system-tree-action"><VisuallyHidden>Show in tree</VisuallyHidden></th>
+              </tr>
+            </thead>
+            <tbody>
+              {state.nodes.map((node) => (
+                <tr
+                  key={node.path}
+                  className={`process-view-row process-view-row--linked${node.path === selectedPath ? ' process-view-row--selected' : ''}`}
+                  title={node.display_path}
+                  onClick={openingPath ? undefined : () => void open(node)}
+                >
+                  <td className="process-view-name">
+                    <button
+                      type="button"
+                      className="process-view-open system-tree-path"
+                      data-tree-path={node.path}
+                      aria-current={node.path === selectedPath ? 'true' : undefined}
+                      disabled={openingPath === node.path}
+                      onClick={(click) => {
+                        click.stopPropagation();
+                        void open(node);
+                      }}
+                    >
+                      {node.display_path}
+                    </button>
+                  </td>
+                  <td className="system-tree-types">{typesCell(node)}</td>
+                  <td className="process-view-score"><ScoreCell node={node} /></td>
+                  <td className="system-tree-action">
+                    <ActionIcon
+                      size="xs"
+                      variant="subtle"
+                      color="gray"
+                      aria-label={`Show ${node.display_path} in the tree`}
+                      title="Show in the tree"
+                      onClick={(click) => {
+                        click.stopPropagation();
+                        showInTree(node);
+                      }}
+                    >
+                      <IconBinaryTree size={13} />
+                    </ActionIcon>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {state.total > state.nodes.length ? (
+            <Text size="xs" c="dimmed" p="sm">
+              The {formatCount(state.nodes.length)} paths with the highest score of {formatCount(state.total)} that
+              match. A longer search text narrows them.
+            </Text>
+          ) : null}
+        </Box>
+      );
+    }
+  } else if (rows.length === 0) {
+    body = (
+      <Text size="sm" c="dimmed" p="md">
+        {scoredOnly ? 'No entry of this tree has a score.' : text.empty}
+      </Text>
+    );
+  } else {
+    body = (
+      <Box className="process-view-scroll">
+        <table ref={tableRef} className="process-view-table system-tree-table" onKeyDown={handleKeyDown}>
+          <thead>
+            <tr>
+              <th scope="col" className="process-view-name">{text.name}</th>
+              <th scope="col" className="system-tree-types">Logged as</th>
+              <th
+                scope="col"
+                className="process-view-number system-tree-below"
+                title="The paths below the entry that the log names"
+              >
+                Below
+              </th>
+              <th scope="col" className="process-view-score">Score</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => {
+              const indent = { paddingLeft: 6 + row.depth * 14 };
+              if (row.kind === 'loading') {
+                return (
+                  <tr key={`loading:${row.parent}`} className="process-view-row">
+                    <td colSpan={4} style={indent} aria-busy="true">Loading…</td>
+                  </tr>
+                );
+              }
+              if (row.kind === 'error') {
+                return (
+                  <tr key={`error:${row.parent}`} className="process-view-row">
+                    <td colSpan={4} style={indent} role="alert">
+                      <span className="system-tree-error">{row.message}</span>{' '}
+                      <button type="button" className="process-tree-more system-tree-inline" onClick={() => retry(row.parent)}>
+                        Try again
+                      </button>
+                    </td>
+                  </tr>
+                );
+              }
+              if (row.kind === 'more') {
+                return (
+                  <tr key={`more:${row.parent}`} className="process-view-row">
+                    <td colSpan={4} style={indent}>
+                      The first {formatCount(row.shown)} of {formatCount(row.total)} entries. The search finds the others.
+                    </td>
+                  </tr>
+                );
+              }
+              const { node } = row;
+              const parent = node.descendants > 0;
+              const selected = node.path === selectedPath;
+              const linked = Boolean(node.event_id);
+              const activate = linked ? () => void open(node) : parent ? () => toggle(node.path) : undefined;
+              return (
+                <tr
+                  key={node.path}
+                  ref={selected ? selectedRef : undefined}
+                  className={[
+                    'process-view-row',
+                    activate ? 'process-view-row--linked' : '',
+                    selected ? 'process-view-row--selected' : '',
+                  ].filter(Boolean).join(' ')}
+                  title={node.display_path}
+                  onClick={openingPath ? undefined : activate}
+                >
+                  <td className="process-view-name" style={indent}>
+                    {parent ? (
+                      <button
+                        type="button"
+                        className="process-view-toggle"
+                        aria-expanded={row.expanded}
+                        aria-label={`${row.expanded ? 'Collapse' : 'Expand'} ${node.name}`}
+                        onClick={(click) => {
+                          click.stopPropagation();
+                          toggle(node.path);
+                        }}
+                      >
+                        {row.expanded ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
+                      </button>
+                    ) : (
+                      <span className="process-view-toggle" aria-hidden="true" />
+                    )}
+                    <button
+                      type="button"
+                      className={`process-view-open${linked ? '' : ' system-tree-unlogged'}`}
+                      data-tree-path={node.path}
+                      data-tree-parent={parent}
+                      aria-current={selected ? 'true' : undefined}
+                      aria-busy={openingPath === node.path || undefined}
+                      disabled={openingPath === node.path || !activate}
+                      onClick={(click) => {
+                        click.stopPropagation();
+                        activate?.();
+                      }}
+                    >
+                      {node.name}
+                    </button>
+                  </td>
+                  <td className="system-tree-types">{typesCell(node)}</td>
+                  <td className="process-view-number system-tree-below">
+                    {parent ? formatCount(node.descendants) : ''}
+                  </td>
+                  <td className="process-view-score"><ScoreCell node={node} /></td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </Box>
+    );
+  }
+
+  return (
+    <Box component="section" className="process-view" aria-label={text.label}>
+      <Group className="process-view-toolbar" gap="xs" wrap="wrap">
+        <TextInput
+          size="xs"
+          className="process-view-filter"
+          value={query}
+          onChange={(change) => setQuery(change.currentTarget.value)}
+          placeholder={text.placeholder}
+          aria-label={text.placeholder}
+          leftSection={<IconSearch size={14} />}
+        />
+        <Button
+          size="xs"
+          variant={scoredOnly ? 'light' : 'subtle'}
+          color={scoredOnly ? 'forensicBlue' : 'gray'}
+          title="Keep the entries that have a score, or hold one that has"
+          aria-pressed={scoredOnly}
+          onClick={toggleScored}
+        >
+          Scored
+        </Button>
+      </Group>
+      <Text size="xs" c="dimmed" px="sm" py={5} className="system-tree-limits">
+        {text.limits}
+        {standardLog ? text.standardLog : ''}
+      </Text>
+      {openError ? <Text size="xs" c="red" role="alert" px="sm" pb={4}>{openError}</Text> : null}
+      {body}
+    </Box>
+  );
+}

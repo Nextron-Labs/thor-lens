@@ -14,7 +14,7 @@ import (
 type processTreeResponse struct {
 	EventID     string `json:"event_id"`
 	PivotNodeID int    `json:"pivot_node_id"`
-	// ScanKey is the key of the scan in GET /api/process-scans.
+	// ScanKey is the key of the scan in GET /api/systems.
 	ScanKey string `json:"scan_key"`
 	// ProcessCount counts the processes THOR logged; nodes also holds the
 	// ancestors known only from a child's parent_info or tree field.
@@ -56,27 +56,6 @@ func (h *APIHandler) HandleProcessTree(w http.ResponseWriter, r *http.Request) {
 		Truncated:    tree.Truncated,
 		Nodes:        tree.Nodes,
 	})
-}
-
-// processScansResponse lists the scans that logged processes. event_id of a
-// scan opens its process tree.
-type processScansResponse struct {
-	Scans []storage.ProcessScan `json:"scans"`
-	// Truncated reports that the case has more such scans than are listed.
-	Truncated bool `json:"truncated"`
-}
-
-// HandleProcessScans returns the scans whose processes the Processes view
-// can show.
-func (h *APIHandler) HandleProcessScans(w http.ResponseWriter, r *http.Request) {
-	scans, truncated, err := h.query.ListProcessScansContext(r.Context())
-	if err != nil {
-		if !requestCancelled(w, r) {
-			writeInternalError(w, r, "Failed to list the scans with processes", err)
-		}
-		return
-	}
-	writeJSON(w, &processScansResponse{Scans: scans, Truncated: truncated})
 }
 
 // HandleProcessDetail returns what THOR recorded about the process of a

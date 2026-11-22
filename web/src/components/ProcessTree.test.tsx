@@ -166,14 +166,14 @@ describe('ProcessTreeSection', () => {
     expect(requests).toEqual(['/api/event/event-test/process-tree', '/api/event/event-cmd']);
   });
 
-  it('opens the scan in the Processes view at the process', async () => {
+  it('opens the scan in the System view at the process', async () => {
     const onOpenProcesses = vi.fn();
     renderSection(() => {}, onOpenProcesses);
     fireEvent.click(await screen.findByRole('button', { name: 'Open full tree' }));
     expect(onOpenProcesses).toHaveBeenCalledWith('event-test');
   });
 
-  it('has no button for the Processes view where that view is already shown', async () => {
+  it('has no button where the process tree of the System view is already shown', async () => {
     renderSection();
     await screen.findByRole('list');
     expect(screen.queryByRole('button', { name: 'Open full tree' })).toBeNull();

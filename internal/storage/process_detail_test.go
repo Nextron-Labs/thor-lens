@@ -123,7 +123,7 @@ func TestBuildProcessTreeGivesANodeItsNetworkAndMemoryFacts(t *testing.T) {
 	}
 }
 
-func TestProcessScansAndRelatedObjectsStayInOneScan(t *testing.T) {
+func TestSystemsAndRelatedObjectsStayInOneScan(t *testing.T) {
 	caseDir := t.TempDir()
 	writer, err := NewParquetWriter(filepath.Join(caseDir, "events"))
 	if err != nil {
@@ -167,24 +167,25 @@ func TestProcessScansAndRelatedObjectsStayInOneScan(t *testing.T) {
 	}
 	defer engine.Close()
 
-	scans, truncated, err := engine.ListProcessScansContext(t.Context())
+	systems, truncated, err := engine.ListSystemsContext(t.Context())
 	if err != nil || truncated {
-		t.Fatalf("ListProcessScansContext() = truncated %t, error %v", truncated, err)
+		t.Fatalf("ListSystemsContext() = truncated %t, error %v", truncated, err)
 	}
-	// The highest process score first; the anchor is that process's start row.
-	wantScans := []ProcessScan{
-		{Key: "host-a|scan-a|", Hostname: "Host-A", ScanID: "scan-a", ProcessCount: 2, MaxScore: 75, EventID: "a-httpd-created"},
-		{Key: "host-b|scan-b|", Hostname: "host-b", ScanID: "scan-b", ProcessCount: 1, MaxScore: 40, EventID: "b-httpd"},
-		{Key: "||c_audit.jsonl", SourceFile: "c_audit.jsonl", ProcessCount: 1, MaxScore: 0, EventID: "c-proc"},
+	// The highest score first; the process event is the start row of the
+	// process with the highest score.
+	wantSystems := []SystemScan{
+		{Key: "host-a|scan-a|", Hostname: "Host-A", ScanID: "scan-a", Rows: 9, MaxScore: 99, ProcessCount: 2, ProcessEventID: "a-httpd-created"},
+		{Key: "host-b|scan-b|", Hostname: "host-b", ScanID: "scan-b", Rows: 2, MaxScore: 95, ProcessCount: 1, ProcessEventID: "b-httpd"},
+		{Key: "||c_audit.jsonl", SourceFile: "c_audit.jsonl", Rows: 1, MaxScore: 0, ProcessCount: 1, ProcessEventID: "c-proc"},
 	}
-	if !reflect.DeepEqual(scans, wantScans) {
-		t.Fatalf("scans = %+v\nwant   %+v", scans, wantScans)
+	if !reflect.DeepEqual(systems, wantSystems) {
+		t.Fatalf("systems = %+v\nwant    %+v", systems, wantSystems)
 	}
 	// A tree names its scan by the same key, whichever row opens it.
-	for _, scan := range scans {
-		tree, err := engine.GetProcessTreeContext(t.Context(), scan.EventID)
-		if err != nil || tree.ScanKey != scan.Key {
-			t.Fatalf("tree of %q: scan key %q, error %v", scan.Key, tree.ScanKey, err)
+	for _, system := range systems {
+		tree, err := engine.GetProcessTreeContext(t.Context(), system.ProcessEventID)
+		if err != nil || tree.ScanKey != system.Key {
+			t.Fatalf("tree of %q: scan key %q, error %v", system.Key, tree.ScanKey, err)
 		}
 	}
 

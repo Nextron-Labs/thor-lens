@@ -26,7 +26,8 @@ import { EvidenceScopeBar } from './components/EvidenceScopeBar';
 import { ExclusionConfirmModal, type ExclusionRequest } from './components/ExclusionConfirmModal';
 import { PageShell, type UndoNotice } from './components/PageShell';
 import { ServiceOperationsView } from './components/ServiceOperationsView';
-import { ProcessesView } from './components/ProcessesView';
+import type { SystemTreeReveal } from './components/SystemPathTree';
+import { SystemView } from './components/SystemView';
 import { ViewRouter, WhileShown } from './components/ViewRouter';
 import { RoleAlert } from './components/RoleAlert';
 import * as api from './api/client';
@@ -36,6 +37,7 @@ import type {
   CaseLane,
   Comment,
   EventDetail,
+  SystemTreeTab,
   EventSummary,
   MCPInfo,
   ServerAppState,
@@ -70,7 +72,7 @@ import {
 } from './utils/urlState';
 import { DEFAULT_OPERATIONS_TAB, type OperationsTab } from './utils/operationsTabs';
 
-export type ViewMode = 'timeline' | 'case' | 'processes' | 'agents' | 'operations';
+export type ViewMode = 'timeline' | 'case' | 'system' | 'agents' | 'operations';
 
 type TimelineSelectionSnapshot = {
   from: string | null;
@@ -227,18 +229,22 @@ function App({
   );
   const timelineShown = viewMode === 'timeline';
   const caseShown = viewMode === 'case';
-  const processesShown = viewMode === 'processes';
-  // The process event the Processes view is about: its scan is shown and
-  // its row is marked. An address that opens the view names it as its event.
+  const systemShown = viewMode === 'system';
+  // What the System view shows: the tree, the system (null: the one with the
+  // highest score), the process event its process tree is about, and the
+  // entry its file or registry tree is asked to show.
+  const [systemTree, setSystemTree] = useState<SystemTreeTab>(initialUrlState?.systemTree ?? 'processes');
+  const [systemKey, setSystemKey] = useState<string | null>(initialUrlState?.systemKey ?? null);
   const [processFocusId, setProcessFocusId] = useState<string | null>(
-    initialUrlState?.view === 'processes' ? initialUrlState.eventId : null,
+    initialUrlState?.view === 'system' ? initialUrlState.eventId : null,
   );
-  // Each time the Processes view is opened it lists the scans again.
-  const [processesVisit, setProcessesVisit] = useState(0);
-  const [processesWereShown, setProcessesWereShown] = useState(processesShown);
-  if (processesShown !== processesWereShown) {
-    setProcessesWereShown(processesShown);
-    if (processesShown) setProcessesVisit((visit) => visit + 1);
+  const [systemReveal, setSystemReveal] = useState<SystemTreeReveal | null>(null);
+  // Each time the System view is opened it lists the systems again.
+  const [systemVisit, setSystemVisit] = useState(0);
+  const [systemWasShown, setSystemWasShown] = useState(systemShown);
+  if (systemShown !== systemWasShown) {
+    setSystemWasShown(systemShown);
+    if (systemShown) setSystemVisit((visit) => visit + 1);
   }
   const compactLayout = useMediaQuery('(max-width: 68.75em)') ?? false;
   // From this width the histogram's controls stay on one row beside the details
@@ -420,6 +426,8 @@ function App({
     eventId: addressedEventId ?? (showDetailPanel ? selectedEvent?.event_id ?? null : null),
     lane: caseLane,
     operationsTab,
+    systemTree,
+    systemKey,
     filters: { ...filters, search: debouncedSearch },
     fullCase: forceIncludeOutliers,
   }), [
@@ -432,6 +440,8 @@ function App({
     operationsTab,
     selectedEvent?.event_id,
     showDetailPanel,
+    systemKey,
+    systemTree,
     viewMode,
   ]), (search) => showAddressRef.current(search));
 
@@ -646,11 +656,12 @@ function App({
   }, [compactLayout]);
 
   // Opening the Case view from another view closes the evidence details.
-  // The Processes view opens at the process whose details are shown.
+  // The System view's process tree is about the process whose details are
+  // shown.
   const navigate = useCallback((view: ViewMode) => {
     requestHistoryEntry();
     if (view === 'case' && viewMode !== 'case') setShowDetailPanel(false);
-    if (view === 'processes' && viewMode !== 'processes' && showDetailPanel) {
+    if (view === 'system' && viewMode !== 'system' && showDetailPanel) {
       const shown = inspectedEvent ?? selectedEvent;
       if (shown?.object_type.trim().toLowerCase() === 'process') setProcessFocusId(shown.event_id);
     }
@@ -659,10 +670,48 @@ function App({
   // Open full tree in the details of a process.
   const openProcesses = useCallback((eventId: string) => {
     setProcessFocusId(eventId);
+    setSystemTree('processes');
     requestHistoryEntry();
-    setViewMode('processes');
+    setViewMode('system');
   }, [requestHistoryEntry]);
-  // A row of the Processes view: its event opens in the details.
+  // System in the details: the System view at the event's place in the
+  // process, file or registry tree of its scan.
+  const systemRevealToken = useRef(0);
+  const openInSystem = useCallback(async (event: EventDetail) => {
+    try {
+      const location = await api.getSystemLocation(event.event_id);
+      if (!location.kind) {
+        setNotice({ id: Date.now(), message: 'This event has no place in the process, file system or registry tree of its system.' });
+        return;
+      }
+      requestHistoryEntry();
+      setSystemKey(location.system);
+      setSystemTree(location.kind);
+      if (location.kind === 'processes') {
+        setProcessFocusId(event.event_id);
+      } else if (location.path) {
+        systemRevealToken.current += 1;
+        setSystemReveal({
+          kind: location.kind,
+          path: location.path,
+          displayPath: location.display_path,
+          token: systemRevealToken.current,
+        });
+      }
+      setViewMode('system');
+    } catch (error) {
+      setNotice({
+        id: Date.now(),
+        message: error instanceof Error ? error.message : 'The event could not be located in its system.',
+      });
+    }
+  }, [requestHistoryEntry]);
+  // A tree of a system is a place an analyst returns to with Back.
+  const showSystemTree = useCallback((tree: SystemTreeTab) => {
+    requestHistoryEntry();
+    setSystemTree(tree);
+  }, [requestHistoryEntry]);
+  // A row of the process tree: its event opens in the details.
   const selectProcess = useCallback((event: EventDetail) => {
     setProcessFocusId(event.event_id);
     selectEvent(event);
@@ -744,7 +793,11 @@ function App({
       return;
     }
     setViewMode(address.view ?? initialView);
-    if (address.view === 'processes' && address.eventId) setProcessFocusId(address.eventId);
+    if (address.view === 'system') {
+      if (address.eventId) setProcessFocusId(address.eventId);
+      setSystemTree(address.systemTree ?? 'processes');
+      if (address.systemKey) setSystemKey(address.systemKey);
+    }
     setCaseLane(address.lane ?? DEFAULT_CASE_LANE);
     setOperationsTab(address.operationsTab ?? DEFAULT_OPERATIONS_TAB);
     const shownFilters = filterParams({ ...filters, search: debouncedSearch }, forceIncludeOutliers).toString();
@@ -767,7 +820,7 @@ function App({
   }, [showAddress]);
 
   // The title names the shown event, the view and the case.
-  const titledEvent = (timelineShown || caseShown || processesShown) && showDetailPanel ? selectedEvent : null;
+  const titledEvent = (timelineShown || caseShown || systemShown) && showDetailPanel ? selectedEvent : null;
   const title = documentTitle(viewMode, activeCaseName, titledEvent && (titledEvent.title || titledEvent.entity));
   useEffect(() => {
     document.title = title;
@@ -1696,7 +1749,8 @@ function App({
       onBack={inspectorParent ? inspectPreviousEvent : undefined}
       onRevealInTimeline={inspectorParent ? revealInspectedEvent : undefined}
       onSelectRelatedEvent={inspectRelatedEvent}
-      onOpenProcesses={processesShown ? undefined : openProcesses}
+      onOpenProcesses={systemShown && systemTree === 'processes' ? undefined : openProcesses}
+      onShowInSystem={() => void openInSystem(inspectedEvent)}
       onOpenContextMenu={(event, position) => openContextMenu(event, position.x, position.y)}
     />
   ) : undefined;
@@ -1737,7 +1791,7 @@ function App({
     onDismissUndo: () => setUndoNotice(null),
   };
 
-  const detailsShown = timelineShown || caseShown || processesShown;
+  const detailsShown = timelineShown || caseShown || systemShown;
   const filtersDrawerShown = compactLayout && timelineShown && filtersDrawerOpen;
 
   const timelineHistogram = <WhileShown shown={timelineShown}>{histogramPanel}</WhileShown>;
@@ -1808,19 +1862,30 @@ function App({
     />
   );
 
-  const processesPanel = (
-    <WhileShown shown={processesShown}>
-      <ProcessesView focusEventId={processFocusId} visit={processesVisit} onSelectProcess={selectProcess} />
+  const systemPanel = (
+    <WhileShown shown={systemShown}>
+      <SystemView
+        tree={systemTree}
+        onTreeChange={showSystemTree}
+        systemKey={systemKey}
+        onSystemChange={setSystemKey}
+        focusEventId={processFocusId}
+        reveal={systemReveal}
+        visit={systemVisit}
+        standardLog={standardLog}
+        onSelectProcess={selectProcess}
+        onSelectEvent={selectEvent}
+      />
     </WhileShown>
   );
-  const processesView = compactLayout ? (
+  const systemView = compactLayout ? (
     <Box style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
-      {processesPanel}
+      {systemPanel}
     </Box>
   ) : (
     <ResizableLayout
-      centerPanel={processesPanel}
-      rightPanel={processesShown ? rightPanel : undefined}
+      centerPanel={systemPanel}
+      rightPanel={systemShown ? rightPanel : undefined}
       rightPanelLabel="Evidence details"
       defaultRightWidth={430}
       minRightWidth={340}
@@ -1851,7 +1916,7 @@ function App({
         view={viewMode}
         timeline={timelineView}
         caseView={caseView}
-        processes={processesView}
+        system={systemView}
         agents={(
           <AgentManagementPage
             onAnnotationsChanged={handleAgentAnnotationsChanged}

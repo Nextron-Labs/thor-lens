@@ -103,7 +103,7 @@ that a workstation.
 - [`docs/product-vision.md`](docs/product-vision.md) explains the investigative
   model and evidence-first design.
 - [`docs/timeline-ui.md`](docs/timeline-ui.md) explains setup, Timeline, Case,
-  Processes, Agent Management, and keyboard controls.
+  System, Agent Management, and keyboard controls.
 - [`docs/network-ingestion.md`](docs/network-ingestion.md) covers direct THOR
   reception, completeness, cleanup, and finalization.
 - [`docs/MCP.md`](docs/MCP.md) is the complete MCP transport, remote-access, and tool reference.
@@ -1393,8 +1393,8 @@ lock are covered under
 The web UI is organized around analyst review workflows:
 
 - Start page for browser imports and opening or permanently deleting saved cases.
-- Header with case metadata, a case-name menu with **Switch case…** and **Close case…**, and navigation between Timeline, Case, Processes, Agents, and Operations.
-- Processes view with the process tree of a scan: who started what, listening ports and remote connections, PE-Sieve findings and scores, with the process's sockets, handles, memory ranges and the other objects of its image in the details.
+- Header with case metadata, a case-name menu with **Switch case…** and **Close case…**, and navigation between Timeline, Case, System, Agents, and Operations.
+- System view with one system as trees: its process tree (who started what, listening ports and remote connections, PE-Sieve findings and scores), and its file system and registry as far as the log names them, each read level by level, with a search and a jump from an event to its place in the tree. A process's sockets, handles, memory ranges and the other objects of its image are in the details.
 - Histogram with count and score modes, a selected-versus-total baseline, stable host accents, active-filter parity, brush selection, bucket zooming, and date presets.
 - Filter panel for object types, time kinds and bases, assessment versus scan activity, detection-bearing evidence, counted hostnames, search, scores, annotations, and exclusions.
 - Evidence table with resizable columns, multi-host visibility, observation-time sorting, source provenance, and infinite scrolling.
@@ -1694,7 +1694,7 @@ The local HTTP API has these route groups; the web UI uses most of them:
 | Network ingestion health | `POST /api/ingest/health/acknowledge` (the session-level health causes the analyst saw; see [docs/network-ingestion.md](docs/network-ingestion.md#sender-provenance)) |
 | Case and counts | `GET /api/meta`, `/api/time-kinds`, `/api/hostname-counts`, `/api/filtered-counts` |
 | Buckets | `GET /api/buckets`, `/api/buckets-by-type`, `/api/buckets-by-score` |
-| Events | `GET /api/events`, `GET /api/event/{id}`, `GET /api/event/{id}/process-tree` (the processes of a process event's scan in tree order; `400` for another event), `GET /api/event/{id}/process` (a process's sockets, handles, PE-Sieve findings and memory ranges, and the other objects of the scan that name its image), `GET /api/process-scans` (the scans that logged processes, each with a process event that opens its tree), `GET /api/reference-targets`, and lane-aware `GET /api/case-events` (`actionable`, `needs_review`, `ai_cleared`, or `dismissed`; annotation `types` include `assessment`; `run_id` keeps one agent run's events; a row that Needs review holds for a benign AI verdict on a score of 60 or higher carries `case_lane_reason: "benign_high_score"`) |
+| Events | `GET /api/events`, `GET /api/event/{id}`, `GET /api/event/{id}/process-tree` (the processes of a process event's scan in tree order; `400` for another event), `GET /api/event/{id}/process` (a process's sockets, handles, PE-Sieve findings and memory ranges, and the other objects of the scan that name its image), `GET /api/systems` (the scans of the case, one per scanned system, each with the process event that opens its process tree), `GET /api/system-tree` (`kind=files` or `registry`, `system`: one level of that scan's file or registry tree below `path`, at most 2,000 entries, or with `q` the at most 500 paths that contain it; `scored=1` keeps the entries with a score), `GET /api/event/{id}/system-location` (the scan and the tree and path that hold an event), `GET /api/reference-targets`, and lane-aware `GET /api/case-events` (`actionable`, `needs_review`, `ai_cleared`, or `dismissed`; annotation `types` include `assessment`; `run_id` keeps one agent run's events; a row that Needs review holds for a benign AI verdict on a score of 60 or higher carries `case_lane_reason: "benign_high_score"`) |
 | Tags and comments | `GET/POST /api/event/{id}/tags`, `DELETE /api/event/{id}/tags/{tag}`, `GET/POST /api/event/{id}/comments`, `DELETE /api/event/{id}/comments/{commentId}`, `POST /api/event/{id}/comments/{commentId}/restore`, `GET/DELETE /api/tags` |
 | Tag merge | `POST /api/tags/merge` (gives the chosen tags one name; see below) |
 | Tag merge Undo | `POST /api/tags/merge/{id}/undo` (reverts that merge) |

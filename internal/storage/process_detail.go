@@ -2,82 +2,12 @@ package storage
 
 import (
 	"context"
-	"strconv"
 	"strings"
 )
-
-// maxProcessScans bounds the scans ListProcessScansContext returns.
-const maxProcessScans = 5000
 
 // maxProcessDetailItems bounds each list of a process's details. A browser
 // holds thousands of handles; the count says how many there are.
 const maxProcessDetailItems = 500
-
-// ProcessScan is a scan that logged processes. EventID names one of its
-// process events, the one with the highest score: it opens the scan's
-// process tree.
-type ProcessScan struct {
-	// Key names the scan among those of the case; a process tree carries the
-	// key of its scan.
-	Key      string `json:"key"`
-	Hostname string `json:"hostname,omitempty"`
-	ScanID   string `json:"scan_id,omitempty"`
-	// SourceFile is set when host and scan ID do not identify the scan.
-	SourceFile   string  `json:"source_file,omitempty"`
-	ProcessCount int     `json:"process_count"`
-	MaxScore     float64 `json:"max_score"`
-	EventID      string  `json:"event_id"`
-}
-
-// ListProcessScansContext returns the scans that logged processes, the scan
-// with the highest process score first. The saved exclusion filters and the
-// configured date window do not apply, as for a process tree.
-func (e *DuckDBEngine) ListProcessScansContext(ctx context.Context) ([]ProcessScan, bool, error) {
-	// A complete identity, host and scan ID, is one scan across imported
-	// files; any other is told apart by its source file, as
-	// sameSourceScopeSQL does.
-	query := `
-		WITH processes AS (
-			SELECT event_id, object_id, time_kind, score,
-			       ` + scanIdentityHostnameSQL + ` AS source_hostname,
-			       ` + scanIdentityScanIDSQL + ` AS source_scan_id,
-			       COALESCE(source_file, '') AS source_provenance,
-			       COALESCE(hostname, '') AS hostname
-			FROM events
-			WHERE LOWER(TRIM(object_type)) = 'process'
-		)
-		SELECT MIN(hostname), source_scan_id,
-		       CASE WHEN source_hostname <> '' AND source_scan_id <> '' THEN '' ELSE source_provenance END AS source_key,
-		       COUNT(DISTINCT object_id), MAX(score),
-		       arg_max(event_id, score * 2 + CASE WHEN UPPER(time_kind) = 'CREATED' THEN 1 ELSE 0 END)
-		FROM processes
-		GROUP BY source_hostname, source_scan_id, source_key
-		ORDER BY MAX(score) DESC, source_hostname, source_scan_id, source_key
-		LIMIT ` + strconv.Itoa(maxProcessScans+1)
-	rows, err := e.db.QueryContext(ctx, query)
-	if err != nil {
-		return nil, false, err
-	}
-	defer rows.Close()
-
-	scans := make([]ProcessScan, 0)
-	truncated := false
-	for rows.Next() {
-		if len(scans) == maxProcessScans {
-			truncated = true
-			break
-		}
-		var scan ProcessScan
-		if err := rows.Scan(&scan.Hostname, &scan.ScanID, &scan.SourceFile, &scan.ProcessCount, &scan.MaxScore, &scan.EventID); err != nil {
-			return nil, false, err
-		}
-		scan.Hostname = strings.TrimSpace(scan.Hostname)
-		// The source file is set only for an incomplete identity.
-		scan.Key = processScanKey(scan.Hostname, scan.ScanID, scan.SourceFile)
-		scans = append(scans, scan)
-	}
-	return scans, truncated, rows.Err()
-}
 
 // ProcessConnection is a socket of a process.
 type ProcessConnection struct {

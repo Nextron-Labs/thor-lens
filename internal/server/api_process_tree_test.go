@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -114,47 +115,122 @@ const processDetailAudit = `{"id":"p-httpd","object":{"type":"process","pid":500
 func requestProcessAPI(handler *APIHandler, path string) *httptest.ResponseRecorder {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/event/{id}/process", handler.HandleProcessDetail)
-	mux.HandleFunc("GET /api/process-scans", handler.HandleProcessScans)
+	mux.HandleFunc("GET /api/event/{id}/system-location", handler.HandleSystemLocation)
+	mux.HandleFunc("GET /api/systems", handler.HandleSystems)
+	mux.HandleFunc("GET /api/system-tree", handler.HandleSystemTree)
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
 	return response
 }
 
-func TestHandleProcessScansNamesAProcessEventOfEachScan(t *testing.T) {
+func TestHandleSystemsNamesAProcessEventOfEachScan(t *testing.T) {
 	handler := newReferenceTargetTestHandler(t, processDetailAudit)
 
-	response := requestProcessAPI(handler, "/api/process-scans")
+	response := requestProcessAPI(handler, "/api/systems")
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", response.Code, response.Body.String())
 	}
-	var listed processScansResponse
+	var listed systemsResponse
 	if err := json.Unmarshal(response.Body.Bytes(), &listed); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if len(listed.Scans) != 1 || listed.Truncated {
-		t.Fatalf("scans = %+v", listed)
+	if len(listed.Systems) != 1 || listed.Truncated {
+		t.Fatalf("systems = %+v", listed)
 	}
-	scan := listed.Scans[0]
-	if scan.ProcessCount != 1 || scan.Key == "" || scan.EventID != processTreeEventID(t, handler, "p-httpd") {
-		t.Fatalf("scan = %+v", scan)
+	system := listed.Systems[0]
+	if system.ProcessCount != 1 || system.Key == "" || system.Rows != 4 || system.ProcessEventID != processTreeEventID(t, handler, "p-httpd") {
+		t.Fatalf("system = %+v", system)
 	}
 	// The event opens the scan's tree, which names the scan by its key.
-	response = requestProcessTree(handler, scan.EventID)
+	response = requestProcessTree(handler, system.ProcessEventID)
 	var tree processTreeResponse
 	if err := json.Unmarshal(response.Body.Bytes(), &tree); err != nil || response.Code != http.StatusOK {
 		t.Fatalf("tree of the scan: status = %d body=%s", response.Code, response.Body.String())
 	}
-	if tree.ScanKey != scan.Key {
-		t.Fatalf("tree scan key = %q, want %q", tree.ScanKey, scan.Key)
+	if tree.ScanKey != system.Key {
+		t.Fatalf("tree scan key = %q, want %q", tree.ScanKey, system.Key)
 	}
 }
 
-func TestHandleProcessScansOfACaseWithoutProcesses(t *testing.T) {
-	handler := newReferenceTargetTestHandler(t, `{"id":"a-file","object":{"type":"file","path":"C:\\case\\file.exe"},"timestamps":{"CREATED":"2026-08-03T18:00:00Z"},"reasons":null,"references":null}
-`)
-	response := requestProcessAPI(handler, "/api/process-scans")
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"scans":[]`) {
-		t.Fatalf("status = %d body=%s", response.Code, response.Body.String())
+func TestHandleSystemTreeReturnsALevelAndASearch(t *testing.T) {
+	handler := newReferenceTargetTestHandler(t, processDetailAudit)
+	var listed systemsResponse
+	if err := json.Unmarshal(requestProcessAPI(handler, "/api/systems").Body.Bytes(), &listed); err != nil || len(listed.Systems) != 1 {
+		t.Fatalf("systems: %v %+v", err, listed)
+	}
+	system := url.QueryEscape(listed.Systems[0].Key)
+
+	level := func(query string) systemTreeResponse {
+		t.Helper()
+		response := requestProcessAPI(handler, "/api/system-tree?system="+system+"&"+query)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d body=%s", query, response.Code, response.Body.String())
+		}
+		var tree systemTreeResponse
+		if err := json.Unmarshal(response.Body.Bytes(), &tree); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		return tree
+	}
+	names := func(tree systemTreeResponse) []string {
+		listed := make([]string, 0, len(tree.Nodes))
+		for _, node := range tree.Nodes {
+			listed = append(listed, node.Name)
+		}
+		return listed
+	}
+
+	if roots := level("kind=files"); len(roots.Nodes) != 1 || roots.Nodes[0].Name != "C:" || roots.Nodes[0].Path != "c:" || roots.Truncated {
+		t.Fatalf("roots = %+v", roots)
+	}
+	apache := level("kind=files&path=" + url.QueryEscape("c:/xampp/apache/bin"))
+	if got := names(apache); len(got) != 1 || got[0] != "httpd.exe" || apache.Nodes[0].Objects != 1 || apache.Nodes[0].EventID == "" || apache.Path != "c:/xampp/apache/bin" {
+		t.Fatalf("level = %+v", apache)
+	}
+	found := level("kind=files&q=FILE.EXE")
+	if got := names(found); len(got) != 1 || got[0] != `C:\case\file.exe` || found.Search != "FILE.EXE" || found.Path != "" || found.Total != 1 {
+		t.Fatalf("search = %+v", found)
+	}
+	// A case without registry objects has an empty tree, as an empty list.
+	response := requestProcessAPI(handler, "/api/system-tree?kind=registry&system="+system)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"nodes":[]`) {
+		t.Fatalf("registry: status = %d body=%s", response.Code, response.Body.String())
+	}
+
+	for query, want := range map[string]string{
+		"kind=mutexes&system=" + system: "kind must be files or registry",
+		"kind=files":                    "system is required",
+	} {
+		response := requestProcessAPI(handler, "/api/system-tree?"+query)
+		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), want) {
+			t.Errorf("%s: status = %d body=%s", query, response.Code, response.Body.String())
+		}
+	}
+}
+
+func TestHandleSystemLocationPlacesAnEventInItsTree(t *testing.T) {
+	handler := newReferenceTargetTestHandler(t, processDetailAudit)
+
+	location := func(objectID string) storage.SystemLocation {
+		t.Helper()
+		response := requestProcessAPI(handler, "/api/event/"+processTreeEventID(t, handler, objectID)+"/system-location")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d body=%s", objectID, response.Code, response.Body.String())
+		}
+		var placed storage.SystemLocation
+		if err := json.Unmarshal(response.Body.Bytes(), &placed); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		return placed
+	}
+	if file := location("f-httpd"); file.Kind != storage.SystemTreeFiles || file.Path != "c:/xampp/apache/bin/httpd.exe" || file.ScanKey == "" {
+		t.Fatalf("file = %+v", file)
+	}
+	if process := location("p-httpd"); process.Kind != storage.SystemTreeProcesses || process.Path != "" {
+		t.Fatalf("process = %+v", process)
+	}
+	if response := requestProcessAPI(handler, "/api/event/0000000000000000/system-location"); response.Code != http.StatusNotFound {
+		t.Fatalf("unknown event: status = %d body=%s", response.Code, response.Body.String())
 	}
 }
 

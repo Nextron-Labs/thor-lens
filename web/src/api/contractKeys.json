@@ -339,6 +339,46 @@
     "mode",
     "operating_mode"
   ],
+  "SystemLocation": [
+    "display_path",
+    "kind",
+    "path",
+    "system"
+  ],
+  "SystemScan": [
+    "hostname",
+    "key",
+    "max_score",
+    "process_count",
+    "process_event_id",
+    "rows",
+    "scan_id",
+    "source_file"
+  ],
+  "SystemTreeNode": [
+    "descendants",
+    "display_path",
+    "event_id",
+    "max_score",
+    "name",
+    "objects",
+    "path",
+    "score",
+    "types"
+  ],
+  "SystemTreeResponse": [
+    "kind",
+    "nodes",
+    "path",
+    "search",
+    "system",
+    "total",
+    "truncated"
+  ],
+  "SystemsResponse": [
+    "systems",
+    "truncated"
+  ],
   "TagOriginCounts": [
     "agent",
     "count",
@@ -399,19 +439,6 @@
     "objects",
     "rows",
     "title"
-  ],
-  "ProcessScan": [
-    "event_id",
-    "hostname",
-    "key",
-    "max_score",
-    "process_count",
-    "scan_id",
-    "source_file"
-  ],
-  "ProcessScansResponse": [
-    "scans",
-    "truncated"
   ],
   "ProcessTreeNode": [
     "child_count",

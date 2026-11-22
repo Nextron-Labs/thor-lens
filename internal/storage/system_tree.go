@@ -1,0 +1,479 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// ErrSystemTreeKind is returned for a tree kind other than files or registry.
+var ErrSystemTreeKind = errors.New("unknown system tree kind")
+
+const (
+	// SystemTreeFiles is the tree of the file paths a scan logged.
+	SystemTreeFiles = "files"
+	// SystemTreeRegistry is the tree of the registry keys a scan logged.
+	SystemTreeRegistry = "registry"
+	// SystemTreeProcesses names the process tree in an event's location.
+	SystemTreeProcesses = "processes"
+
+	// maxSystems bounds the systems ListSystemsContext returns.
+	maxSystems = 5000
+	// maxSystemTreeNodes bounds the nodes of one level, and of one search.
+	maxSystemTreeNodes = 2000
+	maxSystemTreeFound = 500
+)
+
+// SystemScan is one scan of one system: the unit whose processes, files and
+// registry keys the System view shows as trees.
+type SystemScan struct {
+	// Key names the scan among those of the case; a process tree carries the
+	// key of its scan.
+	Key      string `json:"key"`
+	Hostname string `json:"hostname,omitempty"`
+	ScanID   string `json:"scan_id,omitempty"`
+	// SourceFile is set when host and scan ID do not identify the scan.
+	SourceFile string  `json:"source_file,omitempty"`
+	Rows       int64   `json:"rows"`
+	MaxScore   float64 `json:"max_score"`
+	// ProcessCount counts the processes THOR logged, and ProcessEventID names
+	// the process event with the highest score, which opens the scan's
+	// process tree. It is empty for a scan without process objects.
+	ProcessCount   int    `json:"process_count"`
+	ProcessEventID string `json:"process_event_id,omitempty"`
+}
+
+// ListSystemsContext returns the scans of the case, the scan with the highest
+// score first. The saved exclusion filters and the configured date window do
+// not apply, as for the trees.
+//
+// A scan is told apart by host and scan ID, across imported files, and by its
+// source file when one of the two is missing, as sameSourceScopeSQL does.
+// Rows of a file that lack an identity while the file's other rows have one,
+// such as a line THOR wrote before it knew its scan ID, are no scan of their
+// own.
+func (e *DuckDBEngine) ListSystemsContext(ctx context.Context) ([]SystemScan, bool, error) {
+	query := `
+		WITH rows AS (
+			SELECT event_id, object_id, time_kind, score,
+			       LOWER(TRIM(object_type)) = 'process' AS is_process,
+			       ` + scanIdentityHostnameSQL + ` AS source_hostname,
+			       ` + scanIdentityScanIDSQL + ` AS source_scan_id,
+			       COALESCE(source_file, '') AS source_provenance,
+			       TRIM(COALESCE(hostname, '')) AS hostname
+			FROM events
+		)
+		SELECT COALESCE(MIN(hostname) FILTER (WHERE hostname <> ''), ''),
+		       source_scan_id, source_provenance,
+		       COUNT(*), COALESCE(MAX(score), 0),
+		       COUNT(DISTINCT object_id) FILTER (WHERE is_process),
+		       COALESCE(arg_max(event_id, score * 2 + CASE WHEN UPPER(time_kind) = 'CREATED' THEN 1 ELSE 0 END) FILTER (WHERE is_process), ''),
+		       COALESCE(MAX(score) FILTER (WHERE is_process), 0)
+		FROM rows
+		GROUP BY source_hostname, source_scan_id, source_provenance
+		ORDER BY source_hostname, source_scan_id, source_provenance
+		LIMIT ` + strconv.Itoa(maxSystems*4+1)
+	rows, err := e.db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+
+	type group struct {
+		scan         SystemScan
+		file         string
+		processScore float64
+	}
+	var groups []group
+	truncated := false
+	for rows.Next() {
+		if len(groups) == maxSystems*4 {
+			truncated = true
+			break
+		}
+		var g group
+		if err := rows.Scan(&g.scan.Hostname, &g.scan.ScanID, &g.file, &g.scan.Rows, &g.scan.MaxScore,
+			&g.scan.ProcessCount, &g.scan.ProcessEventID, &g.processScore); err != nil {
+			return nil, false, err
+		}
+		groups = append(groups, g)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+
+	// The files whose rows carry a complete identity.
+	identified := make(map[string]bool)
+	for _, g := range groups {
+		if g.scan.Hostname != "" && g.scan.ScanID != "" {
+			identified[g.file] = true
+		}
+	}
+	merged := make(map[string]*group)
+	var order []string
+	for _, g := range groups {
+		complete := g.scan.Hostname != "" && g.scan.ScanID != ""
+		if !complete && g.file != "" && identified[g.file] {
+			continue
+		}
+		if !complete {
+			g.scan.SourceFile = g.file
+		}
+		g.scan.Key = processScanKey(g.scan.Hostname, g.scan.ScanID, g.file)
+		current, seen := merged[g.scan.Key]
+		if !seen {
+			copied := g
+			merged[g.scan.Key] = &copied
+			order = append(order, g.scan.Key)
+			continue
+		}
+		// One scan in several imported files.
+		current.scan.Rows += g.scan.Rows
+		current.scan.ProcessCount += g.scan.ProcessCount
+		if g.scan.MaxScore > current.scan.MaxScore {
+			current.scan.MaxScore = g.scan.MaxScore
+		}
+		if g.scan.ProcessEventID != "" && (current.scan.ProcessEventID == "" || g.processScore > current.processScore) {
+			current.scan.ProcessEventID = g.scan.ProcessEventID
+			current.processScore = g.processScore
+		}
+	}
+
+	systems := make([]SystemScan, 0, len(order))
+	for _, key := range order {
+		systems = append(systems, merged[key].scan)
+	}
+	sort.SliceStable(systems, func(i, j int) bool {
+		if systems[i].MaxScore != systems[j].MaxScore {
+			return systems[i].MaxScore > systems[j].MaxScore
+		}
+		return systems[i].Key < systems[j].Key
+	})
+	if len(systems) > maxSystems {
+		systems, truncated = systems[:maxSystems], true
+	}
+	return systems, truncated, nil
+}
+
+// parseProcessScanKey splits a scan key into the lower-cased host name, the
+// scan ID and the source file of processScanKey.
+func parseProcessScanKey(key string) (hostname, scanID, sourceFile string) {
+	parts := strings.SplitN(key, "|", 3)
+	for len(parts) < 3 {
+		parts = append(parts, "")
+	}
+	return parts[0], parts[1], parts[2]
+}
+
+// SystemTreeNode is one entry of a level of a file or registry tree: a
+// folder, a file, a key or a value, as far as the log names it. An entry can
+// be both an object of its own and the parent of others.
+type SystemTreeNode struct {
+	// Name is the entry's own name; in a search result, its whole path.
+	Name string `json:"name"`
+	// Path names the entry in a request for its children. It is compared as
+	// the system compares paths, so a Windows path is in lower case.
+	Path string `json:"path"`
+	// DisplayPath is the whole path as the log writes it.
+	DisplayPath string `json:"display_path"`
+	// Descendants counts the paths below the entry that the scan logged.
+	Descendants int `json:"descendants"`
+	// Objects counts the objects THOR logged for the entry itself, Types
+	// names their object types, Score is their highest score, and EventID
+	// the event of the one with the highest score.
+	Objects int      `json:"objects"`
+	Types   []string `json:"types,omitempty"`
+	Score   float64  `json:"score"`
+	EventID string   `json:"event_id,omitempty"`
+	// MaxScore is the highest score of the entry and everything below it.
+	MaxScore float64 `json:"max_score"`
+}
+
+// SystemTreeLevel holds the entries below one path, folders and keys with
+// entries of their own first, or the paths a search found, the highest score
+// first.
+type SystemTreeLevel struct {
+	Nodes []SystemTreeNode
+	// Total counts the entries before the limit.
+	Total int
+}
+
+// SystemTreeQuery selects a level of a tree or searches it.
+type SystemTreeQuery struct {
+	Kind    string
+	ScanKey string
+	// Path is the entry whose children are asked for; empty for the roots.
+	Path string
+	// Search finds the paths that contain it, whatever their level; Path is
+	// then ignored.
+	Search string
+	// ScoredOnly keeps the entries with a score, at or below them.
+	ScoredOnly bool
+}
+
+// systemTreeSource describes where the paths of a tree kind come from.
+type systemTreeSource struct {
+	separator string
+	// pathsSQL selects display_path, object_id, object_type, score and
+	// event_id of the rows that carry a path, with the scan identity columns
+	// of sameSourceScopeSQL. It ends in "AND", for a condition on the stored
+	// row: one that DuckDB applies before it reads the other columns.
+	pathsSQL string
+	// normSQL compares display_path as the system does.
+	normSQL string
+	// prioritySQL prefers the object types that are the entry itself over
+	// those that only name it.
+	prioritySQL string
+}
+
+var systemTreeSources = map[string]systemTreeSource{
+	// The object types whose entity is a file path. A process's entity is its
+	// command line, and its image has a file object of its own.
+	SystemTreeFiles: {
+		separator: "/",
+		pathsSQL: `
+			SELECT rtrim(CASE WHEN entity LIKE '/%' THEN entity ELSE replace(entity, '\', '/') END, '/') AS display_path,
+			       object_id, TRIM(object_type) AS object_type, score, event_id,
+			       ` + scanIdentityHostnameSQL + ` AS source_hostname,
+			       ` + scanIdentityScanIDSQL + ` AS source_scan_id,
+			       COALESCE(source_file, '') AS source_provenance
+			FROM events
+			WHERE LOWER(TRIM(object_type)) IN ('file', 'mft entry', 'amcache entry', 'shim cache entry', 'process start',
+			                                   'windows service', 'scheduled task', 'jump list entry', 'web download',
+			                                   'antivirus exclusion')
+			  AND (entity LIKE '/%' OR regexp_matches(entity, '^[A-Za-z]:(\\|$)'))
+			  AND `,
+		normSQL:     `CASE WHEN display_path LIKE '/%' OR display_path = '' THEN display_path ELSE LOWER(display_path) END`,
+		prioritySQL: `CASE LOWER(object_type) WHEN 'file' THEN 2 WHEN 'mft entry' THEN 1 ELSE 0 END`,
+	},
+	// The object types that carry a registry key. THOR writes a value's key
+	// with the value's name as its last part.
+	SystemTreeRegistry: {
+		separator: `\`,
+		pathsSQL: `
+			SELECT trim(COALESCE(json_extract_string(raw_object, '$.key'), ''), '\') AS display_path,
+			       object_id, TRIM(object_type) AS object_type, score, event_id,
+			       ` + scanIdentityHostnameSQL + ` AS source_hostname,
+			       ` + scanIdentityScanIDSQL + ` AS source_scan_id,
+			       COALESCE(source_file, '') AS source_provenance
+			FROM events
+			WHERE LOWER(TRIM(object_type)) IN ('registry key', 'registry value', 'windows service')
+			  AND `,
+		normSQL:     `LOWER(display_path)`,
+		prioritySQL: `CASE LOWER(object_type) WHEN 'registry key' THEN 2 WHEN 'registry value' THEN 2 ELSE 1 END`,
+	},
+}
+
+var windowsDrivePath = regexp.MustCompile(`^[A-Za-z]:(/|$)`)
+
+// GetSystemTreeLevelContext returns one level of the file or registry tree of
+// a scan, or the paths of that tree a search finds. The tree holds what the
+// scan logged and nothing else: the system itself can hold more. Neither the
+// saved exclusion filters nor the configured date window apply.
+func (e *DuckDBEngine) GetSystemTreeLevelContext(ctx context.Context, q SystemTreeQuery) (*SystemTreeLevel, error) {
+	source, ok := systemTreeSources[q.Kind]
+	if !ok {
+		return nil, ErrSystemTreeKind
+	}
+	hostname, scanID, sourceFile := parseProcessScanKey(q.ScanKey)
+	search := strings.TrimSpace(q.Search)
+	prefix := q.Path
+	if prefix != "" && !strings.HasSuffix(prefix, source.separator) {
+		prefix += source.separator
+	}
+	// $4 is what the paths are compared with: the search text, or the path
+	// whose children are asked for.
+	args := []interface{}{hostname, scanID, sourceFile, prefix}
+	if search != "" {
+		args[3] = search
+	}
+	// The stored entity narrows the rows of a file tree before any path is
+	// normalized: DuckDB then reads the other columns of those rows only.
+	prefilter := "TRUE"
+	if q.Kind == SystemTreeFiles {
+		switch {
+		case search != "":
+			prefilter = "contains(LOWER(entity), LOWER($4))"
+		case windowsDrivePath.MatchString(prefix):
+			prefilter = "starts_with(LOWER(entity), $5)"
+			args = append(args, strings.ReplaceAll(prefix, "/", `\`))
+		case prefix != "" && prefix != "/":
+			prefilter = "starts_with(entity, $4)"
+		}
+	}
+	// Only a file tree has an entry with an empty path: the root of a Unix
+	// file system.
+	notEmpty := ""
+	if q.Kind != SystemTreeFiles {
+		notEmpty = " AND display_path <> ''"
+	}
+	base := `
+		WITH paths AS NOT MATERIALIZED (` + source.pathsSQL + prefilter + `),
+		scoped AS NOT MATERIALIZED (
+			SELECT display_path, ` + source.normSQL + ` AS norm, object_id, object_type, score, event_id,
+			       ` + source.prioritySQL + ` AS priority
+			FROM paths
+			WHERE display_path IS NOT NULL` + notEmpty + sameSourceScopeSQL(1, 2, 3) + `
+		)`
+
+	var rows *sql.Rows
+	var err error
+	if search != "" {
+		having := ""
+		if q.ScoredOnly {
+			having = "HAVING MAX(score) > 0"
+		}
+		rows, err = e.db.QueryContext(ctx, base+`,
+			found AS (
+				SELECT norm AS path, arg_max(display_path, priority) AS display_path, '' AS name, 0 AS descendants,
+				       COUNT(DISTINCT object_id) AS objects,
+				       string_agg(DISTINCT object_type, '|') AS types,
+				       COALESCE(MAX(score), 0) AS score,
+				       arg_max(event_id, score * 4 + priority) AS event_id,
+				       COALESCE(MAX(score), 0) AS max_score
+				FROM scoped
+				WHERE norm <> '' AND contains(LOWER(norm), LOWER($4))
+				GROUP BY norm `+having+`
+			)
+			SELECT path, display_path, name, descendants, objects, types, score, event_id, max_score, COUNT(*) OVER ()
+			FROM found
+			ORDER BY score DESC, path
+			LIMIT `+strconv.Itoa(maxSystemTreeFound), args...)
+	} else {
+		where := ""
+		if q.ScoredOnly {
+			where = "WHERE max_score > 0"
+		}
+		separator := "'" + source.separator + "'"
+		// The casing of an entry is that of the object that is the entry
+		// itself, where the log has one.
+		rows, err = e.db.QueryContext(ctx, base+fmt.Sprintf(`,
+			level AS NOT MATERIALIZED (
+				SELECT split_part(substr(norm, length($4) + 1), %[1]s, 1) AS segment,
+				       contains(substr(norm, length($4) + 1), %[1]s) AS below,
+				       norm, display_path, object_id, object_type, score, event_id, priority
+				FROM scoped
+				WHERE starts_with(norm, $4) AND (norm <> '' OR $4 = '')
+			),
+			entries AS (
+				SELECT segment,
+				       arg_max(substr(display_path, 1, length($4) + length(segment)), priority) AS display_path,
+				       COUNT(DISTINCT norm) FILTER (WHERE below) AS descendants,
+				       COUNT(DISTINCT object_id) FILTER (WHERE NOT below) AS objects,
+				       COALESCE(string_agg(DISTINCT object_type, '|') FILTER (WHERE NOT below), '') AS types,
+				       COALESCE(MAX(score) FILTER (WHERE NOT below), 0) AS score,
+				       COALESCE(arg_max(event_id, score * 4 + priority) FILTER (WHERE NOT below), '') AS event_id,
+				       COALESCE(MAX(score), 0) AS max_score
+				FROM level
+				GROUP BY 1
+			)
+			SELECT $4 || segment, display_path, segment, descendants, objects, types, score, event_id, max_score, COUNT(*) OVER ()
+			FROM entries %[2]s
+			ORDER BY descendants > 0 DESC, segment
+			LIMIT %[3]d`, separator, where, maxSystemTreeNodes), args...)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	level := &SystemTreeLevel{Nodes: make([]SystemTreeNode, 0)}
+	for rows.Next() {
+		var node SystemTreeNode
+		var types string
+		if err := rows.Scan(&node.Path, &node.DisplayPath, &node.Name, &node.Descendants, &node.Objects, &types,
+			&node.Score, &node.EventID, &node.MaxScore, &level.Total); err != nil {
+			return nil, err
+		}
+		if types != "" {
+			node.Types = strings.Split(types, "|")
+			sort.Strings(node.Types)
+		}
+		if q.Kind == SystemTreeFiles {
+			node.Path, node.DisplayPath = filePathNode(node.Path, node.DisplayPath)
+		}
+		if node.Name == "" {
+			node.Name = node.DisplayPath
+		} else if separator := displaySeparator(q.Kind, node.DisplayPath); strings.Contains(node.DisplayPath, separator) {
+			// The name in the casing the log writes most often.
+			node.Name = node.DisplayPath[strings.LastIndex(node.DisplayPath, separator)+len(separator):]
+		} else {
+			node.Name = node.DisplayPath
+		}
+		level.Nodes = append(level.Nodes, node)
+	}
+	return level, rows.Err()
+}
+
+// filePathNode gives the root of a Unix file system a path and a name, and
+// writes a Windows path with the backslashes of the log.
+func filePathNode(path, displayPath string) (string, string) {
+	if path == "" {
+		return "/", "/"
+	}
+	if windowsDrivePath.MatchString(displayPath) {
+		displayPath = strings.ReplaceAll(displayPath, "/", `\`)
+	}
+	return path, displayPath
+}
+
+// displaySeparator is the separator of a display path.
+func displaySeparator(kind, displayPath string) string {
+	if kind == SystemTreeRegistry || !strings.HasPrefix(displayPath, "/") {
+		return `\`
+	}
+	return "/"
+}
+
+// SystemLocation is the place of an event in the trees of its scan.
+type SystemLocation struct {
+	// ScanKey names the event's scan as SystemScan.Key does.
+	ScanKey string `json:"system"`
+	// Kind is processes, files or registry; empty for an event that has no
+	// place in a tree. Path is the SystemTreeNode.Path of a file or key.
+	Kind        string `json:"kind,omitempty"`
+	Path        string `json:"path,omitempty"`
+	DisplayPath string `json:"display_path,omitempty"`
+}
+
+// GetSystemLocationContext returns where the event eventID is in the trees
+// of its scan.
+func (e *DuckDBEngine) GetSystemLocationContext(ctx context.Context, eventID string) (*SystemLocation, error) {
+	event, err := e.GetEventDetailContext(ctx, eventID)
+	if err != nil {
+		return nil, err
+	}
+	location := &SystemLocation{ScanKey: processScanKey(event.Hostname, event.ScanID, event.SourceFile)}
+	if isProcessObjectType(event.ObjectType) {
+		location.Kind = SystemTreeProcesses
+		return location, nil
+	}
+	for _, kind := range []string{SystemTreeFiles, SystemTreeRegistry} {
+		source := systemTreeSources[kind]
+		var displayPath, norm string
+		err := e.db.QueryRowContext(ctx, `
+			WITH paths AS (`+source.pathsSQL+`event_id = $1)
+			SELECT display_path, `+source.normSQL+`
+			FROM paths WHERE display_path IS NOT NULL LIMIT 1`, eventID).Scan(&displayPath, &norm)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if kind == SystemTreeRegistry && norm == "" {
+			continue
+		}
+		location.Kind, location.Path, location.DisplayPath = kind, norm, displayPath
+		if kind == SystemTreeFiles {
+			location.Path, location.DisplayPath = filePathNode(norm, displayPath)
+		}
+		return location, nil
+	}
+	return location, nil
+}

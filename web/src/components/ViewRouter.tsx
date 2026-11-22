@@ -26,7 +26,7 @@ interface ViewRouterProps {
   view: ViewMode;
   timeline: ReactNode;
   caseView: ReactNode;
-  processes: ReactNode;
+  system: ReactNode;
   agents: ReactNode;
   operations: ReactNode;
 }
@@ -34,21 +34,21 @@ interface ViewRouterProps {
 // Shows the current case view. Agents and Operations mount only while shown;
 // the Agents view keeps its tab and an unsaved scenario edit in memory held
 // here.
-export function ViewRouter({ view, timeline, caseView, processes, agents, operations }: ViewRouterProps) {
+export function ViewRouter({ view, timeline, caseView, system, agents, operations }: ViewRouterProps) {
   const agentsMemory = useAgentsViewMemoryRoot();
   const timelineShown = view === 'timeline';
   const caseShown = view === 'case';
-  const processesShown = view === 'processes';
-  // The Timeline, the Case view and the Processes view mount when they are
+  const systemShown = view === 'system';
+  // The Timeline, the Case view and the System view mount when they are
   // first shown and then stay mounted, so that returning to them finds the
-  // rows, cards, scroll positions, filter sections, lane and scan where the
+  // rows, cards, scroll positions, filter sections, lane and system where the
   // analyst left them.
   const [timelineMounted, setTimelineMounted] = useState(timelineShown);
   const [caseMounted, setCaseMounted] = useState(false);
-  const [processesMounted, setProcessesMounted] = useState(false);
+  const [systemMounted, setSystemMounted] = useState(false);
   if (timelineShown && !timelineMounted) setTimelineMounted(true);
   if (caseShown && !caseMounted) setCaseMounted(true);
-  if (processesShown && !processesMounted) setProcessesMounted(true);
+  if (systemShown && !systemMounted) setSystemMounted(true);
 
   return (
     <>
@@ -60,8 +60,8 @@ export function ViewRouter({ view, timeline, caseView, processes, agents, operat
         <ViewPane shown={caseShown}>{caseView}</ViewPane>
       ) : null}
 
-      {processesMounted ? (
-        <ViewPane shown={processesShown}>{processes}</ViewPane>
+      {systemMounted ? (
+        <ViewPane shown={systemShown}>{system}</ViewPane>
       ) : null}
 
       <AgentsViewMemoryContext.Provider value={agentsMemory}>

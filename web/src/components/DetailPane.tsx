@@ -24,6 +24,7 @@ import {
   IconMessageCircle,
   IconRobot,
   IconUser,
+  IconBinaryTree,
   IconClock,
   IconFolder,
   IconSearch,
@@ -69,6 +70,7 @@ import { AIAssessmentCards, AIVerdictSummary } from './AIAssessmentCards';
 import { CaseVerdictMenu } from './CaseVerdictMenu';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
 import { GuardedTabPanel } from './PanelBoundary';
+import { systemTreeTabOf } from '../utils/systemTree';
 import { ProcessFactsSection } from './ProcessFacts';
 import { ProcessTreeSection } from './ProcessTree';
 import { RawRecordView } from './RawRecordView';
@@ -103,8 +105,11 @@ interface DetailPaneProps {
     event: EventSummary,
     referenceTarget?: string,
   ) => void | Promise<void>;
-  // Shows the scan of a process event in the Processes view, at that process.
+  // Shows the scan of a process event in the System view, at that process.
   onOpenProcesses?: (eventId: string) => void;
+  // Shows the event's place in the process, file or registry tree of its
+  // system.
+  onShowInSystem?: () => void;
   onOpenContextMenu?: (event: EventDetail, position: { x: number; y: number }) => void;
 }
 
@@ -804,6 +809,7 @@ export function DetailPane({
   onRevealInTimeline,
   onSelectRelatedEvent,
   onOpenProcesses,
+  onShowInSystem,
   onOpenContextMenu,
 }: DetailPaneProps) {
   // Drafts and tabs outlive the pane: a view switch or another row unmounts it.
@@ -1085,9 +1091,10 @@ export function DetailPane({
         gap={4}
         px="sm"
         py={5}
-        wrap="nowrap"
+        // The pivots wrap: at the pane's default width a fourth one would be
+        // cut off.
+        wrap="wrap"
         style={{
-          overflowX: 'auto',
           background: 'var(--mantine-color-dark-6)',
           borderBottom: '1px solid var(--mantine-color-dark-5)',
         }}
@@ -1123,6 +1130,18 @@ export function DetailPane({
         >
           Entity
         </Button>
+        {onShowInSystem && systemTreeTabOf(event) ? (
+          <Button
+            size="compact-xs"
+            variant="subtle"
+            color="gray"
+            leftSection={<IconBinaryTree size={13} />}
+            title="Show where this is in the process, file system or registry tree of its system"
+            onClick={onShowInSystem}
+          >
+            System
+          </Button>
+        ) : null}
       </Group>
 
       {/* Tabs: only the shown one is built. Typed drafts and the tab choice live
