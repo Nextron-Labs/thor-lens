@@ -28,6 +28,12 @@ describe('urlState', () => {
     expect(parseUrlState('?case=case1&view=operations&tab=nowhere').operationsTab).toBeNull();
   });
 
+  it('keeps the Processes view and the process whose details it shows', () => {
+    const address = formatUrlState(state({ view: 'processes', eventId: EVENT_ID }));
+    expect(address).toBe(`?case=case1&view=processes&event=${EVENT_ID}`);
+    expect(parseUrlState(address)).toMatchObject({ view: 'processes', eventId: EVENT_ID });
+  });
+
   it('writes only what differs from the defaults, in a fixed order', () => {
     expect(formatUrlState(state())).toBe('?case=case1&view=timeline');
     expect(formatUrlState(state({ lane: 'actionable' }))).toBe('?case=case1&view=timeline');
@@ -92,6 +98,7 @@ describe('urlState', () => {
 
   it('names the shown event, the view and the case in the title', () => {
     expect(documentTitle('operations', 'case1')).toBe('Operations · case1 — THOR Lens');
+    expect(documentTitle('processes', 'case1', 'test.exe')).toBe('test.exe · Processes · case1 — THOR Lens');
     expect(documentTitle('timeline', 'case1', 'Suspicious file')).toBe('Suspicious file · Timeline · case1 — THOR Lens');
   });
 });

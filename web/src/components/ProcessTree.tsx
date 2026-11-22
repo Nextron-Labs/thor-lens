@@ -1,40 +1,19 @@
-import { Badge, Box, Button, Group, Modal, Text, TextInput, ThemeIcon } from '@mantine/core';
-import { IconBinaryTree, IconSearch } from '@tabler/icons-react';
+import { Badge, Box, Button, Group, Text, ThemeIcon } from '@mantine/core';
+import { IconBinaryTree } from '@tabler/icons-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import * as api from '../api/client';
 import type { EventDetail, ProcessTreeNode, ProcessTreeResponse } from '../api/types';
 import { isAbortError } from '../utils/abort';
-import { formatUtcDateTime } from '../utils/eventTime';
-import {
-  filterProcessTree,
-  processLabel,
-  processLineage,
-  unloggedProcessNote,
-} from '../utils/processTree';
+import { processLabel, processLineage, processRowTitle } from '../utils/processTree';
 import { getThorScoreColor, getThorScoreLabel } from '../utils/thorScore';
 
 // The children the section lists before "Show all".
 const SHOWN_CHILDREN = 8;
 
-// CompactDetailDrawer, which holds the pane in a narrow window, is at 400.
-const FULL_TREE_Z_INDEX = 450;
-
 type TreeState =
   | { status: 'loading' }
   | { status: 'ready'; tree: ProcessTreeResponse }
   | { status: 'error'; message: string };
-
-// What a row says on hover: the command line or image, why the process has
-// no event, and what its parent link rests on.
-function processRowTitle(node: ProcessTreeNode): string {
-  return [
-    node.command || node.image,
-    unloggedProcessNote(node),
-    node.parent_inferred
-      ? 'Placed under its parent by THOR\'s process chain: the log has no PID that links them.'
-      : undefined,
-  ].filter(Boolean).join('\n\n');
-}
 
 function processRowLabel(node: ProcessTreeNode): string {
   return [
@@ -48,19 +27,14 @@ function processRowLabel(node: ProcessTreeNode): string {
 function ProcessRow({
   node,
   depth,
-  detailed = false,
   opening,
   onOpen,
-  rowRef,
 }: {
   node: ProcessTreeNode;
   // The indentation, which the section counts from the oldest ancestor shown.
   depth: number;
-  // Adds the start time, as the full tree has room for it.
-  detailed?: boolean;
   opening: boolean;
   onOpen: (node: ProcessTreeNode) => void;
-  rowRef?: (element: HTMLElement | null) => void;
 }) {
   const pivot = node.relation === 'pivot';
   const linked = Boolean(node.event_id) && !pivot;
@@ -95,9 +69,6 @@ function ProcessRow({
           {Math.round(node.score)}
         </Badge>
       ) : null}
-      {detailed && node.created ? (
-        <span className="process-tree-created">{formatUtcDateTime(node.created)}</span>
-      ) : null}
       {node.owner ? <span className="process-tree-owner">{node.owner}</span> : null}
     </>
   );
@@ -106,7 +77,6 @@ function ProcessRow({
   if (!linked) {
     return (
       <div
-        ref={rowRef}
         role="listitem"
         className={className}
         style={style}
@@ -121,7 +91,6 @@ function ProcessRow({
   return (
     <div role="listitem">
       <button
-        ref={rowRef}
         type="button"
         className={className}
         style={style}
@@ -139,19 +108,22 @@ function ProcessRow({
 
 // The process tree of a process event: what started the process, what it
 // started and what ran beside it, from the processes THOR logged in the same
-// scan. A row opens that process's event; the full tree lists every process.
+// scan. A row opens that process's event; the Processes view lists every
+// process of the scan.
 export function ProcessTreeSection({
   eventId,
   onSelectEvent,
+  onOpenProcesses,
 }: {
   eventId: string;
   onSelectEvent: (event: EventDetail) => void | Promise<void>;
+  // Shows the scan's processes in the Processes view, at this process.
+  // Without it the section has no such button.
+  onOpenProcesses?: (eventId: string) => void;
 }) {
   const [state, setState] = useState<TreeState>({ status: 'loading' });
   const [showAllChildren, setShowAllChildren] = useState(false);
   const [showSiblings, setShowSiblings] = useState(false);
-  const [fullOpened, setFullOpened] = useState(false);
-  const [query, setQuery] = useState('');
   const [openingId, setOpeningId] = useState<number | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
 
@@ -175,29 +147,18 @@ export function ProcessTreeSection({
     () => (tree ? processLineage(tree.nodes, tree.pivot_node_id) : null),
     [tree],
   );
-  const filtered = useMemo(
-    () => filterProcessTree(tree?.nodes ?? [], query),
-    [tree, query],
-  );
-
   const openProcess = useCallback(async (node: ProcessTreeNode) => {
     if (!node.event_id) return;
     setOpeningId(node.id);
     setOpenError(null);
     try {
       await onSelectEvent(await api.getEventDetail(node.event_id));
-      setFullOpened(false);
     } catch (error) {
       setOpenError(error instanceof Error ? error.message : 'The process could not be opened');
     } finally {
       setOpeningId(null);
     }
   }, [onSelectEvent]);
-
-  // Shows where the pivot is in a tree of a few hundred rows.
-  const scrollToPivot = useCallback((element: HTMLElement | null) => {
-    element?.scrollIntoView?.({ block: 'center' });
-  }, []);
 
   const heading = (
     <Group className="structured-view-heading" gap="xs" wrap="nowrap">
@@ -212,13 +173,14 @@ export function ProcessTreeSection({
           </Text>
         ) : null}
       </Group>
-      {tree && tree.nodes.length > 1 ? (
+      {onOpenProcesses && tree && tree.nodes.length > 1 ? (
         <Button
           size="compact-xs"
           variant="subtle"
           color="gray"
           style={{ flexShrink: 0 }}
-          onClick={() => setFullOpened(true)}
+          title="Show every process of this scan in the Processes view"
+          onClick={() => onOpenProcesses(eventId)}
         >
           Open full tree
         </Button>
@@ -300,59 +262,6 @@ export function ProcessTreeSection({
         </Text>
       ) : null}
       {openError ? <Text size="xs" c="red" role="alert" mt={4}>{openError}</Text> : null}
-
-      <Modal
-        opened={fullOpened}
-        onClose={() => setFullOpened(false)}
-        size="xl"
-        // Above the drawer that holds the pane in a narrow window.
-        zIndex={FULL_TREE_Z_INDEX}
-        // Escape closes this dialog only: the drawer leaves a key press alone
-        // that was already handled.
-        onKeyDown={(press) => {
-          if (press.key === 'Escape') press.preventDefault();
-        }}
-        title={(
-          <Group gap="xs">
-            <IconBinaryTree size={18} />
-            <Text fw={600}>Process tree</Text>
-            <Text size="sm" c="dimmed">
-              {tree.process_count} {tree.process_count === 1 ? 'process' : 'processes'}
-            </Text>
-          </Group>
-        )}
-        closeButtonProps={{ 'aria-label': 'Close process tree' }}
-      >
-        <TextInput
-          size="xs"
-          value={query}
-          onChange={(change) => setQuery(change.currentTarget.value)}
-          placeholder="Filter by name, path, command line, user or PID"
-          aria-label="Filter processes"
-          leftSection={<IconSearch size={14} />}
-          data-autofocus
-        />
-        <Text size="xs" c="dimmed" mt={6} mb={6} aria-live="polite">
-          {query.trim()
-            ? `${filtered.matches} ${filtered.matches === 1 ? 'process matches' : 'processes match'}, shown with the processes that started them.`
-            : 'The processes that ran when THOR scanned. A process marked "not logged" has no event of its own: THOR names it only as a parent.'}
-        </Text>
-        <Box className="process-tree process-tree--full" role="list">
-          {filtered.nodes.map((node) => (
-            <ProcessRow
-              key={node.id}
-              depth={node.depth}
-              detailed
-              rowRef={node.relation === 'pivot' ? scrollToPivot : undefined}
-              {...rowProps(node)}
-            />
-          ))}
-          {filtered.nodes.length === 0 ? (
-            <Text size="xs" c="dimmed" px={7} py={6}>No process matches.</Text>
-          ) : null}
-        </Box>
-        {openError ? <Text size="xs" c="red" role="alert" mt={6}>{openError}</Text> : null}
-      </Modal>
     </Box>
   );
 }

@@ -24,6 +24,7 @@ function tree(): ProcessTreeResponse {
   return {
     event_id: 'event-test',
     pivot_node_id: 6,
+    scan_key: 'host|scan|',
     process_count: 15,
     truncated: false,
     nodes: [
@@ -60,10 +61,13 @@ function tree(): ProcessTreeResponse {
 let treeAnswer: () => Response;
 let requests: string[];
 
-function renderSection(onSelectEvent: (event: EventDetail) => void | Promise<void> = () => {}) {
+function renderSection(
+  onSelectEvent: (event: EventDetail) => void | Promise<void> = () => {},
+  onOpenProcesses?: (eventId: string) => void,
+) {
   return render(
     <MantineProvider theme={theme} defaultColorScheme="dark">
-      <ProcessTreeSection eventId="event-test" onSelectEvent={onSelectEvent} />
+      <ProcessTreeSection eventId="event-test" onSelectEvent={onSelectEvent} onOpenProcesses={onOpenProcesses} />
     </MantineProvider>,
   );
 }
@@ -162,32 +166,22 @@ describe('ProcessTreeSection', () => {
     expect(requests).toEqual(['/api/event/event-test/process-tree', '/api/event/event-cmd']);
   });
 
-  it('lists every process in the full tree and filters it', async () => {
-    renderSection();
+  it('opens the scan in the Processes view at the process', async () => {
+    const onOpenProcesses = vi.fn();
+    renderSection(() => {}, onOpenProcesses);
     fireEvent.click(await screen.findByRole('button', { name: 'Open full tree' }));
-    const dialog = await screen.findByRole('dialog');
-    const list = within(dialog).getByRole('list');
+    expect(onOpenProcesses).toHaveBeenCalledWith('event-test');
+  });
 
-    expect(rowNames(list)).toHaveLength(16);
-    expect(rowNames(list)[0]).toBe('Open wininit.exe, PID 600');
-    expect(within(list).getByText('2026-08-03 19:04:01 UTC')).toBeTruthy();
-
-    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Filter processes' }), { target: { value: 'conhost' } });
-    expect(rowNames(list)).toEqual([
-      'Open explorer.exe, PID 10, score 80',
-      'httpd.exe, PID 7284, not logged',
-      'Open cmd.exe, PID 30',
-      'Open conhost.exe, PID 40',
-    ]);
-    expect(within(dialog).getByText('1 process matches, shown with the processes that started them.')).toBeTruthy();
-
-    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Filter processes' }), { target: { value: 'nothing' } });
-    expect(within(dialog).getByText('No process matches.')).toBeTruthy();
+  it('has no button for the Processes view where that view is already shown', async () => {
+    renderSection();
+    await screen.findByRole('list');
+    expect(screen.queryByRole('button', { name: 'Open full tree' })).toBeNull();
   });
 
   it('says why the tree could not be loaded', async () => {
     treeAnswer = () => new Response(JSON.stringify({ error: 'The process has no PID, so it cannot be placed in a process tree' }), { status: 400 });
-    renderSection();
+    renderSection(() => {}, () => {});
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('The process has no PID');
     expect(screen.queryByRole('button', { name: 'Open full tree' })).toBeNull();

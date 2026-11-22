@@ -48,6 +48,7 @@ interface PageShellProps {
 const VIEW_NAMES: Record<ViewMode, string> = {
   timeline: 'Timeline',
   case: 'Case',
+  processes: 'Processes',
   agents: 'Agents',
   operations: 'Operations',
 };
@@ -130,6 +131,7 @@ export function PageShell({
           onSettingsClick={() => onSettingsOpenChange(true)}
           onNavigateTimeline={() => onNavigate('timeline')}
           onNavigateCase={() => onNavigate('case')}
+          onNavigateProcesses={() => onNavigate('processes')}
           onNavigateAgents={() => onNavigate('agents')}
           onNavigateOperations={() => onNavigate('operations')}
           onRefreshServiceState={onRefreshServiceState}

@@ -1,12 +1,13 @@
 # Web interface
 
-THOR Lens separates the case launcher from the four views of an open case.
+THOR Lens separates the case launcher from the five views of an open case.
 Without an open case, the launcher offers **Import logs**, **Open case** and
 **Connect AI**, and in a service **Network receiver** as well: a workstation
 works on imported files and has no receiver (see
 [Two modes](../README.md#two-modes)). Once a case is open, the persistent
 case header names the **Current case** and switches between **Timeline**,
-**Case**, **Agents**, and **Operations** without leaving or closing that case.
+**Case**, **Processes**, **Agents**, and **Operations** without leaving or
+closing that case.
 Its case-name menu has **Switch case…**, which lists the other stored cases,
 the most recently opened first, and closes this case and opens the chosen one
 in one step, and **Close case…**, which closes the case for the whole service
@@ -201,7 +202,7 @@ an MCP client or an agent run while Agents is not open, wait for the refresh
 button.
 
 The page's address holds the open case, the view, the event whose details are
-shown, the Case view's lane, the section of Operations, and the Timeline's
+shown (in the Processes view, the process it shows), the Case view's lane, the section of Operations, and the Timeline's
 filters: the search text, the
 minimum score, the time range and **Show full case**, object types, hosts, tags,
 time kinds and bases, record roles, annotation authors and scan states, for
@@ -549,8 +550,8 @@ Detail tabs wrap onto further rows, so all of them stay on screen, and are:
   (command line, parent, user, path, and strongest hash), then normalized
   evidence fields, timeline time and basis, observation time, module/scan
   identity, and source provenance. An entity that a key field already shows is
-  not repeated. A process also shows its [process tree](#process-tree) after
-  the key fields;
+  not repeated. A process also shows its [process tree](#process-tree) and
+  its [process details](#process-details) after the key fields;
 - **Assessments**: the event's structured AI assessments as consensus cards
   (see [Case review](#case-review)); hidden when the event has none;
 - **Comments**: attributed analyst/AI comments, Markdown rendering, provenance,
@@ -607,8 +608,8 @@ started by cmd.exe** that opens the processes its parent started beside it.
 Each row names the process, its PID, its score when it has one, and its owner;
 the command line is the row's tooltip. A row opens that process in the
 details, with **Back to** leading to the process it was opened from, and **Open
-full tree** lists every process of the scan with its start time and a filter by
-name, path, command line, user or PID.
+full tree** shows every process of the scan in the [Processes](#processes)
+view, at this process.
 
 The tree is the list of processes that ran when THOR scanned, not a history of
 process starts: a process that had exited is not in it, and `process start`
@@ -630,6 +631,66 @@ ancestors:
 
 THOR 11 writes the processes with these fields to an audit trail and to a
 standard JSON log.
+
+### Process details
+
+Below the tree, **Process details** shows what THOR recorded about the process
+itself:
+
+- its logon session, the product named in its image, and whether the image
+  carries an embedded signature and whose. Windows signs many of its own files
+  in a catalogue instead; THOR reports those as having no embedded signature;
+- the number of its threads, sockets and handles. **None logged** means that
+  THOR wrote an empty list: a process without a listening port or connection,
+  or a log in which THOR listed no handles;
+- **Memory**: what PE-Sieve reported, such as *13 implanted*, with what it
+  could not examine in brackets, or that the process has no PE-Sieve report;
+- **Network**: every socket, the listening ones first, with its state, its
+  local address and port, and the peer of a connection;
+- **Handles**: the name and type of every handle THOR listed;
+- **Memory ranges with matches**: the address, size and rights of the memory
+  ranges THOR kept bytes of, and the file mapped there;
+- **Its image elsewhere in this scan**: the other objects of the same scan
+  whose entity is the path of the process's image, by type: its file, its MFT
+  and USN entries, earlier starts (`process start`), a Windows service or an
+  AmCache entry. A row opens the object with the highest score of its type,
+  and **Show in Timeline** searches the Timeline for the path. A scheduled
+  task or a firewall rule names its program inside a longer text and is not
+  listed here; the Timeline search finds it.
+
+A list holds at most 500 entries and says so when it was cut.
+
+## Processes
+
+The **Processes** view shows the processes of one scan as a tree: what ran on
+the system when THOR scanned it and which process started which. It opens on
+the scan whose process has the highest score, or, from **Open full tree** or
+with a process open in the details, on that process's scan with its row
+marked. A case with several scans has a list of them above the tree, by host,
+or by file for an audit trail that names no host.
+
+| Column | What it shows |
+|--------|---------------|
+| **Process** | The name, indented below its parent. The arrow collapses and expands its children. **Not logged** marks a parent THOR names without an object of its own, as in the [process tree](#process-tree). The command line is the row's tooltip. |
+| **PID**, **User**, **Session**, **Started (UTC)** | As THOR recorded them. |
+| **Network** | The ports the process listens on, and the number of its connections to a remote address. |
+| **Memory** | The number of PE-Sieve's findings for the process's memory. |
+| **Score** | The score of the process's event. |
+
+A row opens the process in the evidence details, where it can be tagged,
+commented and bookmarked as in the Timeline, and the address then names it
+(`view=processes&event=<event ID>`). The field above the tree filters by
+name, path, command line, user, session, PID or listening port (`:443`), and
+**Network**, **Scored** and **Memory findings** keep the processes that
+listen or connect, that THOR scored, and that PE-Sieve reported on; each
+shows how many of the scan's processes it holds. A filter keeps the
+processes that started a match, so that it stays in its place. With the
+focus on a process, **Up** and **Down** move to the next one, and **Left**
+and **Right** collapse and expand it.
+
+The view shows the same snapshot as the process tree, with the same limits:
+it is not a history of process starts, and saved exclusion filters and the
+date window do not apply to it.
 
 ### Pivots
 

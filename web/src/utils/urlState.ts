@@ -23,10 +23,11 @@ export interface UrlState {
 
 export const DEFAULT_CASE_LANE: CaseLane = 'actionable';
 
-const VIEWS: readonly ViewMode[] = ['timeline', 'case', 'agents', 'operations'];
+const VIEWS: readonly ViewMode[] = ['timeline', 'case', 'processes', 'agents', 'operations'];
 const VIEW_LABELS: Record<ViewMode, string> = {
   timeline: 'Timeline',
   case: 'Case',
+  processes: 'Processes',
   agents: 'Agents',
   operations: 'Operations',
 };

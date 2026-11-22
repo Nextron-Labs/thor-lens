@@ -69,6 +69,7 @@ import { AIAssessmentCards, AIVerdictSummary } from './AIAssessmentCards';
 import { CaseVerdictMenu } from './CaseVerdictMenu';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
 import { GuardedTabPanel } from './PanelBoundary';
+import { ProcessFactsSection } from './ProcessFacts';
 import { ProcessTreeSection } from './ProcessTree';
 import { RawRecordView } from './RawRecordView';
 import { RoleAlert } from './RoleAlert';
@@ -102,6 +103,8 @@ interface DetailPaneProps {
     event: EventSummary,
     referenceTarget?: string,
   ) => void | Promise<void>;
+  // Shows the scan of a process event in the Processes view, at that process.
+  onOpenProcesses?: (eventId: string) => void;
   onOpenContextMenu?: (event: EventDetail, position: { x: number; y: number }) => void;
 }
 
@@ -800,6 +803,7 @@ export function DetailPane({
   onBack,
   onRevealInTimeline,
   onSelectRelatedEvent,
+  onOpenProcesses,
   onOpenContextMenu,
 }: DetailPaneProps) {
   // Drafts and tabs outlive the pane: a view switch or another row unmounts it.
@@ -1252,11 +1256,20 @@ export function DetailPane({
                 />
               ) : null}
               context={event.object_type.trim().toLowerCase() === 'process' ? (
-                <ProcessTreeSection
-                  key={eventKey}
-                  eventId={event.event_id}
-                  onSelectEvent={onSelectRelatedEvent}
-                />
+                <>
+                  <ProcessTreeSection
+                    key={`tree:${eventKey}`}
+                    eventId={event.event_id}
+                    onSelectEvent={onSelectRelatedEvent}
+                    onOpenProcesses={onOpenProcesses}
+                  />
+                  <ProcessFactsSection
+                    key={`facts:${eventKey}`}
+                    eventId={event.event_id}
+                    onSelectEvent={onSelectRelatedEvent}
+                    onShowInTimeline={onShowRelatedElement}
+                  />
+                </>
               ) : null}
             />
           </ScrollArea>

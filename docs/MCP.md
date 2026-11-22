@@ -1334,7 +1334,11 @@ bytes is cut with the marker of its complete length and SHA-256. Under `limit`
 the pivot and its ancestors stay, then children, further descendants, siblings
 and the other processes, so every returned process but a root has its parent in
 the reply; `total` counts the processes of the scope, `scan_process_count` those
-THOR logged in the scan.
+THOR logged in the scan. A logged process also carries, when THOR recorded
+them, its logon `session`, the `listen_ports` it listens on, the number of its
+`remote_connections`, its `handle_count`, and `memory_findings`, the number of
+PE-Sieve's findings for its memory; `get_event` returns the sockets, handles
+and the PE-Sieve report themselves in the event's object.
 Legacy rows without source-file provenance match only an identical available
 host/scan identity; rows lacking all provenance retain origin-only matching.
 The scope is applied before counting neighbors or applying the result limit.

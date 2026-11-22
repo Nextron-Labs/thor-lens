@@ -80,6 +80,7 @@ describe('PageShell landmarks and headings', () => {
   it.each([
     ['timeline', 'Timeline'],
     ['case', 'Case'],
+    ['processes', 'Processes'],
     ['agents', 'Agents'],
     ['operations', 'Operations'],
   ] as const)('gives the %s view a banner, the view navigation and one main named by its heading', (view, label) => {
@@ -89,7 +90,7 @@ describe('PageShell landmarks and headings', () => {
     expect(within(banner).getByRole('button', { name: 'Current case case1. Show case actions' })).toBeTruthy();
     const navigation = within(banner).getByRole('navigation', { name: 'Case views' });
     expect(within(navigation).getAllByRole('button').map((button) => button.getAttribute('aria-label')))
-      .toEqual(['Timeline', 'Case', 'Agents', 'Operations']);
+      .toEqual(['Timeline', 'Case', 'Processes', 'Agents', 'Operations']);
     expect(within(navigation).getByRole('button', { name: label }).getAttribute('aria-current')).toBe('page');
 
     expect(screen.getAllByRole('main')).toHaveLength(1);

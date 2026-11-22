@@ -731,6 +731,15 @@ export interface ProcessTreeNode {
   // The parent link rests on THOR's ancestor chain, not on a PID.
   parent_inferred?: boolean;
   child_count: number;
+  // The logon session, such as Console or Services.
+  session?: string;
+  // The ports the process listens on, ascending.
+  listen_ports?: number[];
+  // The connections that name a remote address.
+  remote_connections?: number;
+  handle_count?: number;
+  // What PE-Sieve reported for the process's memory.
+  memory_findings?: number;
 }
 
 // GET /api/event/{id}/process-tree: the processes of the event's scan in tree
@@ -738,10 +747,109 @@ export interface ProcessTreeNode {
 export interface ProcessTreeResponse {
   event_id: string;
   pivot_node_id: number;
+  // The key of the scan in GET /api/process-scans.
+  scan_key: string;
   // The processes THOR logged; nodes also holds the unlogged ancestors.
   process_count: number;
   truncated: boolean;
   nodes: ProcessTreeNode[];
+}
+
+// A scan that logged processes. event_id names one of its process events,
+// the one with the highest score, and opens the scan's process tree.
+export interface ProcessScan {
+  // Names the scan among those of the case; ProcessTreeResponse.scan_key is
+  // the key of a tree's scan.
+  key: string;
+  hostname?: string;
+  scan_id?: string;
+  // Set when host and scan ID do not identify the scan.
+  source_file?: string;
+  process_count: number;
+  max_score: number;
+  event_id: string;
+}
+
+// GET /api/process-scans.
+export interface ProcessScansResponse {
+  scans: ProcessScan[];
+  truncated: boolean;
+}
+
+export interface ProcessConnection {
+  // LISTEN, ESTABLISHED or another state THOR recorded.
+  status?: string;
+  ip?: string;
+  port?: number;
+  remote_ip?: string;
+  remote_port?: number;
+  protocol?: string;
+}
+
+export interface ProcessHandle {
+  name: string;
+  type?: string;
+  handle?: string;
+}
+
+// One count of the PE-Sieve report of a process.
+export interface ProcessMemoryFinding {
+  kind: string;
+  count: number;
+}
+
+// A memory range THOR recorded for a process.
+export interface ProcessMemorySection {
+  // The mapped file, absent for memory without one.
+  name?: string;
+  address: number;
+  size: number;
+  // r, w and x, each a dash when not set.
+  permissions: string;
+  has_data?: boolean;
+}
+
+// The objects of one type that the same scan holds for the image of a
+// process. event_id and title name the one with the highest score.
+export interface ProcessRelatedGroup {
+  object_type: string;
+  objects: number;
+  rows: number;
+  max_score: number;
+  event_id: string;
+  title?: string;
+}
+
+// GET /api/event/{id}/process: what THOR recorded about a process beyond its
+// place in the tree. The counts are those of the whole process when a list
+// was cut.
+export interface ProcessDetail {
+  event_id: string;
+  pid?: number;
+  name?: string;
+  image?: string;
+  session?: string;
+  // THOR's finding on the signature embedded in the image; absent when it
+  // read no PE information.
+  signed?: boolean;
+  signers?: string[];
+  company?: string;
+  description?: string;
+  md5?: string;
+  sha1?: string;
+  sha256?: string;
+  // Listening sockets first.
+  connections: ProcessConnection[];
+  connection_count: number;
+  handles: ProcessHandle[];
+  handle_count: number;
+  thread_count: number;
+  // Whether the process has a PE-Sieve report, and its non-zero counts.
+  memory_scanned: boolean;
+  memory_findings: ProcessMemoryFinding[];
+  sections: ProcessMemorySection[];
+  section_count: number;
+  related: ProcessRelatedGroup[];
 }
 
 export type CaseAnnotationType = 'assessment' | 'comment' | 'tag' | 'bookmark';

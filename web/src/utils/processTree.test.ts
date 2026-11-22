@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import type { ProcessTreeNode } from '../api/types';
-import { filterProcessTree, processLabel, processLineage, unloggedProcessNote } from './processTree';
+import type { ProcessScan, ProcessTreeNode } from '../api/types';
+import {
+  expandedProcesses,
+  filterProcessTree,
+  listenPortsLabel,
+  processLabel,
+  processLineage,
+  processScanLabel,
+  unloggedProcessNote,
+} from './processTree';
 
 function node(id: number, overrides: Partial<ProcessTreeNode> = {}): ProcessTreeNode {
   return { id, depth: 0, relation: 'other', source: 'object', score: 0, child_count: 0, ...overrides };
@@ -67,5 +75,71 @@ describe('filterProcessTree', () => {
     expect(filterProcessTree(NODES, 'nt authority').nodes.map((entry) => entry.pid)).toEqual([600]);
     expect(filterProcessTree(NODES, '7284')).toMatchObject({ matches: 1 });
     expect(filterProcessTree(NODES, 'no such process')).toEqual({ nodes: [], matches: 0 });
+  });
+});
+
+describe('filterProcessTree with flags', () => {
+  const FLAGGED: ProcessTreeNode[] = [
+    node(1, { pid: 10, name: 'services.exe', child_count: 2 }),
+    node(2, { parent_id: 1, depth: 1, pid: 20, name: 'httpd.exe', listen_ports: [80, 443], session: 'Console' }),
+    node(3, { parent_id: 1, depth: 1, pid: 30, name: 'svchost.exe', remote_connections: 2, memory_findings: 1, score: 70 }),
+    node(4, { pid: 40, name: 'notepad.exe' }),
+  ];
+
+  it('keeps the processes that have every flag asked for, with their ancestors', () => {
+    expect(filterProcessTree(FLAGGED, '', { network: true }).nodes.map((entry) => entry.pid)).toEqual([10, 20, 30]);
+    expect(filterProcessTree(FLAGGED, '', { network: true }).matches).toBe(2);
+    expect(filterProcessTree(FLAGGED, '', { network: true, memory: true }).nodes.map((entry) => entry.pid)).toEqual([10, 30]);
+    expect(filterProcessTree(FLAGGED, '', { scored: true }).nodes.map((entry) => entry.pid)).toEqual([10, 30]);
+    expect(filterProcessTree(FLAGGED, 'httpd', { scored: true })).toEqual({ nodes: [], matches: 0 });
+  });
+
+  it('finds a process by a port it listens on and by its session', () => {
+    expect(filterProcessTree(FLAGGED, ':443').nodes.map((entry) => entry.pid)).toEqual([10, 20]);
+    expect(filterProcessTree(FLAGGED, '80').nodes.map((entry) => entry.pid)).toEqual([10, 20]);
+    // A part of a port number is no port.
+    expect(filterProcessTree(FLAGGED, ':44').matches).toBe(0);
+    expect(filterProcessTree(FLAGGED, 'console').nodes.map((entry) => entry.pid)).toEqual([10, 20]);
+  });
+});
+
+describe('expandedProcesses', () => {
+  it('leaves out everything below a collapsed process', () => {
+    const pids = (collapsed: number[]) => expandedProcesses(NODES, new Set(collapsed)).map((entry) => entry.pid);
+    expect(pids([])).toEqual([600, 10, 7284, 30, 40, 50, 60]);
+    expect(pids([4])).toEqual([600, 10, 7284, 30]);
+    expect(pids([2])).toEqual([600, 10]);
+    // A process below a collapsed one stays hidden whatever its own state.
+    expect(pids([3, 6])).toEqual([600, 10, 7284]);
+    expect(pids([1, 6])).toEqual([600, 10, 7284, 30, 40, 50]);
+  });
+});
+
+describe('listenPortsLabel', () => {
+  it('lists the first ports and counts the others', () => {
+    expect(listenPortsLabel(undefined)).toBe('');
+    expect(listenPortsLabel([])).toBe('');
+    expect(listenPortsLabel([80, 443])).toBe(':80 :443');
+    expect(listenPortsLabel([21, 80, 443, 3306, 14147])).toBe(':21 :80 :443 +2');
+  });
+});
+
+describe('processScanLabel', () => {
+  const scan = (key: string, overrides: Partial<ProcessScan>): ProcessScan => (
+    { key, process_count: 1, max_score: 0, event_id: key, ...overrides }
+  );
+
+  it('names a scan by its host, or by its file when THOR named no host', () => {
+    const scans = [
+      scan('a', { hostname: 'HOST-A', scan_id: 'S-1' }),
+      scan('b', { source_file: '/cases/in/Win-2025_audit.jsonl.gz' }),
+      scan('c', {}),
+    ];
+    expect(scans.map((entry) => processScanLabel(entry, scans))).toEqual(['HOST-A', 'Win-2025_audit.jsonl.gz', 'Unnamed scan']);
+  });
+
+  it('adds the scan ID when two scans share a host', () => {
+    const scans = [scan('a', { hostname: 'HOST-A', scan_id: 'S-1' }), scan('b', { hostname: 'HOST-A', scan_id: 'S-2' })];
+    expect(scans.map((entry) => processScanLabel(entry, scans))).toEqual(['HOST-A · S-1', 'HOST-A · S-2']);
   });
 });

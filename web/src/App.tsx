@@ -26,6 +26,7 @@ import { EvidenceScopeBar } from './components/EvidenceScopeBar';
 import { ExclusionConfirmModal, type ExclusionRequest } from './components/ExclusionConfirmModal';
 import { PageShell, type UndoNotice } from './components/PageShell';
 import { ServiceOperationsView } from './components/ServiceOperationsView';
+import { ProcessesView } from './components/ProcessesView';
 import { ViewRouter, WhileShown } from './components/ViewRouter';
 import { RoleAlert } from './components/RoleAlert';
 import * as api from './api/client';
@@ -69,7 +70,7 @@ import {
 } from './utils/urlState';
 import { DEFAULT_OPERATIONS_TAB, type OperationsTab } from './utils/operationsTabs';
 
-export type ViewMode = 'timeline' | 'case' | 'agents' | 'operations';
+export type ViewMode = 'timeline' | 'case' | 'processes' | 'agents' | 'operations';
 
 type TimelineSelectionSnapshot = {
   from: string | null;
@@ -226,6 +227,19 @@ function App({
   );
   const timelineShown = viewMode === 'timeline';
   const caseShown = viewMode === 'case';
+  const processesShown = viewMode === 'processes';
+  // The process event the Processes view is about: its scan is shown and
+  // its row is marked. An address that opens the view names it as its event.
+  const [processFocusId, setProcessFocusId] = useState<string | null>(
+    initialUrlState?.view === 'processes' ? initialUrlState.eventId : null,
+  );
+  // Each time the Processes view is opened it lists the scans again.
+  const [processesVisit, setProcessesVisit] = useState(0);
+  const [processesWereShown, setProcessesWereShown] = useState(processesShown);
+  if (processesShown !== processesWereShown) {
+    setProcessesWereShown(processesShown);
+    if (processesShown) setProcessesVisit((visit) => visit + 1);
+  }
   const compactLayout = useMediaQuery('(max-width: 68.75em)') ?? false;
   // From this width the histogram's controls stay on one row beside the details
   // at their default width, so the details can take the full height without
@@ -632,11 +646,27 @@ function App({
   }, [compactLayout]);
 
   // Opening the Case view from another view closes the evidence details.
+  // The Processes view opens at the process whose details are shown.
   const navigate = useCallback((view: ViewMode) => {
     requestHistoryEntry();
     if (view === 'case' && viewMode !== 'case') setShowDetailPanel(false);
+    if (view === 'processes' && viewMode !== 'processes' && showDetailPanel) {
+      const shown = inspectedEvent ?? selectedEvent;
+      if (shown?.object_type.trim().toLowerCase() === 'process') setProcessFocusId(shown.event_id);
+    }
     setViewMode(view);
-  }, [requestHistoryEntry, setShowDetailPanel, viewMode]);
+  }, [inspectedEvent, requestHistoryEntry, selectedEvent, setShowDetailPanel, showDetailPanel, viewMode]);
+  // Open full tree in the details of a process.
+  const openProcesses = useCallback((eventId: string) => {
+    setProcessFocusId(eventId);
+    requestHistoryEntry();
+    setViewMode('processes');
+  }, [requestHistoryEntry]);
+  // A row of the Processes view: its event opens in the details.
+  const selectProcess = useCallback((event: EventDetail) => {
+    setProcessFocusId(event.event_id);
+    selectEvent(event);
+  }, [selectEvent]);
   const showTimeline = useCallback(() => navigate('timeline'), [navigate]);
   // A section of Operations is a place an analyst returns to with Back.
   const showOperationsTab = useCallback((tab: OperationsTab) => {
@@ -714,6 +744,7 @@ function App({
       return;
     }
     setViewMode(address.view ?? initialView);
+    if (address.view === 'processes' && address.eventId) setProcessFocusId(address.eventId);
     setCaseLane(address.lane ?? DEFAULT_CASE_LANE);
     setOperationsTab(address.operationsTab ?? DEFAULT_OPERATIONS_TAB);
     const shownFilters = filterParams({ ...filters, search: debouncedSearch }, forceIncludeOutliers).toString();
@@ -736,7 +767,7 @@ function App({
   }, [showAddress]);
 
   // The title names the shown event, the view and the case.
-  const titledEvent = (timelineShown || caseShown) && showDetailPanel ? selectedEvent : null;
+  const titledEvent = (timelineShown || caseShown || processesShown) && showDetailPanel ? selectedEvent : null;
   const title = documentTitle(viewMode, activeCaseName, titledEvent && (titledEvent.title || titledEvent.entity));
   useEffect(() => {
     document.title = title;
@@ -1650,21 +1681,22 @@ function App({
       onSetCaseDisposition={handleSetInspectedCaseDisposition}
       onShowRelatedLocation={(value) => {
         showRelatedByLocation(value);
-        if (viewMode === 'case') navigate('timeline');
+        if (viewMode !== 'timeline') navigate('timeline');
       }}
       onShowRelatedTime={() => {
         showRelatedByTime(inspectedEvent);
-        if (viewMode === 'case') navigate('timeline');
+        if (viewMode !== 'timeline') navigate('timeline');
       }}
       onShowRelatedElement={(value) => {
         showRelatedByElement(value);
-        if (viewMode === 'case') navigate('timeline');
+        if (viewMode !== 'timeline') navigate('timeline');
       }}
       parentEvent={inspectorParent}
       referenceTarget={inspectedEntry?.referenceTarget}
       onBack={inspectorParent ? inspectPreviousEvent : undefined}
       onRevealInTimeline={inspectorParent ? revealInspectedEvent : undefined}
       onSelectRelatedEvent={inspectRelatedEvent}
+      onOpenProcesses={processesShown ? undefined : openProcesses}
       onOpenContextMenu={(event, position) => openContextMenu(event, position.x, position.y)}
     />
   ) : undefined;
@@ -1705,7 +1737,7 @@ function App({
     onDismissUndo: () => setUndoNotice(null),
   };
 
-  const detailsShown = timelineShown || caseShown;
+  const detailsShown = timelineShown || caseShown || processesShown;
   const filtersDrawerShown = compactLayout && timelineShown && filtersDrawerOpen;
 
   const timelineHistogram = <WhileShown shown={timelineShown}>{histogramPanel}</WhileShown>;
@@ -1776,6 +1808,26 @@ function App({
     />
   );
 
+  const processesPanel = (
+    <WhileShown shown={processesShown}>
+      <ProcessesView focusEventId={processFocusId} visit={processesVisit} onSelectProcess={selectProcess} />
+    </WhileShown>
+  );
+  const processesView = compactLayout ? (
+    <Box style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
+      {processesPanel}
+    </Box>
+  ) : (
+    <ResizableLayout
+      centerPanel={processesPanel}
+      rightPanel={processesShown ? rightPanel : undefined}
+      rightPanelLabel="Evidence details"
+      defaultRightWidth={430}
+      minRightWidth={340}
+      maxRightWidth={720}
+    />
+  );
+
   return (
     <PageShell currentView={viewMode} {...shellProps}>
       {notice ? (
@@ -1799,6 +1851,7 @@ function App({
         view={viewMode}
         timeline={timelineView}
         caseView={caseView}
+        processes={processesView}
         agents={(
           <AgentManagementPage
             onAnnotationsChanged={handleAgentAnnotationsChanged}

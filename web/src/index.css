@@ -526,11 +526,6 @@ a[href] {
   line-height: 1.35;
 }
 
-.process-tree--full {
-  max-height: 62vh;
-  overflow-y: auto;
-}
-
 .process-tree-row,
 .process-tree-more {
   display: flex;
@@ -600,7 +595,6 @@ button.process-tree-row:disabled {
 
 .process-tree-pid,
 .process-tree-tag,
-.process-tree-created,
 .process-tree-owner {
   color: var(--mantine-color-dimmed);
   white-space: nowrap;
@@ -624,13 +618,6 @@ button.process-tree-row:disabled {
   font-weight: 800;
 }
 
-.process-tree-created {
-  overflow: hidden;
-  margin-left: auto;
-  flex: 0 20 auto;
-  text-overflow: ellipsis;
-}
-
 /* The owner takes the room the row has left, so it is cut before the name. */
 .process-tree-owner {
   overflow: hidden;
@@ -640,12 +627,243 @@ button.process-tree-row:disabled {
   text-overflow: ellipsis;
 }
 
-.process-tree-created + .process-tree-owner {
-  flex: 0 100 14rem;
-}
-
 .process-tree-more {
   color: var(--mantine-color-forensicBlue-3);
+}
+
+/* The facts of a process in the evidence details. */
+.process-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 1px 10px;
+  padding: 5px 7px;
+  border: 1px solid var(--mantine-color-dark-5);
+  border-radius: var(--mantine-radius-sm);
+  background: var(--mantine-color-dark-8);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.process-facts-row {
+  display: contents;
+}
+
+.process-facts-label {
+  color: var(--mantine-color-dimmed);
+}
+
+.process-facts-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The state of a socket, the type of a handle, the rights of a memory range. */
+.process-facts-state {
+  flex: none;
+  min-width: 3ch;
+  color: var(--mantine-color-dimmed);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+}
+
+.process-facts-scroll {
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+/* The Processes view: a toolbar and the process tree of one scan as a table. */
+.process-view {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  background: var(--mantine-color-dark-7);
+}
+
+.process-view-toolbar {
+  flex: none;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--mantine-color-dark-5);
+}
+
+.process-view-filter {
+  min-width: 180px;
+  max-width: 420px;
+  flex: 1 1 240px;
+}
+
+.process-view-scan {
+  overflow: hidden;
+  max-width: 280px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.process-view-scroll {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+}
+
+.process-view-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 11px;
+  line-height: 1.35;
+  table-layout: fixed;
+}
+
+.process-view-table th {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--mantine-color-dark-5);
+  background: var(--mantine-color-dark-8);
+  color: var(--mantine-color-dimmed);
+  font-family: var(--mantine-font-family);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.process-view-table td {
+  overflow: hidden;
+  height: 23px;
+  padding: 0 8px;
+  color: var(--mantine-color-dimmed);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.process-view-table th.process-view-number,
+.process-view-table td.process-view-number {
+  width: 7ch;
+  text-align: right;
+}
+
+.process-view-table th.process-view-memory,
+.process-view-table td.process-view-memory {
+  width: 9ch;
+}
+
+.process-view-table td.process-view-memory {
+  color: var(--mantine-color-text);
+}
+
+.process-view-user {
+  width: 20%;
+}
+
+.process-view-session {
+  width: 13ch;
+}
+
+.process-view-started {
+  width: 22ch;
+}
+
+.process-view-network {
+  width: 17%;
+}
+
+.process-view-score {
+  width: 7ch;
+}
+
+.process-view-table td.process-view-name {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+  color: var(--mantine-color-text);
+}
+
+.process-view-row--linked {
+  cursor: pointer;
+}
+
+.process-view-row--linked:hover,
+.process-view-row:focus-within {
+  background: var(--mantine-color-dark-6);
+}
+
+.process-view-row--selected,
+.process-view-row--selected:hover {
+  background: color-mix(in srgb, var(--mantine-color-forensicBlue-9) 26%, transparent);
+  box-shadow: inset 2px 0 0 var(--mantine-color-forensicBlue-5);
+}
+
+.process-view-toggle {
+  display: inline-flex;
+  width: 14px;
+  height: 14px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  color: var(--mantine-color-dark-2);
+}
+
+button.process-view-toggle {
+  cursor: pointer;
+}
+
+button.process-view-toggle:hover {
+  background: var(--mantine-color-dark-4);
+  color: var(--mantine-color-text);
+}
+
+.process-view-open {
+  overflow: hidden;
+  min-width: 4ch;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+button.process-view-open {
+  cursor: pointer;
+}
+
+button.process-view-open:disabled {
+  cursor: progress;
+  opacity: 0.6;
+}
+
+.process-view-row--selected .process-view-open {
+  font-weight: 800;
+}
+
+.process-view-row--unlogged .process-view-open {
+  color: var(--mantine-color-dark-1);
+  font-style: italic;
+  font-weight: 400;
+}
+
+/* A narrow window keeps the process, its PID, sockets and score. */
+@media (max-width: 62em) {
+  .process-view-user,
+  .process-view-session,
+  .process-view-started {
+    display: none;
+  }
+
+  .process-view-network {
+    width: 30%;
+  }
 }
 
 .reason-card {

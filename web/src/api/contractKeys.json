@@ -344,14 +344,86 @@
     "count",
     "human"
   ],
+  "ProcessConnection": [
+    "ip",
+    "port",
+    "protocol",
+    "remote_ip",
+    "remote_port",
+    "status"
+  ],
+  "ProcessDetail": [
+    "company",
+    "connection_count",
+    "connections",
+    "description",
+    "event_id",
+    "handle_count",
+    "handles",
+    "image",
+    "md5",
+    "memory_findings",
+    "memory_scanned",
+    "name",
+    "pid",
+    "related",
+    "section_count",
+    "sections",
+    "session",
+    "sha1",
+    "sha256",
+    "signed",
+    "signers",
+    "thread_count"
+  ],
+  "ProcessHandle": [
+    "handle",
+    "name",
+    "type"
+  ],
+  "ProcessMemoryFinding": [
+    "count",
+    "kind"
+  ],
+  "ProcessMemorySection": [
+    "address",
+    "has_data",
+    "name",
+    "permissions",
+    "size"
+  ],
+  "ProcessRelatedGroup": [
+    "event_id",
+    "max_score",
+    "object_type",
+    "objects",
+    "rows",
+    "title"
+  ],
+  "ProcessScan": [
+    "event_id",
+    "hostname",
+    "key",
+    "max_score",
+    "process_count",
+    "scan_id",
+    "source_file"
+  ],
+  "ProcessScansResponse": [
+    "scans",
+    "truncated"
+  ],
   "ProcessTreeNode": [
     "child_count",
     "command",
     "created",
     "depth",
     "event_id",
+    "handle_count",
     "id",
     "image",
+    "listen_ports",
+    "memory_findings",
     "name",
     "owner",
     "parent_id",
@@ -359,7 +431,9 @@
     "parent_pid",
     "pid",
     "relation",
+    "remote_connections",
     "score",
+    "session",
     "source"
   ],
   "ProcessTreeResponse": [
@@ -367,6 +441,7 @@
     "nodes",
     "pivot_node_id",
     "process_count",
+    "scan_key",
     "truncated"
   ],
   "ReceivedLogInfo": [

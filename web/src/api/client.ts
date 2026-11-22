@@ -3,6 +3,8 @@ import type {
   UIConfig,
   EventsResponse,
   EventDetail,
+  ProcessDetail,
+  ProcessScansResponse,
   ProcessTreeResponse,
   ReferenceTargetResponse,
   CaseDecision,
@@ -716,6 +718,17 @@ export async function getProcessTree(eventId: string, signal?: AbortSignal): Pro
     cache: 'no-store',
     signal,
   });
+}
+
+export async function getProcessDetail(eventId: string, signal?: AbortSignal): Promise<ProcessDetail> {
+  return fetchJSON<ProcessDetail>(`${API_BASE}/event/${encodeURIComponent(eventId)}/process`, {
+    cache: 'no-store',
+    signal,
+  });
+}
+
+export async function getProcessScans(signal?: AbortSignal): Promise<ProcessScansResponse> {
+  return fetchJSON<ProcessScansResponse>(`${API_BASE}/process-scans`, { cache: 'no-store', signal });
 }
 
 export async function resolveReferenceTarget(

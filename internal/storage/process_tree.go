@@ -79,6 +79,17 @@ type ProcessTreeNode struct {
 	ParentInferred bool `json:"parent_inferred,omitempty"`
 	// ChildCount is the number of direct children in the tree.
 	ChildCount int `json:"child_count"`
+	// Session is the logon session THOR recorded, such as Console or Services.
+	Session string `json:"session,omitempty"`
+	// ListenPorts holds the ports the process listens on, each once, ascending.
+	ListenPorts []int64 `json:"listen_ports,omitempty"`
+	// RemoteConnections counts the connections that name a remote address.
+	RemoteConnections int `json:"remote_connections,omitempty"`
+	// HandleCount counts the handles THOR listed for the process.
+	HandleCount int `json:"handle_count,omitempty"`
+	// MemoryFindings counts what PE-Sieve reported for the process's memory:
+	// implanted, replaced, patched or hooked modules and modified headers.
+	MemoryFindings int `json:"memory_findings,omitempty"`
 }
 
 // ProcessTree is the process snapshot of the scan a pivot process belongs to.
@@ -93,6 +104,20 @@ type ProcessTree struct {
 	// Truncated reports that the scan has more process rows than one tree
 	// reads, so processes may be missing.
 	Truncated bool
+	// ScanKey names the scan as ProcessScan.Key does.
+	ScanKey string
+}
+
+// processScanKey names a scan among those of a case: host and scan ID, and
+// the source file when one of the two is missing, as sameSourceScopeSQL tells
+// scans apart.
+func processScanKey(hostname, scanID, sourceFile string) string {
+	hostname = strings.ToLower(strings.TrimSpace(hostname))
+	scanID = strings.TrimSpace(scanID)
+	if hostname != "" && scanID != "" {
+		sourceFile = ""
+	}
+	return strings.Join([]string{hostname, scanID, sourceFile}, "|")
 }
 
 // flexibleInt64 reads a JSON number or a numeric string.
@@ -131,13 +156,88 @@ type processTreeObject struct {
 	// Tree holds the image paths of the ancestors and of the process itself,
 	// the oldest ancestor first. An ancestor without a readable image is
 	// written as "(PID n)".
-	Tree []string `json:"tree"`
+	Tree        []string                  `json:"tree"`
+	Session     string                    `json:"session"`
+	ListenPorts []flexibleInt64           `json:"listen_ports"`
+	Connections []processConnectionObject `json:"connections"`
+	Handles     []processHandleObject     `json:"handles"`
+	PeSieve     *processPeSieveObject     `json:"pe_sieve"`
+	Threads     []json.RawMessage         `json:"threads"`
+	Sections    []processSectionObject    `json:"sections"`
+}
+
+type processConnectionObject struct {
+	Status     string        `json:"status"`
+	IP         string        `json:"ip"`
+	Port       flexibleInt64 `json:"port"`
+	RemoteIP   string        `json:"remote_ip"`
+	RemotePort flexibleInt64 `json:"remote_port"`
+	Protocol   string        `json:"protocol"`
+}
+
+type processHandleObject struct {
+	Name   string          `json:"name"`
+	Handle json.RawMessage `json:"handle"`
+	Type   string          `json:"handle_type"`
+}
+
+type processPeSieveObject struct {
+	SuspiciousSections int `json:"suspicious_sections"`
+	Replaced           int `json:"replaced"`
+	HeaderModified     int `json:"hdr_mod"`
+	UnreachableFile    int `json:"unreachable_file"`
+	Patched            int `json:"patched"`
+	IATHooked          int `json:"iat_hooked"`
+	Implanted          int `json:"implanted"`
+	Other              int `json:"other"`
+	Skipped            int `json:"skipped"`
+	Errors             int `json:"errors"`
+}
+
+// findings is the number of modifications PE-Sieve reported. A report that
+// only counts suspicious sections gives that count.
+func (p *processPeSieveObject) findings() int {
+	if p == nil {
+		return 0
+	}
+	if total := p.Replaced + p.HeaderModified + p.Patched + p.IATHooked + p.Implanted + p.Other; total > 0 {
+		return total
+	}
+	return p.SuspiciousSections
+}
+
+type processSectionObject struct {
+	Name        string          `json:"name"`
+	Address     uint64          `json:"address"`
+	Size        uint64          `json:"size"`
+	SparseData  json.RawMessage `json:"sparse_data"`
+	Permissions struct {
+		Readable   bool `json:"readable"`
+		Writable   bool `json:"writable"`
+		Executable bool `json:"executable"`
+	} `json:"permissions"`
 }
 
 // processImage reads the image of a process: THOR 11 writes a file object
 // with a path, and a plain path is accepted too.
 type processImage struct {
-	Path string
+	Path   string
+	Hashes struct {
+		MD5    string `json:"md5"`
+		SHA1   string `json:"sha1"`
+		SHA256 string `json:"sha256"`
+	}
+	// PEInfo is nil when THOR did not read the image as a PE file.
+	PEInfo *processImagePEInfo
+}
+
+type processImagePEInfo struct {
+	Company     string `json:"company"`
+	Description string `json:"description"`
+	Signed      *bool  `json:"signed"`
+	Signatures  []struct {
+		CertificateName string `json:"certificate_name"`
+	} `json:"signatures"`
 }
 
 func (i *processImage) UnmarshalJSON(data []byte) error {
@@ -146,11 +246,24 @@ func (i *processImage) UnmarshalJSON(data []byte) error {
 		i.Path = path
 		return nil
 	}
+	// Each part is read on its own, so that one of an unexpected type leaves
+	// the others.
 	var object struct {
-		Path string `json:"path"`
+		Path   json.RawMessage `json:"path"`
+		Hashes json.RawMessage `json:"hashes"`
+		PEInfo json.RawMessage `json:"pe_info"`
 	}
-	if json.Unmarshal(data, &object) == nil {
-		i.Path = object.Path
+	if json.Unmarshal(data, &object) != nil {
+		return nil
+	}
+	_ = json.Unmarshal(object.Path, &i.Path)
+	_ = json.Unmarshal(object.Hashes, &i.Hashes)
+	if len(object.PEInfo) > 0 && string(object.PEInfo) != "null" {
+		var info processImagePEInfo
+		var wrongType *json.UnmarshalTypeError
+		if err := json.Unmarshal(object.PEInfo, &info); err == nil || errors.As(err, &wrongType) {
+			i.PEInfo = &info
+		}
 	}
 	return nil
 }
@@ -262,6 +375,7 @@ func (e *DuckDBEngine) GetProcessTreeContext(ctx context.Context, eventID string
 	tree := buildProcessTree(records)
 	tree.Pivot = *pivot
 	tree.Truncated = truncated
+	tree.ScanKey = processScanKey(pivot.Hostname, pivot.ScanID, pivot.SourceFile)
 	return tree, nil
 }
 
@@ -404,6 +518,12 @@ func (b *processTreeBuilder) addLoggedProcesses(records []processTreeRecord) []*
 				Created: object.Created,
 				Score:   record.score,
 				EventID: record.eventID,
+
+				Session:           strings.TrimSpace(object.Session),
+				ListenPorts:       processListenPorts(object),
+				RemoteConnections: processRemoteConnections(object),
+				HandleCount:       len(object.Handles),
+				MemoryFindings:    object.PeSieve.findings(),
 			},
 			object:    object,
 			chain:     object.Tree,
@@ -660,6 +780,56 @@ func processDisplayName(name, image string) string {
 		return image[index+1:]
 	}
 	return image
+}
+
+// processListenPorts returns the ports a process listens on, each once and
+// ascending: THOR's listen_ports and the local port of every connection in
+// the LISTEN state.
+func processListenPorts(object processTreeObject) []int64 {
+	seen := make(map[int64]bool)
+	for _, port := range object.ListenPorts {
+		if port.valid && port.value > 0 {
+			seen[port.value] = true
+		}
+	}
+	for _, connection := range object.Connections {
+		if isListeningConnection(connection) && connection.Port.valid && connection.Port.value > 0 {
+			seen[connection.Port.value] = true
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	ports := make([]int64, 0, len(seen))
+	for port := range seen {
+		ports = append(ports, port)
+	}
+	sort.Slice(ports, func(i, j int) bool { return ports[i] < ports[j] })
+	return ports
+}
+
+func isListeningConnection(connection processConnectionObject) bool {
+	return strings.EqualFold(strings.TrimSpace(connection.Status), "LISTEN")
+}
+
+// hasRemoteAddress reports that a connection names a peer. THOR writes the
+// wildcard address for a listening socket on some systems.
+func hasRemoteAddress(connection processConnectionObject) bool {
+	switch strings.TrimSpace(connection.RemoteIP) {
+	case "", "0.0.0.0", "::", "*":
+		return false
+	}
+	return !isListeningConnection(connection)
+}
+
+func processRemoteConnections(object processTreeObject) int {
+	count := 0
+	for _, connection := range object.Connections {
+		if hasRemoteAddress(connection) {
+			count++
+		}
+	}
+	return count
 }
 
 func parseProcessCreated(created string) time.Time {

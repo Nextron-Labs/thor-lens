@@ -103,3 +103,95 @@ func TestHandleProcessTreeRefusesAnEventThatIsNoProcess(t *testing.T) {
 		t.Fatalf("unknown event: status = %d body=%s", response.Code, response.Body.String())
 	}
 }
+
+// processDetailAudit is a scan with a web server that listens and serves one
+// client, the file of its image, and a file elsewhere.
+const processDetailAudit = `{"id":"p-httpd","object":{"type":"process","pid":5008,"name":"httpd.exe","command":"httpd.exe","owner":"HOST\\user","session":"Console","image":{"type":"file","path":"C:\\xampp\\apache\\bin\\httpd.exe","pe_info":{"signed":false,"signatures":null}},"parent_info":{"pid":0,"exe":"","command":""},"tree":["C:\\xampp\\apache\\bin\\httpd.exe"],"created":"2026-08-03T18:00:00Z","listen_ports":[80],"connections":[{"status":"LISTEN","ip":"0.0.0.0","port":80,"protocol":"TCP"},{"status":"ESTABLISHED","ip":"10.0.0.5","port":80,"remote_ip":"203.0.113.7","remote_port":51000,"protocol":"TCP"}],"handles":[{"name":"\\BaseNamedObjects\\ap_mutex","handle":412,"handle_type":"Mutant"}],"threads":[]},"timestamps":{"CREATED":"2026-08-03T18:00:00Z"},"reasons":null,"references":null}
+{"id":"f-httpd","object":{"type":"file","path":"C:\\xampp\\apache\\bin\\httpd.exe"},"timestamps":{"CREATED":"2026-08-01T18:00:00Z","MODIFIED":"2026-08-02T18:00:00Z"},"reasons":null,"references":null}
+{"id":"a-file","object":{"type":"file","path":"C:\\case\\file.exe"},"timestamps":{"CREATED":"2026-08-03T18:00:00Z"},"reasons":null,"references":null}
+`
+
+func requestProcessAPI(handler *APIHandler, path string) *httptest.ResponseRecorder {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/event/{id}/process", handler.HandleProcessDetail)
+	mux.HandleFunc("GET /api/process-scans", handler.HandleProcessScans)
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+	return response
+}
+
+func TestHandleProcessScansNamesAProcessEventOfEachScan(t *testing.T) {
+	handler := newReferenceTargetTestHandler(t, processDetailAudit)
+
+	response := requestProcessAPI(handler, "/api/process-scans")
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", response.Code, response.Body.String())
+	}
+	var listed processScansResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(listed.Scans) != 1 || listed.Truncated {
+		t.Fatalf("scans = %+v", listed)
+	}
+	scan := listed.Scans[0]
+	if scan.ProcessCount != 1 || scan.Key == "" || scan.EventID != processTreeEventID(t, handler, "p-httpd") {
+		t.Fatalf("scan = %+v", scan)
+	}
+	// The event opens the scan's tree, which names the scan by its key.
+	response = requestProcessTree(handler, scan.EventID)
+	var tree processTreeResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &tree); err != nil || response.Code != http.StatusOK {
+		t.Fatalf("tree of the scan: status = %d body=%s", response.Code, response.Body.String())
+	}
+	if tree.ScanKey != scan.Key {
+		t.Fatalf("tree scan key = %q, want %q", tree.ScanKey, scan.Key)
+	}
+}
+
+func TestHandleProcessScansOfACaseWithoutProcesses(t *testing.T) {
+	handler := newReferenceTargetTestHandler(t, `{"id":"a-file","object":{"type":"file","path":"C:\\case\\file.exe"},"timestamps":{"CREATED":"2026-08-03T18:00:00Z"},"reasons":null,"references":null}
+`)
+	response := requestProcessAPI(handler, "/api/process-scans")
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"scans":[]`) {
+		t.Fatalf("status = %d body=%s", response.Code, response.Body.String())
+	}
+}
+
+func TestHandleProcessDetailReturnsConnectionsHandlesAndRelatedObjects(t *testing.T) {
+	handler := newReferenceTargetTestHandler(t, processDetailAudit)
+	eventID := processTreeEventID(t, handler, "p-httpd")
+
+	response := requestProcessAPI(handler, "/api/event/"+eventID+"/process")
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", response.Code, response.Body.String())
+	}
+	var detail storage.ProcessDetail
+	if err := json.Unmarshal(response.Body.Bytes(), &detail); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if detail.EventID != eventID || detail.PID == nil || *detail.PID != 5008 || detail.Session != "Console" {
+		t.Fatalf("detail = %+v", detail)
+	}
+	if detail.Signed == nil || *detail.Signed {
+		t.Fatalf("signed = %v, want false", detail.Signed)
+	}
+	if detail.ConnectionCount != 2 || detail.Connections[0].Status != "LISTEN" || detail.Connections[1].RemoteIP != "203.0.113.7" {
+		t.Fatalf("connections = %+v", detail.Connections)
+	}
+	if detail.HandleCount != 1 || detail.Handles[0].Type != "Mutant" || detail.MemoryScanned {
+		t.Fatalf("handles = %+v, memory scanned %t", detail.Handles, detail.MemoryScanned)
+	}
+	// The image's file, one object with a row per timestamp.
+	if len(detail.Related) != 1 || detail.Related[0].ObjectType != "file" || detail.Related[0].Objects != 1 || detail.Related[0].Rows != 2 {
+		t.Fatalf("related = %+v", detail.Related)
+	}
+
+	response = requestProcessAPI(handler, "/api/event/"+processTreeEventID(t, handler, "a-file")+"/process")
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "not a process") {
+		t.Fatalf("file event: status = %d body=%s", response.Code, response.Body.String())
+	}
+	if response = requestProcessAPI(handler, "/api/event/0000000000000000/process"); response.Code != http.StatusNotFound {
+		t.Fatalf("unknown event: status = %d body=%s", response.Code, response.Body.String())
+	}
+}

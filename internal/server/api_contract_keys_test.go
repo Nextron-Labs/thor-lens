@@ -60,6 +60,16 @@ func TestAPIContractKeysMatchTheGoEncoding(t *testing.T) {
 		// GET /api/event/{id}/process-tree.
 		"ProcessTreeResponse": encodedKeys(t, processTreeResponse{}),
 		"ProcessTreeNode":     encodedKeys(t, storage.ProcessTreeNode{}),
+		// GET /api/process-scans.
+		"ProcessScansResponse": encodedKeys(t, processScansResponse{}),
+		"ProcessScan":          encodedKeys(t, storage.ProcessScan{}),
+		// GET /api/event/{id}/process.
+		"ProcessDetail":        encodedKeys(t, storage.ProcessDetail{}),
+		"ProcessConnection":    encodedKeys(t, storage.ProcessConnection{}),
+		"ProcessHandle":        encodedKeys(t, storage.ProcessHandle{}),
+		"ProcessMemoryFinding": encodedKeys(t, storage.ProcessMemoryFinding{}),
+		"ProcessMemorySection": encodedKeys(t, storage.ProcessMemorySection{}),
+		"ProcessRelatedGroup":  encodedKeys(t, storage.ProcessRelatedGroup{}),
 		// The values of /api/tags?include=origin.
 		"TagOriginCounts": encodedKeys(t, storage.TagOriginCounts{}),
 		// An entry of the receiver session's health_acknowledgements.
