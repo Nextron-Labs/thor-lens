@@ -563,14 +563,16 @@ type SystemLocation struct {
 }
 
 // GetSystemLocationContext returns where the event eventID is in the trees
-// of its scan.
-func (e *DuckDBEngine) GetSystemLocationContext(ctx context.Context, eventID string) (*SystemLocation, error) {
+// of its scan. A process is in the process tree; with preferFiles its place
+// is that of its image in the file tree, where the log names one.
+func (e *DuckDBEngine) GetSystemLocationContext(ctx context.Context, eventID string, preferFiles bool) (*SystemLocation, error) {
 	event, err := e.GetEventDetailContext(ctx, eventID)
 	if err != nil {
 		return nil, err
 	}
 	location := &SystemLocation{ScanKey: processScanKey(event.Hostname, event.ScanID, event.SourceFile)}
-	if isProcessObjectType(event.ObjectType) {
+	process := isProcessObjectType(event.ObjectType)
+	if process && !preferFiles {
 		location.Kind = SystemTreeProcesses
 		return location, nil
 	}
@@ -598,6 +600,9 @@ func (e *DuckDBEngine) GetSystemLocationContext(ctx context.Context, eventID str
 			location.Path, location.DisplayPath = filePathNode(norm, displayPath)
 		}
 		return location, nil
+	}
+	if process {
+		location.Kind = SystemTreeProcesses
 	}
 	return location, nil
 }

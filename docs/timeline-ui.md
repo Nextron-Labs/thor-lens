@@ -202,7 +202,7 @@ an MCP client or an agent run while Agents is not open, wait for the refresh
 button.
 
 The page's address holds the open case, the view, the event whose details are
-shown, the System view's tree and system (`&tree=files&system=…`), the Case view's lane, the section of Operations, and the Timeline's
+shown, the System view's section and system (`&section=files&system=…`), the Case view's lane, the section of Operations, and the Timeline's
 filters: the search text, the
 minimum score, the time range and **Show full case**, object types, hosts, tags,
 time kinds and bases, record roles, annotation authors and scan states, for
@@ -650,6 +650,8 @@ itself:
 - **Handles**: the name and type of every handle THOR listed;
 - **Memory ranges with matches**: the address, size and rights of the memory
   ranges THOR kept bytes of, and the file mapped there;
+- **Image in file tree**, in the block's heading: the System view's file tree
+  at the image of the process, with the files beside it;
 - **Its image elsewhere in this scan**: the other objects of the same scan
   whose entity is the path of the process's image, by type: its file, its MFT
   and USN entries, earlier starts (`process start`), a Windows service or an
@@ -662,24 +664,33 @@ A list holds at most 500 entries and says so when it was cut.
 
 ## System
 
-The **System** view shows one system of the case as trees: the processes
-that ran when THOR scanned it, and its file system and registry as far as the
-log names them. Above the tree, **System** chooses the system, by host, or by
-file for an audit trail that names no host, and **Processes**, **File
-system** and **Registry** choose the tree. A system is one scan: a host that
-was scanned twice is listed twice, with its scan ID. The view opens on the
-system with the highest score; the list is read again each time the view is
-opened, so that a system a receiver added is there.
+The **System** view shows one system of the case, section by section: three
+trees, the processes that ran when THOR scanned it and its file system and
+registry as far as the log names them, and a [list](#lists) for each kind of
+object a forensic examination asks for, such as its services, its network
+connections and its users. Above them, **System** chooses the system, by
+host, or by file for an audit trail that names no host. A system is one
+scan: a host that was scanned twice is listed twice, with its scan ID. The
+view opens on the system with the highest score.
 
-An entry of a tree opens in the evidence details, where it can be tagged,
-commented and bookmarked as in the Timeline. In the details of an event,
-**System** in the **Related** row leads the other way: it opens this view at
-the event's place, the process in the process tree, the file in its folder,
-the key or value in the registry tree, with the tree expanded down to it. It
-is offered for the events that have such a place.
+The sections are on the left, the trees first and then the lists by group,
+each list with the number of its objects. A system has the lists its log has
+objects for, so a Linux system has no firewall rules and a Windows system no
+kernel modules. In a narrow window the sections are a list to choose from
+beside the system. Systems and sections are read again each time the view is
+opened, so that what a receiver added is there.
 
-None of the trees applies the saved exclusion filters or the date window:
-they show what the scan logged about the system.
+An entry of a tree or a row of a list opens in the evidence details, where
+it can be tagged, commented and bookmarked as in the Timeline. In the
+details of an event, **System** in the **Related** row leads the other way:
+it opens this view at the event's place, the process in the process tree,
+the file in its folder, the key or value in the registry tree, with the tree
+expanded down to it. It is offered for the events that have such a place.
+**Image in file tree** in the [process details](#process-details) opens the
+file tree at the image of a process.
+
+No section applies the saved exclusion filters or the date window: they show
+what the scan logged about the system.
 
 ### Processes
 
@@ -776,8 +787,38 @@ The columns beside a tree can be widened, in the process tree too: drag the
 left edge of a column's heading, or focus it and press **Left** or **Right**;
 a double-click restores the default. The browser keeps the widths.
 
-Each level is computed from the events when it is asked for; nothing is
-stored for the trees in the case. In a scan with about two million rows the
+### Lists
+
+A list has one row for each object THOR logged, with the fields of its type
+as columns, the highest score first:
+
+| Group | List | What it holds |
+|-------|------|---------------|
+| Execution | **Program execution** | What the AmCache, the shim cache and THOR's process starts name: the program, when it was last seen and how often it started. |
+| Persistence | **Services** | Windows services and systemd units with their image or command, start type and account. THOR logs a Windows service once for each control set, so a service has up to three rows that differ in **Key or unit**. |
+| Persistence | **Scheduled tasks** | Scheduled tasks, the tasks of the registry and cron jobs with their command, user and last run. |
+| Persistence | **Autoruns** | Autorun entries, WMI startup commands and WMI event bindings. |
+| Network | **Network connections** | One row for each socket of a running process: the process, the state, the local address and the peer. A listening socket has no peer. |
+| Network | **Firewall rules**, **Network shares**, **DNS cache and hosts file** | As THOR lists them. |
+| Accounts | **Users**, **Logon sessions and profiles**, **SSH authorized keys** | Windows and Unix users; LSA sessions, logged-in users and user profiles; the keys of `authorized_keys` files. |
+| User activity | **Browser history and downloads**, **Recent files and folders** | Page visits and downloads; jump list entries and shellbags. |
+| System | **Kernel modules and eBPF programs**, **Mutexes, pipes and events**, **Antivirus exclusions**, **Environment variables** | As THOR lists them. |
+
+A row opens its object in the evidence details. The field above a list
+filters its rows by any of their values, **Scored** keeps the rows with a
+score, and a click on a column's heading sorts by it, a second one the other
+way round, a third one by score again. The columns can be widened as in the
+trees. A list of several object types has the column **Logged as**. A list
+shows at most 5,000 rows, those with the highest score, and says when it has
+more.
+
+As in the trees, **a list holds only what is in the log**: an audit trail
+names every object THOR examined, a standard log those with findings and the
+ones THOR reports for every scan. Handles, loaded modules and the full event
+log are not lists, because THOR does not log them as objects of their own.
+
+Each level is computed from the events when it is asked for, and so is each
+list; nothing is stored for them in the case. In a scan with about two million rows the
 top two levels of a file tree take a second or more, a level further down a
 few tenths of a second. The paths inside objects are read once for each
 state of the case's data and kept in memory.

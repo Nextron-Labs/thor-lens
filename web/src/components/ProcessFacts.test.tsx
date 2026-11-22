@@ -43,10 +43,16 @@ let answer: () => Response;
 function renderSection(
   onSelectEvent: (event: EventDetail) => void = () => {},
   onShowInTimeline?: (path: string) => void,
+  onShowInFileTree?: () => void,
 ) {
   return render(
     <MantineProvider theme={theme} defaultColorScheme="dark">
-      <ProcessFactsSection eventId="event-httpd" onSelectEvent={onSelectEvent} onShowInTimeline={onShowInTimeline} />
+      <ProcessFactsSection
+        eventId="event-httpd"
+        onSelectEvent={onSelectEvent}
+        onShowInTimeline={onShowInTimeline}
+        onShowInFileTree={onShowInFileTree}
+      />
     </MantineProvider>,
   );
 }
@@ -157,6 +163,20 @@ describe('ProcessFactsSection', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Show in Timeline' }));
     expect(onShowInTimeline).toHaveBeenCalledWith('C:\\xampp\\apache\\bin\\httpd.exe');
+  });
+
+  it('leads from the process to its image in the file tree', async () => {
+    const onShowInFileTree = vi.fn();
+    renderSection(() => {}, undefined, onShowInFileTree);
+    fireEvent.click(await screen.findByRole('button', { name: 'Image in file tree' }));
+    expect(onShowInFileTree).toHaveBeenCalledTimes(1);
+  });
+
+  it('has no link to the file tree for a process without an image', async () => {
+    answer = () => new Response(JSON.stringify(detail({ image: '' })), { headers: { 'Content-Type': 'application/json' } });
+    renderSection(() => {}, undefined, () => {});
+    await screen.findByText('Session');
+    expect(screen.queryByRole('button', { name: 'Image in file tree' })).toBeNull();
   });
 
   it('says why the details could not be loaded', async () => {

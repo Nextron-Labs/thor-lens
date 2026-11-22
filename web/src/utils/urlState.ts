@@ -1,4 +1,4 @@
-import type { AnnotationCategory, CaseLane, ScanState, SystemTreeTab } from '../api/types';
+import type { AnnotationCategory, CaseLane, ScanState } from '../api/types';
 import type { ViewMode } from '../App';
 import { DEFAULT_FILTERS, type Filters } from '../hooks/useTimelineFilters';
 import { DEFAULT_OPERATIONS_TAB, OPERATIONS_TABS, type OperationsTab } from './operationsTabs';
@@ -16,8 +16,8 @@ export interface UrlState {
   lane: CaseLane | null;
   // The open section of the Operations view.
   operationsTab: OperationsTab | null;
-  // The tree and the system the System view shows.
-  systemTree: SystemTreeTab | null;
+  // The section, a tree or a list, and the system the System view shows.
+  systemSection: string | null;
   systemKey: string | null;
   filters: Filters;
   // Show full case: the Timeline includes the outliers.
@@ -34,7 +34,9 @@ const VIEW_LABELS: Record<ViewMode, string> = {
   agents: 'Agents',
   operations: 'Operations',
 };
-const SYSTEM_TREES: readonly SystemTreeTab[] = ['processes', 'files', 'registry'];
+// The ID of a tree or a list of the System view; the server knows the lists.
+const SYSTEM_SECTION = /^[a-z][a-z-]{0,39}$/;
+export const DEFAULT_SYSTEM_SECTION = 'processes';
 const LANES: readonly CaseLane[] = ['actionable', 'needs_review', 'ai_cleared', 'dismissed'];
 const CATEGORIES: readonly AnnotationCategory[] = ['human', 'agent'];
 const SCAN_STATES: readonly ScanState[] = ['receiving', 'complete', 'partial', 'unknown'];
@@ -129,7 +131,7 @@ export function parseUrlState(search: string): UrlState {
     eventId: eventId && EVENT_ID.test(eventId) ? eventId : null,
     lane: oneOf(LANES, params.get('lane')),
     operationsTab: oneOf(OPERATIONS_TABS, params.get('tab')),
-    systemTree: oneOf(SYSTEM_TREES, params.get('tree')),
+    systemSection: SYSTEM_SECTION.test(params.get('section') ?? '') ? params.get('section') : null,
     systemKey: params.get('system') || null,
     filters,
     fullCase: params.get('full_case') === '1',
@@ -171,7 +173,7 @@ export function formatUrlState(state: UrlState): string {
     params.set('tab', state.operationsTab);
   }
   if (state.view === 'system') {
-    if (state.systemTree && state.systemTree !== 'processes') params.set('tree', state.systemTree);
+    if (state.systemSection && state.systemSection !== DEFAULT_SYSTEM_SECTION) params.set('section', state.systemSection);
     if (state.systemKey) params.set('system', state.systemKey);
   }
   filterParams(state.filters, state.fullCase).forEach((value, name) => params.append(name, value));

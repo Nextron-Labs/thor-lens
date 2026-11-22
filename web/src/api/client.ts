@@ -5,7 +5,9 @@ import type {
   EventDetail,
   ProcessDetail,
   ProcessTreeResponse,
+  SystemListResponse,
   SystemLocation,
+  SystemSectionsResponse,
   SystemTreeKind,
   SystemTreeResponse,
   SystemsResponse,
@@ -755,11 +757,28 @@ export async function getSystemTree(
   return fetchJSON<SystemTreeResponse>(`${API_BASE}/system-tree?${params}`, { cache: 'no-store', signal });
 }
 
-export async function getSystemLocation(eventId: string, signal?: AbortSignal): Promise<SystemLocation> {
-  return fetchJSON<SystemLocation>(`${API_BASE}/event/${encodeURIComponent(eventId)}/system-location`, {
+// Where an event is in the trees of its scan. With tree 'files' a process is
+// placed by its image in the file tree.
+export async function getSystemLocation(
+  eventId: string,
+  tree?: 'files',
+  signal?: AbortSignal,
+): Promise<SystemLocation> {
+  const query = tree ? `?tree=${tree}` : '';
+  return fetchJSON<SystemLocation>(`${API_BASE}/event/${encodeURIComponent(eventId)}/system-location${query}`, {
     cache: 'no-store',
     signal,
   });
+}
+
+export async function getSystemSections(system: string, signal?: AbortSignal): Promise<SystemSectionsResponse> {
+  const params = new URLSearchParams({ system });
+  return fetchJSON<SystemSectionsResponse>(`${API_BASE}/system-sections?${params}`, { cache: 'no-store', signal });
+}
+
+export async function getSystemList(system: string, list: string, signal?: AbortSignal): Promise<SystemListResponse> {
+  const params = new URLSearchParams({ system, list });
+  return fetchJSON<SystemListResponse>(`${API_BASE}/system-list?${params}`, { cache: 'no-store', signal });
 }
 
 export async function resolveReferenceTarget(

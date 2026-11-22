@@ -94,7 +94,8 @@ func (h *APIHandler) HandleSystemLocation(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "Event ID required")
 		return
 	}
-	location, err := h.query.GetSystemLocationContext(r.Context(), eventID)
+	// tree=files asks for the place of a process's image in the file tree.
+	location, err := h.query.GetSystemLocationContext(r.Context(), eventID, r.URL.Query().Get("tree") == storage.SystemTreeFiles)
 	if err != nil {
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
@@ -106,4 +107,71 @@ func (h *APIHandler) HandleSystemLocation(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, location)
+}
+
+// systemSectionsResponse lists the lists a scan has objects for.
+type systemSectionsResponse struct {
+	System   string                  `json:"system"`
+	Sections []storage.SystemSection `json:"sections"`
+}
+
+// HandleSystemSections returns the lists of the System view that the scan
+// has objects for, each with the number of its objects.
+func (h *APIHandler) HandleSystemSections(w http.ResponseWriter, r *http.Request) {
+	system := r.URL.Query().Get("system")
+	if system == "" {
+		writeError(w, http.StatusBadRequest, "system is required: a key from GET /api/systems")
+		return
+	}
+	sections, err := h.query.ListSystemSectionsContext(r.Context(), system)
+	if err != nil {
+		if !requestCancelled(w, r) {
+			writeInternalError(w, r, "Failed to list the sections of the system", err)
+		}
+		return
+	}
+	writeJSON(w, &systemSectionsResponse{System: system, Sections: sections})
+}
+
+// systemListResponse is one list of a scan: a row for each object.
+type systemListResponse struct {
+	System  string                     `json:"system"`
+	List    string                     `json:"list"`
+	Label   string                     `json:"label"`
+	Columns []storage.SystemListColumn `json:"columns"`
+	Rows    []storage.SystemListRow    `json:"rows"`
+	// Total counts the rows; rows holds fewer when Truncated is set.
+	Total     int  `json:"total"`
+	Truncated bool `json:"truncated"`
+}
+
+// HandleSystemList returns a list of the System view, such as the services
+// or the network connections of a scan.
+func (h *APIHandler) HandleSystemList(w http.ResponseWriter, r *http.Request) {
+	values := r.URL.Query()
+	system, listID := values.Get("system"), strings.TrimSpace(values.Get("list"))
+	if system == "" {
+		writeError(w, http.StatusBadRequest, "system is required: a key from GET /api/systems")
+		return
+	}
+	list, err := h.query.GetSystemListContext(r.Context(), system, listID)
+	if err != nil {
+		switch {
+		case errors.Is(err, storage.ErrSystemListUnknown):
+			writeError(w, http.StatusBadRequest, "list must be an id from GET /api/system-sections")
+		case requestCancelled(w, r):
+		default:
+			writeInternalError(w, r, "Failed to load the list", err)
+		}
+		return
+	}
+	writeJSON(w, &systemListResponse{
+		System:    system,
+		List:      list.ID,
+		Label:     list.Label,
+		Columns:   list.Columns,
+		Rows:      list.Rows,
+		Total:     list.Total,
+		Truncated: list.Total > len(list.Rows),
+	})
 }

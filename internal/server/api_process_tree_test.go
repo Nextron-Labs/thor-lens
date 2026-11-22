@@ -118,6 +118,8 @@ func requestProcessAPI(handler *APIHandler, path string) *httptest.ResponseRecor
 	mux.HandleFunc("GET /api/event/{id}/system-location", handler.HandleSystemLocation)
 	mux.HandleFunc("GET /api/systems", handler.HandleSystems)
 	mux.HandleFunc("GET /api/system-tree", handler.HandleSystemTree)
+	mux.HandleFunc("GET /api/system-sections", handler.HandleSystemSections)
+	mux.HandleFunc("GET /api/system-list", handler.HandleSystemList)
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
 	return response
@@ -237,6 +239,12 @@ func TestHandleSystemLocationPlacesAnEventInItsTree(t *testing.T) {
 	if process := location("p-httpd"); process.Kind != storage.SystemTreeProcesses || process.Path != "" {
 		t.Fatalf("process = %+v", process)
 	}
+	// On request a process is placed by its image in the file tree.
+	response := requestProcessAPI(handler, "/api/event/"+processTreeEventID(t, handler, "p-httpd")+"/system-location?tree=files")
+	var image storage.SystemLocation
+	if err := json.Unmarshal(response.Body.Bytes(), &image); err != nil || image.Kind != storage.SystemTreeFiles || image.Path != "c:/xampp/apache/bin/httpd.exe" {
+		t.Fatalf("image of the process = %+v, error %v, body=%s", image, err, response.Body.String())
+	}
 	if response := requestProcessAPI(handler, "/api/event/0000000000000000/system-location"); response.Code != http.StatusNotFound {
 		t.Fatalf("unknown event: status = %d body=%s", response.Code, response.Body.String())
 	}
@@ -277,5 +285,56 @@ func TestHandleProcessDetailReturnsConnectionsHandlesAndRelatedObjects(t *testin
 	}
 	if response = requestProcessAPI(handler, "/api/event/0000000000000000/process"); response.Code != http.StatusNotFound {
 		t.Fatalf("unknown event: status = %d body=%s", response.Code, response.Body.String())
+	}
+}
+
+func TestHandleSystemSectionsAndListReturnTheListsOfAScan(t *testing.T) {
+	handler := newReferenceTargetTestHandler(t, processDetailAudit)
+	var listed systemsResponse
+	if err := json.Unmarshal(requestProcessAPI(handler, "/api/systems").Body.Bytes(), &listed); err != nil || len(listed.Systems) != 1 {
+		t.Fatalf("systems: %v %+v", err, listed)
+	}
+	system := url.QueryEscape(listed.Systems[0].Key)
+
+	response := requestProcessAPI(handler, "/api/system-sections?system="+system)
+	var sections systemSectionsResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &sections); err != nil || response.Code != http.StatusOK {
+		t.Fatalf("sections: status = %d body=%s", response.Code, response.Body.String())
+	}
+	// The process has sockets; the audit trail has nothing for another list.
+	if len(sections.Sections) != 1 || sections.Sections[0].ID != "connections" || sections.Sections[0].Count != nil || sections.Sections[0].Group != "Network" {
+		t.Fatalf("sections = %+v", sections.Sections)
+	}
+
+	response = requestProcessAPI(handler, "/api/system-list?list=connections&system="+system)
+	var list systemListResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &list); err != nil || response.Code != http.StatusOK {
+		t.Fatalf("list: status = %d body=%s", response.Code, response.Body.String())
+	}
+	if list.Label != "Network connections" || list.Total != 2 || list.Truncated || len(list.Rows) != 2 || list.Columns[0].ID != "process" {
+		t.Fatalf("list = %+v", list)
+	}
+	first := list.Rows[0]
+	if first.EventID != processTreeEventID(t, handler, "p-httpd") || *first.Cells[0] != "httpd.exe" || *first.Cells[2] != "ESTABLISHED" || *first.Cells[4] != "203.0.113.7:51000" {
+		t.Fatalf("first row = %+v", first)
+	}
+	// A value the object does not have is null, and a list without rows an
+	// empty array.
+	if body := response.Body.String(); !strings.Contains(body, `"LISTEN","0.0.0.0:80",null`) {
+		t.Fatalf("encoding: %s", body)
+	}
+	if response = requestProcessAPI(handler, "/api/system-list?list=users&system="+system); !strings.Contains(response.Body.String(), `"rows":[]`) {
+		t.Fatalf("empty list: %s", response.Body.String())
+	}
+
+	for path, want := range map[string]string{
+		"/api/system-list?list=handles&system=" + system: "list must be an id",
+		"/api/system-list?list=users":                    "system is required",
+		"/api/system-sections":                           "system is required",
+	} {
+		response := requestProcessAPI(handler, path)
+		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), want) {
+			t.Errorf("%s: status = %d body=%s", path, response.Code, response.Body.String())
+		}
 	}
 }

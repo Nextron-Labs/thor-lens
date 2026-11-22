@@ -11,7 +11,7 @@ function state(overrides: Partial<UrlState> = {}, filters: Partial<Filters> = {}
     eventId: null,
     lane: null,
     operationsTab: null,
-    systemTree: null,
+    systemSection: null,
     systemKey: null,
     filters: { ...DEFAULT_FILTERS, ...filters },
     fullCase: false,
@@ -30,18 +30,20 @@ describe('urlState', () => {
     expect(parseUrlState('?case=case1&view=operations&tab=nowhere').operationsTab).toBeNull();
   });
 
-  it('keeps the System view, its tree, its system and the event whose details it shows', () => {
+  it('keeps the System view, its section, its system and the event whose details it shows', () => {
     const address = formatUrlState(state({ view: 'system', eventId: EVENT_ID }));
     expect(address).toBe(`?case=case1&view=system&event=${EVENT_ID}`);
-    expect(parseUrlState(address)).toMatchObject({ view: 'system', eventId: EVENT_ID, systemTree: null, systemKey: null });
+    expect(parseUrlState(address)).toMatchObject({ view: 'system', eventId: EVENT_ID, systemSection: null, systemKey: null });
 
-    const files = formatUrlState(state({ view: 'system', systemTree: 'files', systemKey: 'web01|S-1|' }));
-    expect(files).toBe('?case=case1&view=system&tree=files&system=web01%7CS-1%7C');
-    expect(parseUrlState(files)).toMatchObject({ view: 'system', systemTree: 'files', systemKey: 'web01|S-1|' });
-    // The process tree is the default, and other views have no tree.
-    expect(formatUrlState(state({ view: 'system', systemTree: 'processes' }))).toBe('?case=case1&view=system');
-    expect(formatUrlState(state({ view: 'timeline', systemTree: 'registry', systemKey: 'a' }))).toBe('?case=case1&view=timeline');
-    expect(parseUrlState('?case=case1&view=system&tree=mutexes').systemTree).toBeNull();
+    const files = formatUrlState(state({ view: 'system', systemSection: 'files', systemKey: 'web01|S-1|' }));
+    expect(files).toBe('?case=case1&view=system&section=files&system=web01%7CS-1%7C');
+    expect(parseUrlState(files)).toMatchObject({ view: 'system', systemSection: 'files', systemKey: 'web01|S-1|' });
+    // A list is a section like a tree.
+    expect(parseUrlState('?case=case1&view=system&section=scheduled-tasks').systemSection).toBe('scheduled-tasks');
+    // The process tree is the default, and other views have no section.
+    expect(formatUrlState(state({ view: 'system', systemSection: 'processes' }))).toBe('?case=case1&view=system');
+    expect(formatUrlState(state({ view: 'timeline', systemSection: 'registry', systemKey: 'a' }))).toBe('?case=case1&view=timeline');
+    expect(parseUrlState('?case=case1&view=system&section=No%20Such').systemSection).toBeNull();
   });
 
   it('writes only what differs from the defaults, in a fixed order', () => {

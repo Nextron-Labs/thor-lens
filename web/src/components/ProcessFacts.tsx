@@ -92,11 +92,14 @@ export function ProcessFactsSection({
   eventId,
   onSelectEvent,
   onShowInTimeline,
+  onShowInFileTree,
 }: {
   eventId: string;
   onSelectEvent: (event: EventDetail) => void | Promise<void>;
   // Shows everything the case holds for a path in the Timeline.
   onShowInTimeline?: (path: string) => void;
+  // Shows the process's image in the file tree of its system.
+  onShowInFileTree?: () => void;
 }) {
   const [state, setState] = useState<FactsState>({ status: 'loading' });
   const [openingId, setOpeningId] = useState<string | null>(null);
@@ -134,7 +137,19 @@ export function ProcessFactsSection({
       <ThemeIcon variant="light" color="forensicBlue" size="md">
         <IconCpu size={15} />
       </ThemeIcon>
-      <Text size="xs" fw={700} style={{ whiteSpace: 'nowrap' }}>Process details</Text>
+      <Text size="xs" fw={700} style={{ whiteSpace: 'nowrap', flex: 1 }}>Process details</Text>
+      {onShowInFileTree && state.status === 'ready' && state.detail.image?.trim() ? (
+        <Button
+          size="compact-xs"
+          variant="subtle"
+          color="gray"
+          style={{ flexShrink: 0 }}
+          title="Show the image of this process in the file tree of its system"
+          onClick={onShowInFileTree}
+        >
+          Image in file tree
+        </Button>
+      ) : null}
     </Group>
   );
 

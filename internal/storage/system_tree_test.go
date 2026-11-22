@@ -251,12 +251,12 @@ func TestSystemLocationOfAnEvent(t *testing.T) {
 		"e19": {ScanKey: linuxKey, Kind: SystemTreeFiles, Path: "/", DisplayPath: "/"},
 		"e21": {ScanKey: linuxKey, Kind: SystemTreeFiles, Path: "/etc/Passwd", DisplayPath: "/etc/Passwd"},
 	} {
-		got, err := engine.GetSystemLocationContext(t.Context(), eventID)
+		got, err := engine.GetSystemLocationContext(t.Context(), eventID, false)
 		if err != nil || *got != want {
 			t.Errorf("location of %s = %+v, error %v; want %+v", eventID, got, err, want)
 		}
 	}
-	if _, err := engine.GetSystemLocationContext(t.Context(), "missing"); !errors.Is(err, sql.ErrNoRows) {
+	if _, err := engine.GetSystemLocationContext(t.Context(), "missing", false); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("missing event error = %v, want sql.ErrNoRows", err)
 	}
 }
@@ -410,9 +410,21 @@ func TestFileTreePlacesPathsFromInsideObjectsAndMarksReferencedOnes(t *testing.T
 		"e10": {ScanKey: key},
 		"e12": {ScanKey: key},
 	} {
-		got, err := engine.GetSystemLocationContext(t.Context(), eventID)
+		got, err := engine.GetSystemLocationContext(t.Context(), eventID, false)
 		if err != nil || *got != want {
 			t.Errorf("location of %s = %+v, error %v; want %+v", eventID, got, err, want)
+		}
+	}
+
+	// On request a process is placed by its image; one without an image
+	// stays in the process tree.
+	for eventID, want := range map[string]SystemLocation{
+		"e02": {ScanKey: key, Kind: SystemTreeFiles, Path: "c:/tools/agent.exe", DisplayPath: `C:\Tools\agent.exe`},
+		"e11": {ScanKey: key, Kind: SystemTreeProcesses},
+	} {
+		got, err := engine.GetSystemLocationContext(t.Context(), eventID, true)
+		if err != nil || *got != want {
+			t.Errorf("file location of %s = %+v, error %v; want %+v", eventID, got, err, want)
 		}
 	}
 

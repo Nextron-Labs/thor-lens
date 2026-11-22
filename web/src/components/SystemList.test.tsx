@@ -1,0 +1,165 @@
+// @vitest-environment jsdom
+import { MantineProvider } from '@mantine/core';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { EventDetail, SystemListResponse } from '../api/types';
+import { theme } from '../theme';
+import { SystemList } from './SystemList';
+
+function services(): SystemListResponse {
+  return {
+    system: 'host-a|scan-a|',
+    list: 'services',
+    label: 'Services',
+    columns: [
+      { id: 'name', label: 'Service', kind: 'text' },
+      { id: 'image', label: 'Image or command', kind: 'text' },
+      { id: 'modified', label: 'Modified', kind: 'time' },
+      { id: 'pid', label: 'PID', kind: 'number' },
+    ],
+    rows: [
+      { event_id: 'e-evil', score: 80, object_type: 'Windows service', cells: ['oxhgad', 'C:\\Windows\\Temp\\x.exe', '2026-08-03T20:42:41+02:00', '900'] },
+      { event_id: 'e-bits', score: 0, object_type: 'Windows service', cells: ['BITS', 'C:\\Windows\\System32\\qmgr.dll', '2026-08-03T11:12:28+02:00', '1000'] },
+      // THOR writes a year before 1971 for "never", and a row can lack values.
+      { event_id: 'e-spool', score: 0, object_type: 'Windows service', cells: ['Spooler', null, '0001-01-01T00:00:00Z', null] },
+    ],
+    total: 3,
+    truncated: false,
+  };
+}
+
+let answer: () => Response;
+
+function list(onSelectEvent: (event: EventDetail) => void = () => {}) {
+  return (
+    <MantineProvider theme={theme} defaultColorScheme="dark">
+      <SystemList system="host-a|scan-a|" list="services" label="Services" onSelectEvent={onSelectEvent} />
+    </MantineProvider>
+  );
+}
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+}
+
+const tableRows = () => within(screen.getByRole('table')).getAllByRole('row').slice(1)
+  .map((row) => within(row).getAllByRole('cell').map((cell) => cell.textContent ?? ''));
+const names = () => tableRows().map((cells) => cells[0]);
+
+beforeAll(() => {
+  window.matchMedia = (query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  });
+});
+
+beforeEach(() => {
+  window.localStorage.clear();
+  answer = () => json(services());
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), window.location.origin);
+    if (url.pathname === '/api/system-list') return answer();
+    const event = /^\/api\/event\/(.+)$/.exec(url.pathname);
+    if (event) return json({ event_id: event[1], title: 'opened', object_type: 'Windows service' });
+    throw new Error(`unexpected request ${url.pathname}`);
+  }));
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe('SystemList', () => {
+  it('shows a row for each object with the columns of the list, the highest score first', async () => {
+    render(list());
+    await screen.findByRole('table');
+
+    expect(within(screen.getByRole('table')).getAllByRole('columnheader').map((heading) => heading.textContent))
+      .toEqual(['Service', 'Score', 'Image or command', 'Modified', 'PID']);
+    expect(tableRows()).toEqual([
+      ['oxhgad', '80', 'C:\\Windows\\Temp\\x.exe', '2026-08-03 18:42:41', '900'],
+      ['BITS', '', 'C:\\Windows\\System32\\qmgr.dll', '2026-08-03 09:12:28', '1000'],
+      ['Spooler', '', '', '', ''],
+    ]);
+    expect(screen.getByText('3 rows')).toBeTruthy();
+    expect(screen.getByText(/Only what the log names is shown/)).toBeTruthy();
+  });
+
+  it('opens the event of a row and marks it', async () => {
+    const onSelectEvent = vi.fn();
+    render(list(onSelectEvent));
+    fireEvent.click(await screen.findByRole('button', { name: 'BITS' }));
+    await waitFor(() => expect(onSelectEvent).toHaveBeenCalledTimes(1));
+    expect(onSelectEvent.mock.calls[0][0]).toMatchObject({ event_id: 'e-bits' });
+    expect(screen.getByRole('button', { name: 'BITS' }).getAttribute('aria-current')).toBe('true');
+  });
+
+  it('sorts by a column, the other way round, and by score again', async () => {
+    render(list());
+    await screen.findByRole('table');
+
+    const byName = screen.getByRole('button', { name: 'Sort by Service' });
+    fireEvent.click(byName);
+    expect(names()).toEqual(['BITS', 'oxhgad', 'Spooler']);
+    fireEvent.click(byName);
+    expect(names()).toEqual(['Spooler', 'oxhgad', 'BITS']);
+    fireEvent.click(byName);
+    expect(names()).toEqual(['oxhgad', 'BITS', 'Spooler']);
+
+    // Numbers by their value, and a row without one last in either direction.
+    const byPid = screen.getByRole('button', { name: 'Sort by PID' });
+    fireEvent.click(byPid);
+    expect(names()).toEqual(['oxhgad', 'BITS', 'Spooler']);
+    fireEvent.click(byPid);
+    expect(names()).toEqual(['BITS', 'oxhgad', 'Spooler']);
+  });
+
+  it('filters by text and by score', async () => {
+    render(list());
+    await screen.findByRole('table');
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Filter services' }), { target: { value: 'QMGR' } });
+    expect(names()).toEqual(['BITS']);
+    expect(screen.getByText('1 of 3 match')).toBeTruthy();
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Filter services' }), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Scored' }));
+    expect(names()).toEqual(['oxhgad']);
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Filter services' }), { target: { value: 'bits' } });
+    expect(screen.getByText('No row matches.')).toBeTruthy();
+  });
+
+  it('says which object type a row is in a list of several, and that it was cut', async () => {
+    const mixed = services();
+    mixed.rows[2].object_type = 'systemd service';
+    mixed.total = 6200;
+    mixed.truncated = true;
+    answer = () => json(mixed);
+    render(list());
+    await screen.findByRole('table');
+
+    expect(within(screen.getByRole('table')).getAllByRole('columnheader').map((heading) => heading.textContent))
+      .toEqual(['Service', 'Score', 'Image or command', 'Modified', 'PID', 'Logged as']);
+    expect(tableRows()[2][5]).toBe('systemd service');
+    expect(screen.getByText(/The 3 rows with the highest score of 6,200/)).toBeTruthy();
+  });
+
+  it('says that the log has no such objects, and why a list could not be loaded', async () => {
+    answer = () => json({ ...services(), rows: [], total: 0 });
+    const { unmount } = render(list());
+    expect(await screen.findByText('The log of this system has no such objects.')).toBeTruthy();
+    unmount();
+
+    answer = () => json({ error: 'list must be an id from GET /api/system-sections' }, 400);
+    render(list());
+    expect((await screen.findByRole('alert')).textContent).toContain('list must be an id');
+  });
+});

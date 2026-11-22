@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { MantineProvider } from '@mantine/core';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SystemScan, SystemTreeTab } from '../api/types';
+import type { SystemScan, SystemSection } from '../api/types';
 import { theme } from '../theme';
 import { SystemView } from './SystemView';
 
@@ -11,17 +11,23 @@ const SYSTEMS: SystemScan[] = [
   { key: 'host-b|scan-b|', hostname: 'HOST-B', scan_id: 'scan-b', rows: 8718, max_score: 60, process_count: 0 },
 ];
 
+const SECTIONS: SystemSection[] = [
+  { id: 'services', label: 'Services', group: 'Persistence', count: 1923 },
+  { id: 'connections', label: 'Network connections', group: 'Network' },
+  { id: 'users', label: 'Users', group: 'Accounts', count: 6 },
+];
+
 let systems: SystemScan[];
 let requests: string[];
-let onTreeChange: ReturnType<typeof vi.fn<(tree: SystemTreeTab) => void>>;
+let onSectionChange: ReturnType<typeof vi.fn<(section: string) => void>>;
 let onSystemChange: ReturnType<typeof vi.fn<(key: string) => void>>;
 
-function view(tree: SystemTreeTab, systemKey: string | null = null, visit = 0) {
+function view(section: string, systemKey: string | null = null, visit = 0) {
   return (
     <MantineProvider theme={theme} defaultColorScheme="dark">
       <SystemView
-        tree={tree}
-        onTreeChange={onTreeChange}
+        section={section}
+        onSectionChange={onSectionChange}
         systemKey={systemKey}
         onSystemChange={onSystemChange}
         focusEventId={null}
@@ -59,12 +65,28 @@ beforeAll(() => {
 beforeEach(() => {
   systems = SYSTEMS;
   requests = [];
-  onTreeChange = vi.fn<(tree: SystemTreeTab) => void>();
+  onSectionChange = vi.fn<(section: string) => void>();
   onSystemChange = vi.fn<(key: string) => void>();
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), window.location.origin);
     requests.push(`${url.pathname}${url.search}`);
     if (url.pathname === '/api/systems') return json({ systems, truncated: false });
+    if (url.pathname === '/api/system-sections') {
+      // Host B's log has users only.
+      const key = url.searchParams.get('system');
+      return json({ system: key, sections: key === 'host-a|scan-a|' ? SECTIONS : [SECTIONS[2]] });
+    }
+    if (url.pathname === '/api/system-list') {
+      return json({
+        system: url.searchParams.get('system'),
+        list: url.searchParams.get('list'),
+        label: 'Users',
+        columns: [{ id: 'user', label: 'User', kind: 'text' }],
+        rows: [{ event_id: 'u1', score: 0, object_type: 'Windows user', cells: ['Administrator'] }],
+        total: 1,
+        truncated: false,
+      });
+    }
     if (url.pathname === '/api/system-tree') {
       return json({ kind: url.searchParams.get('kind'), system: url.searchParams.get('system'), path: '', nodes: [], total: 0, truncated: false });
     }
@@ -87,14 +109,30 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+// The sections of the navigation, each group with its items.
+function navigation(): string[] {
+  const nav = screen.getByRole('navigation', { name: 'Sections of the system' });
+  return within(nav).getAllByRole('group').map((group) => (
+    `${group.getAttribute('aria-label')}: ${within(group).getAllByRole('button').map((button) => button.textContent).join(', ')}`
+  ));
+}
+
 describe('SystemView', () => {
-  it('shows the process tree of the system with the highest score', async () => {
+  it('shows the process tree of the system with the highest score, and its sections', async () => {
     render(view('processes'));
     await screen.findByRole('button', { name: 'test.exe' });
 
-    expect(requests).toEqual(['/api/systems', '/api/event/a-test/process-tree']);
+    expect(requests.slice(0, 2)).toEqual(['/api/systems', '/api/event/a-test/process-tree']);
     expect((screen.getByRole('textbox', { name: 'System' }) as HTMLInputElement).value).toBe('HOST-A · 1,865,314 rows');
-    expect((screen.getByRole('radio', { name: 'Processes' }) as HTMLInputElement).checked).toBe(true);
+    // The trees, then the lists the system has objects for, by group and
+    // with the number of objects.
+    await waitFor(() => expect(navigation()).toEqual([
+      'Trees: Processes2, File system, Registry',
+      'Persistence: Services1,923',
+      'Network: Network connections',
+      'Accounts: Users6',
+    ]));
+    expect(screen.getByRole('button', { name: /^Processes/ }).getAttribute('aria-current')).toBe('page');
   });
 
   it('shows the file system and the registry of the chosen system', async () => {
@@ -112,12 +150,23 @@ describe('SystemView', () => {
     expect(await screen.findByText('The log of this system has no process objects.')).toBeTruthy();
   });
 
-  it('asks for another tree and another system', async () => {
+  it('shows a list of the system', async () => {
+    render(view('users', 'host-b|scan-b|'));
+    await screen.findByRole('region', { name: 'Users' });
+    expect(await screen.findByRole('button', { name: 'Administrator' })).toBeTruthy();
+    expect(requests).toContain('/api/system-list?system=host-b%7Cscan-b%7C&list=users');
+    await waitFor(() => expect(navigation()).toEqual(['Trees: Processes, File system, Registry', 'Accounts: Users6']));
+    expect(screen.getByRole('button', { name: /^Users/ }).getAttribute('aria-current')).toBe('page');
+  });
+
+  it('asks for another section and another system', async () => {
     render(view('processes'));
     await screen.findByRole('button', { name: 'test.exe' });
 
-    fireEvent.click(screen.getByRole('radio', { name: 'File system' }));
-    expect(onTreeChange).toHaveBeenCalledWith('files');
+    fireEvent.click(screen.getByRole('button', { name: 'File system' }));
+    expect(onSectionChange).toHaveBeenCalledWith('files');
+    fireEvent.click(await screen.findByRole('button', { name: /^Services/ }));
+    expect(onSectionChange).toHaveBeenCalledWith('services');
 
     fireEvent.click(screen.getByRole('textbox', { name: 'System' }));
     fireEvent.click(await screen.findByRole('option', { name: 'HOST-B · 8,718 rows' }));
@@ -136,6 +185,7 @@ describe('SystemView', () => {
     rerender(view('processes', null, 1));
     await screen.findByRole('textbox', { name: 'System' });
     expect(requests.filter((path) => path === '/api/systems')).toHaveLength(2);
+    expect(requests.filter((path) => path.startsWith('/api/system-sections'))).toHaveLength(2);
   });
 
   it('says that a case has no events', async () => {

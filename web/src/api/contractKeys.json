@@ -339,6 +339,36 @@
     "mode",
     "operating_mode"
   ],
+  "SystemListColumn": [
+    "id",
+    "kind",
+    "label"
+  ],
+  "SystemListResponse": [
+    "columns",
+    "label",
+    "list",
+    "rows",
+    "system",
+    "total",
+    "truncated"
+  ],
+  "SystemListRow": [
+    "cells",
+    "event_id",
+    "object_type",
+    "score"
+  ],
+  "SystemSection": [
+    "count",
+    "group",
+    "id",
+    "label"
+  ],
+  "SystemSectionsResponse": [
+    "sections",
+    "system"
+  ],
   "SystemLocation": [
     "display_path",
     "kind",

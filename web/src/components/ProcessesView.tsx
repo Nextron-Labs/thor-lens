@@ -340,7 +340,14 @@ export function ProcessesView({
   } else {
     body = (
       <Box className="process-view-scroll" aria-busy={loadingTree || undefined}>
-        <table ref={tableRef} className="process-view-table" onKeyDown={handleKeyDown}>
+        <table
+          ref={tableRef}
+          className="process-view-table"
+          // The tree keeps room when the columns beside it are wide: the
+          // table then scrolls sideways.
+          style={{ minWidth: 260 + COLUMNS.reduce((sum, column) => sum + columns.widths[column.id], 0) }}
+          onKeyDown={handleKeyDown}
+        >
           <thead>
             <tr>
               <th scope="col" className="process-view-name">Process</th>

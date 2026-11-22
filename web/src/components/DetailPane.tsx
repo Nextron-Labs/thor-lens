@@ -110,6 +110,8 @@ interface DetailPaneProps {
   // Shows the event's place in the process, file or registry tree of its
   // system.
   onShowInSystem?: () => void;
+  // Shows the image of a process in the file tree of its system.
+  onShowImageInFileTree?: () => void;
   onOpenContextMenu?: (event: EventDetail, position: { x: number; y: number }) => void;
 }
 
@@ -810,6 +812,7 @@ export function DetailPane({
   onSelectRelatedEvent,
   onOpenProcesses,
   onShowInSystem,
+  onShowImageInFileTree,
   onOpenContextMenu,
 }: DetailPaneProps) {
   // Drafts and tabs outlive the pane: a view switch or another row unmounts it.
@@ -1287,6 +1290,7 @@ export function DetailPane({
                     eventId={event.event_id}
                     onSelectEvent={onSelectRelatedEvent}
                     onShowInTimeline={onShowRelatedElement}
+                    onShowInFileTree={onShowImageInFileTree}
                   />
                 </>
               ) : null}

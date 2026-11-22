@@ -325,7 +325,14 @@ export function SystemPathTree({
     } else if (state.status === 'ready') {
       body = (
         <Box className="process-view-scroll">
-          <table ref={tableRef} className="process-view-table system-tree-table" onKeyDown={handleKeyDown}>
+          <table
+          ref={tableRef}
+          className="process-view-table system-tree-table"
+          // The tree keeps room when the columns beside it are wide: the
+          // table then scrolls sideways.
+          style={{ minWidth: 260 + COLUMNS.reduce((sum, column) => sum + columns.widths[column.id], 0) }}
+          onKeyDown={handleKeyDown}
+        >
             <thead>
               <tr>
                 <th scope="col" className="process-view-name">Path</th>
@@ -399,7 +406,14 @@ export function SystemPathTree({
   } else {
     body = (
       <Box className="process-view-scroll">
-        <table ref={tableRef} className="process-view-table system-tree-table" onKeyDown={handleKeyDown}>
+        <table
+          ref={tableRef}
+          className="process-view-table system-tree-table"
+          // The tree keeps room when the columns beside it are wide: the
+          // table then scrolls sideways.
+          style={{ minWidth: 260 + COLUMNS.reduce((sum, column) => sum + columns.widths[column.id], 0) }}
+          onKeyDown={handleKeyDown}
+        >
           <thead>
             <tr>
               <th scope="col" className="process-view-name">{text.name}</th>

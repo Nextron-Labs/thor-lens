@@ -37,7 +37,6 @@ import type {
   CaseLane,
   Comment,
   EventDetail,
-  SystemTreeTab,
   EventSummary,
   MCPInfo,
   ServerAppState,
@@ -64,6 +63,7 @@ import { caseDecisionLabel, currentCaseDecision } from './utils/caseDecision';
 import { clearedFiltersSummary, quotedSearch } from './utils/filterSummary';
 import {
   DEFAULT_CASE_LANE,
+  DEFAULT_SYSTEM_SECTION,
   documentTitle,
   filterParams,
   formatUrlState,
@@ -230,10 +230,10 @@ function App({
   const timelineShown = viewMode === 'timeline';
   const caseShown = viewMode === 'case';
   const systemShown = viewMode === 'system';
-  // What the System view shows: the tree, the system (null: the one with the
+  // What the System view shows: the section (a tree or a list), the system (null: the one with the
   // highest score), the process event its process tree is about, and the
   // entry its file or registry tree is asked to show.
-  const [systemTree, setSystemTree] = useState<SystemTreeTab>(initialUrlState?.systemTree ?? 'processes');
+  const [systemSection, setSystemSection] = useState<string>(initialUrlState?.systemSection ?? DEFAULT_SYSTEM_SECTION);
   const [systemKey, setSystemKey] = useState<string | null>(initialUrlState?.systemKey ?? null);
   const [processFocusId, setProcessFocusId] = useState<string | null>(
     initialUrlState?.view === 'system' ? initialUrlState.eventId : null,
@@ -426,7 +426,7 @@ function App({
     eventId: addressedEventId ?? (showDetailPanel ? selectedEvent?.event_id ?? null : null),
     lane: caseLane,
     operationsTab,
-    systemTree,
+    systemSection,
     systemKey,
     filters: { ...filters, search: debouncedSearch },
     fullCase: forceIncludeOutliers,
@@ -441,7 +441,7 @@ function App({
     selectedEvent?.event_id,
     showDetailPanel,
     systemKey,
-    systemTree,
+    systemSection,
     viewMode,
   ]), (search) => showAddressRef.current(search));
 
@@ -670,23 +670,23 @@ function App({
   // Open full tree in the details of a process.
   const openProcesses = useCallback((eventId: string) => {
     setProcessFocusId(eventId);
-    setSystemTree('processes');
+    setSystemSection('processes');
     requestHistoryEntry();
     setViewMode('system');
   }, [requestHistoryEntry]);
   // System in the details: the System view at the event's place in the
   // process, file or registry tree of its scan.
   const systemRevealToken = useRef(0);
-  const openInSystem = useCallback(async (event: EventDetail) => {
+  const openInSystem = useCallback(async (event: EventDetail, tree?: 'files') => {
     try {
-      const location = await api.getSystemLocation(event.event_id);
+      const location = await api.getSystemLocation(event.event_id, tree);
       if (!location.kind) {
         setNotice({ id: Date.now(), message: 'This event has no place in the process, file system or registry tree of its system.' });
         return;
       }
       requestHistoryEntry();
       setSystemKey(location.system);
-      setSystemTree(location.kind);
+      setSystemSection(location.kind);
       if (location.kind === 'processes') {
         setProcessFocusId(event.event_id);
       } else if (location.path) {
@@ -706,10 +706,10 @@ function App({
       });
     }
   }, [requestHistoryEntry]);
-  // A tree of a system is a place an analyst returns to with Back.
-  const showSystemTree = useCallback((tree: SystemTreeTab) => {
+  // A section of a system is a place an analyst returns to with Back.
+  const showSystemSection = useCallback((section: string) => {
     requestHistoryEntry();
-    setSystemTree(tree);
+    setSystemSection(section);
   }, [requestHistoryEntry]);
   // A row of the process tree: its event opens in the details.
   const selectProcess = useCallback((event: EventDetail) => {
@@ -795,7 +795,7 @@ function App({
     setViewMode(address.view ?? initialView);
     if (address.view === 'system') {
       if (address.eventId) setProcessFocusId(address.eventId);
-      setSystemTree(address.systemTree ?? 'processes');
+      setSystemSection(address.systemSection ?? DEFAULT_SYSTEM_SECTION);
       if (address.systemKey) setSystemKey(address.systemKey);
     }
     setCaseLane(address.lane ?? DEFAULT_CASE_LANE);
@@ -1749,8 +1749,9 @@ function App({
       onBack={inspectorParent ? inspectPreviousEvent : undefined}
       onRevealInTimeline={inspectorParent ? revealInspectedEvent : undefined}
       onSelectRelatedEvent={inspectRelatedEvent}
-      onOpenProcesses={systemShown && systemTree === 'processes' ? undefined : openProcesses}
+      onOpenProcesses={systemShown && systemSection === 'processes' ? undefined : openProcesses}
       onShowInSystem={() => void openInSystem(inspectedEvent)}
+      onShowImageInFileTree={() => void openInSystem(inspectedEvent, 'files')}
       onOpenContextMenu={(event, position) => openContextMenu(event, position.x, position.y)}
     />
   ) : undefined;
@@ -1865,8 +1866,8 @@ function App({
   const systemPanel = (
     <WhileShown shown={systemShown}>
       <SystemView
-        tree={systemTree}
-        onTreeChange={showSystemTree}
+        section={systemSection}
+        onSectionChange={showSystemSection}
         systemKey={systemKey}
         onSystemChange={setSystemKey}
         focusEventId={processFocusId}

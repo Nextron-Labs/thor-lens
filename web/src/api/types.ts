@@ -781,8 +781,52 @@ export interface SystemsResponse {
 
 // The trees of a system besides its processes.
 export type SystemTreeKind = 'files' | 'registry';
-// What the System view shows of a system.
+// The trees of the System view.
 export type SystemTreeTab = 'processes' | SystemTreeKind;
+
+// A list of the System view that a scan has objects for, such as its
+// services.
+export interface SystemSection {
+  id: string;
+  label: string;
+  group: string;
+  // The number of objects; absent for the network connections, which are
+  // counted when the list is read.
+  count?: number;
+}
+
+// GET /api/system-sections.
+export interface SystemSectionsResponse {
+  system: string;
+  sections: SystemSection[];
+}
+
+export interface SystemListColumn {
+  id: string;
+  label: string;
+  kind: 'text' | 'time' | 'number';
+}
+
+// One object of a list. cells holds the values of the list's columns as
+// text, null for a value the object does not have.
+export interface SystemListRow {
+  event_id: string;
+  score: number;
+  object_type: string;
+  cells: Array<string | null>;
+}
+
+// GET /api/system-list: a list of a scan, the highest score first.
+export interface SystemListResponse {
+  system: string;
+  list: string;
+  label: string;
+  columns: SystemListColumn[];
+  rows: SystemListRow[];
+  // The rows before the limit; rows holds fewer when truncated.
+  total: number;
+  truncated: boolean;
+}
 
 // An entry of a file or registry tree: a folder, a file, a key or a value,
 // as far as the log names it. An entry can be an object of its own and the

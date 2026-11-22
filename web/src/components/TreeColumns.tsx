@@ -6,7 +6,17 @@ const KEY_STEP = 10;
 // The heading of a column that can be widened: its left edge is a handle to
 // drag, to move with the arrow keys, and to double-click for the default
 // width.
-export function ResizableTreeTh({ column, columns }: { column: TreeColumn; columns: TreeColumnWidths }) {
+export function ResizableTreeTh({
+  column,
+  columns,
+  children,
+}: {
+  column: TreeColumn;
+  columns: TreeColumnWidths;
+  // What the heading shows instead of the column's label, such as a button
+  // that sorts by it.
+  children?: React.ReactNode;
+}) {
   const width = columns.widths[column.id];
   return (
     <th
@@ -38,7 +48,7 @@ export function ResizableTreeTh({ column, columns }: { column: TreeColumn; colum
           }
         }}
       />
-      {column.label}
+      {children ?? column.label}
     </th>
   );
 }

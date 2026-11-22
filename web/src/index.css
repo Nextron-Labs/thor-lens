@@ -688,6 +688,94 @@ button.process-tree-row:disabled {
   background: var(--mantine-color-dark-8);
 }
 
+/* The sections of a system beside the shown one: its trees and its lists. */
+.system-view-main {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+}
+
+.system-nav {
+  width: 218px;
+  flex: none;
+  overflow-y: auto;
+  padding: 4px 0 10px;
+  border-right: 1px solid var(--mantine-color-dark-5);
+  background: var(--mantine-color-dark-8);
+}
+
+.system-nav-group {
+  padding: 9px 10px 3px;
+  color: var(--mantine-color-dimmed);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.system-nav-item {
+  display: flex;
+  width: 100%;
+  min-height: 24px;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 10px 2px 14px;
+  border: 0;
+  background: none;
+  color: var(--mantine-color-text);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+}
+
+.system-nav-item:hover,
+.system-nav-item:focus-visible {
+  background: var(--mantine-color-dark-6);
+}
+
+.system-nav-item[aria-current='page'] {
+  background: color-mix(in srgb, var(--mantine-color-forensicBlue-9) 26%, transparent);
+  box-shadow: inset 2px 0 0 var(--mantine-color-forensicBlue-5);
+  font-weight: 700;
+}
+
+.system-nav-label {
+  overflow: hidden;
+  min-width: 0;
+  flex: 1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.system-nav-count {
+  flex: none;
+  color: var(--mantine-color-dimmed);
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 10px;
+  font-weight: 400;
+}
+
+/* A heading of a list that sorts by its column. */
+.system-list-sort {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 3px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+
+.system-list-sort:hover,
+.system-list-sort[aria-pressed='true'] {
+  color: var(--mantine-color-text);
+}
+
 /* A file or registry tree: its limits, and what a path was logged as. */
 .system-tree-limits {
   flex: none;

@@ -67,6 +67,12 @@ func TestAPIContractKeysMatchTheGoEncoding(t *testing.T) {
 		"SystemTreeResponse": encodedKeys(t, systemTreeResponse{}),
 		"SystemTreeNode":     encodedKeys(t, storage.SystemTreeNode{}),
 		"SystemLocation":     encodedKeys(t, storage.SystemLocation{}),
+		// GET /api/system-sections and GET /api/system-list.
+		"SystemSectionsResponse": encodedKeys(t, systemSectionsResponse{}),
+		"SystemSection":          encodedKeys(t, storage.SystemSection{}),
+		"SystemListResponse":     encodedKeys(t, systemListResponse{}),
+		"SystemListColumn":       encodedKeys(t, storage.SystemListColumn{}),
+		"SystemListRow":          encodedKeys(t, storage.SystemListRow{}),
 		// GET /api/event/{id}/process.
 		"ProcessDetail":        encodedKeys(t, storage.ProcessDetail{}),
 		"ProcessConnection":    encodedKeys(t, storage.ProcessConnection{}),
