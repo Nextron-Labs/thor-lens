@@ -746,6 +746,8 @@ export async function getSystemTree(
     search?: string;
     scoredOnly?: boolean;
     referencedOnly?: boolean;
+    // The number of entries before the page asked for.
+    offset?: number;
   },
   signal?: AbortSignal,
 ): Promise<SystemTreeResponse> {
@@ -754,6 +756,7 @@ export async function getSystemTree(
   else if (query.path) params.set('path', query.path);
   if (query.scoredOnly) params.set('scored', '1');
   if (query.referencedOnly) params.set('referenced', '1');
+  if (query.offset) params.set('offset', String(query.offset));
   return fetchJSON<SystemTreeResponse>(`${API_BASE}/system-tree?${params}`, { cache: 'no-store', signal });
 }
 
@@ -776,8 +779,15 @@ export async function getSystemSections(system: string, signal?: AbortSignal): P
   return fetchJSON<SystemSectionsResponse>(`${API_BASE}/system-sections?${params}`, { cache: 'no-store', signal });
 }
 
-export async function getSystemList(system: string, list: string, signal?: AbortSignal): Promise<SystemListResponse> {
+// A page of a list of a system; offset is the number of rows before it.
+export async function getSystemList(
+  system: string,
+  list: string,
+  offset = 0,
+  signal?: AbortSignal,
+): Promise<SystemListResponse> {
   const params = new URLSearchParams({ system, list });
+  if (offset) params.set('offset', String(offset));
   return fetchJSON<SystemListResponse>(`${API_BASE}/system-list?${params}`, { cache: 'no-store', signal });
 }
 

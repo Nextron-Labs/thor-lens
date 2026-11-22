@@ -318,6 +318,13 @@ func TestHandleSystemSectionsAndListReturnTheListsOfAScan(t *testing.T) {
 	if first.EventID != processTreeEventID(t, handler, "p-httpd") || *first.Cells[0] != "httpd.exe" || *first.Cells[2] != "ESTABLISHED" || *first.Cells[4] != "203.0.113.7:51000" {
 		t.Fatalf("first row = %+v", first)
 	}
+	// The second row alone, as a later page; the total is that of the list.
+	response = requestProcessAPI(handler, "/api/system-list?list=connections&offset=1&system="+system)
+	var page systemListResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil || len(page.Rows) != 1 || page.Offset != 1 || page.Total != 2 || page.Truncated || *page.Rows[0].Cells[2] != "LISTEN" {
+		t.Fatalf("page = %+v, error %v, body=%s", page, err, response.Body.String())
+	}
+	response = requestProcessAPI(handler, "/api/system-list?list=connections&system="+system)
 	// A value the object does not have is null, and a list without rows an
 	// empty array.
 	if body := response.Body.String(); !strings.Contains(body, `"LISTEN","0.0.0.0:80",null`) {
@@ -328,9 +335,11 @@ func TestHandleSystemSectionsAndListReturnTheListsOfAScan(t *testing.T) {
 	}
 
 	for path, want := range map[string]string{
-		"/api/system-list?list=handles&system=" + system: "list must be an id",
-		"/api/system-list?list=users":                    "system is required",
-		"/api/system-sections":                           "system is required",
+		"/api/system-list?list=handles&system=" + system:         "list must be an id",
+		"/api/system-list?list=users":                            "system is required",
+		"/api/system-list?list=users&offset=-1&system=" + system: "offset must be an integer",
+		"/api/system-tree?kind=files&offset=x&system=" + system:  "offset must be an integer",
+		"/api/system-sections":                                   "system is required",
 	} {
 		response := requestProcessAPI(handler, path)
 		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), want) {

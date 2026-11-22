@@ -105,6 +105,13 @@ beforeEach(() => {
       }
       const path = params.get('path') ?? '';
       if (fail.has(path)) return json({ error: 'Failed to load the tree' }, 500);
+      const offset = Number(params.get('offset') ?? 0);
+      if (offset > 0) {
+        // The next page of a level that has more entries than one page.
+        requests[requests.length - 1] += ` from ${offset}`;
+        const more = [node(`${path}/page-${offset}.dll`)];
+        return json({ kind: 'files', system: params.get('system'), path, nodes: more, offset, total: LEVELS[path]?.total ?? 0, truncated: true });
+      }
       const level = LEVELS[path] ?? { nodes: [] };
       // Referenced only keeps the folders that lead to gone.exe.
       const nodes = level.nodes.filter((entry) => (!scored || entry.max_score > 0)
@@ -156,7 +163,7 @@ describe('SystemPathTree', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Windows' }));
     await screen.findByRole('button', { name: 'a.dll' });
     expect(onSelectEvent).not.toHaveBeenCalled();
-    expect(screen.getByText('The first 1 of 4,413 entries. The search finds the others.')).toBeTruthy();
+    expect(screen.getByText(/The first 1 of 4,413 entries\./)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'xampp' }));
     await waitFor(() => expect(onSelectEvent).toHaveBeenCalledTimes(1));
@@ -264,6 +271,19 @@ describe('SystemPathTree', () => {
 
     fireEvent.doubleClick(handle);
     expect(width()).toBe('88px');
+  });
+
+  it('loads the next entries of a level that has more than one page', async () => {
+    render(tree());
+    fireEvent.click(await screen.findByRole('button', { name: 'Expand C:' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Windows' }));
+    await screen.findByRole('button', { name: 'a.dll' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load 2,000 more' }));
+    await screen.findByRole('button', { name: 'page-1.dll' });
+    expect(requests).toContain('level c:/windows from 1');
+    expect(names().slice(0, 4)).toEqual(['C:', 'Windows', 'a.dll', 'page-1.dll']);
+    expect(screen.getByText(/The first 2 of 4,413 entries\./)).toBeTruthy();
   });
 
   it('says why a level could not be read and reads it again on request', async () => {

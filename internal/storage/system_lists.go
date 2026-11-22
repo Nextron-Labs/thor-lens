@@ -12,7 +12,7 @@ import (
 // ErrSystemListUnknown is returned for a list ID that names no list.
 var ErrSystemListUnknown = errors.New("unknown system list")
 
-// maxSystemListRows bounds the rows of one list.
+// maxSystemListRows bounds the rows of one page of a list.
 const maxSystemListRows = 5000
 
 // The kinds of a list column, which say how a client aligns and sorts it.
@@ -401,13 +401,14 @@ type SystemListRow struct {
 	Cells      []*string `json:"cells"`
 }
 
-// SystemList is one list of a scan: its rows with the highest score first.
+// SystemList is one page of a list of a scan: its rows with the highest
+// score first.
 type SystemList struct {
 	ID      string
 	Label   string
 	Columns []SystemListColumn
 	Rows    []SystemListRow
-	// Total counts the rows before the limit.
+	// Total counts the rows of the whole list.
 	Total int
 }
 
@@ -415,10 +416,17 @@ type SystemList struct {
 // for each object THOR logged, of the event with its highest score, or for
 // the connections one row for each socket of a process. Neither the saved
 // exclusion filters nor the configured date window apply.
-func (e *DuckDBEngine) GetSystemListContext(ctx context.Context, scanKey, listID string) (*SystemList, error) {
+//
+// A list comes in pages of maxSystemListRows rows; offset is the number of
+// rows before the page. The order is the same for every page of one query
+// generation.
+func (e *DuckDBEngine) GetSystemListContext(ctx context.Context, scanKey, listID string, offset int) (*SystemList, error) {
 	spec, ok := systemListByID(listID)
 	if !ok {
 		return nil, ErrSystemListUnknown
+	}
+	if offset < 0 {
+		offset = 0
 	}
 	hostname, scanID, sourceFile := parseProcessScanKey(scanKey)
 
@@ -460,7 +468,7 @@ func (e *DuckDBEngine) GetSystemListContext(ctx context.Context, scanKey, listID
 		SELECT event_id, score, object_type, ` + strings.Join(values, ", ") + `, COUNT(*) OVER ()
 		FROM ` + from + `
 		ORDER BY score DESC, c0, event_id` + tieBreak + `
-		LIMIT ` + strconv.Itoa(maxSystemListRows)
+		LIMIT ` + strconv.Itoa(maxSystemListRows) + ` OFFSET ` + strconv.Itoa(offset)
 	rows, err := e.db.QueryContext(ctx, query, hostname, scanID, sourceFile)
 	if err != nil {
 		return nil, err

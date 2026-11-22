@@ -778,9 +778,10 @@ for it, a file before the MFT entry of the same path; choosing a folder or
 key without an object of its own expands it. **Scored** keeps the entries
 that have a score or hold one that has, which leaves the branches that lead
 to findings. The search field lists the paths that contain its text,
-whatever their level, the highest score first and at most 500; the tree icon
-of a result shows it in the tree. A level shows at most 2,000 entries and
-says how many it has; the search finds the others. **Up**, **Down**, **Left**
+whatever their level, the highest score first; the tree icon of a result
+shows it in the tree. A level shows its first 2,000 entries and a search its
+first 500 paths; each says how many there are, and **Load … more** adds the
+next ones. **Up**, **Down**, **Left**
 and **Right** work as in the process tree.
 
 The columns beside a tree can be widened, in the process tree too: drag the
@@ -809,8 +810,9 @@ filters its rows by any of their values, **Scored** keeps the rows with a
 score, and a click on a column's heading sorts by it, a second one the other
 way round, a third one by score again. The columns can be widened as in the
 trees. A list of several object types has the column **Logged as**. A list
-shows at most 5,000 rows, those with the highest score, and says when it has
-more.
+shows its 5,000 rows with the highest score first; when it has more, it says
+how many, and **Load … more** below the rows adds the next 5,000. The filter
+and the order cover the rows that are loaded.
 
 As in the trees, **a list holds only what is in the log**: an audit trail
 names every object THOR examined, a standard log those with findings and the

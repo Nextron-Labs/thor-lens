@@ -348,6 +348,7 @@
     "columns",
     "label",
     "list",
+    "offset",
     "rows",
     "system",
     "total",
@@ -400,6 +401,7 @@
   "SystemTreeResponse": [
     "kind",
     "nodes",
+    "offset",
     "path",
     "search",
     "system",

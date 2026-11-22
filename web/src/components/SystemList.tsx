@@ -21,6 +21,8 @@ interface Order {
   descending: boolean;
 }
 
+// The rows of one page of a list (internal/storage/system_lists.go).
+const PAGE_ROWS = 5000;
 // The room the first column keeps when the others are wide: the table then
 // scrolls sideways.
 const FIRST_COLUMN_MIN_WIDTH = 240;
@@ -85,12 +87,14 @@ export function SystemList({
   const [selectedRow, setSelectedRow] = useState<number | null>(null);
   const [opening, setOpening] = useState<number | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [moreError, setMoreError] = useState<string | null>(null);
   const tableRef = useRef<HTMLTableElement>(null);
 
   // The parent keys the list by system and list, so it starts empty.
   useEffect(() => {
     const controller = new AbortController();
-    api.getSystemList(system, listId, controller.signal)
+    api.getSystemList(system, listId, 0, controller.signal)
       .then((list) => setState({ key, status: 'ready', list }))
       .catch((error: unknown) => {
         if (isAbortError(error)) return;
@@ -156,6 +160,23 @@ export function SystemList({
       setOpening(null);
     }
   }, [onSelectEvent]);
+
+  // The next page continues the list where the loaded rows end.
+  const loadMore = useCallback(async () => {
+    if (!list) return;
+    setLoadingMore(true);
+    setMoreError(null);
+    try {
+      const page = await api.getSystemList(system, listId, list.rows.length);
+      setState((previous) => (previous?.key === key && previous.status === 'ready'
+        ? { ...previous, list: { ...previous.list, rows: [...previous.list.rows, ...page.rows], total: page.total || previous.list.total } }
+        : previous));
+    } catch (error) {
+      setMoreError(error instanceof Error ? error.message : 'The rows could not be loaded');
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [key, list, listId, system]);
 
   // A click on a heading sorts by it, a second one the other way round, a
   // third one returns to the highest score first.
@@ -281,6 +302,18 @@ export function SystemList({
           </tbody>
         </table>
         {rows.length === 0 ? <Text size="xs" c="dimmed" p="sm">No row matches.</Text> : null}
+        {list.total > list.rows.length ? (
+          <Group gap="sm" p="sm" wrap="wrap">
+            <Text size="xs" c="dimmed">
+              The {formatCount(list.rows.length)} rows with the highest score of {formatCount(list.total)}. The
+              filter and the order cover the loaded rows.
+            </Text>
+            <Button size="compact-xs" variant="default" loading={loadingMore} onClick={() => void loadMore()}>
+              Load {formatCount(Math.min(PAGE_ROWS, list.total - list.rows.length))} more
+            </Button>
+            {moreError ? <Text size="xs" c="red" role="alert">{moreError}</Text> : null}
+          </Group>
+        ) : null}
       </Box>
     );
   }
@@ -312,15 +345,14 @@ export function SystemList({
         </Button>
         {list ? (
           <Text size="xs" c="dimmed" ml="auto" aria-live="polite">
-            {filtering ? `${formatCount(rows.length)} of ${formatCount(list.rows.length)} match` : `${formatCount(list.total)} rows`}
+            {filtering
+              ? `${formatCount(rows.length)} of ${formatCount(list.rows.length)}${list.total > list.rows.length ? ' loaded' : ''} match`
+              : `${formatCount(list.total)} rows`}
           </Text>
         ) : null}
       </Group>
       <Text size="xs" c="dimmed" px="sm" py={5} className="system-tree-limits">
         Only what the log names is shown: one row for each object THOR logged.
-        {list?.truncated
-          ? ` The ${formatCount(list.rows.length)} rows with the highest score of ${formatCount(list.total)}; the Timeline has them all.`
-          : ''}
       </Text>
       {openError ? <Text size="xs" c="red" role="alert" px="sm" pb={4}>{openError}</Text> : null}
       {body}

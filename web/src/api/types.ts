@@ -823,7 +823,9 @@ export interface SystemListResponse {
   label: string;
   columns: SystemListColumn[];
   rows: SystemListRow[];
-  // The rows before the limit; rows holds fewer when truncated.
+  // The rows before rows, and those of the whole list. truncated says that
+  // rows follow, which a higher offset returns.
+  offset: number;
   total: number;
   truncated: boolean;
 }
@@ -860,7 +862,9 @@ export interface SystemTreeResponse {
   path: string;
   search?: string;
   nodes: SystemTreeNode[];
-  // The entries before the limit; nodes holds fewer when truncated.
+  // The entries before nodes, and those of the whole level or search.
+  // truncated says that entries follow, which a higher offset returns.
+  offset: number;
   total: number;
   truncated: boolean;
 }

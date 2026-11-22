@@ -159,6 +159,13 @@ func TestFileTreeLevelsOfAWindowsScan(t *testing.T) {
 	system32 := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeFiles, ScanKey: hostAKey, Path: "c:/windows/system32"})
 	assertLevel(t, system32, "cmd.exe [1 file 0 e08]", "svc.exe [1 Windows service 50 e09]")
 
+	// A later page continues the level, with the total of the whole level.
+	page := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeFiles, ScanKey: hostAKey, Path: "c:/xampp", Offset: 1})
+	assertLevel(t, page, "readme.txt [1 file 0 e07]")
+	if page.Total != 2 {
+		t.Fatalf("page total = %d, want 2", page.Total)
+	}
+
 	scored := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeFiles, ScanKey: hostAKey, Path: "c:/xampp", ScoredOnly: true})
 	assertLevel(t, scored, "htdocs [1 file 0 e06] (2 below, max 84)")
 
@@ -219,6 +226,16 @@ func TestSystemTreeSearchFindsPathsAtAnyLevel(t *testing.T) {
 	)
 	if found.Total != 3 || found.Nodes[0].Path != "c:/xampp/htdocs/test.exe" {
 		t.Fatalf("found = total %d, first %+v", found.Total, found.Nodes[0])
+	}
+	// A path is found with the separator of the log and with a slash.
+	for _, text := range []string{`XAMPP\htdocs\test`, "xampp/htdocs/test"} {
+		typed := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeFiles, ScanKey: hostAKey, Search: text})
+		assertLevel(t, typed, `C:\xampp\htdocs\test.exe [2 file+process start 84 e04]`)
+	}
+	rest := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeFiles, ScanKey: hostAKey, Search: "htdocs", Offset: 2})
+	assertLevel(t, rest, `C:\xampp\htdocs [1 file 0 e06]`)
+	if rest.Total != 3 {
+		t.Fatalf("search page total = %d, want 3", rest.Total)
 	}
 	scored := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeFiles, ScanKey: hostAKey, Search: "htdocs", ScoredOnly: true})
 	if len(scored.Nodes) != 2 {

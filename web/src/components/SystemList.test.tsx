@@ -23,6 +23,7 @@ function services(): SystemListResponse {
       // THOR writes a year before 1971 for "never", and a row can lack values.
       { event_id: 'e-spool', score: 0, object_type: 'Windows service', cells: ['Spooler', null, '0001-01-01T00:00:00Z', null] },
     ],
+    offset: 0,
     total: 3,
     truncated: false,
   };
@@ -64,7 +65,19 @@ beforeEach(() => {
   answer = () => json(services());
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), window.location.origin);
-    if (url.pathname === '/api/system-list') return answer();
+    if (url.pathname === '/api/system-list') {
+      const offset = Number(url.searchParams.get('offset') ?? 0);
+      if (offset > 0) {
+        return json({
+          ...services(),
+          offset,
+          total: 6200,
+          truncated: true,
+          rows: [{ event_id: 'e-next', score: 0, object_type: 'Windows service', cells: [`Next${offset}`, null, null, null] }],
+        });
+      }
+      return answer();
+    }
     const event = /^\/api\/event\/(.+)$/.exec(url.pathname);
     if (event) return json({ event_id: event[1], title: 'opened', object_type: 'Windows service' });
     throw new Error(`unexpected request ${url.pathname}`);
@@ -150,6 +163,24 @@ describe('SystemList', () => {
       .toEqual(['Service', 'Score', 'Image or command', 'Modified', 'PID', 'Logged as']);
     expect(tableRows()[2][5]).toBe('systemd service');
     expect(screen.getByText(/The 3 rows with the highest score of 6,200/)).toBeTruthy();
+  });
+
+  it('loads the next rows of a list that has more than one page', async () => {
+    const first = services();
+    first.total = 6200;
+    first.truncated = true;
+    answer = () => json(first);
+    render(list());
+    await screen.findByRole('table');
+    expect(screen.getByText('6,200 rows')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load 5,000 more' }));
+    await screen.findByRole('button', { name: 'Next3' });
+    expect(names()).toEqual(['oxhgad', 'BITS', 'Spooler', 'Next3']);
+    expect(screen.getByText(/The 4 rows with the highest score of 6,200/)).toBeTruthy();
+    // The filter covers what is loaded, and says so.
+    fireEvent.change(screen.getByRole('textbox', { name: 'Filter services' }), { target: { value: 'next' } });
+    expect(screen.getByText('1 of 4 loaded match')).toBeTruthy();
   });
 
   it('says that the log has no such objects, and why a list could not be loaded', async () => {

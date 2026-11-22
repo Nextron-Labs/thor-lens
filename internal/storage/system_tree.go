@@ -199,12 +199,12 @@ type SystemTreeNode struct {
 	Referenced bool `json:"referenced,omitempty"`
 }
 
-// SystemTreeLevel holds the entries below one path, folders and keys with
-// entries of their own first, or the paths a search found, the highest score
-// first.
+// SystemTreeLevel holds a page of the entries below one path, folders and
+// keys with entries of their own first, or of the paths a search found, the
+// highest score first.
 type SystemTreeLevel struct {
 	Nodes []SystemTreeNode
-	// Total counts the entries before the limit.
+	// Total counts the entries of the whole level or search.
 	Total int
 }
 
@@ -222,6 +222,10 @@ type SystemTreeQuery struct {
 	// ReferencedOnly keeps the entries of a file tree that are referenced
 	// only (SystemTreeNode.Referenced), at or below them.
 	ReferencedOnly bool
+	// Offset is the number of entries before the page: a level comes in
+	// pages of maxSystemTreeNodes entries, a search in pages of
+	// maxSystemTreeFound paths, in the same order for one query generation.
+	Offset int
 }
 
 // systemTreeSource describes where the paths of a tree kind come from.
@@ -372,6 +376,7 @@ func (e *DuckDBEngine) GetSystemTreeLevelContext(ctx context.Context, q SystemTr
 	}
 	files := q.Kind == SystemTreeFiles
 	referencedOnly := q.ReferencedOnly && files
+	offset := max(q.Offset, 0)
 	if files {
 		if err := e.ensureSystemTreeExtra(ctx); err != nil {
 			return nil, err
@@ -379,6 +384,11 @@ func (e *DuckDBEngine) GetSystemTreeLevelContext(ctx context.Context, q SystemTr
 	}
 	hostname, scanID, sourceFile := parseProcessScanKey(q.ScanKey)
 	search := strings.TrimSpace(q.Search)
+	if files {
+		// A file tree's paths are compared with forward slashes, whichever
+		// separator the search text has.
+		search = strings.ReplaceAll(search, `\`, "/")
+	}
 	prefix := q.Path
 	if prefix != "" && !strings.HasSuffix(prefix, source.separator) {
 		prefix += source.separator
@@ -395,7 +405,9 @@ func (e *DuckDBEngine) GetSystemTreeLevelContext(ctx context.Context, q SystemTr
 	if files {
 		switch {
 		case search != "":
-			entityFilter = "contains(LOWER(entity), LOWER($4))"
+			// The stored entity of a Windows path has backslashes.
+			entityFilter = "(contains(LOWER(entity), LOWER($4)) OR contains(LOWER(entity), LOWER($5)))"
+			args = append(args, strings.ReplaceAll(search, "/", `\`))
 		case windowsDrivePath.MatchString(prefix):
 			entityFilter = "starts_with(LOWER(entity), $5)"
 			args = append(args, strings.ReplaceAll(prefix, "/", `\`))
@@ -450,7 +462,7 @@ func (e *DuckDBEngine) GetSystemTreeLevelContext(ctx context.Context, q SystemTr
 			SELECT path, display_path, name, descendants, objects, types, score, event_id, max_score, referenced, COUNT(*) OVER ()
 			FROM found
 			ORDER BY score DESC, path
-			LIMIT `+strconv.Itoa(maxSystemTreeFound), args...)
+			LIMIT `+strconv.Itoa(maxSystemTreeFound)+` OFFSET `+strconv.Itoa(offset), args...)
 	} else {
 		var where []string
 		if q.ScoredOnly {
@@ -496,7 +508,7 @@ func (e *DuckDBEngine) GetSystemTreeLevelContext(ctx context.Context, q SystemTr
 			SELECT $4 || segment, display_path, segment, descendants, objects, types, score, event_id, max_score, referenced, COUNT(*) OVER ()
 			FROM entries %[2]s
 			ORDER BY descendants > 0 DESC, segment
-			LIMIT %[3]d`, separator, whereSQL, maxSystemTreeNodes, pathPriority, ownReferencedSQL), args...)
+			LIMIT %[3]d OFFSET %[6]d`, separator, whereSQL, maxSystemTreeNodes, pathPriority, ownReferencedSQL, offset), args...)
 	}
 	if err != nil {
 		return nil, err

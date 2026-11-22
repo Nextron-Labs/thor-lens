@@ -84,7 +84,7 @@ func listOutline(list *SystemList) []string {
 
 func assertList(t *testing.T, engine *DuckDBEngine, listID string, want ...string) *SystemList {
 	t.Helper()
-	list, err := engine.GetSystemListContext(t.Context(), "a|scan-a|", listID)
+	list, err := engine.GetSystemListContext(t.Context(), "a|scan-a|", listID, 0)
 	if err != nil {
 		t.Fatalf("GetSystemListContext(%q) error = %v", listID, err)
 	}
@@ -177,9 +177,18 @@ func TestSystemListsHaveARowForEachObjectWithTheFieldsOfItsType(t *testing.T) {
 		`e15 0 [shellbag entry] path=E:\Loot accessed=2026-08-03T10:19:09+02:00`,
 	)
 
+	// A later page continues the order, with the total of the whole list.
+	page, err := engine.GetSystemListContext(t.Context(), "a|scan-a|", "services", 2)
+	if err != nil || len(page.Rows) != 1 || page.Rows[0].EventID != "e04" || page.Total != 3 {
+		t.Fatalf("page from row 2 = %v, total %d, error %v", listOutline(page), page.Total, err)
+	}
+	if past, err := engine.GetSystemListContext(t.Context(), "a|scan-a|", "services", 3); err != nil || len(past.Rows) != 0 {
+		t.Fatalf("page past the end = %v, error %v", listOutline(past), err)
+	}
+
 	// A list the scan has nothing for is empty, and an unknown one an error.
 	assertList(t, engine, "ssh-keys")
-	if _, err := engine.GetSystemListContext(t.Context(), "a|scan-a|", "handles"); !errors.Is(err, ErrSystemListUnknown) {
+	if _, err := engine.GetSystemListContext(t.Context(), "a|scan-a|", "handles", 0); !errors.Is(err, ErrSystemListUnknown) {
 		t.Fatalf("unknown list error = %v, want ErrSystemListUnknown", err)
 	}
 }
@@ -198,7 +207,7 @@ func TestEverySystemListReadsItsColumns(t *testing.T) {
 			}
 		}
 		// Every list's query is valid, whatever the scan holds.
-		if _, err := engine.GetSystemListContext(t.Context(), "a|scan-a|", spec.id); err != nil {
+		if _, err := engine.GetSystemListContext(t.Context(), "a|scan-a|", spec.id, 0); err != nil {
 			t.Errorf("list %q: %v", spec.id, err)
 		}
 	}

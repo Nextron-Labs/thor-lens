@@ -38,7 +38,10 @@ type systemTreeResponse struct {
 	Path   string                   `json:"path"`
 	Search string                   `json:"search,omitempty"`
 	Nodes  []storage.SystemTreeNode `json:"nodes"`
-	// Total counts the entries; nodes holds fewer when Truncated is set.
+	// Offset is the number of entries before nodes, and Total that of the
+	// whole level or search; Truncated says that entries follow nodes, which
+	// a request with a higher offset returns.
+	Offset    int  `json:"offset"`
 	Total     int  `json:"total"`
 	Truncated bool `json:"truncated"`
 }
@@ -61,6 +64,12 @@ func (h *APIHandler) HandleSystemTree(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "system is required: a key from GET /api/systems")
 		return
 	}
+	offset, err := parseIntQuery(r, "offset", 0, 0, 0)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	query.Offset = offset
 	level, err := h.query.GetSystemTreeLevelContext(r.Context(), query)
 	if err != nil {
 		switch {
@@ -77,8 +86,9 @@ func (h *APIHandler) HandleSystemTree(w http.ResponseWriter, r *http.Request) {
 		System:    query.ScanKey,
 		Search:    query.Search,
 		Nodes:     level.Nodes,
+		Offset:    query.Offset,
 		Total:     level.Total,
-		Truncated: level.Total > len(level.Nodes),
+		Truncated: level.Total > query.Offset+len(level.Nodes),
 	}
 	if query.Search == "" {
 		response.Path = query.Path
@@ -140,7 +150,10 @@ type systemListResponse struct {
 	Label   string                     `json:"label"`
 	Columns []storage.SystemListColumn `json:"columns"`
 	Rows    []storage.SystemListRow    `json:"rows"`
-	// Total counts the rows; rows holds fewer when Truncated is set.
+	// Offset is the number of rows before rows, and Total that of the whole
+	// list; Truncated says that rows follow, which a request with a higher
+	// offset returns.
+	Offset    int  `json:"offset"`
 	Total     int  `json:"total"`
 	Truncated bool `json:"truncated"`
 }
@@ -154,7 +167,12 @@ func (h *APIHandler) HandleSystemList(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "system is required: a key from GET /api/systems")
 		return
 	}
-	list, err := h.query.GetSystemListContext(r.Context(), system, listID)
+	offset, err := parseIntQuery(r, "offset", 0, 0, 0)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	list, err := h.query.GetSystemListContext(r.Context(), system, listID, offset)
 	if err != nil {
 		switch {
 		case errors.Is(err, storage.ErrSystemListUnknown):
@@ -171,7 +189,8 @@ func (h *APIHandler) HandleSystemList(w http.ResponseWriter, r *http.Request) {
 		Label:     list.Label,
 		Columns:   list.Columns,
 		Rows:      list.Rows,
+		Offset:    offset,
 		Total:     list.Total,
-		Truncated: list.Total > len(list.Rows),
+		Truncated: list.Total > offset+len(list.Rows),
 	})
 }

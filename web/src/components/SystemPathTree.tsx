@@ -64,6 +64,11 @@ const BELOW_COLUMN: TreeColumn = {
 const SCORE_COLUMN: TreeColumn = { id: 'score', label: 'Score', width: 58, className: 'process-view-score' };
 const COLUMNS = [TYPES_COLUMN, BELOW_COLUMN, SCORE_COLUMN];
 
+// The pages of a level and of a search (internal/storage/system_tree.go).
+const LEVEL_PAGE = 2000;
+const SEARCH_PAGE = 500;
+const SEARCH_MORE = '\u0000search';
+
 const REFERENCED_TITLE = 'Other objects name this path, but the log has neither a file nor an MFT entry for it: '
   + 'the file may be gone, or THOR did not examine its folder.';
 
@@ -145,6 +150,8 @@ export function SystemPathTree({
   const [openError, setOpenError] = useState<string | null>(null);
   const tableRef = useRef<HTMLTableElement>(null);
   const inFlight = useRef(new Set<string>());
+  // The level, or the search (SEARCH_MORE), whose next page is being read.
+  const [loadingMore, setLoadingMore] = useState<string | null>(null);
   const columns = useTreeColumnWidths(kind, COLUMNS);
 
   // A new request to show an entry: expand down to it, with every entry
@@ -236,6 +243,36 @@ export function SystemPathTree({
       return { generation: previous.generation, map };
     });
   }, []);
+
+  // The next page of a level continues it where its loaded entries end.
+  const loadMoreOf = useCallback((path: string, loaded: number) => {
+    const generation = levels.generation;
+    setLoadingMore(path);
+    api.getSystemTree({ kind, system, path, scoredOnly, referencedOnly, offset: loaded })
+      .then((page) => setLevels((previous) => {
+        const level = previous.map.get(path);
+        if (previous.generation !== generation || level?.status !== 'ready' || level.nodes.length !== loaded) return previous;
+        return {
+          generation,
+          map: new Map(previous.map).set(path, { status: 'ready', nodes: [...level.nodes, ...page.nodes], total: page.total || level.total }),
+        };
+      }))
+      .catch((error: unknown) => setOpenError(error instanceof Error ? error.message : 'The entries could not be loaded'))
+      .finally(() => setLoadingMore(null));
+  }, [kind, levels.generation, referencedOnly, scoredOnly, system]);
+
+  const loadMoreFound = useCallback((loaded: number) => {
+    const wanted = searchKey;
+    setLoadingMore(SEARCH_MORE);
+    api.getSystemTree({ kind, system, search, scoredOnly, referencedOnly, offset: loaded })
+      .then((page) => setFound((previous) => (
+        previous?.key === wanted && previous.state.status === 'ready' && previous.state.nodes.length === loaded
+          ? { key: wanted, state: { status: 'ready', nodes: [...previous.state.nodes, ...page.nodes], total: page.total || previous.state.total } }
+          : previous
+      )))
+      .catch((error: unknown) => setOpenError(error instanceof Error ? error.message : 'The paths could not be loaded'))
+      .finally(() => setLoadingMore(null));
+  }, [kind, referencedOnly, scoredOnly, search, searchKey, system]);
 
   const open = useCallback(async (node: SystemTreeNode) => {
     if (!node.event_id) return;
@@ -387,10 +424,20 @@ export function SystemPathTree({
             </tbody>
           </table>
           {state.total > state.nodes.length ? (
-            <Text size="xs" c="dimmed" p="sm">
-              The {formatCount(state.nodes.length)} paths with the highest score of {formatCount(state.total)} that
-              match. A longer search text narrows them.
-            </Text>
+            <Group gap="sm" p="sm" wrap="wrap">
+              <Text size="xs" c="dimmed">
+                The {formatCount(state.nodes.length)} paths with the highest score of {formatCount(state.total)} that
+                match. A longer search text narrows them.
+              </Text>
+              <Button
+                size="compact-xs"
+                variant="default"
+                loading={loadingMore === SEARCH_MORE}
+                onClick={() => loadMoreFound(state.nodes.length)}
+              >
+                Load {formatCount(Math.min(SEARCH_PAGE, state.total - state.nodes.length))} more
+              </Button>
+            </Group>
           ) : null}
         </Box>
       );
@@ -448,7 +495,17 @@ export function SystemPathTree({
                 return (
                   <tr key={`more:${row.parent}`} className="process-view-row">
                     <td colSpan={4} style={indent}>
-                      The first {formatCount(row.shown)} of {formatCount(row.total)} entries. The search finds the others.
+                      The first {formatCount(row.shown)} of {formatCount(row.total)} entries.{' '}
+                      <button
+                        type="button"
+                        className="process-tree-more system-tree-inline"
+                        disabled={loadingMore === row.parent}
+                        aria-busy={loadingMore === row.parent || undefined}
+                        onClick={() => loadMoreOf(row.parent, row.shown)}
+                      >
+                        Load {formatCount(Math.min(LEVEL_PAGE, row.total - row.shown))} more
+                      </button>
+                      {' '}The search finds an entry directly.
                     </td>
                   </tr>
                 );
