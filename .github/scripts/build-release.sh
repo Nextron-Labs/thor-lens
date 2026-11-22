@@ -8,8 +8,8 @@
 # releases outside this repository.
 #
 # Environment:
-#   THORLENS_VERSION     version to build, such as 0.9.0 for the tag v0.9.0
-#                        (default: the release line and the commit, 0.9-4f3d2e6)
+#   THORLENS_VERSION     version to build, such as 0.10.0 for the tag v0.10.0
+#                        (default: the release line and the commit, 0.10-4f3d2e6)
 #   RELEASE_OUT_DIR      where the archive, SBOM and SHA256SUMS go (default: dist)
 #   THORLENS_SMOKE_PORT  port for the smoke test's server (default: 18080)
 

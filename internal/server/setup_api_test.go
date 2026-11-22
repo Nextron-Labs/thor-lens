@@ -936,7 +936,7 @@ func TestCaseHostCloseCaseTransitionsToSetupAndPreservesCase(t *testing.T) {
 	if closedState.Mode != "setup" || closedState.ActiveCase != nil || closedState.ActiveImport != nil {
 		t.Fatalf("close response = %#v, want clean setup state", closedState)
 	}
-	if strings.TrimSpace(closedResponse.Body.String()) != `{"mode":"setup","operating_mode":"workstation","ingestion":{"enabled":false,"accepting":false},"mcp":{"enabled":false,"available":false,"endpoint":"","transport":"streamable_http","local_only":true,"authentication":"none","server_name":"thor-lens","version":"0.9","tool_count":52,"resource_count":1,"active_case":"","binding_mode":"manual","status_reason":"deactivated","active_requests":0,"active_agent_runs":0}}` {
+	if strings.TrimSpace(closedResponse.Body.String()) != `{"mode":"setup","operating_mode":"workstation","ingestion":{"enabled":false,"accepting":false},"mcp":{"enabled":false,"available":false,"endpoint":"","transport":"streamable_http","local_only":true,"authentication":"none","server_name":"thor-lens","version":"0.10","tool_count":52,"resource_count":1,"active_case":"","binding_mode":"manual","status_reason":"deactivated","active_requests":0,"active_agent_runs":0}}` {
 		t.Fatalf("close response body = %q, want exact setup contract", closedResponse.Body.String())
 	}
 
