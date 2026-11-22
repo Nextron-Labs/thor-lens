@@ -279,6 +279,18 @@
   height: 7px;
 }
 
+/* An item's icon: grey, or in the colour of the state it reports. */
+.lens-status-icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--lens-status-icon-color, var(--mantine-color-dark-2));
+}
+
+.lens-status-icon[data-tone="green"] { --lens-status-icon-color: #4cc26b; }
+.lens-status-icon[data-tone="blue"] { --lens-status-icon-color: var(--mantine-color-forensicBlue-4); }
+.lens-status-icon[data-tone="orange"] { --lens-status-icon-color: #e0a83c; }
+.lens-status-icon[data-tone="red"] { --lens-status-icon-color: #f2646f; }
+
 .lens-status-detail {
   overflow: hidden;
   color: var(--mantine-color-dark-3);

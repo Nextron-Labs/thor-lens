@@ -20,14 +20,31 @@ const GAP = 10;
 export const NARROW_WINDOW = 720;
 
 // The part of an element the window shows, or null when it shows none of it:
-// a hidden view, a closed drawer, an element scrolled out of the window.
+// a hidden view, a closed drawer, an element scrolled out of the window or
+// out of the pane it scrolls in.
 export function visibleRect(element: Element, viewport: Size): Rect | null {
   if (element.getClientRects().length === 0) return null;
   const box = element.getBoundingClientRect();
-  const left = Math.max(box.left, 0);
-  const top = Math.max(box.top, 0);
-  const right = Math.min(box.right, viewport.width);
-  const bottom = Math.min(box.bottom, viewport.height);
+  let left = Math.max(box.left, 0);
+  let top = Math.max(box.top, 0);
+  let right = Math.min(box.right, viewport.width);
+  let bottom = Math.min(box.bottom, viewport.height);
+  // A pane that scrolls or clips shows only what lies inside it.
+  for (let pane = element.parentElement; pane; pane = pane.parentElement) {
+    const { overflowX, overflowY } = window.getComputedStyle(pane);
+    const clipsX = overflowX !== '' && overflowX !== 'visible';
+    const clipsY = overflowY !== '' && overflowY !== 'visible';
+    if ((!clipsX && !clipsY) || pane.getClientRects().length === 0) continue;
+    const edge = pane.getBoundingClientRect();
+    if (clipsX) {
+      left = Math.max(left, edge.left);
+      right = Math.min(right, edge.right);
+    }
+    if (clipsY) {
+      top = Math.max(top, edge.top);
+      bottom = Math.min(bottom, edge.bottom);
+    }
+  }
   if (right - left < 1 || bottom - top < 1) return null;
   return { left, top, width: right - left, height: bottom - top };
 }

@@ -10,6 +10,8 @@ import { expect, test } from '@playwright/test';
 // it uses the section: the explanation may stand over a control. The session
 // leaves the tours as a user can: Skip tour, Next to Done, Escape, and Skip
 // all tours, after which no further section shows one.
+// "Tour" in Operations has five steps: the step on "Muted rules" belongs to
+// the views that show scores.
 const caseName = 'e2e-standard-log';
 const fixtureName = 'standard-log-seeds.jsonl';
 const hotfixTitle = 'Suspicious hotfix summary found';
@@ -92,6 +94,20 @@ test('imports a log and opens the timeline, case, agents and operations views', 
     await expect(anyTour).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Close evidence details' })).toBeVisible();
     await expect(page.getByRole('tabpanel', { name: 'Overview' })).toContainText(`${fixtureName}:3`);
+
+    // The first finding: the tour of the muted rules leads from "Mute this
+    // rule" to "Muted rules" in the status bar, which is there with no muted
+    // rule too.
+    const mutedRules = page.getByRole('contentinfo', { name: 'Status' }).getByRole('button', { name: 'Muted rules: none' });
+    await expect(mutedRules).toBeVisible();
+    await page.getByRole('tab', { name: 'Reasons' }).click();
+    await expect(page.getByRole('button', { name: 'Mute this rule' }).first()).toBeVisible();
+    await expect(tour('Mute a noisy rule')).toContainText('Muted rules tour1 of 2');
+    await tour('Mute a noisy rule').getByRole('button', { name: 'Next' }).click();
+    await expect(tour('The list of muted rules')).toContainText('Muted rules tour2 of 2');
+    await expect(page.locator('.lens-tour-ring')).toBeVisible();
+    await tour('The list of muted rules').getByRole('button', { name: 'Done' }).click();
+    await expect(anyTour).toHaveCount(0);
 
     await page.getByRole('button', { name: 'Add human bookmark' }).click();
     await expect(page.getByRole('button', { name: 'Remove human bookmark' })).toBeVisible();

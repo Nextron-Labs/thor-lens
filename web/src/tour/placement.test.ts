@@ -41,6 +41,23 @@ describe('the place of a step', () => {
     expect(visibleRect(placeElement('toolbar', { left: 0, top: 0, width: 0, height: 0 }), WINDOW)).toBeNull();
   });
 
+  it('is only what the pane the element scrolls in shows', () => {
+    // Two findings in the Reasons tab: the first is scrolled out at the top
+    // of the pane, the second is cut by its lower edge.
+    const pane = document.createElement('div');
+    pane.style.overflowY = 'auto';
+    document.body.append(pane);
+    vi.spyOn(pane, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
+    vi.spyOn(pane, 'getBoundingClientRect').mockReturnValue({ left: 900, top: 200, right: 1400, bottom: 800 } as DOMRect);
+    const above = placeElement('reason-mute', { left: 920, top: 150, width: 120, height: 22 });
+    const cut = placeElement('reason-mute', { left: 920, top: 790, width: 120, height: 22 });
+    pane.append(above, cut);
+
+    expect(visibleRect(above, WINDOW)).toBeNull();
+    expect(visibleRect(cut, WINDOW)).toEqual({ left: 920, top: 790, width: 120, height: 10 });
+    expect(anchorRect('reason-mute', WINDOW)).toEqual({ left: 920, top: 790, width: 120, height: 10 });
+  });
+
   it('is the first element on screen when several carry the anchor', () => {
     // The filters stand in a closed drawer and in the panel.
     placeElement('timeline-filters', null);

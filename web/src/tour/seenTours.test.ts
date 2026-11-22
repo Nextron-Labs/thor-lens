@@ -101,6 +101,7 @@ describe('the steps of a tour', () => {
       FRAME_STEPS.first,
       ...tour('timeline').steps,
       ...tour('details').steps,
+      ...tour('muted-rules').steps,
       FRAME_STEPS.last,
     ]);
     expect(stepsOnRequest('operations')).toEqual([

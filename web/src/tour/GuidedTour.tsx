@@ -63,7 +63,11 @@ function ringAround(target: Rect, window_: Size): Rect {
 
 const viewport = (): Size => ({ width: window.innerWidth, height: window.innerHeight });
 const onScreen = (anchor: TourAnchor) => anchorRect(anchor, viewport()) !== null;
-const tourOnScreen = (tour: Tour) => tour.steps.some((step) => onScreen(step.anchor));
+// The part a tour belongs to is on screen: the place it starts at, or any
+// place of its steps.
+const tourOnScreen = (tour: Tour) => (
+  tour.startsAt ? onScreen(tour.startsAt) : tour.steps.some((step) => onScreen(step.anchor))
+);
 
 // A dialog or a menu has the keyboard and the user's attention.
 const modalOpen = () => document.querySelector('[aria-modal="true"], [role="menu"]') !== null;

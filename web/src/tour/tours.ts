@@ -20,6 +20,8 @@ export const TOUR_ANCHORS = [
   'details-related',
   'details-tabs',
   'details-annotate',
+  'reason-mute',
+  'muted-rules',
   'case-lanes',
   'case-filters',
   'case-actions',
@@ -48,7 +50,7 @@ export function tourAnchor(name: TourAnchor): { 'data-tour': TourAnchor } {
 // What the window shows: the start page or one view of the open case.
 export type TourView = 'start' | 'timeline' | 'case' | 'system' | 'agents' | 'operations';
 
-export type TourId = TourView | 'details' | 'live';
+export type TourId = TourView | 'details' | 'muted-rules' | 'live';
 
 // Where the explanation stands beside its place, when there is room.
 export type TourSide = 'top' | 'bottom' | 'left' | 'right';
@@ -70,6 +72,10 @@ export interface Tour {
   // The tour of a part that opens later, such as the details of an event,
   // names every view the part opens in, and starts when the part appears.
   views: TourView[];
+  // The place that has to be on screen for the tour to start by itself. Left
+  // out, any place of its steps does. A tour that also points at something
+  // every view shows, such as the status bar, names the place of its part.
+  startsAt?: TourAnchor;
   steps: TourStep[];
 }
 
@@ -187,8 +193,8 @@ export const TOURS: Tour[] = [
       {
         anchor: 'details-tabs',
         title: 'What THOR logged',
-        text: 'Overview has the main facts, Reasons the rules that matched with their scores, Subject the fields of the object '
-          + 'and Raw JSON the record as THOR wrote it. Comments holds the notes of analysts and AI.',
+        text: 'Overview has the main facts. Reasons has the rules that matched with their scores, and mutes a rule that only makes noise. '
+          + 'Subject has the fields of the object, Raw JSON the record as THOR wrote it, Comments the notes of analysts and AI.',
         side: 'left',
       },
       {
@@ -196,6 +202,30 @@ export const TOURS: Tour[] = [
         title: 'Mark the event',
         text: 'Add a tag, set a bookmark or give a verdict here. What you mark appears in the Case view.',
         side: 'left',
+      },
+    ],
+  },
+  {
+    // Starts with the first finding that is shown, in the Reasons tab.
+    id: 'muted-rules',
+    name: 'Muted rules',
+    version: 1,
+    views: ['timeline', 'case', 'system'],
+    startsAt: 'reason-mute',
+    steps: [
+      {
+        anchor: 'reason-mute',
+        title: 'Mute a noisy rule',
+        text: 'A rule that only makes noise in this case? “Mute this rule” leaves it out of the scores of the whole case. '
+          + 'Every event keeps the finding, and no row disappears. Unmute lets it count again.',
+        side: 'left',
+      },
+      {
+        anchor: 'muted-rules',
+        title: 'The list of muted rules',
+        text: 'Down here, in every view: the rules you muted, and how many. The list also shows every rule of the case, '
+          + 'the one that reaches the most objects first, so the noisiest can be muted right there.',
+        side: 'top',
       },
     ],
   },

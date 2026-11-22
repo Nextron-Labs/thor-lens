@@ -77,6 +77,7 @@ of the step (`2 of 6`), **Back** and **Next**.
 | **Start page** | On the start page | The tasks, the network receiver of a service, the area that takes a log, the mode, the status bar |
 | **Timeline** | In the Timeline | The histogram, the filters, the evidence table, the bar of keyboard shortcuts |
 | **Evidence details** | When the details of an event open, in the Timeline, the Case view or the System view | The **Related** row with **System** and **Investigate**, the tabs, the tag, bookmark and verdict controls |
+| **Muted rules** | When a finding is shown for the first time, in the **Reasons** tab of the details | **Mute this rule** on the finding, then **Muted rules** in the status bar |
 | **Case** | In the Case view | The lanes, the lane's search and filters, the layout and **Export** |
 | **System** | In the System view | The system, the trees and lists, the filter with **Min score**, the entries |
 | **Agents** | In Agents | The run lists and **Scenarios**, **Configure LLM**, **Start Agent** |
@@ -104,16 +105,19 @@ A tour takes nothing away from the interface:
   steps aside while one is: it is back when the dialog or the menu closes.
   In a narrow window the evidence details are such a dialog, so their tour
   is shown in a window wide enough for the details column.
-- The tour of a part that opens in a view, the evidence details or the Live
-  view, does not follow directly on another tour: it starts the next time
-  the part opens.
+- The tour of a part that opens in a view (the evidence details, a finding
+  in their **Reasons** tab, the Live view) does not follow directly on
+  another tour: it starts the next time the part opens.
+- A step points only at what its pane shows: of several findings, the first
+  one that is not scrolled out of the **Reasons** tab.
 - In a narrow window the explanation takes the window's width, at the edge
   its part leaves free.
 
 **Tour**, at the right end of the status bar, shows the tour of the open view
 again from its first step, whether it was seen or not. It includes the two
-steps on the window, and the steps of the evidence details or the Live view
-while they are open.
+steps on the window, the step on **Muted rules** in the Timeline, the Case
+view and the System view, and the steps of the evidence details, of a finding
+or of the Live view while they are open.
 
 From the keyboard: a tour that opens takes the focus to **Next**, unless the
 focus is in a text field. `Right` and `Left` step forwards and back, `Enter`
@@ -766,7 +770,9 @@ its summary, for example "PE-Sieve found process with implanted section".
 **To mute a rule**, open an event that carries it and choose **Mute this
 rule** on the finding in the **Reasons** tab; **Unmute** there lets it count
 again. Or open the list: **Muted rules** in the status bar at the bottom of
-the window, which also says how many rules are muted. The list shows
+the window, under the same icon as **Mute this rule**. The item is there in
+every view of a case, also while no rule is muted (**Muted rules: none**),
+and says how many rules are muted. The list shows
 
 - the muted rules, each with the objects and rows it reaches and **Unmute**,
   and how many of the objects THOR scored have no score now, with the

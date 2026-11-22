@@ -29,6 +29,7 @@ import {
 import type { ReferenceTargetMatch } from '../api/types';
 import { useReferenceResolution } from '../hooks/useReferenceResolution';
 import { reasonIdentity, useMutedReasonsControl, type ReasonIdentity } from '../utils/mutedReasons';
+import { tourAnchor } from '../tour/tours';
 import { getComparisonHostnameColor, getObjectTypeColor } from '../theme';
 import { formatEventTime, formatUtcDateTime, getEventTimeState } from '../utils/eventTime';
 import {
@@ -1013,7 +1014,7 @@ function ReasonMute({ identity }: { identity: ReasonIdentity | null }) {
   return (
     <Box mt={6}>
       {muted ? (
-        <Group gap={6} wrap="wrap">
+        <Group gap={6} wrap="wrap" {...tourAnchor('reason-mute')}>
           <Badge size="xs" variant="light" color="gray" tt="none">
             {control.paused ? 'Muted, paused' : 'Muted'}
           </Badge>
@@ -1038,6 +1039,7 @@ function ReasonMute({ identity }: { identity: ReasonIdentity | null }) {
           title="Leave this rule out of the scores of the whole case. Every event keeps it, and no row disappears."
           loading={busy}
           onClick={() => void run(() => control.mute(identity))}
+          {...tourAnchor('reason-mute')}
         >
           Mute this rule
         </Button>

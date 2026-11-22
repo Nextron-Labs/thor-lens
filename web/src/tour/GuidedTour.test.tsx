@@ -63,14 +63,18 @@ function Parts({ anchors }: { anchors: TourAnchor[] }) {
 }
 
 // A case with the Timeline and the Case view. "Open details" opens the
-// details of an event, and "Open a dialog" a dialog of the view.
-function Harness({ view: firstView = 'timeline', parts = TIMELINE_PARTS, children }: {
+// details of an event, "Open the Reasons tab" a finding with "Mute this
+// rule", and "Open a dialog" a dialog of the view. With `mutedRules` the
+// status bar has its "Muted rules" item, as it has in the App.
+function Harness({ view: firstView = 'timeline', parts = TIMELINE_PARTS, mutedRules = false, children }: {
   view?: ViewMode;
   parts?: TourAnchor[];
+  mutedRules?: boolean;
   children?: ReactNode;
 }) {
   const [view, setView] = useState<ViewMode>(firstView);
   const [details, setDetails] = useState(false);
+  const [finding, setFinding] = useState(false);
   const [dialog, setDialog] = useState(false);
   return (
     <MantineProvider theme={theme} defaultColorScheme="dark">
@@ -91,12 +95,16 @@ function Harness({ view: firstView = 'timeline', parts = TIMELINE_PARTS, childre
         onRemoveExclusionFilter={vi.fn()}
         onClearAllTags={vi.fn()}
         onDismissUndo={vi.fn()}
+        mutedRules={mutedRules ? { count: 0, paused: false } : undefined}
+        onOpenMutedRules={mutedRules ? vi.fn() : undefined}
       >
         {view === 'timeline' ? <Parts anchors={parts} /> : null}
         {view === 'case' ? <Parts anchors={['case-lanes', 'case-filters', 'case-actions']} /> : null}
         {details ? <Parts anchors={DETAILS_PARTS} /> : null}
+        {finding ? <Parts anchors={['reason-mute']} /> : null}
         {dialog ? <div role="dialog" aria-modal="true" aria-label="A dialog of the view" /> : null}
         <button type="button" onClick={() => setDetails((open) => !open)}>Open details</button>
+        <button type="button" onClick={() => setFinding((open) => !open)}>Open the Reasons tab</button>
         <button type="button" onClick={() => setDialog((open) => !open)}>Open a dialog</button>
         <input aria-label="Search evidence" />
         {children}
@@ -137,6 +145,7 @@ function walk(): string[] {
 
 const TIMELINE_TITLES = TOURS.find((each) => each.id === 'timeline')!.steps.map((step) => step.title);
 const DETAILS_TITLES = TOURS.find((each) => each.id === 'details')!.steps.map((step) => step.title);
+const MUTED_RULES_TITLES = TOURS.find((each) => each.id === 'muted-rules')!.steps.map((step) => step.title);
 
 describe('the first visit of a view', () => {
   it('shows the tour once the view stands, from the toolbar to the status bar', () => {
@@ -336,6 +345,60 @@ describe('the tour of a part that opens later', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open details' }));
     wait();
     expect(tourHead()).toBe('Evidence details tour1 of 3');
+  });
+});
+
+describe('the tour of the muted rules', () => {
+  const seenTimeline = () => window.localStorage.setItem(
+    SEEN_TOURS_KEY,
+    JSON.stringify({ timeline: 1, details: 1, 'frame:toolbar': 1, 'frame:statusbar': 1 }),
+  );
+
+  it('waits for a finding, although the status bar shows "Muted rules" in every view', () => {
+    seenTimeline();
+    render(<Harness mutedRules />);
+    expect(screen.getByRole('button', { name: 'Muted rules: none' })).toBeTruthy();
+    wait(6);
+    expect(tour()).toBeNull();
+    expect(seen()['muted-rules']).toBeUndefined();
+  });
+
+  it('starts at the first finding and leads from "Mute this rule" to the list in the status bar', () => {
+    seenTimeline();
+    render(<Harness mutedRules />);
+    wait(6);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open the Reasons tab' }));
+    wait();
+    expect(tourHead()).toBe('Muted rules tour1 of 2');
+    expect(seen()['muted-rules']).toBe(1);
+    expect(walk()).toEqual(MUTED_RULES_TITLES);
+    press('Done');
+
+    // The next finding: seen.
+    fireEvent.click(screen.getByRole('button', { name: 'Open the Reasons tab' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open the Reasons tab' }));
+    wait(6);
+    expect(tour()).toBeNull();
+  });
+
+  it('shows the list of muted rules in the tour on request, and the finding while one is shown', () => {
+    seenTimeline();
+    render(<Harness mutedRules />);
+    wait(6);
+
+    fireEvent.click(tourButton());
+    wait(1);
+    expect(walk()).toEqual(['Five views of one case', ...TIMELINE_TITLES, MUTED_RULES_TITLES[1], 'Status bar']);
+    press('Done');
+    // No finding was on screen: its tour still starts with the first one.
+    expect(seen()['muted-rules']).toBeUndefined();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open the Reasons tab' }));
+    fireEvent.click(tourButton());
+    wait(1);
+    expect(walk()).toEqual(['Five views of one case', ...TIMELINE_TITLES, ...MUTED_RULES_TITLES, 'Status bar']);
+    expect(seen()['muted-rules']).toBe(1);
   });
 });
 

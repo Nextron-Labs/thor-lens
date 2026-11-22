@@ -38,8 +38,8 @@ describe('the guided tours', () => {
   });
 
   it('show the tour of a view before the tours of its parts', () => {
-    expect(toursOfView('timeline').map((tour) => tour.id)).toEqual(['timeline', 'details']);
-    expect(toursOfView('system').map((tour) => tour.id)).toEqual(['system', 'details']);
+    expect(toursOfView('timeline').map((tour) => tour.id)).toEqual(['timeline', 'details', 'muted-rules']);
+    expect(toursOfView('system').map((tour) => tour.id)).toEqual(['system', 'details', 'muted-rules']);
     expect(toursOfView('operations').map((tour) => tour.id)).toEqual(['operations', 'live']);
     expect(toursOfView('start').map((tour) => tour.id)).toEqual(['start']);
   });
@@ -63,6 +63,15 @@ describe('the guided tours', () => {
       expect(words(step.text), step.title).toBeLessThanOrEqual(45);
       expect(step.text.endsWith('.'), step.title).toBe(true);
     }
+  });
+
+  it('start at a place of their own steps', () => {
+    for (const tour of TOURS) {
+      if (tour.startsAt) expect(tour.steps.map((step) => step.anchor), tour.id).toContain(tour.startsAt);
+    }
+    // The status bar shows "Muted rules" in every view, so the tour that ends
+    // there has to wait for the finding it begins with.
+    expect(TOURS.find((tour) => tour.id === 'muted-rules')?.startsAt).toBe('reason-mute');
   });
 
   it('point at one place only once within a tour', () => {
