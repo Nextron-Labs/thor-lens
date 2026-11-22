@@ -16,6 +16,9 @@ export interface UrlState {
   lane: CaseLane | null;
   // The open section of the Operations view.
   operationsTab: OperationsTab | null;
+  // The section, a tree or a list, and the system the System view shows.
+  systemSection: string | null;
+  systemKey: string | null;
   filters: Filters;
   // Show full case: the Timeline includes the outliers.
   fullCase: boolean;
@@ -23,13 +26,17 @@ export interface UrlState {
 
 export const DEFAULT_CASE_LANE: CaseLane = 'actionable';
 
-const VIEWS: readonly ViewMode[] = ['timeline', 'case', 'agents', 'operations'];
+const VIEWS: readonly ViewMode[] = ['timeline', 'case', 'system', 'agents', 'operations'];
 const VIEW_LABELS: Record<ViewMode, string> = {
   timeline: 'Timeline',
   case: 'Case',
+  system: 'System',
   agents: 'Agents',
   operations: 'Operations',
 };
+// The ID of a tree or a list of the System view; the server knows the lists.
+const SYSTEM_SECTION = /^[a-z][a-z-]{0,39}$/;
+export const DEFAULT_SYSTEM_SECTION = 'processes';
 const LANES: readonly CaseLane[] = ['actionable', 'needs_review', 'ai_cleared', 'dismissed'];
 const CATEGORIES: readonly AnnotationCategory[] = ['human', 'agent'];
 const SCAN_STATES: readonly ScanState[] = ['receiving', 'complete', 'partial', 'unknown'];
@@ -124,6 +131,8 @@ export function parseUrlState(search: string): UrlState {
     eventId: eventId && EVENT_ID.test(eventId) ? eventId : null,
     lane: oneOf(LANES, params.get('lane')),
     operationsTab: oneOf(OPERATIONS_TABS, params.get('tab')),
+    systemSection: SYSTEM_SECTION.test(params.get('section') ?? '') ? params.get('section') : null,
+    systemKey: params.get('system') || null,
     filters,
     fullCase: params.get('full_case') === '1',
   };
@@ -162,6 +171,10 @@ export function formatUrlState(state: UrlState): string {
   if (state.lane && state.lane !== DEFAULT_CASE_LANE) params.set('lane', state.lane);
   if (state.view === 'operations' && state.operationsTab && state.operationsTab !== DEFAULT_OPERATIONS_TAB) {
     params.set('tab', state.operationsTab);
+  }
+  if (state.view === 'system') {
+    if (state.systemSection && state.systemSection !== DEFAULT_SYSTEM_SECTION) params.set('section', state.systemSection);
+    if (state.systemKey) params.set('system', state.systemKey);
   }
   filterParams(state.filters, state.fullCase).forEach((value, name) => params.append(name, value));
   const text = params.toString();

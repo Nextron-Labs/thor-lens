@@ -210,7 +210,7 @@ func (s *AgentService) Close() error {
 
 // startAdmittedRun starts a new agent execution (single scenario) that holds
 // a place among the active runs (see StartRun).
-func (s *AgentService) startAdmittedRun(ctx context.Context, scenarioPath string, agentConfig *config.Config, dryRun bool, maxActions int) (string, error) {
+func (s *AgentService) startAdmittedRun(ctx context.Context, scenarioPath string, agentConfig *config.Config, dryRun bool, maxActions int, seed *eventSeedRequest) (string, error) {
 	// Workers reach the case only through MCP; a server started with MCP
 	// disabled has no URL to give them.
 	s.mu.RLock()
@@ -258,6 +258,18 @@ func (s *AgentService) startAdmittedRun(ctx context.Context, scenarioPath string
 	}
 	if sc.Mission == "" {
 		return "", agentErrorf(errAgentInvalidRequest, "step-based scenarios are not implemented; use a mission-based scenario")
+	}
+	// A scenario that starts from an event gets its candidates from that
+	// event, and no other run can start it.
+	if seed != nil {
+		seeded, err := sc.WithEventSeed(seed.seed, seed.dimensions)
+		if err != nil {
+			return "", agentErrorf(errAgentInvalidRequest, "%w", err)
+		}
+		sc = seeded
+	} else if sc.EventInvestigation != nil {
+		return "", agentErrorf(errAgentInvalidRequest,
+			"scenario %q starts from an event: use Investigate in the details of an event", sc.ID)
 	}
 	if err := agentruntime.ValidateLimits(sc, maxActions, "max_actions"); err != nil {
 		return "", agentErrorf(errAgentInvalidRequest, "%w", err)
@@ -566,7 +578,7 @@ func (s *AgentService) StartBatchRuns(ctx context.Context, scenarioPaths []strin
 	failed := []BatchRunFailure{}
 
 	for _, scenarioPath := range scenarioPaths {
-		runID, err := s.startAdmittedRun(ctx, scenarioPath, agentConfig, dryRun, maxActions)
+		runID, err := s.startAdmittedRun(ctx, scenarioPath, agentConfig, dryRun, maxActions, nil)
 		admission.releaseOne()
 		if err != nil {
 			startErrors = append(startErrors, fmt.Errorf("%s: %w", scenarioPath, err))

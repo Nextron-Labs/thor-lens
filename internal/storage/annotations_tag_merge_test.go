@@ -301,8 +301,9 @@ func TestAnnotationsMigration4AddsTheTagMergeTable(t *testing.T) {
 	createAnnotationDatabaseAtVersion(t, dir, 3, `INSERT INTO tags (event_id, tag, category) VALUES ('e1', 'Persistence', 'human')`)
 	store := openTagMergeStore(t, dir)
 	var version int
-	if err := store.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 4 {
-		t.Fatalf("schema version = %d, err = %v; want 4", version, err)
+	// The opening runs the later migrations too.
+	if err := store.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version < 4 {
+		t.Fatalf("schema version = %d, err = %v; want 4 or later", version, err)
 	}
 	requireTagRows(t, store, "after the upgrade", "e1 human:Persistence")
 	merge, err := store.MergeTags([]string{"Persistence"}, "persistence")

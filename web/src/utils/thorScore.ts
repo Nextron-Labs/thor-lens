@@ -101,3 +101,8 @@ export function formatMinScore(minScore: number): string {
   const band = thorScoreBandStartingAt(minScore);
   return band && band !== 'unscored' ? `${minScore}+ (${THOR_SCORE_BAND_LABELS[band]})` : `${minScore}+`;
 }
+
+// A minimum score as an empty table names it among its filters.
+export function minScoreFilterLabel(minScore: number): string {
+  return `the minimum score ${minScore}`;
+}

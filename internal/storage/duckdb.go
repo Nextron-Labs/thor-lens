@@ -18,22 +18,25 @@ import (
 
 // EventRow represents an event from query results
 type EventRow struct {
-	EventID                string     `json:"event_id"`
-	ObjectID               string     `json:"object_id"`
-	Ts                     time.Time  `json:"ts"`
-	TsPrecision            string     `json:"ts_precision"`
-	TimeKind               string     `json:"time_kind"`
-	ObservedAt             *time.Time `json:"observed_at,omitempty"`
-	TimeBasis              string     `json:"time_basis,omitempty"`
-	ObjectType             string     `json:"object_type"`
-	Title                  string     `json:"title"`
-	Entity                 string     `json:"entity"`
-	StoredEntity           string     `json:"-"`
-	RawObject              string     `json:"raw_object,omitempty"`
-	RawReasons             string     `json:"raw_reasons,omitempty"`
-	RawReferences          string     `json:"raw_references,omitempty"`
-	RawRecord              string     `json:"raw_record,omitempty"`
-	Score                  float64    `json:"score"`
+	EventID       string     `json:"event_id"`
+	ObjectID      string     `json:"object_id"`
+	Ts            time.Time  `json:"ts"`
+	TsPrecision   string     `json:"ts_precision"`
+	TimeKind      string     `json:"time_kind"`
+	ObservedAt    *time.Time `json:"observed_at,omitempty"`
+	TimeBasis     string     `json:"time_basis,omitempty"`
+	ObjectType    string     `json:"object_type"`
+	Title         string     `json:"title"`
+	Entity        string     `json:"entity"`
+	StoredEntity  string     `json:"-"`
+	RawObject     string     `json:"raw_object,omitempty"`
+	RawReasons    string     `json:"raw_reasons,omitempty"`
+	RawReferences string     `json:"raw_references,omitempty"`
+	RawRecord     string     `json:"raw_record,omitempty"`
+	Score         float64    `json:"score"`
+	// ThorScore is the score THOR gave the event, set in an event detail
+	// whose score is another one because a reason of it is muted.
+	ThorScore              *float64   `json:"thor_score,omitempty"`
 	Hostname               string     `json:"hostname,omitempty"`
 	Level                  string     `json:"level,omitempty"`
 	Module                 string     `json:"module,omitempty"`
@@ -150,7 +153,8 @@ type DuckDBEngine struct {
 	caseDir string
 	gate    queryGenerationGate
 
-	scanEvidence populationScanEvidenceCache
+	scanEvidence    populationScanEvidenceCache
+	systemTreeExtra systemTreeExtraCache
 }
 
 var ErrQueryGenerationChanged = errors.New("query generation changed")
@@ -368,12 +372,22 @@ func (e *DuckDBEngine) createView() error {
 		return fmt.Sprintf("CAST(0 AS BIGINT) AS \"%s\"", name)
 	}
 
+	// The view reads the muted reasons of the case (SetMutedReasons). A case
+	// from before reasons were stored has nothing to mute.
+	if _, err := e.db.Exec(mutedReasonMacrosSQL); err != nil {
+		return fmt.Errorf("prepare the muted reasons: %w", err)
+	}
+	scoreSQL := "CAST(score AS DOUBLE)"
+	if hasColumn("raw_reasons") {
+		scoreSQL = mutedScoreSQL
+	}
 	query := fmt.Sprintf(`
 		CREATE OR REPLACE VIEW events AS
 		SELECT event_id, object_id, %s, ts_precision, time_kind, object_type,
 		       title, entity, raw_object, %s, %s,
 		       %s,
-		       CAST(score AS DOUBLE) AS score,
+		       `+scoreSQL+` AS score,
+		       CAST(score AS DOUBLE) AS thor_score,
 		       %s,
 		       %s,
 		       %s,
@@ -384,7 +398,7 @@ func (e *DuckDBEngine) createView() error {
 		       %s,
 		       %s,
 		       CAST("month" AS DATE) AS event_month
-		FROM read_parquet('%s', hive_partitioning=true, union_by_name=true)
+		FROM read_parquet('%s', hive_partitioning=true, union_by_name=true), `+mutedReasonsFromSQL+`
 	`, optionalTimestamp("ts"), optionalString("raw_reasons"), optionalString("raw_references"),
 		optionalString("raw_record"), optionalString("hostname"), optionalString("level"),
 		optionalTimestamp("observed_at"), optionalString("time_basis"), optionalString("module"),

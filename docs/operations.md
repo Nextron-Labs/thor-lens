@@ -73,7 +73,7 @@ writes to a format it does not know.
 
 | File | Version | A newer build | An older build |
 |------|---------|---------------|----------------|
-| `annotations.sqlite` | `PRAGMA user_version`, 4 in this release | upgrades it in one transaction when it opens the case | refuses the case: `annotations.sqlite has schema version N, but this THOR Lens build supports versions 0 to M` |
+| `annotations.sqlite` | `PRAGMA user_version`, 5 in this release | upgrades it in one transaction when it opens the case | refuses the case: `annotations.sqlite has schema version N, but this THOR Lens build supports versions 0 to M` |
 | `agent_status.sqlite` | `PRAGMA user_version`, 1 from this release; 0 before | records the version when it opens the case | refuses the store: the case opens, AI agents are unavailable for it, and the log has `agent_status.sqlite has schema version N…`. Builds before this release do not read the version and open the store |
 | `meta.json` | `format_version`, 1 from this release; a file without it has format 1 | reads it; new imports and the network receiver write version 1 | refuses the case: it is missing from the start page, and `--case` fails with `meta.json has format version N…`. Builds before this release ignore the field |
 | `events/` (Parquet) | none of its own | reads the events of earlier releases | not checked |

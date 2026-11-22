@@ -97,6 +97,7 @@ var budgetPlans = map[string]budgetPlan{
 	"get_events_around_time":    {retry: "limit", retryDefault: 50, retryCount: "count", detail: true},
 	"find_related_events":       {retry: "limit", retryDefault: 50, retryCount: "total_related", retryAlso: []string{"reference_limit"}, detail: true},
 	"get_log_line_neighborhood": {retry: "limit", retryDefault: 50, retryCount: "count"},
+	"get_process_tree":          {retry: "limit", retryDefault: 50, retryCount: "count"},
 
 	"get_case_info":        {fits: true},
 	"get_event":            {fits: true},

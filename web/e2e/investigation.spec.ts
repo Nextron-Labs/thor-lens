@@ -8,6 +8,7 @@ const caseName = 'e2e-standard-log';
 const fixtureName = 'standard-log-seeds.jsonl';
 const hotfixTitle = 'Suspicious hotfix summary found';
 const builtInScenarios = [
+  'Event investigation',
   'Highlights and rabbit hole investigation',
   'Multi-host outlier triage',
   'Persistence sweep triage',

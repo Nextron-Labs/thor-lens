@@ -29,6 +29,8 @@ function claimTimelineQuery(
 type LiveCaseRefreshOptions = {
   // False while the Case, Agents or Operations view replaces the Timeline.
   timelineActive: boolean;
+  // Counts the changes of the muted rules: the scores of the case changed.
+  scoreRevision: number;
 }
   & Pick<FacetCounts, 'metaRef' | 'knownTagCountsRef' | 'loadFilteredCounts' | 'refreshTags'>
   & Pick<
@@ -68,6 +70,7 @@ type LiveCaseRefreshOptions = {
 // on Enter in the search box, and polls a live case for new data.
 export function useLiveCaseRefresh({
   timelineActive,
+  scoreRevision,
   metaRef,
   knownTagCountsRef,
   loadFilteredCounts,
@@ -121,7 +124,8 @@ export function useLiveCaseRefresh({
   // The other mode is fetched when the user switches to it, avoiding a second
   // full aggregation on every range change. Saved exclusions apply on the
   // server: a change reloads the same requests.
-  const timelineDataKey = `${exclusionFilterKey}|${hiddenDataRevisions}`;
+  // Muted rules change the scores on the server too.
+  const timelineDataKey = `${exclusionFilterKey}|${hiddenDataRevisions}|${scoreRevision}`;
   const annotationFiltered = filters.selectedTags.length > 0
     || filters.bookmarkedBy.length > 0
     || filters.taggedBy.length > 0

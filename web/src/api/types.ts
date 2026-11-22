@@ -605,6 +605,9 @@ export interface EventSummary {
 // Full event detail
 export interface EventDetail extends EventSummary {
   object_id: string;
+  // The score THOR gave the event, present when a muted rule took part of
+  // it away: score is then what the other reasons give.
+  thor_score?: number;
   // Absent when the record has no such section.
   raw_object?: string;
   raw_reasons?: string;
@@ -699,6 +702,264 @@ export interface ReferenceTargetResponse {
   target_id: string;
   events: ReferenceTargetMatch[];
   has_more: boolean;
+}
+
+// How a process relates to the process of the event its tree was asked for.
+export type ProcessRelation = 'pivot' | 'ancestor' | 'child' | 'descendant' | 'sibling' | 'other';
+
+// Where a node of a process tree comes from: a process THOR logged as its own
+// object, a parent known from a child's parent_info, or an earlier ancestor
+// known only by its image path in THOR's ancestor chain.
+export type ProcessSource = 'object' | 'parent_info' | 'tree';
+
+export interface ProcessTreeNode {
+  // The node's position in the tree's nodes plus one.
+  id: number;
+  // Absent for a root.
+  parent_id?: number;
+  depth: number;
+  relation: ProcessRelation;
+  source: ProcessSource;
+  pid?: number;
+  // The parent PID THOR recorded, also when the tree does not link to it.
+  parent_pid?: number;
+  name?: string;
+  image?: string;
+  command?: string;
+  owner?: string;
+  created?: string;
+  score: number;
+  // Only a logged process has an event.
+  event_id?: string;
+  // The parent link rests on THOR's ancestor chain, not on a PID.
+  parent_inferred?: boolean;
+  child_count: number;
+  // The logon session, such as Console or Services.
+  session?: string;
+  // The ports the process listens on, ascending.
+  listen_ports?: number[];
+  // The connections that name a remote address.
+  remote_connections?: number;
+  handle_count?: number;
+  // What PE-Sieve reported for the process's memory.
+  memory_findings?: number;
+}
+
+// GET /api/event/{id}/process-tree: the processes of the event's scan in tree
+// order, a parent before its children.
+export interface ProcessTreeResponse {
+  event_id: string;
+  pivot_node_id: number;
+  // The key of the scan in GET /api/systems.
+  scan_key: string;
+  // The processes THOR logged; nodes also holds the unlogged ancestors.
+  process_count: number;
+  truncated: boolean;
+  nodes: ProcessTreeNode[];
+}
+
+// One scan of one system: the unit whose processes, files and registry keys
+// the System view shows as trees.
+export interface SystemScan {
+  // Names the scan among those of the case; ProcessTreeResponse.scan_key is
+  // the key of a tree's scan.
+  key: string;
+  hostname?: string;
+  scan_id?: string;
+  // Set when host and scan ID do not identify the scan.
+  source_file?: string;
+  rows: number;
+  max_score: number;
+  process_count: number;
+  // The process event with the highest score, which opens the scan's process
+  // tree; absent for a scan without process objects.
+  process_event_id?: string;
+}
+
+// GET /api/systems.
+export interface SystemsResponse {
+  systems: SystemScan[];
+  truncated: boolean;
+}
+
+// The trees of a system besides its processes.
+export type SystemTreeKind = 'files' | 'registry';
+// The trees of the System view.
+export type SystemTreeTab = 'processes' | SystemTreeKind;
+
+// A list of the System view that a scan has objects for, such as its
+// services.
+export interface SystemSection {
+  id: string;
+  label: string;
+  group: string;
+  // The number of objects; absent for the network connections, which are
+  // counted when the list is read.
+  count?: number;
+}
+
+// GET /api/system-sections.
+export interface SystemSectionsResponse {
+  system: string;
+  sections: SystemSection[];
+}
+
+export interface SystemListColumn {
+  id: string;
+  label: string;
+  kind: 'text' | 'time' | 'number';
+  // The value is an account or a file path, which lead to the other
+  // sections of the system.
+  link?: 'user' | 'path';
+}
+
+// One object of a list. cells holds the values of the list's columns as
+// text, null for a value the object does not have.
+export interface SystemListRow {
+  event_id: string;
+  score: number;
+  object_type: string;
+  cells: Array<string | null>;
+}
+
+// GET /api/system-list: a list of a scan, the highest score first.
+export interface SystemListResponse {
+  system: string;
+  list: string;
+  label: string;
+  columns: SystemListColumn[];
+  rows: SystemListRow[];
+  // The rows before rows, and those of the whole list. truncated says that
+  // rows follow, which a higher offset returns.
+  offset: number;
+  total: number;
+  truncated: boolean;
+}
+
+// An entry of a file or registry tree: a folder, a file, a key or a value,
+// as far as the log names it. An entry can be an object of its own and the
+// parent of others.
+export interface SystemTreeNode {
+  // The entry's own name; in a search result, its whole path.
+  name: string;
+  // Names the entry in a request for its children.
+  path: string;
+  // The whole path as the log writes it.
+  display_path: string;
+  // The paths below the entry that the scan logged.
+  descendants: number;
+  // The objects THOR logged for the entry itself, their types, their highest
+  // score and the event of the one with the highest score.
+  objects: number;
+  types?: string[];
+  score: number;
+  event_id?: string;
+  // The highest score of the entry and everything below it.
+  max_score: number;
+  // A path of a file tree that other objects name while the log has neither
+  // a file nor an MFT entry for it.
+  referenced?: boolean;
+  // The owner THOR recorded for the file or folder itself.
+  owner?: string;
+}
+
+// GET /api/system-tree: the entries below a path, or what a search found.
+export interface SystemTreeResponse {
+  kind: SystemTreeKind;
+  system: string;
+  path: string;
+  search?: string;
+  nodes: SystemTreeNode[];
+  // The entries before nodes, and those of the whole level or search.
+  // truncated says that entries follow, which a higher offset returns.
+  offset: number;
+  total: number;
+  truncated: boolean;
+}
+
+// GET /api/event/{id}/system-location: where an event is in the trees of its
+// scan. kind is absent for an event that has no place in a tree.
+export interface SystemLocation {
+  system: string;
+  kind?: SystemTreeTab;
+  path?: string;
+  display_path?: string;
+}
+
+export interface ProcessConnection {
+  // LISTEN, ESTABLISHED or another state THOR recorded.
+  status?: string;
+  ip?: string;
+  port?: number;
+  remote_ip?: string;
+  remote_port?: number;
+  protocol?: string;
+}
+
+export interface ProcessHandle {
+  name: string;
+  type?: string;
+  handle?: string;
+}
+
+// One count of the PE-Sieve report of a process.
+export interface ProcessMemoryFinding {
+  kind: string;
+  count: number;
+}
+
+// A memory range THOR recorded for a process.
+export interface ProcessMemorySection {
+  // The mapped file, absent for memory without one.
+  name?: string;
+  address: number;
+  size: number;
+  // r, w and x, each a dash when not set.
+  permissions: string;
+  has_data?: boolean;
+}
+
+// The objects of one type that the same scan holds for the image of a
+// process. event_id and title name the one with the highest score.
+export interface ProcessRelatedGroup {
+  object_type: string;
+  objects: number;
+  rows: number;
+  max_score: number;
+  event_id: string;
+  title?: string;
+}
+
+// GET /api/event/{id}/process: what THOR recorded about a process beyond its
+// place in the tree. The counts are those of the whole process when a list
+// was cut.
+export interface ProcessDetail {
+  event_id: string;
+  pid?: number;
+  name?: string;
+  image?: string;
+  session?: string;
+  // THOR's finding on the signature embedded in the image; absent when it
+  // read no PE information.
+  signed?: boolean;
+  signers?: string[];
+  company?: string;
+  description?: string;
+  md5?: string;
+  sha1?: string;
+  sha256?: string;
+  // Listening sockets first.
+  connections: ProcessConnection[];
+  connection_count: number;
+  handles: ProcessHandle[];
+  handle_count: number;
+  thread_count: number;
+  // Whether the process has a PE-Sieve report, and its non-zero counts.
+  memory_scanned: boolean;
+  memory_findings: ProcessMemoryFinding[];
+  sections: ProcessMemorySection[];
+  section_count: number;
+  related: ProcessRelatedGroup[];
 }
 
 export type CaseAnnotationType = 'assessment' | 'comment' | 'tag' | 'bookmark';
@@ -1059,6 +1320,35 @@ export interface ScenarioInfo {
   // The budget a run starts with: the declared limits, and the runtime
   // defaults for the others.
   effective_limits?: AgentRunLimits;
+  // The scenario investigates one event: it starts in the details of an
+  // event, not in Start Agent.
+  starts_from_event?: boolean;
+}
+
+// What an AI investigation that starts from an event searches the case for
+// besides the event itself.
+export type EventInvestigationDimensionId = 'folder' | 'user' | 'rule';
+
+export interface EventInvestigationDimension {
+  id: EventInvestigationDimensionId;
+  label: string;
+  // The text the dimension searches the case for; absent when the event has
+  // nothing for it.
+  value?: string;
+  available: boolean;
+}
+
+// GET /api/event/{id}/investigation: what an investigation of the event
+// would do, before it is started.
+export interface EventInvestigation {
+  event_id: string;
+  scenario_path: string;
+  // Whether the service can start it; reason says why not.
+  available: boolean;
+  reason?: string;
+  dimensions: EventInvestigationDimension[];
+  // The most events each dimension contributes.
+  quota: number;
 }
 
 export interface ScenariosResponse {
@@ -1085,4 +1375,49 @@ export interface ScenarioSaveResult {
   status: string;
   hash?: string;
   backup?: { path: string; kept: number };
+}
+
+// A rule or heuristic of THOR that the case leaves out of its scores. The
+// events that carry it keep it; it no longer counts towards their score.
+export interface MutedReason {
+  id: number;
+  // Such as "Sigma Rule" or "Internal Heuristic".
+  kind: string;
+  // The name of the rule, or the summary of a reason that has no rule.
+  name: string;
+  created_at: string;
+}
+
+// GET /api/muted-reasons, and the answer to every change of the list.
+export interface MutedReasonsResponse {
+  reasons: MutedReason[];
+  // The case shows THOR's own scores while it keeps the list.
+  paused: boolean;
+}
+
+// One rule or heuristic that gave events of the case a score.
+export interface ReasonRule {
+  kind: string;
+  name: string;
+  // The timeline rows, objects and hosts that carry it, and its highest
+  // score.
+  events: number;
+  objects: number;
+  hosts: number;
+  max_score: number;
+  // Its ID on the list of muted reasons; absent for a rule that counts.
+  muted_id?: number;
+}
+
+// GET /api/reason-rules: where the scores of the case come from.
+export interface ReasonRulesResponse {
+  // The rules that reach most objects, and every muted one.
+  rules: ReasonRule[];
+  total: number;
+  truncated: boolean;
+  // The objects THOR gave a score, the objects that have one without the
+  // muted rules, and the highest score of THOR among the events without one.
+  thor_scored_objects: number;
+  scored_objects: number;
+  muted_max_score: number;
 }

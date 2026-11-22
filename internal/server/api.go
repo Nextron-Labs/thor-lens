@@ -87,6 +87,10 @@ type APIHandler struct {
 
 	// metaCache decodes meta.json for WithQuerySnapshot and the app state.
 	metaCache caseMetaCache
+
+	// mutedReasonsMu makes a change of the muted reasons and its publication
+	// to the query engine one step.
+	mutedReasonsMu sync.Mutex
 }
 
 // NewAPIHandler creates a new API handler

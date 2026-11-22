@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/NextronSystems/thor-lens/internal/agents/config"
+	"github.com/NextronSystems/thor-lens/internal/agents/scenario"
 )
 
 const (
@@ -102,7 +103,29 @@ func (s *AgentService) StartRun(ctx context.Context, scenarioPath string, agentC
 		return "", err
 	}
 	defer admission.releaseAll()
-	return s.startAdmittedRun(ctx, scenarioPath, agentConfig, dryRun, maxActions)
+	return s.startAdmittedRun(ctx, scenarioPath, agentConfig, dryRun, maxActions, nil)
+}
+
+// eventSeedRequest is the event a run starts from and the dimensions the
+// analyst asked for.
+type eventSeedRequest struct {
+	seed       scenario.EventSeed
+	dimensions []string
+}
+
+// StartEventInvestigation starts a run of a scenario that starts from an
+// event (event_investigation), with that event as its seed.
+func (s *AgentService) StartEventInvestigation(ctx context.Context, scenarioPath string, agentConfig *config.Config, dryRun bool, maxActions int, seed scenario.EventSeed, dimensions []string) (string, error) {
+	admission, err := s.admitRuns(1, func(active, limit int) error {
+		return agentErrorf(errAgentTooManyRuns,
+			"%d of %d agent runs are active, the most this service allows (--max-agent-runs); start this investigation when one of them has ended",
+			active, limit)
+	})
+	if err != nil {
+		return "", err
+	}
+	defer admission.releaseAll()
+	return s.startAdmittedRun(ctx, scenarioPath, agentConfig, dryRun, maxActions, &eventSeedRequest{seed: seed, dimensions: dimensions})
 }
 
 // admitBatch holds places for the runs of a batch: all of them, or none.
@@ -147,4 +170,24 @@ func (s *AgentService) batchScenarioPaths(scenarioPaths []string) ([]string, err
 		}
 	}
 	return unique, nil
+}
+
+// EventInvestigationScenario loads the scenario at scenarioPath and reports
+// why an event investigation cannot run it, if it cannot.
+func (s *AgentService) EventInvestigationScenario(scenarioPath string) (*scenario.Scenario, error) {
+	resolved, err := s.resolveScenarioPath(scenarioPath)
+	if err != nil {
+		return nil, errors.New("the scenario " + scenarioPath + " is not in the scenario directory; restart the service to write the built-in scenarios again")
+	}
+	sc, err := scenario.LoadScenario(resolved)
+	if err == nil {
+		err = sc.Validate()
+	}
+	if err != nil {
+		return nil, errors.New("the scenario " + scenarioPath + " is not valid: " + err.Error())
+	}
+	if sc.EventInvestigation == nil {
+		return nil, errors.New("the scenario " + scenarioPath + " does not start from an event: it has no event_investigation section")
+	}
+	return sc, nil
 }

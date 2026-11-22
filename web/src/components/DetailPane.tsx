@@ -24,6 +24,7 @@ import {
   IconMessageCircle,
   IconRobot,
   IconUser,
+  IconBinaryTree,
   IconClock,
   IconFolder,
   IconSearch,
@@ -69,6 +70,9 @@ import { AIAssessmentCards, AIVerdictSummary } from './AIAssessmentCards';
 import { CaseVerdictMenu } from './CaseVerdictMenu';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
 import { GuardedTabPanel } from './PanelBoundary';
+import { systemTreeTabOf } from '../utils/systemTree';
+import { ProcessFactsSection } from './ProcessFacts';
+import { ProcessTreeSection } from './ProcessTree';
 import { RawRecordView } from './RawRecordView';
 import { RoleAlert } from './RoleAlert';
 
@@ -101,6 +105,15 @@ interface DetailPaneProps {
     event: EventSummary,
     referenceTarget?: string,
   ) => void | Promise<void>;
+  // Shows the scan of a process event in the System view, at that process.
+  onOpenProcesses?: (eventId: string) => void;
+  // Shows the event's place in the process, file or registry tree of its
+  // system.
+  onShowInSystem?: () => void;
+  // Shows the image of a process in the file tree of its system.
+  onShowImageInFileTree?: () => void;
+  // Opens the dialog that starts an AI investigation of the event.
+  onInvestigate?: () => void;
   onOpenContextMenu?: (event: EventDetail, position: { x: number; y: number }) => void;
 }
 
@@ -799,6 +812,10 @@ export function DetailPane({
   onBack,
   onRevealInTimeline,
   onSelectRelatedEvent,
+  onOpenProcesses,
+  onShowInSystem,
+  onShowImageInFileTree,
+  onInvestigate,
   onOpenContextMenu,
 }: DetailPaneProps) {
   // Drafts and tabs outlive the pane: a view switch or another row unmounts it.
@@ -986,6 +1003,17 @@ export function DetailPane({
                   {Math.round(event.score)}
                 </Badge>
               )}
+              {event.thor_score !== undefined && (
+                <Badge
+                  size="sm"
+                  variant="outline"
+                  color="gray"
+                  tt="none"
+                  title={`THOR gave this event the score ${Math.round(event.thor_score)}. A muted rule of this case does not count: see the Reasons tab.`}
+                >
+                  {`THOR ${Math.round(event.thor_score)}`}
+                </Badge>
+              )}
               {event.record_kind === 'message' && (
                 <Badge size="sm" variant="light" color="gray" tt="none">
                   Scan activity
@@ -1080,9 +1108,10 @@ export function DetailPane({
         gap={4}
         px="sm"
         py={5}
-        wrap="nowrap"
+        // The pivots wrap: at the pane's default width a fourth one would be
+        // cut off.
+        wrap="wrap"
         style={{
-          overflowX: 'auto',
           background: 'var(--mantine-color-dark-6)',
           borderBottom: '1px solid var(--mantine-color-dark-5)',
         }}
@@ -1118,6 +1147,30 @@ export function DetailPane({
         >
           Entity
         </Button>
+        {onShowInSystem && systemTreeTabOf(event) ? (
+          <Button
+            size="compact-xs"
+            variant="subtle"
+            color="gray"
+            leftSection={<IconBinaryTree size={13} />}
+            title="Show where this is in the process, file system or registry tree of its system"
+            onClick={onShowInSystem}
+          >
+            System
+          </Button>
+        ) : null}
+        {onInvestigate ? (
+          <Button
+            size="compact-xs"
+            variant="subtle"
+            color="gray"
+            leftSection={<IconRobot size={13} />}
+            title="Let an AI agent investigate this event: the time around it, its folder, its account and its rules elsewhere in the case"
+            onClick={onInvestigate}
+          >
+            Investigate
+          </Button>
+        ) : null}
       </Group>
 
       {/* Tabs: only the shown one is built. Typed drafts and the tab choice live
@@ -1249,6 +1302,23 @@ export function DetailPane({
                   tags={tagDetails}
                   onRemove={(tag) => void saveAnnotation(() => onRemoveTag(tag), setTagError, 'Tag could not be removed')}
                 />
+              ) : null}
+              context={event.object_type.trim().toLowerCase() === 'process' ? (
+                <>
+                  <ProcessTreeSection
+                    key={`tree:${eventKey}`}
+                    eventId={event.event_id}
+                    onSelectEvent={onSelectRelatedEvent}
+                    onOpenProcesses={onOpenProcesses}
+                  />
+                  <ProcessFactsSection
+                    key={`facts:${eventKey}`}
+                    eventId={event.event_id}
+                    onSelectEvent={onSelectRelatedEvent}
+                    onShowInTimeline={onShowRelatedElement}
+                    onShowInFileTree={onShowImageInFileTree}
+                  />
+                </>
               ) : null}
             />
           </ScrollArea>

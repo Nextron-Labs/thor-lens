@@ -3,6 +3,14 @@ import type {
   UIConfig,
   EventsResponse,
   EventDetail,
+  ProcessDetail,
+  ProcessTreeResponse,
+  SystemListResponse,
+  SystemLocation,
+  SystemSectionsResponse,
+  SystemTreeKind,
+  SystemTreeResponse,
+  SystemsResponse,
   ReferenceTargetResponse,
   CaseDecision,
   TimeBucket,
@@ -30,6 +38,8 @@ import type {
   TagOriginCounts,
   CaseRemovalPreview,
   IngestScanRemovalResult,
+  MutedReasonsResponse,
+  ReasonRulesResponse,
 } from './types';
 
 const API_BASE = '/api';
@@ -710,6 +720,83 @@ export async function getEventDetail(eventId: string, signal?: AbortSignal): Pro
   return fetchJSON<EventDetail>(`${API_BASE}/event/${encodeURIComponent(eventId)}`, { signal });
 }
 
+export async function getProcessTree(eventId: string, signal?: AbortSignal): Promise<ProcessTreeResponse> {
+  return fetchJSON<ProcessTreeResponse>(`${API_BASE}/event/${encodeURIComponent(eventId)}/process-tree`, {
+    cache: 'no-store',
+    signal,
+  });
+}
+
+export async function getProcessDetail(eventId: string, signal?: AbortSignal): Promise<ProcessDetail> {
+  return fetchJSON<ProcessDetail>(`${API_BASE}/event/${encodeURIComponent(eventId)}/process`, {
+    cache: 'no-store',
+    signal,
+  });
+}
+
+export async function getSystems(signal?: AbortSignal): Promise<SystemsResponse> {
+  return fetchJSON<SystemsResponse>(`${API_BASE}/systems`, { cache: 'no-store', signal });
+}
+
+// One level of a system's file or registry tree, or, with search, the paths
+// that contain it.
+export async function getSystemTree(
+  query: {
+    kind: SystemTreeKind;
+    system: string;
+    path?: string;
+    search?: string;
+    // The entries with this score or a higher one, at or below them.
+    minScore?: number;
+    referencedOnly?: boolean;
+    // Of a file tree: the files and folders this account owns.
+    owner?: string;
+    // The number of entries before the page asked for.
+    offset?: number;
+  },
+  signal?: AbortSignal,
+): Promise<SystemTreeResponse> {
+  const params = new URLSearchParams({ kind: query.kind, system: query.system });
+  if (query.search) params.set('q', query.search);
+  else if (query.path) params.set('path', query.path);
+  if (query.minScore) params.set('min_score', String(query.minScore));
+  if (query.referencedOnly) params.set('referenced', '1');
+  if (query.owner) params.set('owner', query.owner);
+  if (query.offset) params.set('offset', String(query.offset));
+  return fetchJSON<SystemTreeResponse>(`${API_BASE}/system-tree?${params}`, { cache: 'no-store', signal });
+}
+
+// Where an event is in the trees of its scan. With tree 'files' a process is
+// placed by its image in the file tree.
+export async function getSystemLocation(
+  eventId: string,
+  tree?: 'files',
+  signal?: AbortSignal,
+): Promise<SystemLocation> {
+  const query = tree ? `?tree=${tree}` : '';
+  return fetchJSON<SystemLocation>(`${API_BASE}/event/${encodeURIComponent(eventId)}/system-location${query}`, {
+    cache: 'no-store',
+    signal,
+  });
+}
+
+export async function getSystemSections(system: string, signal?: AbortSignal): Promise<SystemSectionsResponse> {
+  const params = new URLSearchParams({ system });
+  return fetchJSON<SystemSectionsResponse>(`${API_BASE}/system-sections?${params}`, { cache: 'no-store', signal });
+}
+
+// A page of a list of a system; offset is the number of rows before it.
+export async function getSystemList(
+  system: string,
+  list: string,
+  offset = 0,
+  signal?: AbortSignal,
+): Promise<SystemListResponse> {
+  const params = new URLSearchParams({ system, list });
+  if (offset) params.set('offset', String(offset));
+  return fetchJSON<SystemListResponse>(`${API_BASE}/system-list?${params}`, { cache: 'no-store', signal });
+}
+
 export async function resolveReferenceTarget(
   targetId: string,
   limit = 20,
@@ -897,6 +984,40 @@ export async function removeExclusionFilter(id: number): Promise<void> {
   await fetchOK(`${API_BASE}/exclusion-filters/${id}`, {
     method: 'DELETE',
   });
+}
+
+// The rules the case leaves out of its scores.
+export async function getMutedReasons(signal?: AbortSignal): Promise<MutedReasonsResponse> {
+  return fetchJSON<MutedReasonsResponse>(`${API_BASE}/muted-reasons`, { signal, cache: 'no-store' });
+}
+
+// Mutes a rule: the events keep it, and it no longer counts towards their
+// score. Every change of the list answers with the list.
+export async function addMutedReason(kind: string, name: string): Promise<MutedReasonsResponse> {
+  return fetchJSON<MutedReasonsResponse>(`${API_BASE}/muted-reasons`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ kind, name }),
+  });
+}
+
+export async function removeMutedReason(id: number): Promise<MutedReasonsResponse> {
+  return fetchJSON<MutedReasonsResponse>(`${API_BASE}/muted-reasons/${id}`, { method: 'DELETE' });
+}
+
+// Shows THOR's own scores while the list is kept, or applies it again.
+export async function setMutedReasonsPaused(paused: boolean): Promise<MutedReasonsResponse> {
+  return fetchJSON<MutedReasonsResponse>(`${API_BASE}/muted-reasons/paused`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ paused }),
+  });
+}
+
+// The rules and heuristics that gave events a score, the one that reaches
+// most objects first.
+export async function getReasonRules(signal?: AbortSignal): Promise<ReasonRulesResponse> {
+  return fetchJSON<ReasonRulesResponse>(`${API_BASE}/reason-rules`, { signal, cache: 'no-store' });
 }
 
 // The rows the pattern would hide as an exclusion filter; nothing is saved.

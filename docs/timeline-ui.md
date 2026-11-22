@@ -1,12 +1,13 @@
 # Web interface
 
-THOR Lens separates the case launcher from the four views of an open case.
+THOR Lens separates the case launcher from the five views of an open case.
 Without an open case, the launcher offers **Import logs**, **Open case** and
 **Connect AI**, and in a service **Network receiver** as well: a workstation
 works on imported files and has no receiver (see
 [Two modes](../README.md#two-modes)). Once a case is open, the persistent
 case header names the **Current case** and switches between **Timeline**,
-**Case**, **Agents**, and **Operations** without leaving or closing that case.
+**Case**, **System**, **Agents**, and **Operations** without leaving or
+closing that case.
 Its case-name menu has **Switch case…**, which lists the other stored cases,
 the most recently opened first, and closes this case and opens the chosen one
 in one step, and **Close case…**, which closes the case for the whole service
@@ -201,7 +202,7 @@ an MCP client or an agent run while Agents is not open, wait for the refresh
 button.
 
 The page's address holds the open case, the view, the event whose details are
-shown, the Case view's lane, the section of Operations, and the Timeline's
+shown, the System view's section and system (`&section=files&system=…`), the Case view's lane, the section of Operations, and the Timeline's
 filters: the search text, the
 minimum score, the time range and **Show full case**, object types, hosts, tags,
 time kinds and bases, record roles, annotation authors and scan states, for
@@ -549,7 +550,8 @@ Detail tabs wrap onto further rows, so all of them stay on screen, and are:
   (command line, parent, user, path, and strongest hash), then normalized
   evidence fields, timeline time and basis, observation time, module/scan
   identity, and source provenance. An entity that a key field already shows is
-  not repeated;
+  not repeated. A process also shows its [process tree](#process-tree) and
+  its [process details](#process-details) after the key fields;
 - **Assessments**: the event's structured AI assessments as consensus cards
   (see [Case review](#case-review)); hidden when the event has none;
 - **Comments**: attributed analyst/AI comments, Markdown rendering, provenance,
@@ -597,9 +599,357 @@ says why: tag and comment text stays in its box with the reason below it, and a
 bookmark, an exclusion, clearing the human tags or an Undo that fails shows the
 reason at the bottom of the page until it is dismissed.
 
+### Process tree
+
+The **Overview** of a process shows the **Process tree** of the scan that
+logged it: the processes that started it, from the oldest ancestor down, the
+process itself, the processes it started, and a line such as **1 other process
+started by cmd.exe** that opens the processes its parent started beside it.
+Each row names the process, its PID, its score when it has one, and its owner;
+the command line is the row's tooltip. A row opens that process in the
+details, with **Back to** leading to the process it was opened from, and **Open
+full tree** shows every process of the scan in the [System](#system) view, at
+this process.
+
+The tree is the list of processes that ran when THOR scanned, not a history of
+process starts: a process that had exited is not in it, and `process start`
+records have no PID to place them. It is built from each process's PID, its
+parent's PID and the `tree` field in which THOR lists the images of its
+ancestors:
+
+- A parent that THOR names but did not log as a process of its own is marked
+  **not logged**. Its PID, image and command line come from what the child
+  recorded about it, and it has no event to open. When exactly one logged
+  process has the ancestors that THOR lists above it, the tree places it under
+  that process; its tooltip says that no PID links the two.
+- A PID alone does not make a parent. Windows may give the PID of a parent that
+  exited to another process; THOR's `tree` field does not list that process as
+  an ancestor, and the tree follows THOR.
+- In a case with several hosts or scans, the tree holds the processes of the
+  event's own scan. Saved exclusion filters and the date window do not apply to
+  it.
+
+THOR 11 writes the processes with these fields to an audit trail and to a
+standard JSON log.
+
+### Process details
+
+Below the tree, **Process details** shows what THOR recorded about the process
+itself:
+
+- its logon session, the product named in its image, and whether the image
+  carries an embedded signature and whose. Windows signs many of its own files
+  in a catalogue instead; THOR reports those as having no embedded signature;
+- the number of its threads, sockets and handles. **None logged** means that
+  THOR wrote an empty list: a process without a listening port or connection,
+  or a log in which THOR listed no handles;
+- **Memory**: what PE-Sieve reported, such as *13 implanted*, with what it
+  could not examine in brackets, or that the process has no PE-Sieve report;
+- **Network**: every socket, the listening ones first, with its state, its
+  local address and port, and the peer of a connection;
+- **Handles**: the name and type of every handle THOR listed;
+- **Memory ranges with matches**: the address, size and rights of the memory
+  ranges THOR kept bytes of, and the file mapped there;
+- **Image in file tree**, in the block's heading: the System view's file tree
+  at the image of the process, with the files beside it;
+- **Its image elsewhere in this scan**: the other objects of the same scan
+  whose entity is the path of the process's image, by type: its file, its MFT
+  and USN entries, earlier starts (`process start`), a Windows service or an
+  AmCache entry. A row opens the object with the highest score of its type,
+  and **Show in Timeline** searches the Timeline for the path. A scheduled
+  task or a firewall rule names its program inside a longer text and is not
+  listed here; the Timeline search finds it.
+
+A list holds at most 500 entries and says so when it was cut.
+
+## Muted rules
+
+Some rules only make noise in a case: a Sigma rule that matches thousands of
+ordinary files of one system, or a heuristic that every process of it trips.
+They fill the views with scores that mean nothing there and hide the
+findings that do. Such a rule can be **muted** for the case.
+
+A muted rule stays on every event that carries it, and no row disappears.
+Its score no longer counts:
+
+- An event whose only reason is muted has no score. It keeps its row in the
+  Timeline and its place in the process tree, the file tree and the lists.
+- An event with other reasons keeps the score they give, by THOR's rule for
+  several reasons: the highest counts in full, each further one with half
+  the weight of the one before. So 77 from a YARA rule with 70 and a muted
+  Sigma rule with 50 becomes 70.
+- The details of such an event show **THOR 77** beside its score, and the
+  **Reasons** tab shows the muted finding greyed, with its score struck
+  through.
+
+This holds wherever a score is shown or used: the Timeline with its
+histogram, minimum score and score order, the Case view and its export, the
+System view, and what MCP clients and AI agents read. The **Level** column
+keeps the level THOR logged.
+
+A rule is its kind, such as "Sigma Rule" or "YARA Rule", with its name. A
+reason without a rule, such as an internal heuristic of THOR, is named by
+its summary, for example "PE-Sieve found process with implanted section".
+
+**To mute a rule**, open an event that carries it and choose **Mute this
+rule** on the finding in the **Reasons** tab; **Unmute** there lets it count
+again. Or open the list: **Muted rules** in the status bar at the bottom of
+the window, which also says how many rules are muted. The list shows
+
+- the muted rules, each with the objects and rows it reaches and **Unmute**,
+  and how many of the objects THOR scored have no score now, with the
+  highest score left out;
+- **Rules of this case**: every rule and heuristic that gave an event a
+  score, the one that reaches most objects first, with its rows, its highest
+  score and, in a case of several hosts, its hosts. This is where the noise
+  of a case shows: in an audit trail of one Windows host two Sigma rules
+  with the score 50 gave about 2,300 of the 3,600 scored objects. **Mute**
+  takes a rule out of the scores at once;
+- **Apply the muted rules**: switched off, every view shows THOR's own
+  scores again and the list is kept.
+
+The list belongs to the case and is kept with its annotations. The views of
+this window read their scores again after a change; another window shows the
+new scores with its next query, for example after **Refresh** in the
+Timeline.
+
+In an audit trail THOR Lens derives the score of an event from its reasons,
+so the score without a muted rule is exactly what the rest gives. A standard
+log holds THOR's own total and does not list every reason of an event; there
+an event whose listed reasons do not explain its score keeps it until every
+one of them is muted.
+
+Muted rules differ from the saved [exclusions](#filters): an exclusion hides
+every row that contains a text, with whatever else THOR found on it, and only
+in the Timeline and the Case view.
+
+## System
+
+The **System** view shows one system of the case, section by section: three
+trees, the processes that ran when THOR scanned it and its file system and
+registry as far as the log names them, and a [list](#lists) for each kind of
+object a forensic examination asks for, such as its services, its network
+connections and its users. Above them, **System** chooses the system, by
+host, or by file for an audit trail that names no host. A system is one
+scan: a host that was scanned twice is listed twice, with its scan ID. The
+view opens on the system with the highest score.
+
+The sections are on the left, the trees first and then the lists by group,
+each list with the number of its objects. A system has the lists its log has
+objects for, so a Linux system has no firewall rules and a Windows system no
+kernel modules. In a narrow window the sections are a list to choose from
+beside the system. Systems and sections are read again each time the view is
+opened, so that what a receiver added is there.
+
+An entry of a tree or a row of a list opens in the evidence details, where
+it can be tagged, commented and bookmarked as in the Timeline. In the
+details of an event, **System** in the **Related** row leads the other way:
+it opens this view at the event's place, the process in the process tree,
+the file in its folder, the key or value in the registry tree, with the tree
+expanded down to it. It is offered for the events that have such a place.
+**Image in file tree** in the [process details](#process-details) opens the
+file tree at the image of a process.
+
+No section applies the saved exclusion filters or the date window: they show
+what the scan logged about the system. [Muted rules](#muted-rules) apply:
+the scores of the trees and lists leave them out.
+
+### Minimum score
+
+**Min score** in the toolbar of every section opens the slider and the
+shortcuts of the Timeline's filters: any score from 0 to 100, or the start of
+a score band (21+, 40+, 60+, 81+). The button then names the choice, such as
+**Score 60+**, in the colour of its band. The choice holds for the whole
+view: the process tree, the file system, the registry and every list keep it
+from one section to the next. It ends when the view is asked to show one
+entry (**System** in the evidence details, a file path of a list), which may
+have a lower score, and with **Clear the filters** of an empty table.
+
+In a tree a folder, a key or a parent process stays when something below it
+reaches the score. This thins a file tree in which one frequent rule scores
+thousands of files: in a Windows audit trail two Sigma rules with the score
+50 gave about 2,300 of the 3,600 scored objects, and **60+** leaves the branches
+with the other findings.
+
+### From one section to another
+
+Two kinds of value lead from a row to the other sections of the same system:
+
+- **An account**, underlined with dots: the **User** of a process, the
+  **Owner** of a file, the account a service or a scheduled task runs as,
+  the user of a connection or a logon session. A click opens a menu of that
+  account's traces (in **Users** and **Logon sessions and profiles**, where
+  the account is the row itself, the icon behind it does): its processes, the files and folders it
+  owns, its network connections, the services that run as it, its scheduled
+  tasks, its logon sessions and profile, and its entry in **Users**; a list
+  is offered when the system has it. Choosing one opens that section and
+  narrows the system to the account: **Account: …** beside the system names
+  it, and its close button shows every account again. While it is set, the
+  process tree keeps the account's processes with the processes that started
+  them, the file tree the files and folders it owns with the folders that
+  lead to them, and each list that names accounts its rows; the other
+  sections show everything. Accounts are compared without the computer or
+  domain THOR writes before a Windows account, so `HOST\wpadmin` and
+  `wpadmin` are one, and whatever their case. `NT AUTHORITY\SYSTEM` and a
+  service's `LocalSystem` are different names and are not matched.
+- **A file path** in a list, with the tree icon behind it: the image of a
+  service, an autorun or a connection's process, a program of the execution
+  list or a firewall rule, a task file, a share, a home directory, a
+  download, a recent file. The icon opens the file tree at that path. When
+  the log names no object there, the tree says so and stays open as far as
+  it reaches. A value that is a command line, or a path with a variable such
+  as `%SystemRoot%`, has no icon.
+
+THOR records the owner of a file, not who created or changed it, so the file
+tree can show what an account owns and not what it wrote. An MFT entry has
+no owner, and neither has a file THOR could not read.
+
+### Processes
+
+The process tree shows what ran on the system when THOR scanned it and which
+process started which. From **Open full tree**, **System**, or with a process
+open in the details, it shows that process's system with its row marked.
+
+| Column | What it shows |
+|--------|---------------|
+| **Process** | The name, indented below its parent. The arrow collapses and expands its children. **Not logged** marks a parent THOR names without an object of its own, as in the [process tree](#process-tree). The command line is the row's tooltip. |
+| **PID**, **User**, **Session**, **Started (UTC)** | As THOR recorded them. |
+| **Network** | The ports the process listens on, and the number of its connections to a remote address. |
+| **Memory** | The number of PE-Sieve's findings for the process's memory. |
+| **Score** | The score of the process's event. |
+
+A row opens the process in the evidence details, and the address then names
+it (`view=system&event=<event ID>`). The field above the tree filters by
+name, path, command line, user, session, PID or listening port (`:443`), and
+**Network** and **Memory findings** keep the processes that listen or
+connect and that PE-Sieve reported on; each shows how many of the scan's
+processes it holds. **Min score** keeps the processes that reach a score
+(see [Minimum score](#minimum-score)). A filter keeps the
+processes that started a match, so that it stays in its place. With the
+focus on a process, **Up** and **Down** move to the next one, and **Left**
+and **Right** collapse and expand it.
+
+It is the same snapshot as the process tree in the details, with the same
+limits: it is not a history of process starts. THOR writes every running
+process to an audit trail and to a standard log, so this tree is complete in
+both.
+
+### File system and registry
+
+**File system** and **Registry** show the paths that the scan logged, as a
+tree that is read level by level: expanding a folder or key reads what is
+below it.
+
+**These trees hold only what is in the log.** The system can hold files and
+keys that THOR did not log, and the view says so above each tree:
+
+- An audit trail names the files THOR examined, so its file tree is dense. A
+  standard log names the files with findings; its tree is the folders that
+  lead to them.
+- THOR does not log the whole registry in either kind of log. The tree holds
+  the keys and values its modules examined, and the keys of the services.
+  THOR writes a key as the module read it, so the roots are names such as
+  `SOFTWARE`, `SYSTEM`, `ROOT` or a hive's GUID and not the hives of the
+  registry editor.
+
+| Column | What it shows |
+|--------|---------------|
+| **Name**, **Key or value** | The entry, indented below its parent. The arrow expands and collapses it. A Windows path or key is one entry whatever its casing; a Unix path is not. |
+| **Logged as** | The object types THOR logged for the entry itself, such as `file, MFT entry`. Empty for a folder or key that only leads to logged entries. |
+| **Owner** | In the file tree, the owner THOR recorded for the file or folder; a click leads to [that account's other traces](#from-one-section-to-another). |
+| **Below** | The number of logged paths below the entry. |
+| **Score** | The highest score of the entry's own objects, filled, or, outlined, the highest score below it. |
+
+The file tree places every object that names one file or folder at that
+path, so an entry shows all that the log knows about it:
+
+- by its entity: a file, an MFT entry, an AmCache or shim cache entry, a
+  process start, a service's image, a scheduled task's file, a jump list
+  entry, a download and an antivirus exclusion;
+- by a path inside the object: a process and an autorun entry at their
+  image, a firewall rule at its program, a network share and a shellbag at
+  their folder, a PowerShell module at its file, and on Linux a kernel
+  module at its file, a systemd service at its unit and a user at the home
+  directory.
+
+A path given with a variable, such as `%SystemRoot%\…`, or inside a command
+line is not placed. Event log entries are no source either: THOR logs the
+entries with findings, not the log, and an event log found on a disk can be
+that of another computer, whose paths would then appear in this system's
+tree. The registry tree places registry keys and values, and a service at
+its key; a value is the last part of its path.
+
+In an audit trail, a path that such objects name while the log has neither a
+file nor an MFT entry for it is marked **referenced**: a program the shim
+cache or the AmCache remembers, a folder a shellbag names, the image of a
+process. The file may be gone, or THOR did not examine its folder.
+**Referenced only** keeps these paths and the folders that lead to them. A
+standard log has file objects for findings only, so there the mark and the
+filter are left out.
+
+Choosing an entry opens the object with the highest score that THOR logged
+for it, a file before the MFT entry of the same path; choosing a folder or
+key without an object of its own expands it. **Min score** keeps the entries
+that reach a score or hold one that does, which leaves the branches that
+lead to findings (see [Minimum score](#minimum-score)). The search field lists the paths that contain its text,
+whatever their level, the highest score first; the tree icon of a result
+shows it in the tree. A level shows its first 2,000 entries and a search its
+first 500 paths; each says how many there are, and **Load … more** adds the
+next ones. **Up**, **Down**, **Left**
+and **Right** work as in the process tree.
+
+Every column can be widened or narrowed, the tree itself too, in the process
+tree and the lists as well: drag the right edge of a column's heading, or
+focus it and press **Left** or **Right**; a double-click restores the
+default. The column grows or shrinks and the columns after it move along;
+the room that is left is to the right of the last one, and a window narrower
+than the columns scrolls sideways. The browser keeps the widths.
+
+A table that a filter leaves empty says so: it names the filters that narrow
+the view, the text, the minimum score, **Referenced only** and the account, and
+**Clear the filters** removes them.
+
+### Lists
+
+A list has one row for each object THOR logged, with the fields of its type
+as columns, the highest score first:
+
+| Group | List | What it holds |
+|-------|------|---------------|
+| Execution | **Program execution** | What the AmCache, the shim cache and THOR's process starts name: the program, when it was last seen and how often it started. |
+| Persistence | **Services** | Windows services and systemd units with their image or command, start type and account. THOR logs a Windows service once for each control set, so a service has up to three rows that differ in **Key or unit**. |
+| Persistence | **Scheduled tasks** | Scheduled tasks, the tasks of the registry and cron jobs with their command, user and last run. |
+| Persistence | **Autoruns** | Autorun entries, WMI startup commands and WMI event bindings. |
+| Network | **Network connections** | One row for each socket of a running process: the process, the state, the local address and the peer. A listening socket has no peer. |
+| Network | **Firewall rules**, **Network shares**, **DNS cache and hosts file** | As THOR lists them. |
+| Accounts | **Users**, **Logon sessions and profiles**, **SSH authorized keys** | Windows and Unix users; LSA sessions, logged-in users and user profiles; the keys of `authorized_keys` files. |
+| User activity | **Browser history and downloads**, **Recent files and folders** | Page visits and downloads; jump list entries and shellbags. |
+| System | **Kernel modules and eBPF programs**, **Mutexes, pipes and events**, **Antivirus exclusions**, **Environment variables** | As THOR lists them. |
+
+A row opens its object in the evidence details. The field above a list
+filters its rows by any of their values, **Min score** keeps the rows that
+reach a score, and a click on a column's heading sorts by it, a second one the other
+way round, a third one by score again. The columns can be widened as in the
+trees. A list of several object types has the column **Logged as**. A list
+shows its 5,000 rows with the highest score first; when it has more, it says
+how many, and **Load … more** below the rows adds the next 5,000. The filter
+and the order cover the rows that are loaded.
+
+As in the trees, **a list holds only what is in the log**: an audit trail
+names every object THOR examined, a standard log those with findings and the
+ones THOR reports for every scan. Handles, loaded modules and the full event
+log are not lists, because THOR does not log them as objects of their own.
+
+Each level is computed from the events when it is asked for, and so is each
+list; nothing is stored for them in the case. In a scan with about two million rows the
+top two levels of a file tree take a second or more, a level further down a
+few tenths of a second. The paths inside objects are read once for each
+state of the case's data and kept in memory.
+
 ### Pivots
 
-The inspector's **Location**, **±30 min**, and **Entity** buttons and the right
+The inspector's **Location**, **±30 min**, and **Entity** buttons (**System**
+beside them opens the [System](#system) view instead) and the right
 click's **Show related events** actions replace the filters with what the event
 relates to: its parent path, the 30 minutes on either side of it, or a value of
 it as the search. Saved exclusions stay. A notice names what the pivot shows and
@@ -628,6 +978,41 @@ ctfmon.exe's `/QuitInfo:…`, offers its name from the title as the **Filename**
 
 The scope-bar views, **Reset table filters**, and **Reveal in timeline** remain
 deliberate resets: they start a new history and show no notice.
+
+### Investigate an event with AI
+
+**Investigate** in the same row of the details starts an AI agent run that is
+about this one event. The dialog shows:
+
+- **Time**, which is always on: the agent reads what happened around the
+  event, and around every event a dimension adds.
+- **Same folder**: up to ten events that name the folder of the event's file,
+  or of a process's image.
+- **Same account**: up to ten events of account activity that name the
+  event's account: processes, log entries, sessions, tasks, web visits and
+  the like. Files are left out, because every file of a user's profile names
+  the account in its path.
+- **Same rule**: up to ten events that one of the event's rules also matched.
+
+Each dimension shows the value it searches the case for. One the event has
+nothing for is disabled and says why: a file directly below a drive or a
+top-level folder has no folder of its own and a system folder such as
+`System32` holds too much, a system account is no lead, and
+an event without a rule match has no rule. With every dimension off the agent
+assesses the event alone, with the time around it.
+
+The service selects these events with literal searches; the model does not
+choose what is searched, and a common account or folder also brings ordinary
+events. The agent may annotate the event and what the dimensions found; the
+events around them are context it reads. The dialog shows **Where evidence
+goes** and offers a **Dry run**, as Start Agent does, and **Start** is
+disabled with the reason when no model provider is set up. After the start
+the Agents page opens with the run, whose name ends with the event's ID; its
+verdicts and comments appear on the events as those of any run. A run is
+limited to 30 minutes, 100 model calls and 1,000,000 tokens; with every
+dimension full it assesses 31 events, which took about 50 seconds each in a
+first run. See
+[agent scenarios](agents/scenarios.md#event-investigation-scenarios).
 
 ## Case review
 
@@ -795,6 +1180,12 @@ all their outcomes are loaded again: an analyst's decisions on a run's items
 change its outcome without changing the run. A card's trace panel shows the
 newest entries; **Open full trace** reads, filters, and exports the whole
 trace (see [Investigation trace](agents/trace.md)).
+
+A scenario that starts from one event, such as the built-in **Event
+investigation**, is listed under **Scenarios** and can be edited there, but
+**Start Agent** does not offer it: it starts with **Investigate** in the
+details of an event (see
+[Investigate an event with AI](#investigate-an-event-with-ai)).
 
 See [agent configuration](agents/config.md) and
 [agent scenarios](agents/scenarios.md) for setup and safety details.

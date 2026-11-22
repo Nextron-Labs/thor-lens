@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { MantineProvider } from '@mantine/core';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ReferenceTargetMatch, ReferenceTargetResponse } from '../api/types';
+import type { MutedReason, ReferenceTargetMatch, ReferenceTargetResponse } from '../api/types';
+import { MutedReasonsContext, reasonKey, type MutedReasonsControl } from '../utils/mutedReasons';
 import { theme } from '../theme';
 import { scoreBandColor } from '../utils/thorScore';
 import { ReasonsDetails, ReferencesDetails, SubjectDetails } from './StructuredEventData';
@@ -1207,5 +1208,71 @@ describe('structured views with random records', { timeout: 30_000 }, () => {
         cleanup();
       }, raw).not.toThrow();
     }
+  });
+});
+
+describe('ReasonsDetails with the muted rules of a case', () => {
+  const muted: MutedReason = {
+    id: 7, kind: 'Sigma Rule', name: 'Windows Defender Threat Detected', created_at: '2026-11-22T16:00:00Z',
+  };
+
+  function control(overrides: Partial<MutedReasonsControl> = {}): MutedReasonsControl {
+    return {
+      reasons: [muted],
+      paused: false,
+      find: (identity) => (reasonKey(identity) === reasonKey(muted) ? muted : undefined),
+      mute: vi.fn(async () => {}),
+      unmute: vi.fn(async () => {}),
+      setPaused: vi.fn(async () => {}),
+      openList: vi.fn(),
+      ...overrides,
+    };
+  }
+
+  function renderReasons(shown: MutedReasonsControl) {
+    renderView(
+      <MutedReasonsContext.Provider value={shown}>
+        <ReasonsDetails raw={JSON.stringify([SIGMA_REASON, HEURISTIC_REASON, { summary: 'A note without a score' }])} />
+      </MutedReasonsContext.Provider>,
+    );
+    return cards('.reason-card');
+  }
+
+  it('marks a muted rule and lets it count again', async () => {
+    const shown = control();
+    const [sigma] = renderReasons(shown);
+    expect(sigma.classList.contains('reason-card-muted')).toBe(true);
+    expect(within(sigma).getByText('Muted')).toBeTruthy();
+    expect(within(sigma).getByText('This rule does not count towards the scores of this case.')).toBeTruthy();
+    // The score stays readable, struck through.
+    expect(within(sigma).getByLabelText('Score 70, muted')).toBeTruthy();
+
+    fireEvent.click(within(sigma).getByRole('button', { name: 'Unmute' }));
+    await waitFor(() => expect(shown.unmute).toHaveBeenCalledWith(muted));
+    fireEvent.click(within(sigma).getByRole('button', { name: 'Muted rules…' }));
+    expect(shown.openList).toHaveBeenCalled();
+  });
+
+  it('mutes a rule, and a heuristic by its summary', async () => {
+    const shown = control();
+    const [, heuristic, note] = renderReasons(shown);
+    expect(heuristic.classList.contains('reason-card-muted')).toBe(false);
+    fireEvent.click(within(heuristic).getByRole('button', { name: 'Mute this rule' }));
+    await waitFor(() => expect(shown.mute).toHaveBeenCalledWith({
+      kind: 'Internal Heuristic', name: 'Uncommon size of registry key',
+    }));
+    // What gives no score cannot be muted.
+    expect(within(note).queryByRole('button', { name: 'Mute this rule' })).toBeNull();
+  });
+
+  it('says that a paused list mutes nothing, and why a change failed', async () => {
+    const shown = control({ paused: true, unmute: vi.fn(async () => { throw new Error('the case is read-only'); }) });
+    const [sigma] = renderReasons(shown);
+    expect(sigma.classList.contains('reason-card-muted')).toBe(false);
+    expect(within(sigma).getByText('Muted, paused')).toBeTruthy();
+    expect(within(sigma).getByLabelText('Score 70')).toBeTruthy();
+
+    fireEvent.click(within(sigma).getByRole('button', { name: 'Unmute' }));
+    expect((await within(sigma).findByRole('alert')).textContent).toBe('the case is read-only');
   });
 });

@@ -191,6 +191,9 @@ type EventResponse struct {
 // EventDetailResponse represents a full event detail
 type EventDetailResponse struct {
 	EventResponse
+	// ThorScore is the score THOR gave the event, set when a rule that is
+	// muted for the case changed Score.
+	ThorScore     *float64          `json:"thor_score,omitempty"`
 	RawObject     string            `json:"raw_object,omitempty"`
 	RawReasons    string            `json:"raw_reasons,omitempty"`
 	RawReferences string            `json:"raw_references,omitempty"`
@@ -239,6 +242,7 @@ func toEventResponse(row *storage.EventRow) EventResponse {
 func toEventDetailResponse(row *storage.EventRow, maxRawBytes int) EventDetailResponse {
 	return EventDetailResponse{
 		EventResponse: toEventResponse(row),
+		ThorScore:     row.ThorScore,
 		RawObject:     boundRawField(row.RawObject, maxRawBytes),
 		RawReasons:    boundRawField(row.RawReasons, maxRawBytes),
 		RawReferences: boundRawField(row.RawReferences, maxRawBytes),

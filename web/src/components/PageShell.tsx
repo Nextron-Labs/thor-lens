@@ -22,6 +22,9 @@ export type UndoNotice = {
 };
 
 interface PageShellProps {
+  // The muted rules of the case, for the status bar, and what opens their list.
+  mutedRules?: { count: number; paused: boolean };
+  onOpenMutedRules?: () => void;
   currentView: ViewMode;
   meta: CaseMeta | null;
   // Set when the case did not load completely (useAppState's bootstrapError).
@@ -48,6 +51,7 @@ interface PageShellProps {
 const VIEW_NAMES: Record<ViewMode, string> = {
   timeline: 'Timeline',
   case: 'Case',
+  system: 'System',
   agents: 'Agents',
   operations: 'Operations',
 };
@@ -78,6 +82,8 @@ export function PageShell({
   onRemoveExclusionFilter,
   onClearAllTags,
   onDismissUndo,
+  mutedRules,
+  onOpenMutedRules,
   children,
 }: PageShellProps) {
   const mainRef = useRef<HTMLElement>(null);
@@ -97,6 +103,20 @@ export function PageShell({
       key: 'size',
       text: `${formatCount(meta.source_records ?? meta.input_lines)} records`
         + (hosts > 0 ? ` · ${formatCount(hosts)} ${hosts === 1 ? 'host' : 'hosts'}` : ''),
+    });
+  }
+  // Muted rules change every score of the case, so every view says that
+  // some are muted, and leads to their list.
+  if (meta && mutedRules && onOpenMutedRules) {
+    const { count, paused } = mutedRules;
+    statusItems.push({
+      key: 'muted-rules',
+      color: count > 0 && !paused ? 'orange' : undefined,
+      text: count === 0 ? 'Muted rules: none' : `Muted rules: ${formatCount(count)}${paused ? ', paused' : ''}`,
+      title: count > 0 && !paused
+        ? 'Rules of THOR that do not count towards the scores of this case. Open the list.'
+        : 'Leave a rule that only makes noise in this case out of its scores. Open the list.',
+      onClick: onOpenMutedRules,
     });
   }
   if (mcpInfo) {
@@ -130,6 +150,7 @@ export function PageShell({
           onSettingsClick={() => onSettingsOpenChange(true)}
           onNavigateTimeline={() => onNavigate('timeline')}
           onNavigateCase={() => onNavigate('case')}
+          onNavigateSystem={() => onNavigate('system')}
           onNavigateAgents={() => onNavigate('agents')}
           onNavigateOperations={() => onNavigate('operations')}
           onRefreshServiceState={onRefreshServiceState}

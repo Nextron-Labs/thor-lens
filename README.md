@@ -103,7 +103,7 @@ that a workstation.
 - [`docs/product-vision.md`](docs/product-vision.md) explains the investigative
   model and evidence-first design.
 - [`docs/timeline-ui.md`](docs/timeline-ui.md) explains setup, Timeline, Case,
-  Agent Management, and keyboard controls.
+  System, Agent Management, and keyboard controls.
 - [`docs/network-ingestion.md`](docs/network-ingestion.md) covers direct THOR
   reception, completeness, cleanup, and finalization.
 - [`docs/MCP.md`](docs/MCP.md) is the complete MCP transport, remote-access, and tool reference.
@@ -619,7 +619,7 @@ the commands that connect an AI client. This is a workstation without a case:
 
 ```text
 ==============================================================================
-  THOR Lens 0.9 | workstation mode | this system only, no login
+  THOR Lens 0.10 | workstation mode | this system only, no login
 ==============================================================================
 
 --- Web interface ------------------------------------------------------------
@@ -923,7 +923,7 @@ docker run -d --name thor-lens -p 8080:8080 -p 9443:9443 -v thor-lens-data:/data
   `THORLENS_INGEST_TLS_KEY` (see [Network ingestion](#network-ingestion)).
 - **Health.** The image's health check asks `/healthz`, which needs no token.
 
-`docker build --build-arg THORLENS_VERSION=0.9.0 -t thor-lens:0.9.0 .` sets the
+`docker build --build-arg THORLENS_VERSION=0.10.0 -t thor-lens:0.10.0 .` sets the
 version that the binaries and the web interface show. The build needs access
 to the Go module proxy and the npm registry. The **Container image** workflow
 (`.github/workflows/container.yml`) builds the image and runs
@@ -1211,7 +1211,7 @@ instructions for an AI client running on another system.
 | `make build-frontend` | Install frontend dependencies and build the React UI into `internal/server/static/dist/`, which the Go binary embeds. |
 | `make build-backend` | Build `./thorlens` with the last web UI build, without rebuilding it. It says whether it embeds that build, a build older than the files in `web/`, or, with no build, the placeholder page. |
 | `make build-agents` | Build `./thorlens-agents`. |
-| `make build-release` | Build a release for this machine's platform into `dist/`, as the Release workflow does (see [Releases](#releases)): the web UI from `npm ci` and both binaries with one version, the release line from `internal/version/VERSION` and the commit, such as `0.9-4f3d2e6`, or `THORLENS_VERSION=...` for a release; then the smoke test, the archive, its SBOM and `SHA256SUMS`. The other targets stamp the binaries the same way, but their web UI shows only the release line; a plain `go build` reports the release line. |
+| `make build-release` | Build a release for this machine's platform into `dist/`, as the Release workflow does (see [Releases](#releases)): the web UI from `npm ci` and both binaries with one version, the release line from `internal/version/VERSION` and the commit, such as `0.10-4f3d2e6`, or `THORLENS_VERSION=...` for a release; then the smoke test, the archive, its SBOM and `SHA256SUMS`. The other targets stamp the binaries the same way, but their web UI shows only the release line; a plain `go build` reports the release line. |
 | `make notices` | Write the third-party notices for this machine's binaries to `dist/THIRD_PARTY_NOTICES.txt`. |
 | `make check-licenses` | Check the licences of the linked Go modules and the production web packages against `.github/third-party-licenses.json`. |
 | `make check` | Run the checks that CI runs on every pull request, with its commands: the required-file and `.gitignore` check, `gofmt`, `go vet ./...`, `go test -race ./...`, `npm ci`, `npm run lint` and `npm test` in `web/`, `make build`, `make build-agents`, `make check-licenses` and the smoke test (port `18080`, or `THORLENS_SMOKE_PORT=...`). It needs `curl` and `jq` and leaves both binaries built. The Windows, macOS, vulnerability and fuzz jobs run only in CI. |
@@ -1267,7 +1267,7 @@ empty cases directory there on port `18090` (`THORLENS_E2E_PORT=...` to
 change it), and drives the installed Google Chrome: it imports
 `testdata/standard-log-seeds.jsonl` through the browser importer, filters the
 Timeline, opens the inspector on a row and bookmarks it, and checks the Case
-view, the four built-in scenarios on the Agents page, and the case in
+view, the built-in scenarios on the Agents page, and the case in
 Operations. With Go's build cache warm, it takes about 10 seconds. A failure
 prints the step and what it waited for, and keeps a screenshot and a trace in
 `web/test-results/` and the HTML report in `web/playwright-report/`; open them
@@ -1280,13 +1280,13 @@ Chromium instead (`npx playwright install chromium` in `web/`, then
 ## Releases
 
 The **Release** workflow (`.github/workflows/release.yml`) builds the release
-files. A version tag such as `v0.9.0` runs it and uploads the files to a
+files. A version tag such as `v0.10.0` runs it and uploads the files to a
 **draft** GitHub release. Nextron's release process signs the binaries and
 publishes the release: this repository holds no signing key, and its workflows
 sign nothing. Running the workflow by hand (`gh workflow run release.yml --ref
 master`, or **Actions → Release → Run workflow**) builds the same files and
 keeps them as workflow artifacts for seven days. A tag must be on the release
-line of `internal/version/VERSION`, such as `v0.9.0` or `v0.9.1` for `0.9`.
+line of `internal/version/VERSION`, such as `v0.10.0` or `v0.10.1` for `0.10`.
 
 Each platform is built on its own runner, because DuckDB and SQLite are linked
 through cgo. A release has, for each platform:
@@ -1393,7 +1393,8 @@ lock are covered under
 The web UI is organized around analyst review workflows:
 
 - Start page for browser imports and opening or permanently deleting saved cases.
-- Header with case metadata, a case-name menu with **Switch case…** and **Close case…**, and navigation between Timeline, Case, Agents, and Operations.
+- Header with case metadata, a case-name menu with **Switch case…** and **Close case…**, and navigation between Timeline, Case, System, Agents, and Operations.
+- System view with one system section by section: its process tree (who started what, listening ports and remote connections, PE-Sieve findings and scores), its file system and registry as far as the log names them, each read level by level, with a search and a jump from an event to its place in the tree, and lists of its services, scheduled tasks, autoruns, network connections, firewall rules, users, executed programs, browser history and more. An account in any of them leads to that account's processes, files, connections, services and sessions, and a file path to its place in the file tree. A process's sockets, handles, memory ranges and the other objects of its image are in the details.
 - Histogram with count and score modes, a selected-versus-total baseline, stable host accents, active-filter parity, brush selection, bucket zooming, and date presets.
 - Filter panel for object types, time kinds and bases, assessment versus scan activity, detection-bearing evidence, counted hostnames, search, scores, annotations, and exclusions.
 - Evidence table with resizable columns, multi-host visibility, observation-time sorting, source provenance, and infinite scrolling.
@@ -1478,7 +1479,8 @@ Every run has a budget: its scenario's `max_runtime` of active time (pauses do
 not count), `max_llm_calls` requests to the model provider, retries included,
 and `max_llm_tokens` input and output tokens, checked before each request. The
 built-in scenarios allow 240 minutes, 400 calls and 3 million tokens (600 calls
-and 4.5 million tokens for score-shadow correlation); a run that reaches a
+and 4.5 million tokens for score-shadow correlation; 30 minutes, 100 calls and
+1 million tokens for the investigation of one event); a run that reaches a
 limit ends partial and keeps its work. A run fails at once with the HTTP
 status and the provider's message when the provider refuses the API key, its
 access, or the model, and after five failed model calls in a row. At most four
@@ -1570,9 +1572,9 @@ Configure `.mcp.json`:
 }
 ```
 
-The 51 tools take about 110 KB of every prompt. A client whose model has a
+The 52 tools take about 112 KB of every prompt. A client whose model has a
 small context window, such as a self-hosted model, appends `?catalogue=read`
-(the 36 read tools, 51 KB) or `?catalogue=triage` (19 of them, 34 KB) to the
+(the 37 read tools, 53 KB) or `?catalogue=triage` (19 of them, 34 KB) to the
 URL; see [Shorter catalogues](docs/MCP.md#shorter-catalogues).
 
 ### Remote access through SSH
@@ -1693,7 +1695,7 @@ The local HTTP API has these route groups; the web UI uses most of them:
 | Network ingestion health | `POST /api/ingest/health/acknowledge` (the session-level health causes the analyst saw; see [docs/network-ingestion.md](docs/network-ingestion.md#sender-provenance)) |
 | Case and counts | `GET /api/meta`, `/api/time-kinds`, `/api/hostname-counts`, `/api/filtered-counts` |
 | Buckets | `GET /api/buckets`, `/api/buckets-by-type`, `/api/buckets-by-score` |
-| Events | `GET /api/events`, `GET /api/event/{id}`, `GET /api/reference-targets`, and lane-aware `GET /api/case-events` (`actionable`, `needs_review`, `ai_cleared`, or `dismissed`; annotation `types` include `assessment`; `run_id` keeps one agent run's events; a row that Needs review holds for a benign AI verdict on a score of 60 or higher carries `case_lane_reason: "benign_high_score"`) |
+| Events | `GET /api/events`, `GET /api/event/{id}`, `GET /api/event/{id}/process-tree` (the processes of a process event's scan in tree order; `400` for another event), `GET /api/event/{id}/process` (a process's sockets, handles, PE-Sieve findings and memory ranges, and the other objects of the scan that name its image), `GET /api/systems` (the scans of the case, one per scanned system, each with the process event that opens its process tree), `GET /api/system-tree` (`kind=files` or `registry`, `system`: one level of that scan's file or registry tree below `path`, in pages of 2,000 entries, or with `q` the paths that contain it, in pages of 500; `offset` asks for a later page; `min_score=60` keeps the entries with that score or a higher one, 0 to 100, `referenced=1` the paths of a file tree that other objects name without a file or MFT entry in the log, `owner` the files and folders one account owns), `GET /api/event/{id}/system-location` (the scan and the tree and path that hold an event; `tree=files` places a process by its image), `GET /api/event/{id}/investigation` (what an AI investigation that starts from the event would search the case for: the `dimensions` `folder`, `user` and `rule`, each with its `value` or `available: false`, the `quota` of events one dimension adds, and `available` with a `reason` when the service cannot start it), `GET /api/system-sections` (`system`: the lists that scan has objects for, such as `services`, `connections` or `users`, with the number of objects), `GET /api/system-list` (`system`, `list`: one row for each object with the columns of the list, the highest score first, in pages of 5,000 rows; `offset` asks for a later page; a column with `link` `user` or `path` holds an account or a file path), `GET /api/reference-targets`, and lane-aware `GET /api/case-events` (`actionable`, `needs_review`, `ai_cleared`, or `dismissed`; annotation `types` include `assessment`; `run_id` keeps one agent run's events; a row that Needs review holds for a benign AI verdict on a score of 60 or higher carries `case_lane_reason: "benign_high_score"`) |
 | Tags and comments | `GET/POST /api/event/{id}/tags`, `DELETE /api/event/{id}/tags/{tag}`, `GET/POST /api/event/{id}/comments`, `DELETE /api/event/{id}/comments/{commentId}`, `POST /api/event/{id}/comments/{commentId}/restore`, `GET/DELETE /api/tags` |
 | Tag merge | `POST /api/tags/merge` (gives the chosen tags one name; see below) |
 | Tag merge Undo | `POST /api/tags/merge/{id}/undo` (reverts that merge) |
@@ -1701,6 +1703,7 @@ The local HTTP API has these route groups; the web UI uses most of them:
 | Case disposition | `PUT/DELETE /api/event/{id}/case-disposition` (an analyst's verdict on the event's source record; see below) |
 | Case dispositions | `POST /api/case-dispositions` (several verdicts, restores or an Undo in one request; see below) |
 | Selections | `GET/POST /api/selections`, `GET/POST /api/selections/{id}/events`, `DELETE /api/selections/{id}/events/{eventId}` |
+| Muted rules | `GET /api/muted-reasons` (`{reasons: [{id, kind, name, created_at}], paused}`), `POST /api/muted-reasons` (`{kind, name}`), `DELETE /api/muted-reasons/{id}`, `PUT /api/muted-reasons/paused` (`{paused}`), each answering the list; `GET /api/reason-rules` (the rules and heuristics that gave events a score, the one that reaches most objects first: `rules` with `events`, `objects`, `hosts`, `max_score` and `muted_id`, and `thor_scored_objects`, `scored_objects`, `muted_max_score`); see below |
 | Exclusions | `GET/POST /api/exclusion-filters`, `DELETE /api/exclusion-filters/{id}`; read-only counts: `GET /api/exclusion-filters/preview?pattern=...` (the rows one pattern would hide) and `GET /api/exclusion-filters/hidden` (the rows the saved filters hide together) |
 | Exports | `GET /api/case-events/export` with `format=csv` or `format=html` (the default); `POST /api/export/selection/{id}` and `POST /api/export/query` are not implemented and answer `501` |
 | Config | `GET/POST /api/config` |
@@ -1900,6 +1903,17 @@ and for a run whose annotations were undone already. The scenario editor's `GET`
 /api/agents/scenarios/content` answer `404` for a missing file and `500` when
 the file cannot be read or written.
 
+`POST /api/agents/runs` with `seed_event_id` starts the investigation of one
+event (**Investigate** in the event's details): the built-in
+`built-in/event-investigation.yaml`, or the scenario `scenario_path` names when
+it has an `event_investigation` section. `dimensions` lists what is searched
+besides the event: `folder`, `user`, `rule`. Without the field every dimension
+the event has something for is searched; `[]` investigates the event alone.
+The start answers `404` for an unknown event and `400` for an unknown
+dimension, for `dimensions` without `seed_event_id`, and for a scenario that
+does not start from an event. A scenario that does is refused without
+`seed_event_id`, in a batch, and by the standalone CLI.
+
 A start answers `429` while `--max-agent-runs` runs (default 4) are active,
 and creates no run; the request succeeds unchanged once one has ended. A start
 answers `400`, naming each limit, when the scenario's limits or `max_actions`
@@ -2035,6 +2049,23 @@ unknown merge or one already undone, and an Undo after a merged tag was
 removed or its run undone answers `409`. `case:not-relevant` cannot be merged. The merge record
 is schema version 4 of `annotations.sqlite`, which opening a case writes; a
 build that supports only version 3 then refuses the case.
+
+A muted rule (`POST /api/muted-reasons`) stays on every event that carries
+it and no longer counts towards its score: every `score` the API, the export
+and the MCP tools return is the score of the reasons that are left, and `0`
+for an event whose reasons are all muted. `kind` is the `signature.kind` of a
+reason and `name` its `signature.rule_name`, or its `summary` when it has no
+rule name. `GET /api/event/{id}` adds `thor_score`, the score THOR gave the
+event, when a muted rule changed it. A change of the list changes the scores
+of the whole case: its answer carries the next `X-THOR-Lens-Data-Version`, as
+a publication of the receiver does, and a request that names the earlier
+version answers `409`. `PUT /api/muted-reasons/paused` with `{"paused": true}`
+shows THOR's scores again and keeps the list. `POST` answers `400` for a name
+that is empty, longer than 1,000 bytes or holds control characters, and
+`DELETE` `404` for an ID that is not on the list. The list is schema version 5
+of `annotations.sqlite`, which opening a case writes; a build that supports
+only version 4 then refuses the case. See
+[Muted rules](docs/timeline-ui.md#muted-rules).
 
 The web UI polls the case summaries, so they leave out lists that can be large.
 In a received case, `ingestion.scans` and `ingestion.sources` hold one entry per
@@ -2234,7 +2265,7 @@ without the token and under any host name. It answers `200` with a small JSON ob
 `receipt_stopped` and `projection_status`:
 
 ```json
-{"status":"ok","version":"0.9","case_active":true,"receiver":{"lifecycle":"open","health":"healthy","transport":"idle","active_connections":0,"receipt_paused":false,"receipt_stopped":false,"projection_status":"current"}}
+{"status":"ok","version":"0.10","case_active":true,"receiver":{"lifecycle":"open","health":"healthy","transport":"idle","active_connections":0,"receipt_paused":false,"receipt_stopped":false,"projection_status":"current"}}
 ```
 
 It names no case, path or evidence. Once the service has begun to stop it

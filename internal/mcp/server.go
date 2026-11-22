@@ -31,7 +31,7 @@ const (
 	// RegisteredToolCount and RegisteredResourceCount describe the static MCP
 	// catalogue. A contract test compares them with a fully registered handler so
 	// additions cannot silently make the setup metadata stale.
-	RegisteredToolCount     = 51
+	RegisteredToolCount     = 52
 	RegisteredResourceCount = 1
 
 	serverInstructions = `Start with get_case_info to understand the active case, its hosts, scans, time coverage, and completeness context.

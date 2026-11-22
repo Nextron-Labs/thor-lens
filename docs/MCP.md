@@ -422,10 +422,10 @@ Example client configuration:
   `get_events_by_tags`, `get_file_activity`, `get_process_activity`, and
   `get_registry_activity` take `offset` and report `offset`, `limit`,
   `has_more`, and, while `has_more` is true, `next_offset` for pagination.
-  `get_events_around_time`, `find_related_events`, and
-  `get_log_line_neighborhood` return a neighborhood of a pivot, which has no
-  pages: their `has_more` says that events were left out; narrow the window or
-  raise `limit`.
+  `get_events_around_time`, `find_related_events`,
+  `get_log_line_neighborhood`, and `get_process_tree` return a neighborhood of
+  a pivot, which has no pages: their `has_more` says that entries were left
+  out; narrow the window or raise `limit`.
 - `list_tags`, `list_selections`, `get_selection_events`, and `list_bookmarks`
   page the same way, with `limit` (default 100, maximum 500) and `offset`,
   and report `count` (this page), `total` (the whole list), `offset`, `limit`,
@@ -461,6 +461,17 @@ Example client configuration:
 - `source_file` and `source_line` identify the imported source record. One
   source record may appear in several event rows when it has several relevant
   timestamps.
+
+### Scores and muted rules
+
+An analyst can mute a rule or heuristic of THOR for a case in the web
+interface (see [Muted rules](timeline-ui.md#muted-rules)). Every `score` a
+tool returns, and every `min_score`, `max_score` and score order a tool
+applies, is then the score of the reasons that are left: an event whose
+reasons are all muted has the score 0 and is still returned by a search that
+finds it. The reasons of an event are returned as THOR wrote them.
+`get_event` adds `thor_score`, the score THOR gave the event, when a muted
+rule changed it. No tool reads or changes the list of muted rules.
 
 ### Tool annotations
 
@@ -720,7 +731,7 @@ How each read tool answers within `max_bytes`:
 | Tools | Partial reply |
 |---|---|
 | `search_events`, `get_high_score_events`, `get_events_by_tags`, `get_bookmarked_events`, `get_file_activity`, `get_process_activity`, `get_registry_activity`, `list_tags`, `list_selections`, `get_selection_events`, `list_bookmarks`, `find_hosts`, `list_scans` | The page ends early. `count`, `has_more` and `next_offset` are those of the shorter page, so the next call continues without a gap. |
-| `get_events_around_time`, `find_related_events`, `get_log_line_neighborhood` | The tool's own reply to a lower `limit`, because a neighborhood is selected for its limit. `cut` names `limit` and the value used; `has_more` says that entries were left out. |
+| `get_events_around_time`, `find_related_events`, `get_log_line_neighborhood`, `get_process_tree` | The tool's own reply to a lower `limit`, because a neighborhood is selected for its limit. `cut` names `limit` and the value used; `has_more` says that entries were left out. |
 | `get_event` | Every field stays; the `raw_*` fields are cut below `max_raw_bytes`, each still ending with the marker of its complete length and SHA-256. |
 | `get_events_by_ids` | The first events, with the IDs of the others under `not_returned` for another call; if one event alone is too large, its `raw_*` fields are cut as for `get_event`. |
 | `get_event_statistics`, `get_host` | Fewer values per distribution, fewer samples or important findings and fewer present fields, down to one dominant value, no rare values, no samples and five present fields. Sample groups keep one sample each and then lose half of their dominant and half of their rare groups per step, down to one of each; a time histogram keeps the busier half of its buckets per step, in time order, down to twelve. Then the texts every reply repeats (`count_bases`, `output_bounds` when no value was cut, and the selector's `comparison`, `semantic_claim` and `warning`) and the cohorts that hold neither scans nor matches are left out; the completed eligible cohort always stays. Under about 6 KB, ask for `include: ["counts"]` or name `fields`. |
@@ -748,8 +759,8 @@ before.
 ### Catalogue size
 
 A client holds the whole `tools/list` response in every prompt of its model,
-before the first reply arrives. The response is about 110 KB for the 51 tools:
-15 KB of tool descriptions, 49 KB of input schemas, of which the three budget
+before the first reply arrives. The response is about 112 KB for the 52 tools:
+15 KB of tool descriptions, 50 KB of input schemas, of which the three budget
 arguments above take 10 KB, and 38 KB of output schemas, all of them of the
 six population tools. The 15 tools that write take 20 KB of it.
 
@@ -761,12 +772,12 @@ groups: `condition.exclude` takes the same groups, and each condition of
 `bulk_add_tag` and `apply_agent_annotation_bundle` point to `add_tag` for the
 [canonical form](#canonical-tags). The schemas themselves are complete for
 every tool, because a tool checks its arguments against the schema it
-publishes. A test bounds the response at 111,000 bytes, so the catalogue does
+publishes. A test bounds the response at 113,000 bytes, so the catalogue does
 not grow unnoticed.
 
 #### Shorter catalogues
 
-That leaves 110 KB, which is most of a small context window. A client whose
+That leaves 112 KB, which is most of a small context window. A client whose
 model has one names a shorter catalogue in the URL of the endpoint it
 configures, as it names `max_bytes` in a call: only the client knows its
 window, and one service answers a small model and a large one side by side.
@@ -784,8 +795,8 @@ window, and one service answers a small model and a large one side by side.
 
 | `catalogue` | `tools/list` publishes | Tools | Size |
 |---|---|--:|--:|
-| `full`, or no parameter | Every tool, the population tools with their output schemas | 51 | 110 KB |
-| `read` | The tools that change nothing, without output schemas | 36 | 51 KB |
+| `full`, or no parameter | Every tool, the population tools with their output schemas | 52 | 112 KB |
+| `read` | The tools that change nothing, without output schemas | 37 | 53 KB |
 | `triage` | The read tools for a first pass over a case, without output schemas | 19 | 34 KB |
 
 The `triage` catalogue lists `get_case_info` and `get_schema`; the event
@@ -1248,6 +1259,7 @@ disabled, and the warning explains that absence conclusions are unavailable.
 |---|---|---|
 | `find_related_events` | `event_id`, `{time_window_minutes, limit, reference_limit, respect_exclusions}` | Separate reference, entity, and temporal matches, each with `has_more`. Reference matches include their match types and whether the relationship is direct; entity matches include their `match_basis`. Default window: 60 minutes, maximum 5,256,000 (ten years); default limit: 50; default `reference_limit`: the limit. |
 | `get_log_line_neighborhood` | `event_id`, `{radius, limit, include_pivot, max_raw_bytes}` | Nearby log-line evidence from the same source origin, ordered by line distance rather than time. Default radius: 20 lines; maximum: 10,000. Default limit: 50. Raw fields are cut as for `get_event`. |
+| `get_process_tree` | `event_id`, `{scope, limit}` | The process tree around a process event, from the processes THOR logged in the same scan, in tree order. `scope`: `lineage` (default: the pivot, its ancestors, descendants and siblings) or `all` (every process of the scan). Default limit: 50. |
 | `summarize_time_range` | `from, to`, `{respect_exclusions}` | Counts of the timed rows in a range, the number of high-score rows with the ten highest, and the busiest hour. |
 | `get_file_activity` | `{query, from, to, min_score, limit, offset, respect_exclusions}` | Paginated file-event search. |
 | `get_process_activity` | `{query, from, to, min_score, limit, offset, respect_exclusions}` | Paginated process and process-start search. |
@@ -1306,6 +1318,38 @@ reconstruct neighboring source lines when timestamps are missing or unreliable.
 Matching origin paths are scoped to the same host and scan when both identities
 are available. Audit trails and rows with incomplete identities must share the
 same imported source file, and any known host or scan values must not conflict.
+
+`get_process_tree` requires a `process` event with a valid `object.pid` and
+reads the processes of the same scan, scoped as for
+`get_log_line_neighborhood`. It is the snapshot of the processes that ran when
+THOR scanned, not a history of process starts. `processes` lists them in tree
+order, a parent before its children and siblings by start time and PID; each
+has an `id`, the `parent_id` of its parent (absent for a root), its `depth`, and
+its `relation` to the pivot (`pivot_node_id` is the pivot's `id`; the ids are
+those of the whole tree, so a reply does not number its processes from one): `pivot`, `ancestor`, `child`, `descendant`,
+`sibling` or `other`. `source` says where a process comes from:
+
+- `object`: a process THOR logged, with the `event_id` of its event and its
+  `score`.
+- `parent_info`: a parent THOR names but did not log. Its `pid`, `image` and
+  `command` come from the child's `parent_info`, and it has no `event_id`.
+- `tree`: an earlier ancestor known only by its image path in a descendant's
+  `tree` field. It has no `pid` and no `event_id`.
+
+A logged process with the parent's PID is the parent only when THOR's `tree`
+field agrees: Windows may give the PID of a parent that exited to another
+process. `parent_pid` is the PID THOR recorded even when the tree does not link
+to it. `parent_inferred` marks a parent link without a PID: the parent is the
+only logged process with the ancestors THOR lists. A `command` longer than 512
+bytes is cut with the marker of its complete length and SHA-256. Under `limit`
+the pivot and its ancestors stay, then children, further descendants, siblings
+and the other processes, so every returned process but a root has its parent in
+the reply; `total` counts the processes of the scope, `scan_process_count` those
+THOR logged in the scan. A logged process also carries, when THOR recorded
+them, its logon `session`, the `listen_ports` it listens on, the number of its
+`remote_connections`, its `handle_count`, and `memory_findings`, the number of
+PE-Sieve's findings for its memory; `get_event` returns the sockets, handles
+and the PE-Sieve report themselves in the event's object.
 Legacy rows without source-file provenance match only an identical available
 host/scan identity; rows lacking all provenance retain origin-only matching.
 The scope is applied before counting neighbors or applying the result limit.
@@ -1558,6 +1602,7 @@ the evidence and the numbers the analyst sees:
 | `get_event_statistics`, `count_conditions`, `find_hosts`, `get_host`, `get_hosts` | Applied unless `respect_exclusions` is false. |
 | `get_event`, `get_events_by_ids` | Not applied: an exact lookup returns the event its ID names. |
 | `get_log_line_neighborhood` | Not applied: it reconstructs the exact source-file context. |
+| `get_process_tree` | Not applied: it reconstructs the process list of the pivot's scan. |
 
 Every tool with `respect_exclusions` returns `exclusions_applied`: `true` when
 at least one saved filter was applied, `false` when none is saved or the call

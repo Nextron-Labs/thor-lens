@@ -134,18 +134,8 @@ func (e *DuckDBEngine) GetLogLineNeighborhoodContext(ctx context.Context, eventI
 	nextArg++
 	sourceFileArg := nextArg
 	args = append(args, pivot.SourceFile)
-	// Shared path-based origin IDs alone do not identify one host or scan. A
-	// complete matching identity can span imported files; incomplete identities
-	// require matching provenance without contradicting any known identity.
-	// Legacy rows with no provenance retain only their exact partial identity.
-	sourceScope := fmt.Sprintf(`
-		  AND (source_hostname = '' OR $%[1]d = '' OR source_hostname = $%[1]d)
-		  AND (source_scan_id = '' OR $%[2]d = '' OR source_scan_id = $%[2]d)
-		  AND (
-		      ($%[1]d <> '' AND $%[2]d <> '' AND source_hostname = $%[1]d AND source_scan_id = $%[2]d)
-		      OR ($%[3]d <> '' AND source_provenance = $%[3]d)
-		      OR ($%[3]d = '' AND source_provenance = '' AND source_hostname = $%[1]d AND source_scan_id = $%[2]d)
-		  )`, hostnameArg, scanIDArg, sourceFileArg)
+	// Shared path-based origin IDs alone do not identify one host or scan.
+	sourceScope := sameSourceScopeSQL(hostnameArg, scanIDArg, sourceFileArg)
 	query := `
 		WITH candidate_log_lines AS (
 			SELECT event_id, object_id, ts, ts_precision, time_kind, object_type,

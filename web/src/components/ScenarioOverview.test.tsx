@@ -32,7 +32,7 @@ afterEach(() => {
   cleanup();
 });
 
-function renderOverview(limits: ScenarioLimits) {
+function renderOverview(limits: ScenarioLimits, extra: Partial<ScenarioInfo> = {}) {
   const scenario: ScenarioInfo = {
     path: 'scenarios/cap.yaml',
     name: 'Cap',
@@ -42,6 +42,7 @@ function renderOverview(limits: ScenarioLimits) {
     goal_count: 0,
     annotation_context: 'all',
     limits,
+    ...extra,
   };
   return render(
     <MantineProvider theme={theme} defaultColorScheme="dark">
@@ -66,5 +67,15 @@ describe('ScenarioOverview', () => {
     renderOverview({ max_total_actions: 10 });
 
     expect(limitTile('Max todos')).toBe('Max todosDefault');
+  });
+
+  it('says that a scenario starts from an event', () => {
+    renderOverview({ max_total_actions: 10 });
+    expect(screen.queryByText('Starts from an event')).toBeNull();
+    cleanup();
+
+    renderOverview({ max_total_actions: 10 }, { starts_from_event: true });
+    expect(screen.getByText('Starts from an event')).toBeTruthy();
+    expect(screen.getByText(/start it with Investigate in the details of an event/)).toBeTruthy();
   });
 });

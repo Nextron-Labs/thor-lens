@@ -154,6 +154,14 @@ func (h *APIHandler) HandleStartAgentRun(w http.ResponseWriter, r *http.Request)
 		DryRun       bool            `json:"dry_run"`
 		MaxActions   int             `json:"max_actions,omitempty"`
 		Config       json.RawMessage `json:"config,omitempty"`
+		// SeedEventID starts an event investigation: the run starts from this
+		// event, along Dimensions (folder, user, rule). Without the field
+		// every dimension the event has is searched; an empty list searches
+		// none and investigates the event alone. The scenario is then the
+		// built-in event investigation unless scenario_path names another
+		// that starts from an event.
+		SeedEventID string   `json:"seed_event_id,omitempty"`
+		Dimensions  []string `json:"dimensions"`
 	}
 
 	if err := decodeJSONBody(w, r, &req); err != nil {
@@ -162,6 +170,14 @@ func (h *APIHandler) HandleStartAgentRun(w http.ResponseWriter, r *http.Request)
 	}
 	if req.Config != nil {
 		writeError(w, http.StatusBadRequest, inlineAgentConfigRefused)
+		return
+	}
+	seedEventID := strings.TrimSpace(req.SeedEventID)
+	if seedEventID != "" && req.ScenarioPath == "" {
+		req.ScenarioPath = eventInvestigationScenarioPath
+	}
+	if seedEventID == "" && len(req.Dimensions) > 0 {
+		writeError(w, http.StatusBadRequest, "dimensions need seed_event_id: the event the investigation starts from")
 		return
 	}
 
@@ -181,7 +197,16 @@ func (h *APIHandler) HandleStartAgentRun(w http.ResponseWriter, r *http.Request)
 	}
 
 	// Use background context since the agent runs asynchronously after HTTP response
-	runID, err := h.agentService.StartRun(context.Background(), req.ScenarioPath, agentConfig, req.DryRun, req.MaxActions)
+	var runID string
+	if seedEventID != "" {
+		seed, _, ok := h.eventInvestigationSeed(w, r, seedEventID)
+		if !ok {
+			return
+		}
+		runID, err = h.agentService.StartEventInvestigation(context.Background(), req.ScenarioPath, agentConfig, req.DryRun, req.MaxActions, seed, req.Dimensions)
+	} else {
+		runID, err = h.agentService.StartRun(context.Background(), req.ScenarioPath, agentConfig, req.DryRun, req.MaxActions)
+	}
 	if err != nil {
 		writeAgentError(w, r, "Failed to start agent run", err)
 		return

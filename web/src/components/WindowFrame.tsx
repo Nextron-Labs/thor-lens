@@ -50,6 +50,9 @@ export interface StatusBarItem {
   text: string;
   // An address or a name, in the monospace font.
   detail?: string;
+  // Makes the item a button, with what it opens as its title.
+  onClick?: () => void;
+  title?: string;
 }
 
 // The line at the bottom of the window: what the service does right now,
@@ -58,11 +61,18 @@ export function StatusBar({ items, end }: { items: StatusBarItem[]; end?: ReactN
   return (
     <footer className="lens-statusbar" aria-label="Status">
       {items.map((item) => (
-        <span key={item.key} className="lens-status-item">
-          {item.color ? <StateDot color={item.color} /> : null}
-          <span>{item.text}</span>
-          {item.detail ? <span className="lens-status-detail">{item.detail}</span> : null}
-        </span>
+        item.onClick ? (
+          <button key={item.key} type="button" className="lens-status-item lens-status-button" title={item.title} onClick={item.onClick}>
+            {item.color ? <StateDot color={item.color} /> : null}
+            <span>{item.text}</span>
+          </button>
+        ) : (
+          <span key={item.key} className="lens-status-item">
+            {item.color ? <StateDot color={item.color} /> : null}
+            <span>{item.text}</span>
+            {item.detail ? <span className="lens-status-detail">{item.detail}</span> : null}
+          </span>
+        )
       ))}
       <span className="lens-status-end">{end ?? `THOR Lens ${APP_VERSION}`}</span>
     </footer>

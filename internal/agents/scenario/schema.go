@@ -32,6 +32,10 @@ type Scenario struct {
 	// many of the hosts show each one, and gives the model that prevalence
 	// with every event it assesses.
 	PopulationTriage *PopulationTriageConfig `yaml:"population_triage,omitempty" json:"population_triage,omitempty"`
+	// EventInvestigation makes the scenario one that starts from an event the
+	// analyst chose: the run is given that event, and the engine selects its
+	// candidates from what the event names (WithEventSeed).
+	EventInvestigation *EventInvestigationConfig `yaml:"event_investigation,omitempty" json:"event_investigation,omitempty"`
 }
 
 const (
@@ -249,6 +253,9 @@ type ScenarioInfo struct {
 	// Limits holds the limits the file declares, nil without a limits
 	// section. Missing, zero, or negative values use the runtime default.
 	Limits *ScenarioLimits `json:"limits,omitempty"`
+	// StartsFromEvent marks a scenario that a run can only start with an
+	// event: it is started from the details of that event.
+	StartsFromEvent bool `json:"starts_from_event,omitempty"`
 }
 
 // Info returns the API metadata of a parsed scenario stored at path.
@@ -262,6 +269,7 @@ func (s *Scenario) Info(path string) ScenarioInfo {
 		GoalCount:         len(s.Goals),
 		AnnotationContext: s.EffectiveAnnotationContext(),
 		Limits:            s.Limits,
+		StartsFromEvent:   s.EventInvestigation != nil,
 	}
 }
 
@@ -314,8 +322,12 @@ func (s *Scenario) Validate() error {
 	if s.PopulationTriage != nil && (s.ScoreShadow != nil || s.DeterministicDiscovery != nil) {
 		return fmt.Errorf("population_triage excludes score_shadow and deterministic_discovery")
 	}
+	if s.EventInvestigation != nil && (s.ScoreShadow != nil || s.DeterministicDiscovery != nil || s.PopulationTriage != nil) {
+		return fmt.Errorf("event_investigation excludes deterministic_discovery, score_shadow and population_triage: the event a run starts from defines its candidates")
+	}
 
 	for _, validate := range []func() error{
+		s.validateEventInvestigation,
 		s.validateDeterministicDiscovery,
 		s.validateScoreShadow,
 		s.validatePopulationTriage,
