@@ -342,7 +342,8 @@
   "SystemListColumn": [
     "id",
     "kind",
-    "label"
+    "label",
+    "link"
   ],
   "SystemListResponse": [
     "columns",
@@ -393,6 +394,7 @@
     "max_score",
     "name",
     "objects",
+    "owner",
     "path",
     "referenced",
     "score",

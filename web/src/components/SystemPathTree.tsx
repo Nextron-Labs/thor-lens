@@ -14,6 +14,7 @@ import {
 } from '../utils/systemTree';
 import { getThorScoreColor, getThorScoreLabel } from '../utils/thorScore';
 import { useTreeColumnWidths, type TreeColumn } from '../hooks/useTreeColumnWidths';
+import type { SystemUserHandler } from './SystemUserMenu';
 import { ResizableTreeTh } from './TreeColumns';
 
 // An entry the tree is asked to show: it expands down to it and marks it.
@@ -62,7 +63,16 @@ const BELOW_COLUMN: TreeColumn = {
   title: 'The paths below the entry that the log names',
 };
 const SCORE_COLUMN: TreeColumn = { id: 'score', label: 'Score', width: 58, className: 'process-view-score' };
-const COLUMNS = [TYPES_COLUMN, BELOW_COLUMN, SCORE_COLUMN];
+const OWNER_COLUMN: TreeColumn = { id: 'owner', label: 'Owner', width: 190, className: 'system-tree-owner' };
+// The file tree names owners; the registry has none.
+const COLUMNS: Record<SystemTreeKind, TreeColumn[]> = {
+  files: [TYPES_COLUMN, OWNER_COLUMN, BELOW_COLUMN, SCORE_COLUMN],
+  registry: [TYPES_COLUMN, BELOW_COLUMN, SCORE_COLUMN],
+};
+const FOUND_COLUMNS: Record<SystemTreeKind, TreeColumn[]> = {
+  files: [TYPES_COLUMN, OWNER_COLUMN, SCORE_COLUMN],
+  registry: [TYPES_COLUMN, SCORE_COLUMN],
+};
 
 // The pages of a level and of a search (internal/storage/system_tree.go).
 const LEVEL_PAGE = 2000;
@@ -117,13 +127,20 @@ export function SystemPathTree({
   kind,
   system,
   reveal,
+  owner = null,
+  onUser,
   standardLog = false,
   onSelectEvent,
 }: {
   kind: SystemTreeKind;
-  // The key of the system's scan. The parent keys the tree by it.
+  // The key of the system's scan. The parent keys the tree by it, and by
+  // the owner.
   system: string;
   reveal?: SystemTreeReveal | null;
+  // Of a file tree: the account whose files and folders are kept.
+  owner?: string | null;
+  // An account was chosen in the Owner column.
+  onUser?: SystemUserHandler;
   standardLog?: boolean;
   // An entry was chosen: the event of its object with the highest score.
   onSelectEvent: (event: EventDetail) => void | Promise<void>;
@@ -152,13 +169,17 @@ export function SystemPathTree({
   const inFlight = useRef(new Set<string>());
   // The level, or the search (SEARCH_MORE), whose next page is being read.
   const [loadingMore, setLoadingMore] = useState<string | null>(null);
-  const columns = useTreeColumnWidths(kind, COLUMNS);
+  const columns = useTreeColumnWidths(kind, COLUMNS[kind]);
+  const ownerFilter = kind === 'files' ? owner ?? undefined : undefined;
+  // The entry a request could not show, because the tree has none there.
+  const [missing, setMissing] = useState<string | null>(null);
 
   // A new request to show an entry: expand down to it, with every entry
   // shown, and leave the search.
   if (revealed && revealed.token !== seenToken) {
     setSeenToken(revealed.token);
     setPendingReveal(revealed);
+    setMissing(null);
     setSelectedPath(revealed.path);
     setExpanded((previous) => new Set([...previous, ...systemTreeAncestors(kind, revealed.path)]));
     setQuery('');
@@ -175,12 +196,13 @@ export function SystemPathTree({
     const parent = levels.map.get(ancestors[ancestors.length - 1] ?? SYSTEM_TREE_ROOT);
     if (parent && parent.status !== 'loading') {
       setPendingReveal(null);
-      if (
-        parent.status === 'ready'
-        && parent.total > parent.nodes.length
-        && !parent.nodes.some((node) => node.path === pendingReveal.path)
-      ) {
-        setQuery(pendingReveal.displayPath ?? pendingReveal.path);
+      if (parent.status === 'ready' && !parent.nodes.some((node) => node.path === pendingReveal.path)) {
+        if (parent.total > parent.nodes.length) {
+          setQuery(pendingReveal.displayPath ?? pendingReveal.path);
+        } else {
+          // The log has no object there: the tree shows how far it reaches.
+          setMissing(pendingReveal.displayPath ?? pendingReveal.path);
+        }
       }
     }
   }
@@ -200,21 +222,21 @@ export function SystemPathTree({
             : previous
         ));
       };
-      api.getSystemTree({ kind, system, path, scoredOnly, referencedOnly })
+      api.getSystemTree({ kind, system, path, scoredOnly, referencedOnly, owner: ownerFilter })
         .then((level) => settle({ status: 'ready', nodes: level.nodes, total: level.total }))
         .catch((error: unknown) => settle({
           status: 'error',
           message: error instanceof Error ? error.message : 'The entries could not be loaded',
         }));
     }
-  }, [expanded, kind, levels, referencedOnly, scoredOnly, system]);
+  }, [expanded, kind, levels, ownerFilter, referencedOnly, scoredOnly, system]);
 
   const search = debouncedQuery.trim();
   const searchKey = `${scoredOnly}|${referencedOnly}|${search}`;
   useEffect(() => {
     if (!search) return;
     const controller = new AbortController();
-    api.getSystemTree({ kind, system, search, scoredOnly, referencedOnly }, controller.signal)
+    api.getSystemTree({ kind, system, search, scoredOnly, referencedOnly, owner: ownerFilter }, controller.signal)
       .then((level) => setFound({ key: searchKey, state: { status: 'ready', nodes: level.nodes, total: level.total } }))
       .catch((error: unknown) => {
         if (isAbortError(error)) return;
@@ -224,7 +246,7 @@ export function SystemPathTree({
         });
       });
     return () => controller.abort();
-  }, [kind, referencedOnly, scoredOnly, search, searchKey, system]);
+  }, [kind, ownerFilter, referencedOnly, scoredOnly, search, searchKey, system]);
 
   const rows = useMemo(() => systemTreeRows(levels.map, expanded), [expanded, levels.map]);
 
@@ -248,7 +270,7 @@ export function SystemPathTree({
   const loadMoreOf = useCallback((path: string, loaded: number) => {
     const generation = levels.generation;
     setLoadingMore(path);
-    api.getSystemTree({ kind, system, path, scoredOnly, referencedOnly, offset: loaded })
+    api.getSystemTree({ kind, system, path, scoredOnly, referencedOnly, owner: ownerFilter, offset: loaded })
       .then((page) => setLevels((previous) => {
         const level = previous.map.get(path);
         if (previous.generation !== generation || level?.status !== 'ready' || level.nodes.length !== loaded) return previous;
@@ -259,12 +281,12 @@ export function SystemPathTree({
       }))
       .catch((error: unknown) => setOpenError(error instanceof Error ? error.message : 'The entries could not be loaded'))
       .finally(() => setLoadingMore(null));
-  }, [kind, levels.generation, referencedOnly, scoredOnly, system]);
+  }, [kind, levels.generation, ownerFilter, referencedOnly, scoredOnly, system]);
 
   const loadMoreFound = useCallback((loaded: number) => {
     const wanted = searchKey;
     setLoadingMore(SEARCH_MORE);
-    api.getSystemTree({ kind, system, search, scoredOnly, referencedOnly, offset: loaded })
+    api.getSystemTree({ kind, system, search, scoredOnly, referencedOnly, owner: ownerFilter, offset: loaded })
       .then((page) => setFound((previous) => (
         previous?.key === wanted && previous.state.status === 'ready' && previous.state.nodes.length === loaded
           ? { key: wanted, state: { status: 'ready', nodes: [...previous.state.nodes, ...page.nodes], total: page.total || previous.state.total } }
@@ -272,7 +294,7 @@ export function SystemPathTree({
       )))
       .catch((error: unknown) => setOpenError(error instanceof Error ? error.message : 'The paths could not be loaded'))
       .finally(() => setLoadingMore(null));
-  }, [kind, referencedOnly, scoredOnly, search, searchKey, system]);
+  }, [kind, ownerFilter, referencedOnly, scoredOnly, search, searchKey, system]);
 
   const open = useCallback(async (node: SystemTreeNode) => {
     if (!node.event_id) return;
@@ -290,6 +312,7 @@ export function SystemPathTree({
 
   const showInTree = useCallback((node: SystemTreeNode) => {
     setQuery('');
+    setMissing(null);
     setSelectedPath(node.path);
     setPendingReveal({ kind, path: node.path, displayPath: node.display_path, token: -1 });
     setExpanded((previous) => new Set([...previous, ...systemTreeAncestors(kind, node.path)]));
@@ -349,6 +372,24 @@ export function SystemPathTree({
   };
 
   const typesCell = (node: SystemTreeNode) => node.types?.join(', ') ?? '';
+  const ownerCell = (node: SystemTreeNode) => (kind === 'files' ? (
+    <td className="system-tree-owner" title={node.owner}>
+      {node.owner && onUser ? (
+        <button
+          type="button"
+          className="system-link"
+          title={`Where else ${node.owner} appears in this system`}
+          onClick={(click) => {
+            click.stopPropagation();
+            onUser(node.owner ?? '', { x: click.clientX, y: click.clientY });
+          }}
+        >
+          {node.owner}
+        </button>
+      ) : node.owner ?? ''}
+    </td>
+  ) : null);
+  const span = COLUMNS[kind].length + 1;
 
   let body: React.ReactNode;
   if (search) {
@@ -367,14 +408,15 @@ export function SystemPathTree({
           className="process-view-table system-tree-table"
           // The tree keeps room when the columns beside it are wide: the
           // table then scrolls sideways.
-          style={{ minWidth: 260 + COLUMNS.reduce((sum, column) => sum + columns.widths[column.id], 0) }}
+          style={{ minWidth: 260 + COLUMNS[kind].reduce((sum, column) => sum + columns.widths[column.id], 0) }}
           onKeyDown={handleKeyDown}
         >
             <thead>
               <tr>
                 <th scope="col" className="process-view-name">Path</th>
-                <ResizableTreeTh column={TYPES_COLUMN} columns={columns} />
-                <ResizableTreeTh column={SCORE_COLUMN} columns={columns} />
+                {FOUND_COLUMNS[kind].map((column) => (
+                  <ResizableTreeTh key={column.id} column={column} columns={columns} />
+                ))}
                 <th scope="col" className="system-tree-action"><VisuallyHidden>Show in tree</VisuallyHidden></th>
               </tr>
             </thead>
@@ -403,6 +445,7 @@ export function SystemPathTree({
                     {referencedTag(node)}
                   </td>
                   <td className="system-tree-types">{typesCell(node)}</td>
+                  {ownerCell(node)}
                   <td className="process-view-score"><ScoreCell node={node} /></td>
                   <td className="system-tree-action">
                     <ActionIcon
@@ -445,7 +488,9 @@ export function SystemPathTree({
   } else if (rows.length === 0) {
     body = (
       <Text size="sm" c="dimmed" p="md">
-        {referencedOnly
+        {ownerFilter && !scoredOnly && !referencedOnly
+          ? `The log names no file or folder that ${ownerFilter} owns.`
+          : referencedOnly
           ? 'Every path of this tree has a file or an MFT entry in the log.'
           : scoredOnly ? 'No entry of this tree has a score.' : text.empty}
       </Text>
@@ -458,13 +503,13 @@ export function SystemPathTree({
           className="process-view-table system-tree-table"
           // The tree keeps room when the columns beside it are wide: the
           // table then scrolls sideways.
-          style={{ minWidth: 260 + COLUMNS.reduce((sum, column) => sum + columns.widths[column.id], 0) }}
+          style={{ minWidth: 260 + COLUMNS[kind].reduce((sum, column) => sum + columns.widths[column.id], 0) }}
           onKeyDown={handleKeyDown}
         >
           <thead>
             <tr>
               <th scope="col" className="process-view-name">{text.name}</th>
-              {COLUMNS.map((column) => (
+              {COLUMNS[kind].map((column) => (
                 <ResizableTreeTh key={column.id} column={column} columns={columns} />
               ))}
             </tr>
@@ -475,14 +520,14 @@ export function SystemPathTree({
               if (row.kind === 'loading') {
                 return (
                   <tr key={`loading:${row.parent}`} className="process-view-row">
-                    <td colSpan={4} style={indent} aria-busy="true">Loading…</td>
+                    <td colSpan={span} style={indent} aria-busy="true">Loading…</td>
                   </tr>
                 );
               }
               if (row.kind === 'error') {
                 return (
                   <tr key={`error:${row.parent}`} className="process-view-row">
-                    <td colSpan={4} style={indent} role="alert">
+                    <td colSpan={span} style={indent} role="alert">
                       <span className="system-tree-error">{row.message}</span>{' '}
                       <button type="button" className="process-tree-more system-tree-inline" onClick={() => retry(row.parent)}>
                         Try again
@@ -494,7 +539,7 @@ export function SystemPathTree({
               if (row.kind === 'more') {
                 return (
                   <tr key={`more:${row.parent}`} className="process-view-row">
-                    <td colSpan={4} style={indent}>
+                    <td colSpan={span} style={indent}>
                       The first {formatCount(row.shown)} of {formatCount(row.total)} entries.{' '}
                       <button
                         type="button"
@@ -562,6 +607,7 @@ export function SystemPathTree({
                     {referencedTag(node)}
                   </td>
                   <td className="system-tree-types">{typesCell(node)}</td>
+                  {ownerCell(node)}
                   <td className="process-view-number system-tree-below">
                     {parent ? formatCount(node.descendants) : ''}
                   </td>
@@ -615,6 +661,11 @@ export function SystemPathTree({
         {standardLog ? text.standardLog : ''}
       </Text>
       {openError ? <Text size="xs" c="red" role="alert" px="sm" pb={4}>{openError}</Text> : null}
+      {missing ? (
+        <Text size="xs" c="yellow" role="status" px="sm" py={4}>
+          The log names no object at {missing}{ownerFilter ? ` that ${ownerFilter} owns` : ''}. The tree is open as far as it reaches.
+        </Text>
+      ) : null}
       {body}
     </Box>
   );

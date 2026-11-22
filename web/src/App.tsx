@@ -61,6 +61,7 @@ import { formatUtcFilterDateTime } from './utils/timelineRange';
 import { formatUtcDateTime } from './utils/eventTime';
 import { caseDecisionLabel, currentCaseDecision } from './utils/caseDecision';
 import { clearedFiltersSummary, quotedSearch } from './utils/filterSummary';
+import { fileTreePathOf } from './utils/systemTree';
 import {
   DEFAULT_CASE_LANE,
   DEFAULT_SYSTEM_SECTION,
@@ -705,6 +706,15 @@ function App({
         message: error instanceof Error ? error.message : 'The event could not be located in its system.',
       });
     }
+  }, [requestHistoryEntry]);
+  // A file path in a list of the System view: the file tree at that path.
+  const showPathInFileTree = useCallback((displayPath: string) => {
+    const path = fileTreePathOf(displayPath);
+    if (!path) return;
+    requestHistoryEntry();
+    systemRevealToken.current += 1;
+    setSystemReveal({ kind: 'files', path, displayPath, token: systemRevealToken.current });
+    setSystemSection('files');
   }, [requestHistoryEntry]);
   // A section of a system is a place an analyst returns to with Back.
   const showSystemSection = useCallback((section: string) => {
@@ -1874,6 +1884,7 @@ function App({
         reveal={systemReveal}
         visit={systemVisit}
         standardLog={standardLog}
+        onShowPath={showPathInFileTree}
         onSelectProcess={selectProcess}
         onSelectEvent={selectEvent}
       />

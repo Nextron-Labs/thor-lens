@@ -15,6 +15,7 @@ import {
 } from '../utils/processTree';
 import { getThorScoreColor, getThorScoreLabel } from '../utils/thorScore';
 import { useTreeColumnWidths, type TreeColumn } from '../hooks/useTreeColumnWidths';
+import type { SystemUserHandler } from './SystemUserMenu';
 import { ResizableTreeTh } from './TreeColumns';
 
 // The tree of the scan that the process event `anchor` belongs to.
@@ -39,13 +40,16 @@ const COLUMNS: TreeColumn[] = [
   { id: 'score', label: 'Score', width: 58, className: 'process-view-score' },
 ];
 
-const FLAGS: Array<{ flag: keyof ProcessFlags; label: string; title: string }> = [
+// The flags the toolbar offers; the account comes from the system.
+type FlagKey = 'network' | 'scored' | 'memory';
+
+const FLAGS: Array<{ flag: FlagKey; label: string; title: string }> = [
   { flag: 'network', label: 'Network', title: 'Processes that listen on a port or hold a connection to a remote address' },
   { flag: 'scored', label: 'Scored', title: 'Processes THOR gave a score' },
   { flag: 'memory', label: 'Memory findings', title: 'Processes for whose memory PE-Sieve reported something' },
 ];
 
-function hasFlag(node: ProcessTreeNode, flag: keyof ProcessFlags): boolean {
+function hasFlag(node: ProcessTreeNode, flag: FlagKey): boolean {
   if (flag === 'network') return Boolean(node.listen_ports?.length || node.remote_connections);
   if (flag === 'scored') return node.score > 0;
   return Boolean(node.memory_findings);
@@ -73,6 +77,7 @@ function ProcessTableRow({
   opening,
   onOpen,
   onToggle,
+  onUser,
   selectedRef,
 }: {
   node: ProcessTreeNode;
@@ -83,6 +88,7 @@ function ProcessTableRow({
   opening: boolean;
   onOpen: (node: ProcessTreeNode) => void;
   onToggle: (node: ProcessTreeNode) => void;
+  onUser?: SystemUserHandler;
   selectedRef: (row: HTMLTableRowElement | null) => void;
 }) {
   const label = processLabel(node);
@@ -139,7 +145,21 @@ function ProcessTableRow({
         {node.source !== 'object' ? <span className="process-tree-tag">not logged</span> : null}
       </td>
       <td className="process-view-number">{node.pid ?? ''}</td>
-      <td className="process-view-user">{node.owner ?? ''}</td>
+      <td className="process-view-user">
+        {node.owner && onUser ? (
+          <button
+            type="button"
+            className="system-link"
+            title={`Where else ${node.owner} appears in this system`}
+            onClick={(click) => {
+              click.stopPropagation();
+              onUser(node.owner ?? '', { x: click.clientX, y: click.clientY });
+            }}
+          >
+            {node.owner}
+          </button>
+        ) : node.owner ?? ''}
+      </td>
       <td className="process-view-session">{node.session ?? ''}</td>
       <td className="process-view-started">{node.created ? startedCell(node.created) : ''}</td>
       <td className="process-view-network" title={network || undefined}>{network}</td>
@@ -168,6 +188,8 @@ export function ProcessesView({
   systemKey,
   scanEventId,
   focusEventId,
+  user = null,
+  onUser,
   onSelectProcess,
   onTreeScan,
 }: {
@@ -178,6 +200,11 @@ export function ProcessesView({
   // The process event the view is about: its scan is shown, whatever system
   // is chosen, and its row is marked.
   focusEventId: string | null;
+  // The account the system is narrowed to: only its processes are kept,
+  // with the processes that started them.
+  user?: string | null;
+  // An account was chosen in the User column.
+  onUser?: SystemUserHandler;
   // A process was chosen: its event, to show in the evidence details.
   onSelectProcess: (event: EventDetail) => void | Promise<void>;
   // The shown tree is that of another scan than the chosen system's.
@@ -244,17 +271,17 @@ export function ProcessesView({
   }, [onTreeScan, shownScanKey, systemKey]);
 
   const filtered = useMemo(
-    () => filterProcessTree(tree?.nodes ?? [], query, flags),
-    [tree, query, flags],
+    () => filterProcessTree(tree?.nodes ?? [], query, { ...flags, owner: user }),
+    [tree, query, flags, user],
   );
-  const filtering = Boolean(query.trim() || flags.network || flags.scored || flags.memory);
+  const filtering = Boolean(query.trim() || flags.network || flags.scored || flags.memory || user);
   // A filter shows its matches whatever is collapsed.
   const rows = useMemo(
     () => (filtering ? filtered.nodes : expandedProcesses(filtered.nodes, collapsed)),
     [collapsed, filtered, filtering],
   );
   const flagCounts = useMemo(() => {
-    const counts: Record<keyof ProcessFlags, number> = { network: 0, scored: 0, memory: 0 };
+    const counts: Record<FlagKey, number> = { network: 0, scored: 0, memory: 0 };
     for (const node of tree?.nodes ?? []) {
       for (const { flag } of FLAGS) {
         if (hasFlag(node, flag)) counts[flag] += 1;
@@ -367,6 +394,7 @@ export function ProcessesView({
                 opening={openingId === node.id}
                 onOpen={(opened) => void openProcess(opened)}
                 onToggle={toggle}
+                onUser={onUser}
                 selectedRef={selectedRef}
               />
             ))}

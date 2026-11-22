@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { SystemTreeNode } from '../api/types';
 import {
+  accountName,
+  fileTreePathOf,
+  sameAccount,
   systemTreeAncestors,
   systemTreeRows,
   systemTreeTabOf,
@@ -85,5 +88,33 @@ describe('systemTreeTabOf', () => {
     expect(systemTreeTabOf({ object_type: 'file', entity: 'test.exe' })).toBeNull();
     expect(systemTreeTabOf({ object_type: 'autorun entry', entity: 'C:\\a.exe' })).toBeNull();
     expect(systemTreeTabOf({ object_type: 'mutex' })).toBeNull();
+  });
+});
+
+describe('accountName', () => {
+  it('compares accounts without their domain and whatever their case', () => {
+    expect(accountName('WIN-2025\\wpadmin')).toBe('wpadmin');
+    expect(accountName(' Root ')).toBe('root');
+    expect(sameAccount('HOST\\Bob', 'bob')).toBe(true);
+    expect(sameAccount('NT AUTHORITY\\SYSTEM', 'LocalSystem')).toBe(false);
+    expect(sameAccount('', undefined)).toBe(false);
+  });
+});
+
+describe('fileTreePathOf', () => {
+  it('names the entry of a path as the file tree does', () => {
+    expect(fileTreePathOf('C:\\Windows\\System32\\cmd.exe')).toBe('c:/windows/system32/cmd.exe');
+    expect(fileTreePathOf('C:\\Share\\')).toBe('c:/share');
+    expect(fileTreePathOf('C:\\')).toBe('c:');
+    expect(fileTreePathOf('/usr/sbin/sshd')).toBe('/usr/sbin/sshd');
+    expect(fileTreePathOf('/')).toBe('/');
+  });
+
+  it('names none for what is no absolute path', () => {
+    expect(fileTreePathOf('%SystemRoot%\\system32\\svchost.exe')).toBeNull();
+    expect(fileTreePathOf('"C:\\Program Files\\a.exe" --x')).toBeNull();
+    expect(fileTreePathOf('/usr/sbin/sshd -D')).toBeNull();
+    expect(fileTreePathOf('svchost.exe')).toBeNull();
+    expect(fileTreePathOf(null)).toBeNull();
   });
 });

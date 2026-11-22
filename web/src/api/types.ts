@@ -805,6 +805,9 @@ export interface SystemListColumn {
   id: string;
   label: string;
   kind: 'text' | 'time' | 'number';
+  // The value is an account or a file path, which lead to the other
+  // sections of the system.
+  link?: 'user' | 'path';
 }
 
 // One object of a list. cells holds the values of the list's columns as
@@ -853,6 +856,8 @@ export interface SystemTreeNode {
   // A path of a file tree that other objects name while the log has neither
   // a file nor an MFT entry for it.
   referenced?: boolean;
+  // The owner THOR recorded for the file or folder itself.
+  owner?: string;
 }
 
 // GET /api/system-tree: the entries below a path, or what a search found.

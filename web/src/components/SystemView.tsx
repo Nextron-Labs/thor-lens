@@ -1,4 +1,4 @@
-import { Box, Group, Select, Text } from '@mantine/core';
+import { Badge, Box, CloseButton, Group, Select, Text } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { useEffect, useMemo, useState } from 'react';
 import * as api from '../api/client';
@@ -9,6 +9,7 @@ import { systemLabel } from '../utils/processTree';
 import { ProcessesView } from './ProcessesView';
 import { SystemList } from './SystemList';
 import { SystemPathTree, type SystemTreeReveal } from './SystemPathTree';
+import { SystemUserMenu, type SystemUserTarget } from './SystemUserMenu';
 
 type SystemsState =
   | { status: 'loading' }
@@ -22,6 +23,18 @@ const TREES: Array<{ id: string; label: string }> = [
   { id: 'processes', label: 'Processes' },
   { id: 'files', label: 'File system' },
   { id: 'registry', label: 'Registry' },
+];
+
+// The sections that can be narrowed to one account, as the menu of an
+// account names them. A list is offered when the system has it.
+const USER_TARGETS: SystemUserTarget[] = [
+  { section: 'processes', label: 'Processes of this account' },
+  { section: 'files', label: 'Files and folders it owns' },
+  { section: 'connections', label: 'Its network connections' },
+  { section: 'services', label: 'Services that run as it' },
+  { section: 'scheduled-tasks', label: 'Its scheduled tasks' },
+  { section: 'sessions', label: 'Its logon sessions and profile' },
+  { section: 'users', label: 'The account in Users' },
 ];
 
 interface NavItem {
@@ -43,6 +56,7 @@ export function SystemView({
   reveal,
   visit = 0,
   standardLog = false,
+  onShowPath,
   onSelectProcess,
   onSelectEvent,
 }: {
@@ -62,6 +76,8 @@ export function SystemView({
   // again: a receiver adds scans to an open case.
   visit?: number;
   standardLog?: boolean;
+  // A file path was chosen in a list: the file tree is to show it.
+  onShowPath?: (displayPath: string) => void;
   // A process was chosen in the process tree, or an entry elsewhere: its
   // event, to show in the evidence details.
   onSelectProcess: (event: EventDetail) => void | Promise<void>;
@@ -70,6 +86,17 @@ export function SystemView({
   const [systemsState, setSystemsState] = useState<SystemsState>({ status: 'loading' });
   const [sectionsState, setSectionsState] = useState<{ system: string; sections: SystemSection[] } | null>(null);
   const narrow = useMediaQuery('(max-width: 62em)') ?? false;
+  // The account the system is narrowed to: the process tree, the file tree
+  // and the lists that name accounts keep what is this account's. It is one
+  // system's account, so another system starts without it.
+  const [user, setUser] = useState<string | null>(null);
+  const [userMenu, setUserMenu] = useState<{ account: string; x: number; y: number } | null>(null);
+  const [seenRevealToken, setSeenRevealToken] = useState(reveal?.token ?? null);
+  // An entry the file tree is asked to show may be another account's.
+  if (reveal && reveal.token !== seenRevealToken) {
+    setSeenRevealToken(reveal.token);
+    setUser(null);
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -89,6 +116,12 @@ export function SystemView({
   const systems = systemsState.status === 'ready' ? systemsState.systems : null;
   const system = systems?.find((candidate) => candidate.key === systemKey) ?? systems?.[0] ?? null;
   const shownKey = system?.key ?? null;
+  const [userSystem, setUserSystem] = useState(shownKey);
+  if (shownKey !== userSystem) {
+    setUserSystem(shownKey);
+    if (userSystem !== null) setUser(null);
+  }
+  const chooseUser = (account: string, at: { x: number; y: number }) => setUserMenu({ account, ...at });
 
   useEffect(() => {
     if (!shownKey) return;
@@ -143,6 +176,8 @@ export function SystemView({
         systemKey={system.key}
         scanEventId={system.process_event_id ?? null}
         focusEventId={focusEventId}
+        user={user}
+        onUser={chooseUser}
         onSelectProcess={onSelectProcess}
         onTreeScan={onSystemChange}
       />
@@ -150,10 +185,12 @@ export function SystemView({
   } else if (section === 'files' || section === 'registry') {
     body = (
       <SystemPathTree
-        key={`${section}:${system.key}`}
+        key={`${section}:${system.key}:${section === 'files' ? user ?? '' : ''}`}
         kind={section}
         system={system.key}
         reveal={reveal}
+        owner={user}
+        onUser={chooseUser}
         standardLog={standardLog}
         onSelectEvent={onSelectEvent}
       />
@@ -165,6 +202,9 @@ export function SystemView({
         system={system.key}
         list={section}
         label={shown?.label ?? section}
+        user={user}
+        onUser={chooseUser}
+        onShowPath={onShowPath}
         onSelectEvent={onSelectEvent}
       />
     );
@@ -219,6 +259,20 @@ export function SystemView({
             comboboxProps={{ withinPortal: true }}
           />
         ) : null}
+        {user ? (
+          <Badge
+            variant="light"
+            color="forensicBlue"
+            radius="sm"
+            className="system-user-scope"
+            title="The process tree, the file tree and the lists that name accounts show what is this account's. The other sections show everything."
+            rightSection={(
+              <CloseButton size="xs" aria-label={`Show every account again, not only ${user}`} onClick={() => setUser(null)} />
+            )}
+          >
+            Account: {user}
+          </Badge>
+        ) : null}
         {systemsState.status === 'ready' && systemsState.truncated ? (
           <Text size="xs" c="dimmed">
             The case has more scans than the list holds. Open an event of a system to see it here.
@@ -251,6 +305,22 @@ export function SystemView({
         ) : null}
         {body}
       </Box>
+      {userMenu ? (
+        <SystemUserMenu
+          account={userMenu.account}
+          x={userMenu.x}
+          y={userMenu.y}
+          targets={USER_TARGETS.filter((target) => (
+            target.section === 'processes' || target.section === 'files'
+            || sections?.some((listed) => listed.id === target.section)
+          ))}
+          onChoose={(target) => {
+            setUser(userMenu.account);
+            if (target !== section) onSectionChange(target);
+          }}
+          onClose={() => setUserMenu(null)}
+        />
+      ) : null}
     </Box>
   );
 }

@@ -97,7 +97,10 @@ beforeEach(() => {
         scan_key: 'host-a|scan-a|',
         process_count: 1,
         truncated: false,
-        nodes: [{ id: 1, depth: 0, relation: 'pivot', source: 'object', score: 0, child_count: 0, pid: 4, name: 'test.exe', event_id: 'a-test' }],
+        nodes: [
+          { id: 1, depth: 0, relation: 'pivot', source: 'object', score: 0, child_count: 0, pid: 4, name: 'test.exe', event_id: 'a-test', owner: 'HOST-A\\wpadmin' },
+          { id: 2, depth: 0, relation: 'other', source: 'object', score: 0, child_count: 0, pid: 8, name: 'lsass.exe', event_id: 'a-lsass', owner: 'NT AUTHORITY\\SYSTEM' },
+        ],
       });
     }
     throw new Error(`unexpected request ${url.pathname}`);
@@ -171,6 +174,37 @@ describe('SystemView', () => {
     fireEvent.click(screen.getByRole('textbox', { name: 'System' }));
     fireEvent.click(await screen.findByRole('option', { name: 'HOST-B · 8,718 rows' }));
     expect(onSystemChange).toHaveBeenCalledWith('host-b|scan-b|');
+  });
+
+  it('narrows the system to an account chosen in a table and opens the section asked for', async () => {
+    const { rerender } = render(view('processes'));
+    await screen.findByRole('button', { name: 'lsass.exe' });
+    await waitFor(() => expect(navigation()).toHaveLength(4));
+
+    fireEvent.click(screen.getByRole('button', { name: 'HOST-A\\wpadmin' }));
+    // The trees and the lists of this system that name accounts.
+    expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual([
+      'Processes of this account',
+      'Files and folders it owns',
+      'Its network connections',
+      'Services that run as it',
+      'The account in Users',
+    ]);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Files and folders it owns' }));
+    expect(onSectionChange).toHaveBeenCalledWith('files');
+
+    // The process tree keeps the account's processes, and the bar names it.
+    expect(screen.getByText('Account: HOST-A\\wpadmin')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'lsass.exe' })).toBeNull();
+    // The file tree asks for the account's files.
+    rerender(view('files'));
+    await waitFor(() => expect(requests.some((path) => path.includes('owner=HOST-A%5Cwpadmin'))).toBe(true));
+
+    // Every account again.
+    rerender(view('processes'));
+    fireEvent.click(screen.getByRole('button', { name: 'Show every account again, not only HOST-A\\wpadmin' }));
+    expect(await screen.findByRole('button', { name: 'lsass.exe' })).toBeTruthy();
+    expect(screen.queryByText(/^Account:/)).toBeNull();
   });
 
   it('names the system of a case that has one, and lists the systems again on a later visit', async () => {

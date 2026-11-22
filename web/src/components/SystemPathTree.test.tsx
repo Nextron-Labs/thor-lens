@@ -34,7 +34,7 @@ const LEVELS: Record<string, { nodes: SystemTreeNode[]; total?: number }> = {
   'c:/xampp/htdocs': {
     nodes: [
       node('c:/xampp/htdocs/shell.php', { types: ['MFT entry', 'file'], objects: 2, score: 70, max_score: 70 }),
-      node('c:/xampp/htdocs/test.exe', { score: 84, max_score: 84 }),
+      node('c:/xampp/htdocs/test.exe', { score: 84, max_score: 84, owner: 'HOST\\wpadmin' }),
       // The shim cache remembers a program the log has no file for.
       node('c:/xampp/htdocs/gone.exe', { types: ['shim cache entry'], referenced: true }),
     ],
@@ -46,14 +46,25 @@ const LEVELS: Record<string, { nodes: SystemTreeNode[]; total?: number }> = {
 let requests: string[];
 let fail: Set<string>;
 
+let onUser: ReturnType<typeof vi.fn<(account: string, at: { x: number; y: number }) => void>>;
+
 function tree(
   reveal: SystemTreeReveal | null = null,
   onSelectEvent: (event: EventDetail) => void = () => {},
   standardLog = false,
+  owner: string | null = null,
 ) {
   return (
     <MantineProvider theme={theme} defaultColorScheme="dark">
-      <SystemPathTree kind="files" system="host-a|scan-a|" reveal={reveal} standardLog={standardLog} onSelectEvent={onSelectEvent} />
+      <SystemPathTree
+        kind="files"
+        system="host-a|scan-a|"
+        reveal={reveal}
+        owner={owner}
+        onUser={onUser}
+        standardLog={standardLog}
+        onSelectEvent={onSelectEvent}
+      />
     </MantineProvider>
   );
 }
@@ -88,6 +99,7 @@ beforeAll(() => {
 beforeEach(() => {
   requests = [];
   fail = new Set();
+  onUser = vi.fn<(account: string, at: { x: number; y: number }) => void>();
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), window.location.origin);
     if (url.pathname === '/api/system-tree') {
@@ -95,7 +107,8 @@ beforeEach(() => {
       const scored = params.get('scored') === '1';
       const referenced = params.get('referenced') === '1';
       const search = params.get('q');
-      const flags = `${scored ? ' scored' : ''}${referenced ? ' referenced' : ''}`;
+      const owned = params.get('owner');
+      const flags = `${scored ? ' scored' : ''}${referenced ? ' referenced' : ''}${owned ? ` owner=${owned}` : ''}`;
       requests.push(search ? `search ${search}${flags}` : `level ${params.get('path') ?? ''}${flags}`);
       if (search) {
         const all = Object.values(LEVELS).flatMap((level) => level.nodes)
@@ -144,7 +157,7 @@ describe('SystemPathTree', () => {
 
     // What an entry was logged as, what is below it, and its score.
     const row = screen.getByRole('button', { name: 'xampp' }).closest('tr') as HTMLElement;
-    expect(within(row).getAllByRole('cell').map((cell) => cell.textContent)).toEqual(['xampp', 'file', '3', '84']);
+    expect(within(row).getAllByRole('cell').map((cell) => cell.textContent)).toEqual(['xampp', 'file', '', '3', '84']);
 
     fireEvent.click(screen.getByRole('button', { name: 'Collapse C:' }));
     expect(names()).toEqual(['C:']);
@@ -284,6 +297,28 @@ describe('SystemPathTree', () => {
     expect(requests).toContain('level c:/windows from 1');
     expect(names().slice(0, 4)).toEqual(['C:', 'Windows', 'a.dll', 'page-1.dll']);
     expect(screen.getByText(/The first 2 of 4,413 entries\./)).toBeTruthy();
+  });
+
+  it('names the owner of a file and leads from it to the account', async () => {
+    render(tree({ kind: 'files', path: 'c:/xampp/htdocs/test.exe', token: 1 }));
+    const row = (await screen.findByRole('button', { name: 'test.exe' })).closest('tr') as HTMLElement;
+    fireEvent.click(within(row).getByRole('button', { name: 'HOST\\wpadmin' }));
+    expect(onUser).toHaveBeenCalledWith('HOST\\wpadmin', expect.objectContaining({ x: expect.any(Number) }));
+  });
+
+  it('asks for the files of the account the system is narrowed to', async () => {
+    render(tree(null, () => {}, false, 'wpadmin'));
+    await screen.findByRole('button', { name: 'Expand C:' });
+    expect(requests).toEqual(['level  owner=wpadmin']);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'htdocs' } });
+    await waitFor(() => expect(requests).toContain('search htdocs owner=wpadmin'));
+  });
+
+  it('says that the log names no object where it is asked to show one', async () => {
+    render(tree({ kind: 'files', path: 'c:/xampp/gone/tool.exe', displayPath: 'C:\\xampp\\gone\\tool.exe', token: 1 }));
+    expect((await screen.findByRole('status')).textContent).toContain('The log names no object at C:\\xampp\\gone\\tool.exe');
+    // The tree is open as far as it reaches.
+    expect(names()).toEqual(['C:', 'Windows', 'xampp', 'htdocs']);
   });
 
   it('says why a level could not be read and reads it again on request', async () => {

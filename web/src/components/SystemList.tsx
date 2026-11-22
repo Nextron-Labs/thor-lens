@@ -1,5 +1,5 @@
-import { Badge, Box, Button, Group, Text, TextInput } from '@mantine/core';
-import { IconArrowDown, IconArrowUp, IconSearch } from '@tabler/icons-react';
+import { ActionIcon, Badge, Box, Button, Group, Text, TextInput } from '@mantine/core';
+import { IconArrowDown, IconArrowUp, IconBinaryTree, IconSearch, IconUserSearch } from '@tabler/icons-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as api from '../api/client';
 import type { EventDetail, SystemListColumn, SystemListResponse, SystemListRow } from '../api/types';
@@ -7,7 +7,9 @@ import { useTreeColumnWidths, type TreeColumn } from '../hooks/useTreeColumnWidt
 import { isAbortError } from '../utils/abort';
 import { formatUtcDateTime } from '../utils/eventTime';
 import { formatCount } from '../utils/format';
+import { fileTreePathOf, sameAccount } from '../utils/systemTree';
 import { getThorScoreColor, getThorScoreLabel } from '../utils/thorScore';
+import type { SystemUserHandler } from './SystemUserMenu';
 import { ResizableTreeTh } from './TreeColumns';
 
 type ListState =
@@ -71,12 +73,22 @@ export function SystemList({
   system,
   list: listId,
   label,
+  user = null,
+  onUser,
+  onShowPath,
   onSelectEvent,
 }: {
   // The key of the system's scan, and the ID and name of the list.
   system: string;
   list: string;
   label: string;
+  // The account the system is narrowed to: a list that names accounts keeps
+  // the rows of this one.
+  user?: string | null;
+  // An account was chosen in a column of accounts, and a path in a column of
+  // file paths.
+  onUser?: SystemUserHandler;
+  onShowPath?: (displayPath: string) => void;
   onSelectEvent: (event: EventDetail) => void | Promise<void>;
 }) {
   const key = `${system}|${listId}`;
@@ -123,6 +135,14 @@ export function SystemList({
   ], [list, mixed]);
   const columns = useTreeColumnWidths(`list:${listId}`, sized);
 
+  // The columns that hold an account: a list that has one follows the
+  // account the system is narrowed to.
+  const userColumns = useMemo(
+    () => (list?.columns ?? []).flatMap((column, index) => (column.link === 'user' ? [index] : [])),
+    [list],
+  );
+  const narrowed = Boolean(user) && userColumns.length > 0;
+
   // Each row with its place in the list, which names it while the list is
   // filtered and sorted.
   const rows = useMemo(() => {
@@ -130,6 +150,9 @@ export function SystemList({
     const needle = query.trim().toLowerCase();
     let shown = list.rows.map((row, index) => ({ row, index }));
     if (scoredOnly) shown = shown.filter(({ row }) => row.score > 0);
+    if (user && userColumns.length > 0) {
+      shown = shown.filter(({ row }) => userColumns.some((column) => sameAccount(row.cells[column], user)));
+    }
     if (needle) {
       shown = shown.filter(({ row }) => row.object_type.toLowerCase().includes(needle)
         || row.cells.some((cell) => cell?.toLowerCase().includes(needle)));
@@ -146,7 +169,7 @@ export function SystemList({
       });
     }
     return shown;
-  }, [list, order, query, scoredOnly]);
+  }, [list, order, query, scoredOnly, user, userColumns]);
 
   const open = useCallback(async (row: SystemListRow, index: number) => {
     setOpening(index);
@@ -198,6 +221,67 @@ export function SystemList({
         {active ? (order.descending ? <IconArrowDown size={11} /> : <IconArrowUp size={11} />) : null}
       </button>
     );
+  };
+
+  // The way from a path to the file tree, for a value that is one.
+  const pathLink = (value: string) => (onShowPath && fileTreePathOf(value) ? (
+    <ActionIcon
+      size="xs"
+      variant="subtle"
+      color="gray"
+      className="system-path-link"
+      aria-label={`Show ${value} in the file tree`}
+      title="Show in the file tree"
+      onClick={(click) => {
+        click.stopPropagation();
+        onShowPath(value);
+      }}
+    >
+      <IconBinaryTree size={12} />
+    </ActionIcon>
+  ) : null);
+  // The first column opens its row, so an account there has an icon for the
+  // ways to its other traces.
+  const userLink = (value: string) => (onUser ? (
+    <ActionIcon
+      size="xs"
+      variant="subtle"
+      color="gray"
+      className="system-path-link"
+      aria-label={`Where else ${value} appears in this system`}
+      title="Processes, files and other traces of this account"
+      onClick={(click) => {
+        click.stopPropagation();
+        onUser(value, { x: click.clientX, y: click.clientY });
+      }}
+    >
+      <IconUserSearch size={12} />
+    </ActionIcon>
+  ) : null);
+  // A cell of accounts opens the ways to that account's other traces, and
+  // a cell of paths the file tree.
+  const linked = (column: SystemListColumn, value: string) => {
+    if (!value) return value;
+    if (column.link === 'user' && onUser) {
+      return (
+        <button
+          type="button"
+          className="system-link"
+          title={`Where else ${value} appears in this system`}
+          onClick={(click) => {
+            click.stopPropagation();
+            onUser(value, { x: click.clientX, y: click.clientY });
+          }}
+        >
+          {value}
+        </button>
+      );
+    }
+    if (column.link === 'path') {
+      const link = pathLink(value);
+      return link ? <span className="system-path-cell"><span>{value}</span>{link}</span> : value;
+    }
+    return value;
   };
 
   // Up and Down move between the rows.
@@ -269,6 +353,8 @@ export function SystemList({
                     >
                       {name}
                     </button>
+                    {first.link === 'path' ? pathLink(name) : null}
+                    {first.link === 'user' && row.cells[0] ? userLink(name) : null}
                   </td>
                   <td className="process-view-score">
                     {row.score > 0 ? (
@@ -291,7 +377,7 @@ export function SystemList({
                         className={column.kind === 'number' ? 'process-view-number' : undefined}
                         title={value || undefined}
                       >
-                        {value}
+                        {linked(column, value)}
                       </td>
                     );
                   })}
@@ -318,7 +404,7 @@ export function SystemList({
     );
   }
 
-  const filtering = Boolean(query.trim() || scoredOnly);
+  const filtering = Boolean(query.trim() || scoredOnly || narrowed);
   return (
     <Box component="section" className="process-view" aria-label={label}>
       <Group className="process-view-toolbar" gap="xs" wrap="wrap">

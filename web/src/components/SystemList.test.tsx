@@ -13,7 +13,7 @@ function services(): SystemListResponse {
     label: 'Services',
     columns: [
       { id: 'name', label: 'Service', kind: 'text' },
-      { id: 'image', label: 'Image or command', kind: 'text' },
+      { id: 'image', label: 'Image or command', kind: 'text', link: 'path' },
       { id: 'modified', label: 'Modified', kind: 'time' },
       { id: 'pid', label: 'PID', kind: 'number' },
     ],
@@ -31,12 +31,33 @@ function services(): SystemListResponse {
 
 let answer: () => Response;
 
-function list(onSelectEvent: (event: EventDetail) => void = () => {}) {
+let onUser: ReturnType<typeof vi.fn<(account: string, at: { x: number; y: number }) => void>>;
+let onShowPath: ReturnType<typeof vi.fn<(path: string) => void>>;
+
+function list(onSelectEvent: (event: EventDetail) => void = () => {}, user: string | null = null) {
   return (
     <MantineProvider theme={theme} defaultColorScheme="dark">
-      <SystemList system="host-a|scan-a|" list="services" label="Services" onSelectEvent={onSelectEvent} />
+      <SystemList
+        system="host-a|scan-a|"
+        list="services"
+        label="Services"
+        user={user}
+        onUser={onUser}
+        onShowPath={onShowPath}
+        onSelectEvent={onSelectEvent}
+      />
     </MantineProvider>
   );
+}
+
+// The services again, with the account each runs as.
+function servicesWithUsers(): SystemListResponse {
+  const listed = services();
+  listed.columns.push({ id: 'user', label: 'Runs as', kind: 'text', link: 'user' });
+  listed.rows[0].cells.push('HOST\\wpadmin');
+  listed.rows[1].cells.push('LocalSystem');
+  listed.rows[2].cells.push(null);
+  return listed;
 }
 
 function json(body: unknown, status = 200): Response {
@@ -62,6 +83,8 @@ beforeAll(() => {
 
 beforeEach(() => {
   window.localStorage.clear();
+  onUser = vi.fn<(account: string, at: { x: number; y: number }) => void>();
+  onShowPath = vi.fn<(path: string) => void>();
   answer = () => json(services());
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), window.location.origin);
@@ -181,6 +204,54 @@ describe('SystemList', () => {
     // The filter covers what is loaded, and says so.
     fireEvent.change(screen.getByRole('textbox', { name: 'Filter services' }), { target: { value: 'next' } });
     expect(screen.getByText('1 of 4 loaded match')).toBeTruthy();
+  });
+
+  it('leads from an account to its other traces and from a path to the file tree', async () => {
+    const onSelectEvent = vi.fn();
+    answer = () => json(servicesWithUsers());
+    render(list(onSelectEvent));
+    await screen.findByRole('table');
+
+    fireEvent.click(screen.getByRole('button', { name: 'HOST\\wpadmin' }));
+    expect(onUser).toHaveBeenCalledWith('HOST\\wpadmin', expect.objectContaining({ y: expect.any(Number) }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show C:\\Windows\\Temp\\x.exe in the file tree' }));
+    expect(onShowPath).toHaveBeenCalledWith('C:\\Windows\\Temp\\x.exe');
+    // Neither opens the row.
+    expect(onSelectEvent).not.toHaveBeenCalled();
+  });
+
+  it('offers the ways from an account that is the first column of its list', async () => {
+    const users: SystemListResponse = {
+      ...services(),
+      list: 'users',
+      label: 'Users',
+      columns: [{ id: 'user', label: 'User', kind: 'text', link: 'user' }],
+      rows: [{ event_id: 'u1', score: 0, object_type: 'Windows user', cells: ['wpadmin'] }],
+      total: 1,
+    };
+    answer = () => json(users);
+    const onSelectEvent = vi.fn();
+    render(list(onSelectEvent));
+    await screen.findByRole('table');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Where else wpadmin appears in this system' }));
+    expect(onUser).toHaveBeenCalledWith('wpadmin', expect.objectContaining({ x: expect.any(Number) }));
+    expect(onSelectEvent).not.toHaveBeenCalled();
+  });
+
+  it('keeps the rows of the account the system is narrowed to', async () => {
+    answer = () => json(servicesWithUsers());
+    render(list(() => {}, 'WPADMIN'));
+    await screen.findByRole('table');
+    expect(names()).toEqual(['oxhgad']);
+    expect(screen.getByText('1 of 3 match')).toBeTruthy();
+  });
+
+  it('shows every row of a list that names no account, whatever the system is narrowed to', async () => {
+    render(list(() => {}, 'wpadmin'));
+    await screen.findByRole('table');
+    expect(names()).toEqual(['oxhgad', 'BITS', 'Spooler']);
+    expect(screen.getByText('3 rows')).toBeTruthy();
   });
 
   it('says that the log has no such objects, and why a list could not be loaded', async () => {

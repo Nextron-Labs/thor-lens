@@ -193,6 +193,8 @@ type SystemTreeNode struct {
 	EventID string   `json:"event_id,omitempty"`
 	// MaxScore is the highest score of the entry and everything below it.
 	MaxScore float64 `json:"max_score"`
+	// Owner is the owner THOR recorded for the file or folder itself.
+	Owner string `json:"owner,omitempty"`
 	// Referenced marks a path of a file tree that other objects name while
 	// the log has neither a file nor an MFT entry for it: the file may be
 	// gone, or THOR did not examine its folder.
@@ -222,6 +224,10 @@ type SystemTreeQuery struct {
 	// ReferencedOnly keeps the entries of a file tree that are referenced
 	// only (SystemTreeNode.Referenced), at or below them.
 	ReferencedOnly bool
+	// Owner keeps the files and folders of a file tree that this user owns,
+	// and the folders that lead to them. It is compared without the domain
+	// or computer THOR writes before a Windows account, whatever the case.
+	Owner string
 	// Offset is the number of entries before the page: a level comes in
 	// pages of maxSystemTreeNodes entries, a search in pages of
 	// maxSystemTreeFound paths, in the same order for one query generation.
@@ -231,8 +237,8 @@ type SystemTreeQuery struct {
 // systemTreeSource describes where the paths of a tree kind come from.
 type systemTreeSource struct {
 	separator string
-	// pathsSQL selects display_path, object_id, object_type, score and
-	// event_id of the rows that carry a path, with the scan identity columns
+	// pathsSQL selects display_path, object_id, object_type, score, event_id
+	// and owner of the rows that carry a path, with the scan identity columns
 	// of sameSourceScopeSQL. rowFilter is a condition on every stored row,
 	// and entityFilter one on the rows whose path is their entity: DuckDB
 	// applies both before it reads the other columns.
@@ -319,9 +325,10 @@ func (e *DuckDBEngine) ensureSystemTreeExtra(ctx context.Context) error {
 func filePathsSQL(rowFilter, entityFilter string) string {
 	return `
 			SELECT rtrim(CASE WHEN path LIKE '/%' THEN path ELSE replace(path, '\', '/') END, '/') AS display_path,
-			       object_id, object_type, score, event_id, source_hostname, source_scan_id, source_provenance
+			       object_id, object_type, score, event_id, owner, source_hostname, source_scan_id, source_provenance
 			FROM (
 				SELECT entity AS path, object_id, TRIM(object_type) AS object_type, score, event_id,
+				       CASE WHEN LOWER(TRIM(object_type)) = 'file' THEN json_extract_string(raw_object, '$.permissions.owner') END AS owner,
 				       ` + systemTreeIdentitySQL + `
 				FROM events
 				WHERE LOWER(TRIM(object_type)) IN ('file', 'mft entry', 'amcache entry', 'shim cache entry', 'process start',
@@ -329,7 +336,7 @@ func filePathsSQL(rowFilter, entityFilter string) string {
 				                                   'antivirus exclusion')
 				  AND ` + entityFilter + ` AND ` + rowFilter + `
 				UNION ALL
-				SELECT path, object_id, object_type, score, event_id, source_hostname, source_scan_id, source_provenance
+				SELECT path, object_id, object_type, score, event_id, NULL AS owner, source_hostname, source_scan_id, source_provenance
 				FROM ` + systemTreeExtraTable + `
 				WHERE ` + rowFilter + `
 			)
@@ -341,7 +348,7 @@ func filePathsSQL(rowFilter, entityFilter string) string {
 func registryPathsSQL(rowFilter, _ string) string {
 	return `
 			SELECT trim(COALESCE(json_extract_string(raw_object, '$.key'), ''), '\') AS display_path,
-			       object_id, TRIM(object_type) AS object_type, score, event_id,
+			       object_id, TRIM(object_type) AS object_type, score, event_id, NULL AS owner,
 			       ` + systemTreeIdentitySQL + `
 			FROM events
 			WHERE LOWER(TRIM(object_type)) IN ('registry key', 'registry value', 'windows service')
@@ -361,6 +368,21 @@ var systemTreeSources = map[string]systemTreeSource{
 		normSQL:     `LOWER(display_path)`,
 		prioritySQL: `CASE LOWER(object_type) WHEN 'registry key' THEN 2 WHEN 'registry value' THEN 2 ELSE 1 END`,
 	},
+}
+
+// accountName is an account without the domain or computer that THOR writes
+// before a Windows account, in lower case: HOST\user and user are one.
+func accountName(account string) string {
+	account = strings.TrimSpace(account)
+	if index := strings.LastIndex(account, `\`); index >= 0 {
+		account = account[index+1:]
+	}
+	return strings.ToLower(account)
+}
+
+// accountNameSQL is accountName for the text of expression.
+func accountNameSQL(expression string) string {
+	return `LOWER(regexp_extract(COALESCE(` + expression + `, ''), '[^\\]*$'))`
 }
 
 var windowsDrivePath = regexp.MustCompile(`^[A-Za-z]:(/|$)`)
@@ -423,13 +445,19 @@ func (e *DuckDBEngine) GetSystemTreeLevelContext(ctx context.Context, q SystemTr
 		notEmpty, referencedSQL = "", "MAX(priority) = 0"
 		ownReferencedSQL = "COALESCE(MAX(priority) FILTER (WHERE NOT below) = 0, FALSE)"
 	}
+	// The owner filter keeps the file objects of one account.
+	ownerFilter := ""
+	if owner := accountName(q.Owner); owner != "" && files {
+		args = append(args, owner)
+		ownerFilter = fmt.Sprintf(" AND "+accountNameSQL("owner")+" = $%d", len(args))
+	}
 	base := `
 		WITH paths AS NOT MATERIALIZED (` + source.pathsSQL("TRUE", entityFilter) + `),
 		scoped AS NOT MATERIALIZED (
-			SELECT display_path, ` + source.normSQL + ` AS norm, object_id, object_type, score, event_id,
+			SELECT display_path, ` + source.normSQL + ` AS norm, object_id, object_type, score, event_id, owner,
 			       ` + source.prioritySQL + ` AS priority
 			FROM paths
-			WHERE display_path IS NOT NULL` + notEmpty + sameSourceScopeSQL(1, 2, 3) + `
+			WHERE display_path IS NOT NULL` + notEmpty + ownerFilter + sameSourceScopeSQL(1, 2, 3) + `
 		)`
 
 	var rows *sql.Rows
@@ -454,12 +482,13 @@ func (e *DuckDBEngine) GetSystemTreeLevelContext(ctx context.Context, q SystemTr
 				       COALESCE(MAX(score), 0) AS score,
 				       arg_max(event_id, score * 4 + priority) AS event_id,
 				       COALESCE(MAX(score), 0) AS max_score,
-				       `+referencedSQL+` AS referenced
+				       `+referencedSQL+` AS referenced,
+				       COALESCE(MAX(owner), '') AS owner
 				FROM scoped
 				WHERE norm <> '' AND contains(LOWER(norm), LOWER($4))
 				GROUP BY norm `+havingSQL+`
 			)
-			SELECT path, display_path, name, descendants, objects, types, score, event_id, max_score, referenced, COUNT(*) OVER ()
+			SELECT path, display_path, name, descendants, objects, types, score, event_id, max_score, referenced, owner, COUNT(*) OVER ()
 			FROM found
 			ORDER BY score DESC, path
 			LIMIT `+strconv.Itoa(maxSystemTreeFound)+` OFFSET `+strconv.Itoa(offset), args...)
@@ -487,7 +516,7 @@ func (e *DuckDBEngine) GetSystemTreeLevelContext(ctx context.Context, q SystemTr
 				SELECT split_part(substr(norm, length($4) + 1), %[1]s, 1) AS segment,
 				       contains(substr(norm, length($4) + 1), %[1]s) AS below,
 				       %[4]s AS path_priority,
-				       norm, display_path, object_id, object_type, score, event_id, priority
+				       norm, display_path, object_id, object_type, score, event_id, priority, owner
 				FROM scoped
 				WHERE starts_with(norm, $4) AND (norm <> '' OR $4 = '')
 			),
@@ -501,11 +530,12 @@ func (e *DuckDBEngine) GetSystemTreeLevelContext(ctx context.Context, q SystemTr
 				       COALESCE(arg_max(event_id, score * 4 + priority) FILTER (WHERE NOT below), '') AS event_id,
 				       COALESCE(MAX(score), 0) AS max_score,
 				       %[5]s AS referenced,
+				       COALESCE(MAX(owner) FILTER (WHERE NOT below), '') AS owner,
 				       bool_or(path_priority = 0) AS holds_referenced
 				FROM level
 				GROUP BY 1
 			)
-			SELECT $4 || segment, display_path, segment, descendants, objects, types, score, event_id, max_score, referenced, COUNT(*) OVER ()
+			SELECT $4 || segment, display_path, segment, descendants, objects, types, score, event_id, max_score, referenced, owner, COUNT(*) OVER ()
 			FROM entries %[2]s
 			ORDER BY descendants > 0 DESC, segment
 			LIMIT %[3]d OFFSET %[6]d`, separator, whereSQL, maxSystemTreeNodes, pathPriority, ownReferencedSQL, offset), args...)
@@ -520,7 +550,7 @@ func (e *DuckDBEngine) GetSystemTreeLevelContext(ctx context.Context, q SystemTr
 		var node SystemTreeNode
 		var types string
 		if err := rows.Scan(&node.Path, &node.DisplayPath, &node.Name, &node.Descendants, &node.Objects, &types,
-			&node.Score, &node.EventID, &node.MaxScore, &node.Referenced, &level.Total); err != nil {
+			&node.Score, &node.EventID, &node.MaxScore, &node.Referenced, &node.Owner, &level.Total); err != nil {
 			return nil, err
 		}
 		if types != "" {

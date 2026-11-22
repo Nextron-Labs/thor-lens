@@ -746,6 +746,8 @@ export async function getSystemTree(
     search?: string;
     scoredOnly?: boolean;
     referencedOnly?: boolean;
+    // Of a file tree: the files and folders this account owns.
+    owner?: string;
     // The number of entries before the page asked for.
     offset?: number;
   },
@@ -756,6 +758,7 @@ export async function getSystemTree(
   else if (query.path) params.set('path', query.path);
   if (query.scoredOnly) params.set('scored', '1');
   if (query.referencedOnly) params.set('referenced', '1');
+  if (query.owner) params.set('owner', query.owner);
   if (query.offset) params.set('offset', String(query.offset));
   return fetchJSON<SystemTreeResponse>(`${API_BASE}/system-tree?${params}`, { cache: 'no-store', signal });
 }

@@ -53,11 +53,13 @@ const HOST_B: Chosen = { key: 'host-b|scan-b|', event: 'b-init' };
 
 let requests: string[];
 let onTreeScan: ReturnType<typeof vi.fn<(scanKey: string) => void>>;
+let onUser: ReturnType<typeof vi.fn<(account: string, at: { x: number; y: number }) => void>>;
 
 function view(
   focusEventId: string | null,
   onSelectProcess: (event: EventDetail) => void = () => {},
   system: Chosen = HOST_A,
+  user: string | null = null,
 ) {
   return (
     <MantineProvider theme={theme} defaultColorScheme="dark">
@@ -65,6 +67,8 @@ function view(
         systemKey={system.key}
         scanEventId={system.event}
         focusEventId={focusEventId}
+        user={user}
+        onUser={onUser}
         onSelectProcess={onSelectProcess}
         onTreeScan={onTreeScan}
       />
@@ -106,6 +110,7 @@ beforeAll(() => {
 beforeEach(() => {
   requests = [];
   onTreeScan = vi.fn<(scanKey: string) => void>();
+  onUser = vi.fn<(account: string, at: { x: number; y: number }) => void>();
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), window.location.origin);
     requests.push(url.pathname);
@@ -241,6 +246,18 @@ describe('ProcessesView', () => {
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'svchost.exe' }));
     fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'ArrowUp' });
     expect(document.activeElement).toBe(explorer);
+  });
+
+  it('leads from the owner of a process to the account, and keeps the processes of one', async () => {
+    const { rerender } = render(view(null));
+    await screen.findByRole('table');
+    fireEvent.click(screen.getByRole('button', { name: 'HOST-A\\admin' }));
+    expect(onUser).toHaveBeenCalledWith('HOST-A\\admin', expect.objectContaining({ x: expect.any(Number) }));
+
+    // Only explorer.exe runs as admin; nothing started it.
+    rerender(view(null, () => {}, HOST_A, 'ADMIN'));
+    expect(processNames()).toEqual(['explorer.exe']);
+    expect(screen.getByText('1 of 5 match')).toBeTruthy();
   });
 
   it('says that the log of a system has no processes', async () => {

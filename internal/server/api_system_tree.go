@@ -59,6 +59,8 @@ func (h *APIHandler) HandleSystemTree(w http.ResponseWriter, r *http.Request) {
 		// Of a file tree: the paths other objects name without a file or an
 		// MFT entry in the log.
 		ReferencedOnly: values.Get("referenced") == "1",
+		// Of a file tree: the files and folders one account owns.
+		Owner: values.Get("owner"),
 	}
 	if query.ScanKey == "" {
 		writeError(w, http.StatusBadRequest, "system is required: a key from GET /api/systems")

@@ -85,3 +85,28 @@ export function systemTreeTabOf(event: { object_type: string; entity?: string })
   if (FILE_TYPES.has(type) && (entity.startsWith('/') || /^[A-Za-z]:(\\|$)/.test(entity))) return 'files';
   return null;
 }
+
+// An account without the domain or computer THOR writes before a Windows
+// account, in lower case: "HOST\\user" and "user" are one account
+// (accountName in internal/storage/system_tree.go).
+export function accountName(account: string | null | undefined): string {
+  const text = (account ?? '').trim();
+  return text.slice(text.lastIndexOf('\\') + 1).toLowerCase();
+}
+
+export function sameAccount(left: string | null | undefined, right: string | null | undefined): boolean {
+  const name = accountName(left);
+  return name !== '' && name === accountName(right);
+}
+
+// The SystemTreeNode.path of a file path as a log writes it: a Windows path
+// in lower case with forward slashes, a Unix path as it is; null for a text
+// that is no absolute path, such as a command line or a path with a variable.
+export function fileTreePathOf(displayPath: string | null | undefined): string | null {
+  const text = (displayPath ?? '').trim();
+  if (/^[A-Za-z]:(\\|$)/.test(text) && !/["<>|]/.test(text)) {
+    return text.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  }
+  if (text.startsWith('/') && !text.includes(' -')) return text === '/' ? '/' : text.replace(/\/+$/, '');
+  return null;
+}

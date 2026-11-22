@@ -445,6 +445,11 @@ func TestFileTreePlacesPathsFromInsideObjectsAndMarksReferencedOnes(t *testing.T
 		}
 	}
 
+	// The registry tree has no owners either.
+	if registry := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeRegistry, ScanKey: key, Owner: "bob"}); len(registry.Nodes) != 0 {
+		t.Fatalf("registry with an owner = %v", treeOutline(registry))
+	}
+
 	// The registry tree has no referenced entries.
 	if registry := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeRegistry, ScanKey: key, ReferencedOnly: true}); len(registry.Nodes) != 0 {
 		t.Fatalf("registry = %v", treeOutline(registry))
@@ -469,5 +474,81 @@ func TestSystemTreeExtraIsBuiltOncePerQueryGeneration(t *testing.T) {
 	}
 	if engine.systemTreeExtra.generation != engine.CurrentQueryGeneration() || engine.systemTreeExtra.generation == built {
 		t.Fatalf("after a publication: built for %d, current %d", engine.systemTreeExtra.generation, engine.CurrentQueryGeneration())
+	}
+}
+
+func TestFileTreeNamesOwnersAndKeepsTheFilesOfOne(t *testing.T) {
+	caseDir := t.TempDir()
+	writer, err := NewParquetWriter(filepath.Join(caseDir, "events"))
+	if err != nil {
+		t.Fatalf("NewParquetWriter() error = %v", err)
+	}
+	start := time.Date(2026, 8, 3, 18, 0, 0, 0, time.UTC)
+	for index, file := range []struct{ objectType, path, owner string }{
+		{"file", `C:\Users\bob\notes.txt`, `HOST\bob`},
+		{"file", `C:\Users\bob\tool.exe`, `host\BOB`},
+		{"file", `C:\Users\bob`, `BUILTIN\Administrators`},
+		{"file", `C:\Users\alice\a.txt`, `HOST\alice`},
+		{"file", `C:\Windows\win.ini`, `NT SERVICE\TrustedInstaller`},
+		// An MFT entry has no owner, and neither has a file THOR could not read.
+		{"MFT entry", `C:\Users\bob\notes.txt`, ""},
+		{"file", `C:\Users\bob\locked.dat`, ""},
+	} {
+		raw := `{}`
+		if file.owner != "" {
+			raw = fmt.Sprintf(`{"permissions":{"owner":%q}}`, file.owner)
+		}
+		if err := writer.Write(timeline.Event{
+			EventID: fmt.Sprintf("e%02d", index+1), ObjectID: fmt.Sprintf("o%02d", index+1), Ts: start, TsPrecision: "second",
+			TimeKind: "MODIFIED", ObjectType: file.objectType, Entity: file.path, RawObject: raw,
+			Hostname: "HOST", ScanID: "scan", SourceFile: "host.jsonl",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	engine, err := NewDuckDBEngine(caseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	key := "host|scan|"
+	owners := func(level *SystemTreeLevel) []string {
+		named := make([]string, 0, len(level.Nodes))
+		for _, node := range level.Nodes {
+			named = append(named, node.Name+"="+node.Owner)
+		}
+		return named
+	}
+
+	// Each entry with the owner of its file object, as THOR wrote it.
+	bob := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeFiles, ScanKey: key, Path: "c:/users/bob"})
+	if got, want := owners(bob), []string{"locked.dat=", `notes.txt=HOST\bob`, `tool.exe=host\BOB`}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("owners = %q, want %q", got, want)
+	}
+	users := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeFiles, ScanKey: key, Path: "c:/users"})
+	if got, want := owners(users), []string{"alice=", `bob=BUILTIN\Administrators`}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("owners of the folders = %q, want %q", got, want)
+	}
+
+	// One account's files, whatever its case and with or without the
+	// computer before it, and the folders that lead to them: a folder another
+	// account owns is then only a way to them.
+	for _, owner := range []string{"bob", `HOST\Bob`, " BOB "} {
+		roots := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeFiles, ScanKey: key, Owner: owner})
+		assertLevel(t, roots, "C: (2 below, max 0)")
+		folders := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeFiles, ScanKey: key, Path: "c:/users", Owner: owner})
+		assertLevel(t, folders, "bob (2 below, max 0)")
+		files := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeFiles, ScanKey: key, Path: "c:/users/bob", Owner: owner})
+		assertLevel(t, files, "notes.txt [1 file 0 e01]", "tool.exe [1 file 0 e02]")
+	}
+	found := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeFiles, ScanKey: key, Search: "users", Owner: "alice"})
+	if got, want := owners(found), []string{`C:\Users\alice\a.txt=HOST\alice`}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("search with an owner = %q, want %q", got, want)
+	}
+	if none := systemLevel(t, engine, SystemTreeQuery{Kind: SystemTreeFiles, ScanKey: key, Owner: "nobody"}); len(none.Nodes) != 0 {
+		t.Fatalf("files of an unknown account = %v", treeOutline(none))
 	}
 }

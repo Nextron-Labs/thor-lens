@@ -692,6 +692,39 @@ file tree at the image of a process.
 No section applies the saved exclusion filters or the date window: they show
 what the scan logged about the system.
 
+### From one section to another
+
+Two kinds of value lead from a row to the other sections of the same system:
+
+- **An account**, underlined with dots: the **User** of a process, the
+  **Owner** of a file, the account a service or a scheduled task runs as,
+  the user of a connection or a logon session. A click opens a menu of that
+  account's traces (in **Users** and **Logon sessions and profiles**, where
+  the account is the row itself, the icon behind it does): its processes, the files and folders it
+  owns, its network connections, the services that run as it, its scheduled
+  tasks, its logon sessions and profile, and its entry in **Users**; a list
+  is offered when the system has it. Choosing one opens that section and
+  narrows the system to the account: **Account: …** beside the system names
+  it, and its close button shows every account again. While it is set, the
+  process tree keeps the account's processes with the processes that started
+  them, the file tree the files and folders it owns with the folders that
+  lead to them, and each list that names accounts its rows; the other
+  sections show everything. Accounts are compared without the computer or
+  domain THOR writes before a Windows account, so `HOST\wpadmin` and
+  `wpadmin` are one, and whatever their case. `NT AUTHORITY\SYSTEM` and a
+  service's `LocalSystem` are different names and are not matched.
+- **A file path** in a list, with the tree icon behind it: the image of a
+  service, an autorun or a connection's process, a program of the execution
+  list or a firewall rule, a task file, a share, a home directory, a
+  download, a recent file. The icon opens the file tree at that path. When
+  the log names no object there, the tree says so and stays open as far as
+  it reaches. A value that is a command line, or a path with a variable such
+  as `%SystemRoot%`, has no icon.
+
+THOR records the owner of a file, not who created or changed it, so the file
+tree can show what an account owns and not what it wrote. An MFT entry has
+no owner, and neither has a file THOR could not read.
+
 ### Processes
 
 The process tree shows what ran on the system when THOR scanned it and which
@@ -743,6 +776,7 @@ keys that THOR did not log, and the view says so above each tree:
 |--------|---------------|
 | **Name**, **Key or value** | The entry, indented below its parent. The arrow expands and collapses it. A Windows path or key is one entry whatever its casing; a Unix path is not. |
 | **Logged as** | The object types THOR logged for the entry itself, such as `file, MFT entry`. Empty for a folder or key that only leads to logged entries. |
+| **Owner** | In the file tree, the owner THOR recorded for the file or folder; a click leads to [that account's other traces](#from-one-section-to-another). |
 | **Below** | The number of logged paths below the entry. |
 | **Score** | The highest score of the entry's own objects, filled, or, outlined, the highest score below it. |
 

@@ -146,6 +146,16 @@ func TestSystemListsHaveARowForEachObjectWithTheFieldsOfItsType(t *testing.T) {
 	if services.Label != "Services" || services.Columns[0] != (SystemListColumn{ID: "name", Label: "Service", Kind: SystemListText}) || services.Columns[5].Kind != SystemListTime {
 		t.Fatalf("services = %q, columns %+v", services.Label, services.Columns)
 	}
+	// The columns that hold an account or a file path say so.
+	links := map[string]string{}
+	for _, column := range services.Columns {
+		if column.Link != "" {
+			links[column.ID] = column.Link
+		}
+	}
+	if want := map[string]string{"image": SystemListLinkPath, "user": SystemListLinkUser}; !reflect.DeepEqual(links, want) {
+		t.Fatalf("links of the services = %v, want %v", links, want)
+	}
 
 	// One row for each socket, of the event of the process's start; a
 	// listening socket has no peer, and a process without sockets no row.

@@ -20,6 +20,10 @@ const (
 	SystemListText   = "text"
 	SystemListTime   = "time"
 	SystemListNumber = "number"
+
+	// What the value of a list column refers to.
+	SystemListLinkUser = "user"
+	SystemListLinkPath = "path"
 )
 
 // systemListColumn is one column of a list. Its value is the first of paths
@@ -32,6 +36,21 @@ type systemListColumn struct {
 	kind  string
 	paths []string
 	sql   string
+	// link says what the value refers to: an account or a file path
+	// (SystemListLinkUser, SystemListLinkPath). A client offers the way from
+	// such a value to the other sections of the system.
+	link string
+}
+
+// user and path mark a column as a reference.
+func (c systemListColumn) user() systemListColumn {
+	c.link = SystemListLinkUser
+	return c
+}
+
+func (c systemListColumn) path() systemListColumn {
+	c.link = SystemListLinkPath
+	return c
 }
 
 // systemListSpec describes one list of the System view: the objects of some
@@ -98,7 +117,7 @@ var systemLists = []systemListSpec{
 		id: "execution", label: "Program execution", group: systemGroupExecution,
 		types: []string{"amcache entry", "shim cache entry", "process start"},
 		columns: []systemListColumn{
-			sqlColumn("path", "Program", SystemListText, `COALESCE(NULLIF(json_extract_string(raw, '$.file.path'), ''), NULLIF(json_extract_string(raw, '$.path'), ''), NULLIF(json_extract_string(raw, '$.process'), ''), entity)`),
+			sqlColumn("path", "Program", SystemListText, `COALESCE(NULLIF(json_extract_string(raw, '$.file.path'), ''), NULLIF(json_extract_string(raw, '$.path'), ''), NULLIF(json_extract_string(raw, '$.process'), ''), entity)`).path(),
 			sqlColumn("time", "Last seen", SystemListTime, `COALESCE(NULLIF(json_extract_string(raw, '$.first_run'), ''), NULLIF(json_extract_string(raw, '$.timestamp'), ''), json_extract_string(raw, '$.start_times[#-1]'))`),
 			sqlColumn("starts", "Starts", SystemListNumber, `json_array_length(json_extract(raw, '$.start_times'))`),
 			sqlColumn("executed", "Executed", SystemListText, yesNoSQL("$.exec_flag", "yes", "no")),
@@ -112,10 +131,10 @@ var systemLists = []systemListSpec{
 		types: []string{"windows service", "systemd service"},
 		columns: []systemListColumn{
 			sqlColumn("name", "Service", SystemListText, `COALESCE(NULLIF(json_extract_string(raw, '$.key_name'), ''), `+fileNameSQL("$.unit.path")+`)`),
-			textColumn("image", "Image or command", "$.image.path", "$.command"),
+			textColumn("image", "Image or command", "$.image.path", "$.command").path(),
 			textColumn("start", "Start", "$.start_type"),
 			textColumn("kind", "Kind", "$.service_type"),
-			textColumn("user", "Runs as", "$.user", "$.run_as_user"),
+			textColumn("user", "Runs as", "$.user", "$.run_as_user").user(),
 			timeColumn("modified", "Modified", "$.modified"),
 			textColumn("display", "Display name", "$.service_name"),
 			textColumn("key", "Key or unit", "$.key", "$.unit.path"),
@@ -127,11 +146,11 @@ var systemLists = []systemListSpec{
 		columns: []systemListColumn{
 			sqlColumn("name", "Task", SystemListText, `COALESCE(NULLIF(json_extract_string(raw, '$.name'), ''), NULLIF(replace(json_extract_string(raw, '$.path'), chr(0), ''), ''), json_extract_string(raw, '$.schedule'))`),
 			textColumn("command", "Command", "$.commands[0]", "$.command"),
-			textColumn("user", "User", "$.user"),
+			textColumn("user", "User", "$.user").user(),
 			sqlColumn("enabled", "Enabled", SystemListText, yesNoSQL("$.enabled", "yes", "no")),
 			timeColumn("last_run", "Last run", "$.last_run"),
 			timeColumn("next_run", "Next run", "$.next_run"),
-			sqlColumn("file", "Task file", SystemListText, `CASE WHEN LOWER(object_type) = 'scheduled task' THEN json_extract_string(raw, '$.path') END`),
+			sqlColumn("file", "Task file", SystemListText, `CASE WHEN LOWER(object_type) = 'scheduled task' THEN json_extract_string(raw, '$.path') END`).path(),
 		},
 	},
 	{
@@ -140,7 +159,7 @@ var systemLists = []systemListSpec{
 		columns: []systemListColumn{
 			textColumn("entry", "Entry", "$.entry", "$.caption", "$.event_consumer_name", "$.key"),
 			textColumn("command", "Command", "$.launch_string", "$.command", "$.event_filter"),
-			textColumn("image", "Image", "$.image.path"),
+			textColumn("image", "Image", "$.image.path").path(),
 			textColumn("location", "Location", "$.location", "$.event_filter_name"),
 			textColumn("kind", "Kind", "$.autorun_type", "$.filter_type"),
 		},
@@ -157,8 +176,8 @@ var systemLists = []systemListSpec{
 			sqlColumn("remote", "Remote", SystemListText, `CASE WHEN UPPER(json_extract_string(c, '$.status')) <> 'LISTEN' AND COALESCE(json_extract_string(c, '$.remote_ip'), '') NOT IN ('', '0.0.0.0', '::', '*')
 			     THEN concat_ws(':', json_extract_string(c, '$.remote_ip'), NULLIF(json_extract_string(c, '$.remote_port'), '0')) END`),
 			sqlColumn("protocol", "Protocol", SystemListText, `UPPER(json_extract_string(c, '$.protocol'))`),
-			textColumn("user", "User", "$.owner"),
-			textColumn("image", "Image", "$.image.path"),
+			textColumn("user", "User", "$.owner").user(),
+			textColumn("image", "Image", "$.image.path").path(),
 		},
 	},
 	{
@@ -173,7 +192,7 @@ var systemLists = []systemListSpec{
 			sqlColumn("local_ports", "Local ports", SystemListText, joinedSQL("$.local_ports")),
 			sqlColumn("remote_ports", "Remote ports", SystemListText, joinedSQL("$.remote_ports")),
 			sqlColumn("remote_ips", "Remote addresses", SystemListText, joinedSQL("$.remote_ips")),
-			textColumn("program", "Program", "$.path"),
+			textColumn("program", "Program", "$.path").path(),
 		},
 	},
 	{
@@ -181,7 +200,7 @@ var systemLists = []systemListSpec{
 		types: []string{"network share"},
 		columns: []systemListColumn{
 			textColumn("name", "Share", "$.name"),
-			textColumn("path", "Path", "$.path"),
+			textColumn("path", "Path", "$.path").path(),
 		},
 	},
 	{
@@ -196,14 +215,14 @@ var systemLists = []systemListSpec{
 		id: "users", label: "Users", group: systemGroupAccounts,
 		types: []string{"windows user", "unix user"},
 		columns: []systemListColumn{
-			textColumn("user", "User", "$.user", "$.name"),
+			textColumn("user", "User", "$.user", "$.name").user(),
 			textColumn("full_name", "Full name", "$.full_name"),
 			sqlColumn("admin", "Administrator", SystemListText, yesNoSQL("$.is_admin", "yes", "no")),
 			sqlColumn("active", "Active", SystemListText, yesNoSQL("$.active", "yes", "no")),
 			timeColumn("last_logon", "Last logon", "$.last_logon"),
 			numberColumn("logons", "Logons", "$.num_logons"),
 			numberColumn("uid", "UID", "$.uid"),
-			textColumn("home", "Home", "$.home"),
+			textColumn("home", "Home", "$.home").path(),
 			textColumn("shell", "Shell", "$.shell"),
 			textColumn("comment", "Comment", "$.comment"),
 		},
@@ -212,7 +231,7 @@ var systemLists = []systemListSpec{
 		id: "sessions", label: "Logon sessions and profiles", group: systemGroupAccounts,
 		types: []string{"lsa session", "logged in user", "user profile"},
 		columns: []systemListColumn{
-			textColumn("user", "User", "$.user"),
+			textColumn("user", "User", "$.user").user(),
 			textColumn("session", "Session", "$.session_type"),
 			timeColumn("logon", "Logon or profile created", "$.logon_time", "$.created"),
 			timeColumn("modified", "Profile modified", "$.modified"),
@@ -236,7 +255,7 @@ var systemLists = []systemListSpec{
 			textColumn("url", "URL", "$.url"),
 			timeColumn("time", "Time", "$.time"),
 			textColumn("title", "Page title", "$.title"),
-			textColumn("file", "Downloaded to", "$.file.path"),
+			textColumn("file", "Downloaded to", "$.file.path").path(),
 		},
 	},
 	{
@@ -248,7 +267,7 @@ var systemLists = []systemListSpec{
 			sqlColumn("path", "Path", SystemListText, `CASE WHEN LOWER(object_type) = 'shellbag entry'
 			     THEN COALESCE(NULLIF(replace(regexp_extract(json_extract_string(raw, '$.path'), '[A-Za-z]:\\.*'), '\\', '\'), ''),
 			                   NULLIF(json_extract_string(raw, '$.path'), ''), json_extract_string(raw, '$.name'))
-			     ELSE json_extract_string(raw, '$.path') END`),
+			     ELSE json_extract_string(raw, '$.path') END`).path(),
 			timeColumn("accessed", "Last access", "$.last_access", "$.date_access"),
 			numberColumn("count", "Accesses", "$.access_count"),
 			sqlColumn("pinned", "Pinned", SystemListText, yesNoSQL("$.pinned", "yes", "no")),
@@ -260,7 +279,7 @@ var systemLists = []systemListSpec{
 		columns: []systemListColumn{
 			textColumn("name", "Name", "$.name"),
 			textColumn("state", "State or program type", "$.load_state", "$.program_type"),
-			textColumn("file", "File or attach target", "$.file.path", "$.attach_target"),
+			textColumn("file", "File or attach target", "$.file.path", "$.attach_target").path(),
 			numberColumn("size", "Size", "$.size"),
 			timeColumn("loaded", "Loaded", "$.load_time"),
 			textColumn("version", "Version or tag", "$.version", "$.tag"),
@@ -390,6 +409,9 @@ type SystemListColumn struct {
 	Label string `json:"label"`
 	// Kind is text, time or number.
 	Kind string `json:"kind"`
+	// Link is user or path for a column whose value is an account or a file
+	// path, which lead to the other sections of the system.
+	Link string `json:"link,omitempty"`
 }
 
 // SystemListRow is one object of a list. Cells holds the values of the
@@ -477,7 +499,7 @@ func (e *DuckDBEngine) GetSystemListContext(ctx context.Context, scanKey, listID
 
 	list := &SystemList{ID: spec.id, Label: spec.label, Rows: make([]SystemListRow, 0)}
 	for _, column := range spec.columns {
-		list.Columns = append(list.Columns, SystemListColumn{ID: column.id, Label: column.label, Kind: column.kind})
+		list.Columns = append(list.Columns, SystemListColumn{ID: column.id, Label: column.label, Kind: column.kind, Link: column.link})
 	}
 	for rows.Next() {
 		row := SystemListRow{Cells: make([]*string, len(spec.columns))}
