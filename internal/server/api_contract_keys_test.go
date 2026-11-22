@@ -73,6 +73,11 @@ func TestAPIContractKeysMatchTheGoEncoding(t *testing.T) {
 		"SystemListResponse":     encodedKeys(t, systemListResponse{}),
 		"SystemListColumn":       encodedKeys(t, storage.SystemListColumn{}),
 		"SystemListRow":          encodedKeys(t, storage.SystemListRow{}),
+		// GET /api/muted-reasons and GET /api/reason-rules.
+		"MutedReasonsResponse": encodedKeys(t, mutedReasonsResponse{}),
+		"MutedReason":          encodedKeys(t, storage.MutedReason{}),
+		"ReasonRulesResponse":  encodedKeys(t, reasonRulesResponse{}),
+		"ReasonRule":           encodedKeys(t, reasonRuleDTO{}),
 		// GET /api/event/{id}/investigation.
 		"EventInvestigation":          encodedKeys(t, eventInvestigationResponse{}),
 		"EventInvestigationDimension": encodedKeys(t, eventInvestigationDimension{}),

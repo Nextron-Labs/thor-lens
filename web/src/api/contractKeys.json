@@ -153,6 +153,7 @@
     "source_line",
     "tag_details",
     "tags",
+    "thor_score",
     "time_basis",
     "time_kind",
     "title",
@@ -284,6 +285,33 @@
     "tool_count",
     "transport",
     "version"
+  ],
+  "MutedReason": [
+    "created_at",
+    "id",
+    "kind",
+    "name"
+  ],
+  "MutedReasonsResponse": [
+    "paused",
+    "reasons"
+  ],
+  "ReasonRule": [
+    "events",
+    "hosts",
+    "kind",
+    "max_score",
+    "muted_id",
+    "name",
+    "objects"
+  ],
+  "ReasonRulesResponse": [
+    "muted_max_score",
+    "rules",
+    "scored_objects",
+    "thor_scored_objects",
+    "total",
+    "truncated"
   ],
   "NetworkIngestResponse": [
     "accepting",

@@ -64,6 +64,13 @@ func newCaseRuntime(cfg Config, caseDir string) (*caseRuntime, error) {
 		_ = queryEngine.Close()
 		return nil, fmt.Errorf("failed to initialize annotations store: %w", err)
 	}
+	// The scores of the case leave out its muted reasons from the first
+	// query on.
+	if err := applyMutedReasons(context.Background(), queryEngine, annotations); err != nil {
+		_ = annotations.Close()
+		_ = queryEngine.Close()
+		return nil, fmt.Errorf("failed to apply the muted reasons: %w", err)
+	}
 	activationID, err := mcpprotocol.NewCaseActivationID()
 	if err != nil {
 		_ = annotations.Close()
@@ -320,6 +327,12 @@ func newCaseAPIHandler(api *APIHandler, agentsAvailable bool) http.Handler {
 	// registerCaseAPIRoutes lists it as well, so that another method still
 	// answers 405.
 	caseMux.HandleFunc("GET /api/case-events/export", api.HandleCaseEventsExport)
+	// A change of the muted reasons changes the scores of the case, which is
+	// a publication: it waits for the leases of the other requests, so it
+	// cannot hold one itself.
+	caseMux.HandleFunc("POST /api/muted-reasons", api.HandleAddMutedReason)
+	caseMux.HandleFunc("DELETE /api/muted-reasons/{id}", api.HandleRemoveMutedReason)
+	caseMux.HandleFunc("PUT /api/muted-reasons/paused", api.HandleSetMutedReasonsPaused)
 	caseMux.Handle("/", querySnapshotAPI)
 	return caseMux
 }
@@ -417,6 +430,8 @@ func registerCaseAPIRoutes(mux *http.ServeMux, api *APIHandler, agentsAvailable 
 	mux.HandleFunc("POST /api/export/query", api.HandleExportQuery)
 
 	// Exclusion filters.
+	mux.HandleFunc("GET /api/muted-reasons", api.HandleGetMutedReasons)
+	mux.HandleFunc("GET /api/reason-rules", api.HandleReasonRules)
 	mux.HandleFunc("GET /api/exclusion-filters", api.HandleGetExclusionFilters)
 	mux.HandleFunc("POST /api/exclusion-filters", api.HandleAddExclusionFilter)
 	mux.HandleFunc("DELETE /api/exclusion-filters/{id}", api.HandleRemoveExclusionFilter)

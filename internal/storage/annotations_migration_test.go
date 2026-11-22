@@ -845,6 +845,13 @@ func TestAnnotationsStoreLeavesCurrentUnversionedDatabaseRows(t *testing.T) {
 		t.Fatalf("tag_merges after the first opening = %q (found %v), want an empty table", merges, found)
 	}
 	delete(after, "tag_merges")
+	// Version 5 added the muted reasons and the case settings.
+	for _, table := range []string{"muted_reasons", "case_settings"} {
+		if rows, found := after[table]; !found || len(rows) != 0 {
+			t.Fatalf("%s after the first opening = %q (found %v), want an empty table", table, rows, found)
+		}
+		delete(after, table)
+	}
 	for _, dump := range []map[string][]string{before, after} {
 		// A versioned store records its schema version on this first opening.
 		delete(dump, "pragma user_version")
@@ -853,6 +860,10 @@ func TestAnnotationsStoreLeavesCurrentUnversionedDatabaseRows(t *testing.T) {
 				strings.HasPrefix(entry, `[]interface {}{"table", "comments", `) ||
 				strings.HasPrefix(entry, `[]interface {}{"table", "exclusion_filters", `) ||
 				strings.HasPrefix(entry, `[]interface {}{"table", "tag_merges", `) ||
+				strings.HasPrefix(entry, `[]interface {}{"table", "muted_reasons", `) ||
+				strings.HasPrefix(entry, `[]interface {}{"table", "case_settings", `) ||
+				strings.Contains(entry, "sqlite_autoindex_muted_reasons") ||
+				strings.Contains(entry, "sqlite_autoindex_case_settings") ||
 				strings.Contains(entry, "idx_comments_live")
 		})
 		slices.Sort(dump["sqlite_sequence"])

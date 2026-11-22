@@ -55,6 +55,7 @@ export function SystemView({
   focusEventId,
   reveal,
   visit = 0,
+  scoreRevision = 0,
   standardLog = false,
   onShowPath,
   onSelectProcess,
@@ -75,6 +76,9 @@ export function SystemView({
   // view is shown, and each visit lists the systems and their sections
   // again: a receiver adds scans to an open case.
   visit?: number;
+  // Counts the changes of the case's muted rules: the scores changed, so the
+  // systems and the shown section are read again.
+  scoreRevision?: number;
   standardLog?: boolean;
   // A file path was chosen in a list: the file tree is to show it.
   onShowPath?: (displayPath: string) => void;
@@ -116,7 +120,7 @@ export function SystemView({
         }));
       });
     return () => controller.abort();
-  }, [visit]);
+  }, [visit, scoreRevision]);
 
   const systems = systemsState.status === 'ready' ? systemsState.systems : null;
   const system = systems?.find((candidate) => candidate.key === systemKey) ?? systems?.[0] ?? null;
@@ -178,6 +182,7 @@ export function SystemView({
   } else if (section === 'processes') {
     body = (
       <ProcessesView
+        key={`processes:${scoreRevision}`}
         systemKey={system.key}
         scanEventId={system.process_event_id ?? null}
         focusEventId={focusEventId}
@@ -193,7 +198,7 @@ export function SystemView({
   } else if (section === 'files' || section === 'registry') {
     body = (
       <SystemPathTree
-        key={`${section}:${system.key}:${section === 'files' ? user ?? '' : ''}`}
+        key={`${section}:${system.key}:${section === 'files' ? user ?? '' : ''}:${scoreRevision}`}
         kind={section}
         system={system.key}
         reveal={reveal}
@@ -209,7 +214,7 @@ export function SystemView({
   } else {
     body = (
       <SystemList
-        key={`${section}:${system.key}`}
+        key={`${section}:${system.key}:${scoreRevision}`}
         system={system.key}
         list={section}
         label={shown?.label ?? section}

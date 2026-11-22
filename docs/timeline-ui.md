@@ -662,6 +662,67 @@ itself:
 
 A list holds at most 500 entries and says so when it was cut.
 
+## Muted rules
+
+Some rules only make noise in a case: a Sigma rule that matches thousands of
+ordinary files of one system, or a heuristic that every process of it trips.
+They fill the views with scores that mean nothing there and hide the
+findings that do. Such a rule can be **muted** for the case.
+
+A muted rule stays on every event that carries it, and no row disappears.
+Its score no longer counts:
+
+- An event whose only reason is muted has no score. It keeps its row in the
+  Timeline and its place in the process tree, the file tree and the lists.
+- An event with other reasons keeps the score they give, by THOR's rule for
+  several reasons: the highest counts in full, each further one with half
+  the weight of the one before. So 77 from a YARA rule with 70 and a muted
+  Sigma rule with 50 becomes 70.
+- The details of such an event show **THOR 77** beside its score, and the
+  **Reasons** tab shows the muted finding greyed, with its score struck
+  through.
+
+This holds wherever a score is shown or used: the Timeline with its
+histogram, minimum score and score order, the Case view and its export, the
+System view, and what MCP clients and AI agents read. The **Level** column
+keeps the level THOR logged.
+
+A rule is its kind, such as "Sigma Rule" or "YARA Rule", with its name. A
+reason without a rule, such as an internal heuristic of THOR, is named by
+its summary, for example "PE-Sieve found process with implanted section".
+
+**To mute a rule**, open an event that carries it and choose **Mute this
+rule** on the finding in the **Reasons** tab; **Unmute** there lets it count
+again. Or open the list: **Muted rules** in the status bar at the bottom of
+the window, which also says how many rules are muted. The list shows
+
+- the muted rules, each with the objects and rows it reaches and **Unmute**,
+  and how many of the objects THOR scored have no score now, with the
+  highest score left out;
+- **Rules of this case**: every rule and heuristic that gave an event a
+  score, the one that reaches most objects first, with its rows, its highest
+  score and, in a case of several hosts, its hosts. This is where the noise
+  of a case shows: in an audit trail of one Windows host two Sigma rules
+  with the score 50 gave about 2,300 of the 3,600 scored objects. **Mute**
+  takes a rule out of the scores at once;
+- **Apply the muted rules**: switched off, every view shows THOR's own
+  scores again and the list is kept.
+
+The list belongs to the case and is kept with its annotations. The views of
+this window read their scores again after a change; another window shows the
+new scores with its next query, for example after **Refresh** in the
+Timeline.
+
+In an audit trail THOR Lens derives the score of an event from its reasons,
+so the score without a muted rule is exactly what the rest gives. A standard
+log holds THOR's own total and does not list every reason of an event; there
+an event whose listed reasons do not explain its score keeps it until every
+one of them is muted.
+
+Muted rules differ from the saved [exclusions](#filters): an exclusion hides
+every row that contains a text, with whatever else THOR found on it, and only
+in the Timeline and the Case view.
+
 ## System
 
 The **System** view shows one system of the case, section by section: three
@@ -690,7 +751,8 @@ expanded down to it. It is offered for the events that have such a place.
 file tree at the image of a process.
 
 No section applies the saved exclusion filters or the date window: they show
-what the scan logged about the system.
+what the scan logged about the system. [Muted rules](#muted-rules) apply:
+the scores of the trees and lists leave them out.
 
 ### Minimum score
 

@@ -1003,6 +1003,17 @@ export function DetailPane({
                   {Math.round(event.score)}
                 </Badge>
               )}
+              {event.thor_score !== undefined && (
+                <Badge
+                  size="sm"
+                  variant="outline"
+                  color="gray"
+                  tt="none"
+                  title={`THOR gave this event the score ${Math.round(event.thor_score)}. A muted rule of this case does not count: see the Reasons tab.`}
+                >
+                  {`THOR ${Math.round(event.thor_score)}`}
+                </Badge>
+              )}
               {event.record_kind === 'message' && (
                 <Badge size="sm" variant="light" color="gray" tt="none">
                   Scan activity

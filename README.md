@@ -1703,6 +1703,7 @@ The local HTTP API has these route groups; the web UI uses most of them:
 | Case disposition | `PUT/DELETE /api/event/{id}/case-disposition` (an analyst's verdict on the event's source record; see below) |
 | Case dispositions | `POST /api/case-dispositions` (several verdicts, restores or an Undo in one request; see below) |
 | Selections | `GET/POST /api/selections`, `GET/POST /api/selections/{id}/events`, `DELETE /api/selections/{id}/events/{eventId}` |
+| Muted rules | `GET /api/muted-reasons` (`{reasons: [{id, kind, name, created_at}], paused}`), `POST /api/muted-reasons` (`{kind, name}`), `DELETE /api/muted-reasons/{id}`, `PUT /api/muted-reasons/paused` (`{paused}`), each answering the list; `GET /api/reason-rules` (the rules and heuristics that gave events a score, the one that reaches most objects first: `rules` with `events`, `objects`, `hosts`, `max_score` and `muted_id`, and `thor_scored_objects`, `scored_objects`, `muted_max_score`); see below |
 | Exclusions | `GET/POST /api/exclusion-filters`, `DELETE /api/exclusion-filters/{id}`; read-only counts: `GET /api/exclusion-filters/preview?pattern=...` (the rows one pattern would hide) and `GET /api/exclusion-filters/hidden` (the rows the saved filters hide together) |
 | Exports | `GET /api/case-events/export` with `format=csv` or `format=html` (the default); `POST /api/export/selection/{id}` and `POST /api/export/query` are not implemented and answer `501` |
 | Config | `GET/POST /api/config` |
@@ -2048,6 +2049,23 @@ unknown merge or one already undone, and an Undo after a merged tag was
 removed or its run undone answers `409`. `case:not-relevant` cannot be merged. The merge record
 is schema version 4 of `annotations.sqlite`, which opening a case writes; a
 build that supports only version 3 then refuses the case.
+
+A muted rule (`POST /api/muted-reasons`) stays on every event that carries
+it and no longer counts towards its score: every `score` the API, the export
+and the MCP tools return is the score of the reasons that are left, and `0`
+for an event whose reasons are all muted. `kind` is the `signature.kind` of a
+reason and `name` its `signature.rule_name`, or its `summary` when it has no
+rule name. `GET /api/event/{id}` adds `thor_score`, the score THOR gave the
+event, when a muted rule changed it. A change of the list changes the scores
+of the whole case: its answer carries the next `X-THOR-Lens-Data-Version`, as
+a publication of the receiver does, and a request that names the earlier
+version answers `409`. `PUT /api/muted-reasons/paused` with `{"paused": true}`
+shows THOR's scores again and keeps the list. `POST` answers `400` for a name
+that is empty, longer than 1,000 bytes or holds control characters, and
+`DELETE` `404` for an ID that is not on the list. The list is schema version 5
+of `annotations.sqlite`, which opening a case writes; a build that supports
+only version 4 then refuses the case. See
+[Muted rules](docs/timeline-ui.md#muted-rules).
 
 The web UI polls the case summaries, so they leave out lists that can be large.
 In a received case, `ingestion.scans` and `ingestion.sources` hold one entry per

@@ -38,6 +38,8 @@ import type {
   TagOriginCounts,
   CaseRemovalPreview,
   IngestScanRemovalResult,
+  MutedReasonsResponse,
+  ReasonRulesResponse,
 } from './types';
 
 const API_BASE = '/api';
@@ -982,6 +984,40 @@ export async function removeExclusionFilter(id: number): Promise<void> {
   await fetchOK(`${API_BASE}/exclusion-filters/${id}`, {
     method: 'DELETE',
   });
+}
+
+// The rules the case leaves out of its scores.
+export async function getMutedReasons(signal?: AbortSignal): Promise<MutedReasonsResponse> {
+  return fetchJSON<MutedReasonsResponse>(`${API_BASE}/muted-reasons`, { signal, cache: 'no-store' });
+}
+
+// Mutes a rule: the events keep it, and it no longer counts towards their
+// score. Every change of the list answers with the list.
+export async function addMutedReason(kind: string, name: string): Promise<MutedReasonsResponse> {
+  return fetchJSON<MutedReasonsResponse>(`${API_BASE}/muted-reasons`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ kind, name }),
+  });
+}
+
+export async function removeMutedReason(id: number): Promise<MutedReasonsResponse> {
+  return fetchJSON<MutedReasonsResponse>(`${API_BASE}/muted-reasons/${id}`, { method: 'DELETE' });
+}
+
+// Shows THOR's own scores while the list is kept, or applies it again.
+export async function setMutedReasonsPaused(paused: boolean): Promise<MutedReasonsResponse> {
+  return fetchJSON<MutedReasonsResponse>(`${API_BASE}/muted-reasons/paused`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ paused }),
+  });
+}
+
+// The rules and heuristics that gave events a score, the one that reaches
+// most objects first.
+export async function getReasonRules(signal?: AbortSignal): Promise<ReasonRulesResponse> {
+  return fetchJSON<ReasonRulesResponse>(`${API_BASE}/reason-rules`, { signal, cache: 'no-store' });
 }
 
 // The rows the pattern would hide as an exclusion filter; nothing is saved.

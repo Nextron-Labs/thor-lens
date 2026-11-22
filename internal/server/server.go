@@ -342,6 +342,9 @@ func run(ctx context.Context, cfg Config) error {
 			return fmt.Errorf("failed to initialize annotations store: %w", err)
 		}
 		defer annotations.Close()
+		if err := applyMutedReasons(context.Background(), queryEngine, annotations); err != nil {
+			return fmt.Errorf("failed to apply the muted reasons: %w", err)
+		}
 		return mcp.RunStdio(queryEngine, annotations, cfg.CaseDir)
 	}
 

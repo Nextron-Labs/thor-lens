@@ -462,6 +462,17 @@ Example client configuration:
   source record may appear in several event rows when it has several relevant
   timestamps.
 
+### Scores and muted rules
+
+An analyst can mute a rule or heuristic of THOR for a case in the web
+interface (see [Muted rules](timeline-ui.md#muted-rules)). Every `score` a
+tool returns, and every `min_score`, `max_score` and score order a tool
+applies, is then the score of the reasons that are left: an event whose
+reasons are all muted has the score 0 and is still returned by a search that
+finds it. The reasons of an event are returned as THOR wrote them.
+`get_event` adds `thor_score`, the score THOR gave the event, when a muted
+rule changed it. No tool reads or changes the list of muted rules.
+
 ### Tool annotations
 
 `tools/list` gives every tool the four MCP hints of its class, so a client

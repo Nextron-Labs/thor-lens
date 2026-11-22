@@ -29,6 +29,8 @@ export type {
 } from './useTimelineFilters';
 
 export interface AppStateOptions {
+  // Counts the changes of the case's muted rules, which change its scores.
+  scoreRevision?: number;
   // The active case's directory name. It is known before /api/meta answers.
   caseName: string;
   // False while the Case, Agents or Operations view replaces the Timeline.
@@ -41,7 +43,7 @@ export interface AppStateOptions {
 // Each hook reads what the hooks before it return. The facet counts come
 // first because the case load fills them. React runs the effects in this
 // order, so the case load's requests go out before the Timeline's queries.
-export function useAppState({ caseName, timelineActive, initialFilters }: AppStateOptions) {
+export function useAppState({ caseName, timelineActive, initialFilters, scoreRevision = 0 }: AppStateOptions) {
   const {
     objectTypeCounts,
     objectTypeCountsReady,
@@ -174,6 +176,7 @@ export function useAppState({ caseName, timelineActive, initialFilters }: AppSta
     timelineShownRef,
   } = useLiveCaseRefresh({
     timelineActive,
+    scoreRevision,
     metaRef,
     knownTagCountsRef,
     loadFilteredCounts,

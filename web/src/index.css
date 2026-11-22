@@ -1068,6 +1068,11 @@ button.process-view-open:disabled {
   contain-intrinsic-size: auto 190px;
 }
 
+.reason-card-muted .reason-rule-name,
+.reason-card-muted .reason-primary-description {
+  color: var(--mantine-color-dark-2);
+}
+
 .reason-rule-name {
   color: var(--mantine-color-forensicGreen-2);
   font-family: var(--mantine-font-family-monospace);

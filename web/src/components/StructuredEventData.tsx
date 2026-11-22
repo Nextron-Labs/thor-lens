@@ -4,6 +4,7 @@ import {
   Alert,
   Badge,
   Box,
+  Button,
   Group,
   Loader,
   Stack,
@@ -23,9 +24,11 @@ import {
   IconInfoCircle,
   IconListDetails,
   IconLink,
+  IconVolumeOff,
 } from '@tabler/icons-react';
 import type { ReferenceTargetMatch } from '../api/types';
 import { useReferenceResolution } from '../hooks/useReferenceResolution';
+import { reasonIdentity, useMutedReasonsControl, type ReasonIdentity } from '../utils/mutedReasons';
 import { getComparisonHostnameColor, getObjectTypeColor } from '../theme';
 import { formatEventTime, formatUtcDateTime, getEventTimeState } from '../utils/eventTime';
 import {
@@ -987,6 +990,63 @@ function descriptionFromSummary(
   return undefined;
 }
 
+// Mutes the rule of a reason for the whole case, or lets it count again. A
+// muted rule stays on every event that carries it; its score no longer
+// counts. Without the case's list (MutedReasonsContext) there is no control.
+function ReasonMute({ identity }: { identity: ReasonIdentity | null }) {
+  const control = useMutedReasonsControl();
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  if (!control || !identity) return null;
+  const muted = control.find(identity);
+  const run = async (change: () => Promise<void>) => {
+    setBusy(true);
+    setFailure(null);
+    try {
+      await change();
+    } catch (error) {
+      setFailure(error instanceof Error ? error.message : 'The list of muted rules could not be changed');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Box mt={6}>
+      {muted ? (
+        <Group gap={6} wrap="wrap">
+          <Badge size="xs" variant="light" color="gray" tt="none">
+            {control.paused ? 'Muted, paused' : 'Muted'}
+          </Badge>
+          <Text size="xs" c="dimmed">
+            {control.paused
+              ? 'The list of muted rules is paused: this rule counts.'
+              : 'This rule does not count towards the scores of this case.'}
+          </Text>
+          <Button size="compact-xs" variant="subtle" color="gray" loading={busy} onClick={() => void run(() => control.unmute(muted))}>
+            Unmute
+          </Button>
+          <Button size="compact-xs" variant="subtle" color="gray" onClick={control.openList}>
+            Muted rules…
+          </Button>
+        </Group>
+      ) : (
+        <Button
+          size="compact-xs"
+          variant="subtle"
+          color="gray"
+          leftSection={<IconVolumeOff size={13} />}
+          title="Leave this rule out of the scores of the whole case. Every event keeps it, and no row disappears."
+          loading={busy}
+          onClick={() => void run(() => control.mute(identity))}
+        >
+          Mute this rule
+        </Button>
+      )}
+      {failure ? <Text size="xs" c="red" role="alert" mt={4}>{failure}</Text> : null}
+    </Box>
+  );
+}
+
 function ReasonCard({
   reason,
   index,
@@ -994,6 +1054,10 @@ function ReasonCard({
   reason: StructuredRecord;
   index: number;
 }) {
+  const identity = reasonIdentity(reason);
+  const control = useMutedReasonsControl();
+  // Muted and applied: the score of this reason does not count.
+  const silenced = Boolean(control && identity && !control.paused && control.find(identity));
   const {
     scalars: reasonFields,
     values,
@@ -1034,8 +1098,8 @@ function ReasonCard({
 
   return (
     <EvidenceCard
-      className="reason-card"
-      accent={validScore ? getThorScoreColor(score, 'css') : 'var(--mantine-color-dark-4)'}
+      className={silenced ? 'reason-card reason-card-muted' : 'reason-card'}
+      accent={validScore && !silenced ? getThorScoreColor(score, 'css') : 'var(--mantine-color-dark-4)'}
       eyebrow={`Finding ${index + 1}`}
       aside={
         validScore ? (
@@ -1043,8 +1107,10 @@ function ReasonCard({
             size="lg"
             variant="filled"
             className="reason-score"
-            aria-label={`Score ${Math.round(score)}`}
-            style={{ backgroundColor: getThorScoreColor(score, 'css'), color: '#000' }}
+            aria-label={silenced ? `Score ${Math.round(score)}, muted` : `Score ${Math.round(score)}`}
+            style={silenced
+              ? { backgroundColor: 'var(--mantine-color-dark-4)', color: 'var(--mantine-color-dark-1)', textDecoration: 'line-through' }
+              : { backgroundColor: getThorScoreColor(score, 'css'), color: '#000' }}
           >
             {Math.round(score)}
           </Badge>
@@ -1079,6 +1145,7 @@ function ReasonCard({
           {scalarText(description)}
         </Text>
       ) : null}
+      <ReasonMute identity={identity} />
     </EvidenceCard>
   );
 }

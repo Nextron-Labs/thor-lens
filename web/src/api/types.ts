@@ -605,6 +605,9 @@ export interface EventSummary {
 // Full event detail
 export interface EventDetail extends EventSummary {
   object_id: string;
+  // The score THOR gave the event, present when a muted rule took part of
+  // it away: score is then what the other reasons give.
+  thor_score?: number;
   // Absent when the record has no such section.
   raw_object?: string;
   raw_reasons?: string;
@@ -1372,4 +1375,49 @@ export interface ScenarioSaveResult {
   status: string;
   hash?: string;
   backup?: { path: string; kept: number };
+}
+
+// A rule or heuristic of THOR that the case leaves out of its scores. The
+// events that carry it keep it; it no longer counts towards their score.
+export interface MutedReason {
+  id: number;
+  // Such as "Sigma Rule" or "Internal Heuristic".
+  kind: string;
+  // The name of the rule, or the summary of a reason that has no rule.
+  name: string;
+  created_at: string;
+}
+
+// GET /api/muted-reasons, and the answer to every change of the list.
+export interface MutedReasonsResponse {
+  reasons: MutedReason[];
+  // The case shows THOR's own scores while it keeps the list.
+  paused: boolean;
+}
+
+// One rule or heuristic that gave events of the case a score.
+export interface ReasonRule {
+  kind: string;
+  name: string;
+  // The timeline rows, objects and hosts that carry it, and its highest
+  // score.
+  events: number;
+  objects: number;
+  hosts: number;
+  max_score: number;
+  // Its ID on the list of muted reasons; absent for a rule that counts.
+  muted_id?: number;
+}
+
+// GET /api/reason-rules: where the scores of the case come from.
+export interface ReasonRulesResponse {
+  // The rules that reach most objects, and every muted one.
+  rules: ReasonRule[];
+  total: number;
+  truncated: boolean;
+  // The objects THOR gave a score, the objects that have one without the
+  // muted rules, and the highest score of THOR among the events without one.
+  thor_scored_objects: number;
+  scored_objects: number;
+  muted_max_score: number;
 }

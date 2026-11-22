@@ -20,6 +20,9 @@ import { TextSelectionMenu } from './components/TextSelectionMenu';
 import { EventContextMenu } from './components/EventContextMenu';
 import { AgentManagementPage } from './components/AgentManagementPage';
 import { EventInvestigationModal } from './components/EventInvestigationModal';
+import { MutedRulesDialog } from './components/MutedRulesDialog';
+import { useMutedReasons } from './hooks/useMutedReasons';
+import { MutedReasonsContext, type MutedReasonsControl } from './utils/mutedReasons';
 import { CaseView, type CaseRunFilter } from './components/CaseView';
 import { CompactDetailDrawer } from './components/CompactDetailDrawer';
 import { CaseWarnings } from './components/CaseWarnings';
@@ -269,6 +272,9 @@ function App({
   const [exclusionRequest, setExclusionRequest] = useState<ExclusionRequest | null>(null);
   const [undoNotice, setUndoNotice] = useState<UndoNotice | null>(null);
   const [caseRefreshVersion, setCaseRefreshVersion] = useState(0);
+  // The rules the case leaves out of its scores, and their dialog.
+  const mutedReasons = useMutedReasons();
+  const [mutedRulesOpen, setMutedRulesOpen] = useState(false);
   const [importWarningDismissed, setImportWarningDismissed] = useState(false);
   const [ingestionWarningDismissed, setIngestionWarningDismissed] = useState(false);
   const [mcpInfo, setMCPInfo] = useState<MCPInfo | undefined>();
@@ -380,6 +386,7 @@ function App({
   } = useAppState({
     caseName: activeCaseName,
     timelineActive: timelineShown,
+    scoreRevision: mutedReasons.revision,
     initialFilters: initialUrlState && {
       filters: initialUrlState.filters,
       forceIncludeOutliers: initialUrlState.fullCase,
@@ -875,6 +882,44 @@ function App({
       return undefined;
     }
   }, [refreshInspectedEvent, showEventDetail]);
+
+  // A change of the muted rules changes the scores of the whole case. The
+  // Timeline reruns its queries and the System view reads its sections again
+  // (both by mutedReasons.revision); the Case view and the shown details are
+  // read again here.
+  const inspectedEventId = inspectedEvent?.event_id;
+  const {
+    reasons: mutedList,
+    paused: mutedPaused,
+    find: findMuted,
+    mute: muteReason,
+    unmute: unmuteReason,
+    setPaused: setMutedPaused,
+  } = mutedReasons;
+  const mutedReasonsControl = useMemo<MutedReasonsControl>(() => {
+    const afterChange = () => {
+      setCaseRefreshVersion((version) => version + 1);
+      if (inspectedEventId) void refreshAnnotatedEvent(inspectedEventId);
+    };
+    return {
+      reasons: mutedList,
+      paused: mutedPaused,
+      find: findMuted,
+      mute: async (identity) => {
+        await muteReason(identity);
+        afterChange();
+      },
+      unmute: async (reason) => {
+        await unmuteReason(reason);
+        afterChange();
+      },
+      setPaused: async (paused) => {
+        await setMutedPaused(paused);
+        afterChange();
+      },
+      openList: () => setMutedRulesOpen(true),
+    };
+  }, [findMuted, inspectedEventId, muteReason, mutedList, mutedPaused, refreshAnnotatedEvent, setMutedPaused, unmuteReason]);
 
   const handleToggleBookmark = useCallback(async () => {
     const change = await toggleBookmark().catch((error: unknown) => {
@@ -1804,6 +1849,8 @@ function App({
     onRemoveExclusionFilter: (id) => void handleRemoveExclusion(id),
     onClearAllTags: () => void handleClearAllTags(),
     onDismissUndo: () => setUndoNotice(null),
+    mutedRules: { count: mutedReasons.reasons.length, paused: mutedReasons.paused },
+    onOpenMutedRules: () => setMutedRulesOpen(true),
   };
 
   const detailsShown = timelineShown || caseShown || systemShown;
@@ -1887,6 +1934,7 @@ function App({
         focusEventId={processFocusId}
         reveal={systemReveal}
         visit={systemVisit}
+        scoreRevision={mutedReasons.revision}
         standardLog={standardLog}
         onShowPath={showPathInFileTree}
         onSelectProcess={selectProcess}
@@ -1910,7 +1958,14 @@ function App({
   );
 
   return (
+    <MutedReasonsContext.Provider value={mutedReasonsControl}>
     <PageShell currentView={viewMode} {...shellProps}>
+      <MutedRulesDialog
+        opened={mutedRulesOpen}
+        onClose={() => setMutedRulesOpen(false)}
+        control={mutedReasonsControl}
+        revision={mutedReasons.revision}
+      />
       {notice ? (
         <RoleAlert
           key={notice.id}
@@ -2029,6 +2084,7 @@ function App({
         onConfirm={confirmExclusion}
       />
     </PageShell>
+    </MutedReasonsContext.Provider>
   );
 }
 

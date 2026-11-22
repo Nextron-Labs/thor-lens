@@ -10,13 +10,14 @@ import (
 const eventDetailColumns = `event_id, object_id, ts, ts_precision, time_kind, object_type,
 	title, entity, raw_object, raw_reasons, raw_references, raw_record,
 	score, hostname, level, observed_at, time_basis, module, scan_id,
-	record_kind, source_file, source_line`
+	record_kind, source_file, source_line, thor_score`
 
 // scanEventDetail reads one row of eventDetailColumns.
 func scanEventDetail(row interface{ Scan(...any) error }) (*EventRow, error) {
 	var evt EventRow
 	var rawReasons, rawReferences, rawRecord sql.NullString
 	var observedAt sql.NullTime
+	var thorScore float64
 
 	err := row.Scan(
 		&evt.EventID,
@@ -41,9 +42,14 @@ func scanEventDetail(row interface{ Scan(...any) error }) (*EventRow, error) {
 		&evt.RecordKind,
 		&evt.SourceFile,
 		&evt.SourceLine,
+		&thorScore,
 	)
 	if err != nil {
 		return nil, err
+	}
+	// A muted reason took part of the score away.
+	if thorScore != evt.Score {
+		evt.ThorScore = &thorScore
 	}
 
 	if rawReasons.Valid {
