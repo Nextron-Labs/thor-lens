@@ -186,8 +186,8 @@ shows its tokens without one.
 
 The built-in scenarios set `max_runtime: 240m`, `max_llm_calls: 400` and
 `max_llm_tokens: 3000000` (score-shadow correlation: 600 calls and 4,500,000
-tokens; the event investigation, which assesses a few dozen events: 20
-minutes, 80 calls and 600,000 tokens). Their earlier limits were 1080 minutes and 1,080 or 2,700 calls; their
+tokens; the event investigation, which assesses at most 31 events: 30
+minutes, 100 calls and 1,000,000 tokens). Their earlier limits were 1080 minutes and 1,080 or 2,700 calls; their
 runs on a Windows service case that ended on their own used 195 and
 212 calls, 1.2 and 1.7 million tokens, and 38 and 42 minutes.
 
@@ -424,7 +424,7 @@ that one run. Its families are fixed:
 |---|---|---:|
 | `seed-event` | The object ID of the seed | 1 |
 | `same-folder` | The folder of the seed's file, or of a process's image, with its trailing separator | `quota` |
-| `same-account` | The account the seed names (`owner`, `user`, `run_as_user`, or the owner in `permissions`), without its domain | `quota` |
+| `same-account` | The account the seed names (`owner`, `user`, `run_as_user`, or the owner in `permissions`), without its domain, in what an account does or has: processes, process starts, event log entries and log lines, sessions and users, tasks, services and autoruns, web visits and downloads, jump lists, shellbags and shares | `quota` |
 | `same-rule` | The names of up to three rules that matched the seed | `quota` |
 
 A dimension is left out when the analyst did not choose it or when the seed
@@ -436,10 +436,23 @@ signature match has no rule. The time around the seed is no family: the
 engine reads the events around every candidate as context, as for any
 deterministic discovery.
 
+The account is not searched in files, MFT entries and registry values: below
+a user's profile their paths name the account without showing anything it
+did, and in a Windows case they were 60,500 of the 62,500 events that named
+the account.
+
 The searches are the literal substring searches of a deterministic discovery,
 so a common account or folder also brings ordinary events, and the annotation
 boundary is the same: the run may annotate the seed and the events its
 dimensions found, and reads the events around them only as context.
+
+A run assesses the seed and what its dimensions found, 31 events at most with
+the default quota, and nothing else when the scenario sets `max_depth: 1`, as
+the built-in one does. With a higher depth the engine also follows events
+from the context of a candidate; in the first run on a Windows case, with
+depth 2, five of 23 assessments went to such events, four of them to THOR's
+own report files. That run used about 26,000 tokens, 2.4 model calls and 50
+seconds for each event; the built-in limits follow from these numbers.
 
 The mission of the file is used as written, followed by a note that names the
 seed by its event ID and the families by their fixed names. No path, account

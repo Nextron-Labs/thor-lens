@@ -364,7 +364,9 @@ event instead of choosing its own scope. An analyst starts it with
 same folder, the same account, the same rule. THOR Lens then builds a
 deterministic discovery for that run: the event itself, and for each chosen
 dimension up to `quota` events (default 10) that name the folder of the
-event's file, its account, or one of its rules. The engine reads the events
+event's file, its account, or one of its rules. The account is searched in
+what an account does (processes, log entries, sessions, tasks and the like),
+not in the files of its profile. The engine reads the events
 around every one of them in time, so "what happened around it" needs no
 dimension.
 
@@ -377,8 +379,10 @@ and the fixed names of the dimensions only.
 
 The built-in
 [`event-investigation.yaml`](../../scenarios/built-in/event-investigation.yaml)
-is short on purpose: 20 minutes, 80 model calls and 600,000 tokens for at most
-31 events. Its section and the rules for each dimension are in the
+is short on purpose: 30 minutes, 100 model calls and 1,000,000 tokens for at
+most 31 events, and `max_depth: 1`, so that it assesses those events and does
+not follow others from their context. Its first run on a Windows case took 50
+seconds and about 26,000 tokens for each event. Its section and the rules for each dimension are in the
 [canonical schema](../../scenarios/README.md#event-investigation).
 
 ## View and edit in Agent Management

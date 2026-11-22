@@ -25,13 +25,18 @@ goals:
     description: "Annotate only what a human analyst needs to see"
     success_criteria: "Suspicious or malicious activity has a short factual comment; a run without new annotations is acceptable"
 
+# A run assesses at most 31 events: the event and ten for each of three
+# dimensions. The first run on a Windows case used about 26,000 tokens, 2.4
+# model calls and 50 seconds for each event. max_depth 1 keeps the run to
+# these events: at 2 it also follows events from their context, which took a
+# fifth of that run's budget.
 limits:
-  max_runtime: 20m
+  max_runtime: 30m
   max_steps: 120
-  max_llm_calls: 80
-  max_llm_tokens: 600000
+  max_llm_calls: 100
+  max_llm_tokens: 1000000
   max_total_actions: 200
-  max_depth: 2
+  max_depth: 1
   skip_pattern_threshold: 5
 
 mission: |

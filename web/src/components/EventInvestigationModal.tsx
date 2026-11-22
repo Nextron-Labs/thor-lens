@@ -29,6 +29,13 @@ const missingText: Record<EventInvestigationDimensionId, string> = {
   rule: 'No rule matched the event.',
 };
 
+// What a dimension reads, before the value it searches for.
+const searchText: Record<EventInvestigationDimensionId, string> = {
+  folder: 'events that name',
+  user: 'events of account activity (processes, log entries, sessions, tasks; not files) that name',
+  rule: 'events that name',
+};
+
 const questionText: Record<EventInvestigationDimensionId, string> = {
   folder: 'What else lies in the folder?',
   user: 'What else did the account do?',
@@ -65,7 +72,7 @@ function DimensionChoice({
           <Text size="sm" fw={500}>{`${dimension.label}: ${questionText[dimension.id]}`}</Text>
           {dimension.available ? (
             <Text size="xs" c="dimmed" style={{ overflowWrap: 'anywhere' }}>
-              {`Up to ${quota} events that name `}
+              {`Up to ${quota} ${searchText[dimension.id]} `}
               <Text span ff="monospace" c="gray.3">{dimension.value}</Text>
             </Text>
           ) : (

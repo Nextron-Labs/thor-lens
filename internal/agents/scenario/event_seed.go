@@ -37,6 +37,19 @@ const (
 	maxEventSeedRules = 3
 )
 
+// EventAccountObjectTypes are the object types the account dimension
+// searches: what an account does or has, such as its processes, log entries,
+// sessions and tasks. A file below a user's profile names the account in its
+// path without saying anything the account did, and in a real case such
+// files were 97 of 100 events that name an account; they are left out.
+var EventAccountObjectTypes = []string{
+	"process", "process start", "eventlog entry", "log line",
+	"LSA session", "logged in user", "Windows user", "Unix user", "user profile",
+	"scheduled task", "registry scheduled task", "cron job",
+	"Windows service", "systemd service", "autorun entry", "authorized_keys entry",
+	"web page visit", "web download", "jump list entry", "shellbag entry", "network share",
+}
+
 // EventDimensions lists the dimensions in the order they are offered.
 var EventDimensions = []string{EventDimensionFolder, EventDimensionUser, EventDimensionRule}
 
@@ -134,8 +147,16 @@ func (s *Scenario) WithEventSeed(seed EventSeed, dimensions []string) (*Scenario
 		notes = append(notes, eventFolderFamily+": events that name the folder of the seed's file")
 	}
 	if user := seed.Literal(EventDimensionUser); user != "" && (all || wanted[EventDimensionUser]) {
-		families = append(families, family(eventUserFamily, quota, user))
-		notes = append(notes, eventUserFamily+": events that name the account of the seed")
+		// One search for each kind of account activity: a search of every
+		// event would spend its pages on the files of the user's profile.
+		account := DeterministicDiscoveryFamily{
+			ID: eventUserFamily, Quota: quota, MatchTerms: []string{user}, ObjectTypes: EventAccountObjectTypes,
+		}
+		for _, objectType := range EventAccountObjectTypes {
+			account.Queries = append(account.Queries, DeterministicDiscoveryQuery{Text: user, ObjectType: objectType})
+		}
+		families = append(families, account)
+		notes = append(notes, eventUserFamily+": processes, log entries, sessions, tasks and other activity that name the account of the seed")
 	}
 	if all || wanted[EventDimensionRule] {
 		var rules []string

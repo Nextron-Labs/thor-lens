@@ -3,6 +3,7 @@ package scenario
 import (
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -34,7 +35,10 @@ func familyOutline(sc *Scenario) []string {
 	for _, family := range sc.DeterministicDiscovery.Families {
 		var literals []string
 		for _, query := range family.Queries {
-			literals = append(literals, query.Text)
+			// The account family asks once for each object type.
+			if !slices.Contains(literals, query.Text) {
+				literals = append(literals, query.Text)
+			}
 		}
 		if !reflect.DeepEqual(literals, family.MatchTerms) {
 			literals = append(literals, "(terms differ)")
@@ -75,6 +79,29 @@ func TestWithEventSeedSearchesForTheSeedAndItsDimensions(t *testing.T) {
 	}
 	if got := familyOutline(seeded); !reflect.DeepEqual(got, want) {
 		t.Fatalf("families =\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+	// The folder and the rules are searched in every event. The account is
+	// searched in what an account does, once for each of those object types:
+	// not in files, whose paths below a user's profile name the account.
+	for _, family := range seeded.DeterministicDiscovery.Families {
+		var types []string
+		for _, query := range family.Queries {
+			if query.ObjectType != "" {
+				types = append(types, query.ObjectType)
+			}
+		}
+		if family.ID != "same-account" {
+			if len(types) > 0 || len(family.ObjectTypes) > 0 {
+				t.Errorf("family %s is limited to object types %q", family.ID, types)
+			}
+			continue
+		}
+		if !reflect.DeepEqual(types, EventAccountObjectTypes) || !reflect.DeepEqual(family.ObjectTypes, EventAccountObjectTypes) {
+			t.Errorf("account family searches the object types %q and admits %q", types, family.ObjectTypes)
+		}
+		if !slices.Contains(types, "process") || !slices.Contains(types, "eventlog entry") || slices.Contains(types, "file") || slices.Contains(types, "MFT entry") {
+			t.Errorf("account object types = %q", types)
+		}
 	}
 	// The run is an ordinary deterministic discovery, and the scenario the
 	// service loaded is unchanged.

@@ -1479,8 +1479,8 @@ Every run has a budget: its scenario's `max_runtime` of active time (pauses do
 not count), `max_llm_calls` requests to the model provider, retries included,
 and `max_llm_tokens` input and output tokens, checked before each request. The
 built-in scenarios allow 240 minutes, 400 calls and 3 million tokens (600 calls
-and 4.5 million tokens for score-shadow correlation; 20 minutes, 80 calls and
-600,000 tokens for the investigation of one event); a run that reaches a
+and 4.5 million tokens for score-shadow correlation; 30 minutes, 100 calls and
+1 million tokens for the investigation of one event); a run that reaches a
 limit ends partial and keeps its work. A run fails at once with the HTTP
 status and the provider's message when the provider refuses the API key, its
 access, or the model, and after five failed model calls in a row. At most four

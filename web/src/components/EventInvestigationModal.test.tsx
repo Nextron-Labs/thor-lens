@@ -152,6 +152,24 @@ describe('EventInvestigationModal', () => {
     expect(within(modal).getByText('Endpoint: localhost:11434')).toBeTruthy();
   });
 
+  it('says that the account is searched in account activity, not in files', async () => {
+    previewAnswer = {
+      ...preview,
+      dimensions: preview.dimensions.map((dimension) => (dimension.id === 'user'
+        ? { ...dimension, value: 'wpadmin', available: true }
+        : dimension)),
+    };
+    renderModal();
+    const modal = await dialog();
+
+    const account = within(modal).getByRole('checkbox', { name: /Same account/ });
+    expect(account.closest('.mantine-Checkbox-root')?.textContent).toContain(
+      'Up to 10 events of account activity (processes, log entries, sessions, tasks; not files) that name wpadmin',
+    );
+    const folder = within(modal).getByRole('checkbox', { name: /Same folder/ });
+    expect(folder.closest('.mantine-Checkbox-root')?.textContent).toContain('Up to 10 events that name C:\\xampp');
+  });
+
   it('starts with the chosen dimensions and reports the run', async () => {
     const { onStarted } = renderModal();
     const modal = await dialog();

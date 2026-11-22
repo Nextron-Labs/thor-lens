@@ -908,7 +908,10 @@ about this one event. The dialog shows:
   event, and around every event a dimension adds.
 - **Same folder**: up to ten events that name the folder of the event's file,
   or of a process's image.
-- **Same account**: up to ten events that name the event's account.
+- **Same account**: up to ten events of account activity that name the
+  event's account: processes, log entries, sessions, tasks, web visits and
+  the like. Files are left out, because every file of a user's profile names
+  the account in its path.
 - **Same rule**: up to ten events that one of the event's rules also matched.
 
 Each dimension shows the value it searches the case for. One the event has
@@ -926,7 +929,9 @@ goes** and offers a **Dry run**, as Start Agent does, and **Start** is
 disabled with the reason when no model provider is set up. After the start
 the Agents page opens with the run, whose name ends with the event's ID; its
 verdicts and comments appear on the events as those of any run. A run is
-limited to 20 minutes, 80 model calls and 600,000 tokens. See
+limited to 30 minutes, 100 model calls and 1,000,000 tokens; with every
+dimension full it assesses 31 events, which took about 50 seconds each in a
+first run. See
 [agent scenarios](agents/scenarios.md#event-investigation-scenarios).
 
 ## Case review
