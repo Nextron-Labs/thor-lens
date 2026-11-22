@@ -7,6 +7,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import App from './App';
 import RootApp from './RootApp';
 import { theme } from './theme';
+import { SEEN_TOURS_KEY } from './tour/seenTours';
+import { stubLayout } from './tour/tourTestLayout';
 import type {
   AgentRun,
   AgentRunOutcome,
@@ -3943,5 +3945,90 @@ describe('App exclusion confirmation', () => {
       indicator: screen.queryByRole('button', { name: /hidden by exclusions/ }),
       counted: requestsTo('GET', '/api/exclusion-filters/hidden'),
     }).toEqual({ indicator: null, counted: [] });
+  });
+});
+
+// The Timeline's tour over the real Timeline: jsdom gets a layout, so that
+// the histogram, the filters, the table and the shortcut hints are on screen.
+describe('App guided tour', () => {
+  const tourTitle = () => document.querySelector('.lens-tour-title')?.textContent ?? null;
+  const tourHead = () => document.querySelector('.lens-tour-head')?.textContent ?? null;
+  const inTour = () => within(document.querySelector('.lens-tour-callout') as HTMLElement);
+  const seenTours = () => JSON.parse(window.localStorage.getItem(SEEN_TOURS_KEY) ?? '{}') as Record<string, number>;
+  const tourStarts = async () => {
+    await waitFor(() => expect(tourTitle()).not.toBeNull(), { timeout: 5000 });
+  };
+  // Long enough for a tour to start by itself.
+  const settle = () => act(async () => {
+    await new Promise((resolve) => { window.setTimeout(resolve, 1500); });
+  });
+
+  beforeEach(() => {
+    stubLayout();
+  });
+
+  it('shows the Timeline tour on the first visit, step by step, and not again', async () => {
+    const first = renderApp();
+    await screen.findByText('Event 0 title');
+    await tourStarts();
+
+    const steps: Array<{ head: string | null; title: string | null }> = [];
+    for (let guard = 0; guard < 10; guard += 1) {
+      steps.push({ head: tourHead(), title: tourTitle() });
+      const next = inTour().queryByRole('button', { name: 'Next' });
+      if (!next) break;
+      fireEvent.click(next);
+    }
+    expect(steps).toEqual([
+      { head: 'Timeline tour1 of 6', title: 'Five views of one case' },
+      { head: 'Timeline tour2 of 6', title: 'Evidence over time' },
+      { head: 'Timeline tour3 of 6', title: 'Filters' },
+      { head: 'Timeline tour4 of 6', title: 'Evidence table' },
+      { head: 'Timeline tour5 of 6', title: 'Keyboard' },
+      { head: 'Timeline tour6 of 6', title: 'Status bar' },
+    ]);
+    fireEvent.click(inTour().getByRole('button', { name: 'Done' }));
+    expect(tourTitle()).toBeNull();
+    expect(seenTours()).toEqual({ timeline: 1, 'frame:toolbar': 1, 'frame:statusbar': 1 });
+    // The tour left the Timeline as it was.
+    expect({ view: currentViews(), parts: timelineParts() }).toEqual({ view: ['Timeline'], parts: ALL_TIMELINE_PARTS });
+
+    first.unmount();
+    await renderTimeline();
+    await settle();
+    expect(tourTitle()).toBeNull();
+  });
+
+  it('can be left with Escape at any step and started again with Tour', async () => {
+    await renderTimeline();
+    await tourStarts();
+    fireEvent.click(inTour().getByRole('button', { name: 'Next' }));
+    expect(tourTitle()).toBe('Evidence over time');
+
+    fireEvent.keyDown(inTour().getByRole('button', { name: 'Next' }), { key: 'Escape' });
+    expect(tourTitle()).toBeNull();
+    await settle();
+    expect(tourTitle()).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Tour' }));
+    expect({ head: tourHead(), title: tourTitle() })
+      .toEqual({ head: 'Timeline tour1 of 6', title: 'Five views of one case' });
+  });
+
+  it('shows the tour of the details when an event is opened for the first time', async () => {
+    window.localStorage.setItem(
+      SEEN_TOURS_KEY,
+      JSON.stringify({ timeline: 1, 'frame:toolbar': 1, 'frame:statusbar': 1 }),
+    );
+    await renderTimeline();
+    await settle();
+    expect(tourTitle()).toBeNull();
+
+    fireEvent.click(screen.getByText('Event 0 title'));
+    await tourStarts();
+    expect({ head: tourHead(), title: tourTitle() })
+      .toEqual({ head: 'Evidence details tour1 of 3', title: 'From this event to its surroundings' });
+    // The details stay usable behind the tour.
+    expect(screen.getByRole('button', { name: 'Close evidence details' })).toBeTruthy();
   });
 });

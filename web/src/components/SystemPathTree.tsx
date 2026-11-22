@@ -18,6 +18,7 @@ import { MinScoreControl } from './MinScoreControl';
 import { FilteredEmpty } from './FilteredEmpty';
 import type { SystemUserHandler } from './SystemUserMenu';
 import { ResizableTreeTh, TreeFillerTh } from './TreeColumns';
+import { tourAnchor } from '../tour/tours';
 
 // An entry the tree is asked to show: it expands down to it and marks it.
 // Each request has a new token.
@@ -444,7 +445,7 @@ export function SystemPathTree({
       );
     } else if (state.status === 'ready') {
       body = (
-        <Box className="process-view-scroll">
+        <Box className="process-view-scroll" {...tourAnchor('system-rows')}>
           <table
           ref={tableRef}
           className="process-view-table system-tree-table"
@@ -534,7 +535,7 @@ export function SystemPathTree({
     );
   } else {
     body = (
-      <Box className="process-view-scroll">
+      <Box className="process-view-scroll" {...tourAnchor('system-rows')}>
         <table
           ref={tableRef}
           className="process-view-table system-tree-table"
@@ -659,7 +660,7 @@ export function SystemPathTree({
 
   return (
     <Box component="section" className="process-view" aria-label={text.label}>
-      <Group className="process-view-toolbar" gap="xs" wrap="wrap">
+      <Group className="process-view-toolbar" gap="xs" wrap="wrap" {...tourAnchor('system-tools')}>
         <TextInput
           size="xs"
           className="process-view-filter"

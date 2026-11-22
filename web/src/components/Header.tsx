@@ -30,6 +30,7 @@ import { ModeBadge } from './ModeBadge';
 import { SignOutButton } from './SignOutButton';
 import { SwitchCaseModal } from './SwitchCaseModal';
 import { ToolbarBrand, ToolbarSeparator } from './WindowFrame';
+import { tourAnchor } from '../tour/tours';
 
 // The views of a case, in the order of the toolbar.
 const VIEWS = [
@@ -151,7 +152,7 @@ export function Header({
 
   return (
     <>
-      <div className="lens-toolbar">
+      <div className="lens-toolbar" {...tourAnchor('toolbar')}>
         <Group gap="sm" wrap="nowrap" style={{ minWidth: 0 }}>
           <Box visibleFrom="sm">
             <ToolbarBrand />

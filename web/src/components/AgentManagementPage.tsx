@@ -32,6 +32,7 @@ import { AGENT_RUN_OUTCOMES_MAX, listAgentRuns, getAgentRun, getAgentRunOutcomes
 import type { AgentRun, AgentRunOutcome } from '../api/types';
 import { useAgentsViewMemory } from '../hooks/useAgentsViewMemory';
 import { usePolling } from '../hooks/usePolling';
+import { tourAnchor } from '../tour/tours';
 
 function EmptyRuns({
   title,
@@ -436,7 +437,7 @@ export function AgentManagementPage({ onAnnotationsChanged, onViewRunInCase }: A
       keepMounted={false}
     >
       <nav className="lens-sidebar" aria-label="Agents">
-        <Tabs.List aria-label="Agent runs and scenarios">
+        <Tabs.List aria-label="Agent runs and scenarios" {...tourAnchor('agents-sections')}>
           {section('active', <IconPlayerPlay size={15} />, 'Active', activeRuns.length)}
           {section('completed', <IconChecks size={15} />, 'Finished', finishedRuns.length)}
           {section('all', <IconHistory size={15} />, 'All')}
@@ -495,6 +496,7 @@ export function AgentManagementPage({ onAnnotationsChanged, onViewRunInCase }: A
                 variant="default"
                 size="xs"
                 onClick={() => setConfigModalOpen(true)}
+                {...tourAnchor('agents-configure')}
               >
                 Configure LLM
               </Button>
@@ -503,6 +505,7 @@ export function AgentManagementPage({ onAnnotationsChanged, onViewRunInCase }: A
                 color="forensicBlue"
                 size="xs"
                 onClick={() => setTaskModalOpen(true)}
+                {...tourAnchor('agents-start')}
               >
                 Start Agent
               </Button>

@@ -8,6 +8,7 @@ import { getComparisonHostnameColor } from '../theme';
 import { NO_TIMELINE_TIME_KINDS } from '../utils/caseCoverage';
 import { exclusionOrigin } from '../utils/exclusionMatches';
 import { hasMeaningfulFacetValue } from '../utils/facets';
+import { tourAnchor } from '../tour/tours';
 import { formatMinScore, getThorScoreBand, scoreBandColor } from '../utils/thorScore';
 import { MinScoreSlider } from './MinScoreSlider';
 import { TagMergeDialog } from './TagMergeDialog';
@@ -676,6 +677,7 @@ export function FiltersPanel({
         height: '100%',
         width: '100%',
       }}
+      {...tourAnchor('timeline-filters')}
     >
       <Group gap="xs" mb="sm" align="flex-start" wrap="nowrap">
         <SearchBox

@@ -19,6 +19,7 @@ import { MinScoreControl } from './MinScoreControl';
 import { FilteredEmpty } from './FilteredEmpty';
 import type { SystemUserHandler } from './SystemUserMenu';
 import { ResizableTreeTh, TreeFillerTh } from './TreeColumns';
+import { tourAnchor } from '../tour/tours';
 
 // The tree of the scan that the process event `anchor` belongs to.
 type TreeState =
@@ -382,7 +383,7 @@ export function ProcessesView({
     body = <Text size="sm" c="dimmed" p="md" aria-busy="true">Loading the processes…</Text>;
   } else {
     body = (
-      <Box className="process-view-scroll" aria-busy={loadingTree || undefined}>
+      <Box className="process-view-scroll" aria-busy={loadingTree || undefined} {...tourAnchor('system-rows')}>
         <table
           ref={tableRef}
           className="process-view-table"
@@ -438,7 +439,7 @@ export function ProcessesView({
 
   return (
     <Box component="section" className="process-view" aria-label="Processes">
-      <Group className="process-view-toolbar" gap="xs" wrap="wrap">
+      <Group className="process-view-toolbar" gap="xs" wrap="wrap" {...tourAnchor('system-tools')}>
         <TextInput
           size="xs"
           className="process-view-filter"

@@ -13,6 +13,7 @@ import { MinScoreControl } from './MinScoreControl';
 import { FilteredEmpty } from './FilteredEmpty';
 import type { SystemUserHandler } from './SystemUserMenu';
 import { ResizableTreeTh, TreeFillerTh } from './TreeColumns';
+import { tourAnchor } from '../tour/tours';
 
 type ListState =
   | { key: string; status: 'ready'; list: SystemListResponse }
@@ -330,7 +331,7 @@ export function SystemList({
   } else {
     const first = list.columns[0];
     body = (
-      <Box className="process-view-scroll">
+      <Box className="process-view-scroll" {...tourAnchor('system-rows')}>
         <table
           ref={tableRef}
           className="process-view-table system-list-table"
@@ -444,7 +445,7 @@ export function SystemList({
   const filtering = Boolean(query.trim() || minScore > 0 || narrowed);
   return (
     <Box component="section" className="process-view" aria-label={label}>
-      <Group className="process-view-toolbar" gap="xs" wrap="wrap">
+      <Group className="process-view-toolbar" gap="xs" wrap="wrap" {...tourAnchor('system-tools')}>
         <TextInput
           size="xs"
           className="process-view-filter"

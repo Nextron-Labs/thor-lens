@@ -289,9 +289,21 @@
 }
 
 .lens-status-end {
+  display: flex;
+  align-items: center;
+  height: 100%;
   margin-left: auto;
   padding-left: 10px;
   color: var(--mantine-color-dark-3);
+}
+
+.lens-status-end .lens-status-button {
+  color: var(--mantine-color-dark-2);
+}
+
+.lens-status-end .lens-status-button + .lens-status-version {
+  padding-left: 10px;
+  border-left: 1px solid var(--mantine-color-dark-5);
 }
 
 .lens-pane--wide {

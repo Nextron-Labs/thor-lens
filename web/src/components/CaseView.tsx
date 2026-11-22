@@ -100,6 +100,7 @@ import { AIAssessmentCards, AIVerdictBadge } from './AIAssessmentCards';
 import { CaseVerdictMenu } from './CaseVerdictMenu';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
 import './CaseView.css';
+import { tourAnchor } from '../tour/tours';
 
 type CaseSortDirection = 'asc' | 'desc';
 type CaseSortBy = 'time' | 'score';
@@ -1771,7 +1772,7 @@ export function CaseView({
     >
       <Box className="case-view-toolbar">
         <Group className="case-view-toolbar-row" justify="space-between" gap="sm">
-          <Box className="case-view-lanes">
+          <Box className="case-view-lanes" {...tourAnchor('case-lanes')}>
             <SegmentedControl
               size="xs"
               value={lane}
@@ -1789,7 +1790,7 @@ export function CaseView({
               aria-label="Case assessment lane"
             />
           </Box>
-          <Group className="case-view-toolbar-actions" gap="sm">
+          <Group className="case-view-toolbar-actions" gap="sm" {...tourAnchor('case-actions')}>
             {/* A phone reads the lane's count on its control, unless a search narrows it. */}
             <Text
               size="xs"
@@ -1861,7 +1862,7 @@ export function CaseView({
           </Group>
         </Group>
 
-        <Group className="case-view-toolbar-row" gap="xs">
+        <Group className="case-view-toolbar-row" gap="xs" {...tourAnchor('case-filters')}>
           <Group className="case-view-search-group" gap="xs" wrap="nowrap">
             <Tooltip label={allChecked ? 'Clear the selection' : 'Select every item in the lane'}>
               <Checkbox

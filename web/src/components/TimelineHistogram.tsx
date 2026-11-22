@@ -18,6 +18,7 @@ import type {
 import { useBrushDrag, type BucketIndexRange } from '../hooks/useBrushDrag';
 import { useHistogramWidth } from '../hooks/useHistogramWidth';
 import { useKeyboardRange } from '../hooks/useKeyboardRange';
+import { tourAnchor } from '../tour/tours';
 import { usePresetAnchor } from '../hooks/usePresetAnchor';
 import { useRovingFocus } from '../hooks/useRovingFocus';
 import { formatUtcDateTime } from '../utils/eventTime';
@@ -391,6 +392,7 @@ export function TimelineHistogram({
         background: 'var(--mantine-color-dark-7)',
         borderBottom: '1px solid var(--mantine-color-dark-5)',
       }}
+      {...tourAnchor('timeline-histogram')}
     >
       <Group justify="space-between" gap="xs" mb={6}>
         <Group gap={5}>

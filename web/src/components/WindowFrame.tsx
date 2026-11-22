@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { tourAnchor } from '../tour/tours';
 import { APP_VERSION } from '../version';
 import thorLensLogo from '../assets/thor-lens-logo.png';
 import thorLensLogoRetina from '../assets/thor-lens-logo@2x.png';
@@ -56,10 +57,15 @@ export interface StatusBarItem {
 }
 
 // The line at the bottom of the window: what the service does right now,
-// whichever view is open.
-export function StatusBar({ items, end }: { items: StatusBarItem[]; end?: ReactNode }) {
+// whichever view is open. With onShowTour its right end has "Tour", which
+// shows the guided tour of the open view again.
+export function StatusBar({ items, end, onShowTour }: {
+  items: StatusBarItem[];
+  end?: ReactNode;
+  onShowTour?: () => void;
+}) {
   return (
-    <footer className="lens-statusbar" aria-label="Status">
+    <footer className="lens-statusbar" aria-label="Status" {...tourAnchor('statusbar')}>
       {items.map((item) => (
         item.onClick ? (
           <button key={item.key} type="button" className="lens-status-item lens-status-button" title={item.title} onClick={item.onClick}>
@@ -74,7 +80,19 @@ export function StatusBar({ items, end }: { items: StatusBarItem[]; end?: ReactN
           </span>
         )
       ))}
-      <span className="lens-status-end">{end ?? `THOR Lens ${APP_VERSION}`}</span>
+      <span className="lens-status-end">
+        {onShowTour ? (
+          <button
+            type="button"
+            className="lens-status-item lens-status-button"
+            title="Show the guided tour of this view"
+            onClick={onShowTour}
+          >
+            Tour
+          </button>
+        ) : null}
+        <span className="lens-status-version">{end ?? `THOR Lens ${APP_VERSION}`}</span>
+      </span>
     </footer>
   );
 }

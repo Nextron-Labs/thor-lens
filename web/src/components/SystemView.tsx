@@ -10,6 +10,7 @@ import { ProcessesView } from './ProcessesView';
 import { SystemList } from './SystemList';
 import { SystemPathTree, type SystemTreeReveal } from './SystemPathTree';
 import { SystemUserMenu, type SystemUserTarget } from './SystemUserMenu';
+import { tourAnchor } from '../tour/tours';
 
 type SystemsState =
   | { status: 'loading' }
@@ -231,7 +232,7 @@ export function SystemView({
 
   return (
     <Box className="system-view">
-      <Group className="system-view-bar" gap="sm" wrap="wrap">
+      <Group className="system-view-bar" gap="sm" wrap="wrap" {...tourAnchor('system-picker')}>
         {options.length > 1 ? (
           <Select
             size="xs"
@@ -262,6 +263,7 @@ export function SystemView({
           <Select
             size="xs"
             w={240}
+            {...tourAnchor('system-sections')}
             aria-label="Section"
             data={groups.map((group) => ({
               group: group.group,
@@ -300,7 +302,7 @@ export function SystemView({
       </Group>
       <Box className="system-view-main">
         {!narrow && system ? (
-          <Box component="nav" className="system-nav" aria-label="Sections of the system">
+          <Box component="nav" className="system-nav" aria-label="Sections of the system" {...tourAnchor('system-sections')}>
             {groups.map((group) => (
               <Box key={group.group} role="group" aria-label={group.group}>
                 <Text className="system-nav-group" aria-hidden="true">{group.group}</Text>

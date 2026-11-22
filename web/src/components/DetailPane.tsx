@@ -75,6 +75,7 @@ import { ProcessFactsSection } from './ProcessFacts';
 import { ProcessTreeSection } from './ProcessTree';
 import { RawRecordView } from './RawRecordView';
 import { RoleAlert } from './RoleAlert';
+import { tourAnchor } from '../tour/tours';
 
 interface DetailPaneProps {
   event: EventDetail | null;
@@ -1115,6 +1116,7 @@ export function DetailPane({
           background: 'var(--mantine-color-dark-6)',
           borderBottom: '1px solid var(--mantine-color-dark-5)',
         }}
+        {...tourAnchor('details-related')}
       >
         <Text size="xs" c="dimmed" mr={2} style={{ whiteSpace: 'nowrap' }}>Related:</Text>
         <Button
@@ -1205,7 +1207,7 @@ export function DetailPane({
         }}
       >
         <Group justify="space-between" align="flex-start" gap={0} pr={4} wrap="nowrap">
-          <Tabs.List>
+          <Tabs.List {...tourAnchor('details-tabs')}>
             <Tabs.Tab value="overview">Overview</Tabs.Tab>
             {assessmentsAvailable ? (
               <Tabs.Tab
@@ -1454,6 +1456,7 @@ export function DetailPane({
         px="sm"
         py="xs"
         style={{ borderTop: '1px solid var(--mantine-color-dark-5)' }}
+        {...tourAnchor('details-annotate')}
       >
         <Group gap="xs" wrap="nowrap">
           <TagComposer

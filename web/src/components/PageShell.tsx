@@ -6,6 +6,7 @@ import type { CaseMeta, ExclusionFilter, MCPInfo, UIConfig } from '../api/types'
 import { formatCount } from '../utils/format';
 import { mcpConnection } from '../utils/mcpEndpoint';
 import { mcpStatus } from '../utils/mcpStatus';
+import { useGuidedTour } from '../tour/GuidedTour';
 import { Header } from './Header';
 import { LiveCaseStatus } from './LiveCaseStatus';
 import { SettingsModal } from './SettingsModal';
@@ -88,6 +89,7 @@ export function PageShell({
 }: PageShellProps) {
   const mainRef = useRef<HTMLElement>(null);
   const headingId = useId();
+  const tour = useGuidedTour(currentView);
   const viewHeading = meta ? `${VIEW_NAMES[currentView]}: ${meta.case_name}` : VIEW_NAMES[currentView];
 
   // The status bar names the open case and says whether MCP serves it,
@@ -206,7 +208,8 @@ export function PageShell({
         onClearAllTags={onClearAllTags}
       />
 
-      <StatusBar items={statusItems} />
+      <StatusBar items={statusItems} onShowTour={tour.start} />
+      {tour.element}
 
       {undoNotice ? (
         <UndoToast {...undoNotice} onDismiss={onDismissUndo} />
