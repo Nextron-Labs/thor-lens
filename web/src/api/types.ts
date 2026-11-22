@@ -701,6 +701,49 @@ export interface ReferenceTargetResponse {
   has_more: boolean;
 }
 
+// How a process relates to the process of the event its tree was asked for.
+export type ProcessRelation = 'pivot' | 'ancestor' | 'child' | 'descendant' | 'sibling' | 'other';
+
+// Where a node of a process tree comes from: a process THOR logged as its own
+// object, a parent known from a child's parent_info, or an earlier ancestor
+// known only by its image path in THOR's ancestor chain.
+export type ProcessSource = 'object' | 'parent_info' | 'tree';
+
+export interface ProcessTreeNode {
+  // The node's position in the tree's nodes plus one.
+  id: number;
+  // Absent for a root.
+  parent_id?: number;
+  depth: number;
+  relation: ProcessRelation;
+  source: ProcessSource;
+  pid?: number;
+  // The parent PID THOR recorded, also when the tree does not link to it.
+  parent_pid?: number;
+  name?: string;
+  image?: string;
+  command?: string;
+  owner?: string;
+  created?: string;
+  score: number;
+  // Only a logged process has an event.
+  event_id?: string;
+  // The parent link rests on THOR's ancestor chain, not on a PID.
+  parent_inferred?: boolean;
+  child_count: number;
+}
+
+// GET /api/event/{id}/process-tree: the processes of the event's scan in tree
+// order, a parent before its children.
+export interface ProcessTreeResponse {
+  event_id: string;
+  pivot_node_id: number;
+  // The processes THOR logged; nodes also holds the unlogged ancestors.
+  process_count: number;
+  truncated: boolean;
+  nodes: ProcessTreeNode[];
+}
+
 export type CaseAnnotationType = 'assessment' | 'comment' | 'tag' | 'bookmark';
 
 export type ThreatVerdict = 'malicious' | 'suspicious' | 'benign' | 'unknown';

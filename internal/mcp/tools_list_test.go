@@ -106,6 +106,7 @@ var toolClasses = map[string]string{
 	"get_log_line_neighborhood":     "read",
 	"get_object_type_counts":        "read",
 	"get_process_activity":          "read",
+	"get_process_tree":              "read",
 	"get_registry_activity":         "read",
 	"get_schema":                    "read",
 	"get_selection_events":          "read",
@@ -169,8 +170,8 @@ func TestToolsListPublishesTheRegisteredCatalogue(t *testing.T) {
 // catalogue in every prompt of its model, and a self-hosted model with a small
 // context window has little room beside it, so a tool, an argument or a
 // sentence that grows the catalogue past this bound must be a deliberate
-// change. The response is 109,998 bytes; -v prints its size per tool.
-const maxToolsListBytes = 111_000
+// change. The response is 111,802 bytes; -v prints its size per tool.
+const maxToolsListBytes = 113_000
 
 func TestToolsListStaysWithinItsSize(t *testing.T) {
 	handler := newContractHandler(t)

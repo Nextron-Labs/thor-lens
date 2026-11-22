@@ -608,6 +608,7 @@ export function OverviewDetails({
   rawSubject,
   verdict,
   tags,
+  context,
 }: {
   score: number;
   objectType: string;
@@ -627,6 +628,9 @@ export function OverviewDetails({
   rawSubject?: string;
   verdict?: React.ReactNode;
   tags?: React.ReactNode;
+  // What surrounds the subject, such as a process's tree: shown after its key
+  // fields and before the fields of the record.
+  context?: React.ReactNode;
 }) {
   // A subject can be large, and the pane renders again after every write.
   const keyFields = useMemo(() => keySubjectFields(rawSubject), [rawSubject]);
@@ -706,6 +710,7 @@ export function OverviewDetails({
           <FieldGrid entries={keyFields} />
         </Box>
       ) : null}
+      {context}
       <FieldGrid entries={fields} />
     </Stack>
   );

@@ -549,7 +549,8 @@ Detail tabs wrap onto further rows, so all of them stay on screen, and are:
   (command line, parent, user, path, and strongest hash), then normalized
   evidence fields, timeline time and basis, observation time, module/scan
   identity, and source provenance. An entity that a key field already shows is
-  not repeated;
+  not repeated. A process also shows its [process tree](#process-tree) after
+  the key fields;
 - **Assessments**: the event's structured AI assessments as consensus cards
   (see [Case review](#case-review)); hidden when the event has none;
 - **Comments**: attributed analyst/AI comments, Markdown rendering, provenance,
@@ -596,6 +597,39 @@ removes the tag or exclusion that was there before. A write the server rejects
 says why: tag and comment text stays in its box with the reason below it, and a
 bookmark, an exclusion, clearing the human tags or an Undo that fails shows the
 reason at the bottom of the page until it is dismissed.
+
+### Process tree
+
+The **Overview** of a process shows the **Process tree** of the scan that
+logged it: the processes that started it, from the oldest ancestor down, the
+process itself, the processes it started, and a line such as **1 other process
+started by cmd.exe** that opens the processes its parent started beside it.
+Each row names the process, its PID, its score when it has one, and its owner;
+the command line is the row's tooltip. A row opens that process in the
+details, with **Back to** leading to the process it was opened from, and **Open
+full tree** lists every process of the scan with its start time and a filter by
+name, path, command line, user or PID.
+
+The tree is the list of processes that ran when THOR scanned, not a history of
+process starts: a process that had exited is not in it, and `process start`
+records have no PID to place them. It is built from each process's PID, its
+parent's PID and the `tree` field in which THOR lists the images of its
+ancestors:
+
+- A parent that THOR names but did not log as a process of its own is marked
+  **not logged**. Its PID, image and command line come from what the child
+  recorded about it, and it has no event to open. When exactly one logged
+  process has the ancestors that THOR lists above it, the tree places it under
+  that process; its tooltip says that no PID links the two.
+- A PID alone does not make a parent. Windows may give the PID of a parent that
+  exited to another process; THOR's `tree` field does not list that process as
+  an ancestor, and the tree follows THOR.
+- In a case with several hosts or scans, the tree holds the processes of the
+  event's own scan. Saved exclusion filters and the date window do not apply to
+  it.
+
+THOR 11 writes the processes with these fields to an audit trail and to a
+standard JSON log.
 
 ### Pivots
 

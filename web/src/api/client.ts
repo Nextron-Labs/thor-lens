@@ -3,6 +3,7 @@ import type {
   UIConfig,
   EventsResponse,
   EventDetail,
+  ProcessTreeResponse,
   ReferenceTargetResponse,
   CaseDecision,
   TimeBucket,
@@ -708,6 +709,13 @@ export async function restoreCaseEvent(eventId: string): Promise<void> {
 // Event detail
 export async function getEventDetail(eventId: string, signal?: AbortSignal): Promise<EventDetail> {
   return fetchJSON<EventDetail>(`${API_BASE}/event/${encodeURIComponent(eventId)}`, { signal });
+}
+
+export async function getProcessTree(eventId: string, signal?: AbortSignal): Promise<ProcessTreeResponse> {
+  return fetchJSON<ProcessTreeResponse>(`${API_BASE}/event/${encodeURIComponent(eventId)}/process-tree`, {
+    cache: 'no-store',
+    signal,
+  });
 }
 
 export async function resolveReferenceTarget(

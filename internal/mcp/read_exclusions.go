@@ -7,8 +7,9 @@ import "github.com/mark3labs/mcp-go/mcp"
 // counts and histograms do, so an agent sees the evidence and the numbers the
 // analyst sees. respect_exclusions false opts out; exclusions_applied in the
 // result says whether a saved filter was applied. Exact lookups (get_event,
-// get_events_by_ids) and get_log_line_neighborhood, which reconstructs the
-// source file, do not apply them.
+// get_events_by_ids), get_log_line_neighborhood, which reconstructs the
+// source file, and get_process_tree, which reconstructs a scan's process
+// list, do not apply them.
 
 // respectExclusionsArgument declares the opt-out of those tools.
 func respectExclusionsArgument() mcp.ToolOption {

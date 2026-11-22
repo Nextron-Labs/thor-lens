@@ -514,6 +514,140 @@ a[href] {
   font-weight: 800;
 }
 
+/* A process tree: one row per process, indented by its depth. */
+.process-tree {
+  overflow: hidden;
+  padding: 3px 0;
+  border: 1px solid var(--mantine-color-dark-5);
+  border-radius: var(--mantine-radius-sm);
+  background: var(--mantine-color-dark-8);
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.process-tree--full {
+  max-height: 62vh;
+  overflow-y: auto;
+}
+
+.process-tree-row,
+.process-tree-more {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: 22px;
+  padding: 1px 7px;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+button.process-tree-row,
+.process-tree-more {
+  cursor: pointer;
+}
+
+button.process-tree-row:hover,
+button.process-tree-row:focus-visible,
+.process-tree-more:hover,
+.process-tree-more:focus-visible {
+  background: var(--mantine-color-dark-6);
+}
+
+button.process-tree-row:disabled {
+  cursor: progress;
+  opacity: 0.6;
+}
+
+.process-tree-row--pivot {
+  background: color-mix(in srgb, var(--mantine-color-forensicBlue-9) 26%, transparent);
+  box-shadow: inset 2px 0 0 var(--mantine-color-forensicBlue-5);
+}
+
+.process-tree-connector {
+  flex: none;
+  color: var(--mantine-color-dark-3);
+}
+
+/* A parent link that rests on THOR's process chain and not on a PID. */
+.process-tree-connector--inferred {
+  opacity: 0.55;
+}
+
+.process-tree-name {
+  overflow: hidden;
+  min-width: 4ch;
+  flex: 0 1 auto;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.process-tree-row--pivot .process-tree-name {
+  font-weight: 800;
+}
+
+.process-tree-row--unlogged .process-tree-name {
+  color: var(--mantine-color-dark-1);
+  font-style: italic;
+  font-weight: 400;
+}
+
+.process-tree-pid,
+.process-tree-tag,
+.process-tree-created,
+.process-tree-owner {
+  color: var(--mantine-color-dimmed);
+  white-space: nowrap;
+}
+
+.process-tree-pid,
+.process-tree-tag,
+.process-tree-score {
+  flex: none;
+}
+
+.process-tree-tag {
+  padding: 0 4px;
+  border: 1px solid var(--mantine-color-dark-4);
+  border-radius: 3px;
+  font-size: 10px;
+}
+
+.process-tree-score {
+  font-family: var(--mantine-font-family-monospace);
+  font-weight: 800;
+}
+
+.process-tree-created {
+  overflow: hidden;
+  margin-left: auto;
+  flex: 0 20 auto;
+  text-overflow: ellipsis;
+}
+
+/* The owner takes the room the row has left, so it is cut before the name. */
+.process-tree-owner {
+  overflow: hidden;
+  min-width: 0;
+  flex: 1 1 0;
+  text-align: right;
+  text-overflow: ellipsis;
+}
+
+.process-tree-created + .process-tree-owner {
+  flex: 0 100 14rem;
+}
+
+.process-tree-more {
+  color: var(--mantine-color-forensicBlue-3);
+}
+
 .reason-card {
   min-width: 0;
   padding: 7px;

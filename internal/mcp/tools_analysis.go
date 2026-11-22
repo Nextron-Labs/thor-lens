@@ -50,6 +50,8 @@ func (h *Handler) registerAnalysisTools() {
 		withMaxRawBytes(),
 	), h.handleGetLogLineNeighborhood)
 
+	h.registerProcessTreeTool()
+
 	// summarize_time_range - Get a summary of events in a time range
 	h.addTool(mcp.NewTool("summarize_time_range",
 		mcp.WithDescription("Get a summary of timeline events in a time range, with population_context warning about incomplete scans."),

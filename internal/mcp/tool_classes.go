@@ -53,6 +53,7 @@ var toolClassByName = map[string]toolClass{
 	"get_log_line_neighborhood": readClass,
 	"get_object_type_counts":    readClass,
 	"get_process_activity":      readClass,
+	"get_process_tree":          readClass,
 	"get_registry_activity":     readClass,
 	"get_schema":                readClass,
 	"get_selection_events":      readClass,

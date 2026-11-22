@@ -384,6 +384,7 @@ func registerCaseAPIRoutes(mux *http.ServeMux, api *APIHandler, agentsAvailable 
 	mux.HandleFunc("GET /api/case-events", api.HandleCaseEvents)
 	mux.HandleFunc("GET /api/case-events/export", api.HandleCaseEventsExport)
 	mux.HandleFunc("GET /api/event/{id}", api.HandleEventDetail)
+	mux.HandleFunc("GET /api/event/{id}/process-tree", api.HandleProcessTree)
 
 	// Annotations.
 	mux.HandleFunc("GET /api/event/{id}/tags", api.HandleGetTags)

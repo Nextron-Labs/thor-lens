@@ -1,0 +1,105 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/NextronSystems/thor-lens/internal/storage"
+)
+
+// processTreeAudit is a scan in which explorer.exe started cmd.exe, which
+// started test.exe; a parent of other.exe is named but not logged.
+const processTreeAudit = `{"id":"p-explorer","object":{"type":"process","pid":10,"name":"explorer.exe","command":"C:\\Windows\\explorer.exe","owner":"HOST\\user","image":{"type":"file","path":"C:\\Windows\\explorer.exe"},"parent_info":{"pid":0,"exe":"","command":""},"tree":["C:\\Windows\\explorer.exe"],"created":"2026-08-03T18:00:00Z"},"timestamps":{"CREATED":"2026-08-03T18:00:00Z","IMAGE_MODIFIED":"2024-04-01T07:00:00Z"},"reasons":null,"references":null}
+{"id":"p-cmd","object":{"type":"process","pid":30,"name":"cmd.exe","command":"cmd.exe /s /c \"test.exe\"","owner":"HOST\\user","image":{"type":"file","path":"C:\\Windows\\System32\\cmd.exe"},"parent_info":{"pid":10,"exe":"C:\\Windows\\explorer.exe","command":""},"tree":["C:\\Windows\\explorer.exe","C:\\Windows\\System32\\cmd.exe"],"created":"2026-08-03T18:03:00Z"},"timestamps":{"CREATED":"2026-08-03T18:03:00Z"},"reasons":null,"references":null}
+{"id":"p-test","object":{"type":"process","pid":40,"name":"test.exe","command":"test.exe","owner":"HOST\\user","image":{"type":"file","path":"C:\\xampp\\htdocs\\test.exe"},"parent_info":{"pid":30,"exe":"C:\\Windows\\System32\\cmd.exe","command":""},"tree":["C:\\Windows\\explorer.exe","C:\\Windows\\System32\\cmd.exe","C:\\xampp\\htdocs\\test.exe"],"created":"2026-08-03T18:04:00Z"},"timestamps":{"CREATED":"2026-08-03T18:04:00Z"},"reasons":null,"references":null}
+{"id":"p-other","object":{"type":"process","pid":50,"name":"other.exe","command":"other.exe","owner":"HOST\\user","image":{"type":"file","path":"C:\\Tools\\other.exe"},"parent_info":{"pid":4,"exe":"","command":""},"tree":["(PID 4)","C:\\Tools\\other.exe"],"created":"2026-08-03T17:00:00Z"},"timestamps":{"CREATED":"2026-08-03T17:00:00Z"},"reasons":null,"references":null}
+{"id":"a-file","object":{"type":"file","path":"C:\\case\\file.exe"},"timestamps":{"CREATED":"2026-08-03T18:00:00Z"},"reasons":null,"references":null}
+`
+
+func processTreeEventID(t *testing.T, handler *APIHandler, objectID string) string {
+	t.Helper()
+	result, err := handler.query.GetEvents(storage.EventsFilter{IncludeUntimed: true, Limit: 100})
+	if err != nil {
+		t.Fatalf("get fixture events: %v", err)
+	}
+	for _, event := range result.Events {
+		if event.ObjectID == objectID && (event.TimeKind == "CREATED") {
+			return event.EventID
+		}
+	}
+	t.Fatalf("fixture event %q not found", objectID)
+	return ""
+}
+
+func requestProcessTree(handler *APIHandler, eventID string) *httptest.ResponseRecorder {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/event/{id}/process-tree", handler.HandleProcessTree)
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/event/"+eventID+"/process-tree", nil))
+	return response
+}
+
+func TestHandleProcessTreeReturnsTheScanInTreeOrder(t *testing.T) {
+	handler := newReferenceTargetTestHandler(t, processTreeAudit)
+	pivotID := processTreeEventID(t, handler, "p-cmd")
+
+	response := requestProcessTree(handler, pivotID)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", response.Code, response.Body.String())
+	}
+	var tree processTreeResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &tree); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if tree.EventID != pivotID || tree.ProcessCount != 4 || tree.Truncated {
+		t.Fatalf("tree = event %q, %d processes, truncated %t", tree.EventID, tree.ProcessCount, tree.Truncated)
+	}
+
+	type row struct {
+		depth            int
+		name             string
+		relation, source string
+		hasEvent         bool
+	}
+	want := []row{
+		// The unlogged PID 4 has no start time and comes first.
+		{0, "", storage.ProcessRelationOther, storage.ProcessSourceParentInfo, false},
+		{1, "other.exe", storage.ProcessRelationOther, storage.ProcessSourceObject, true},
+		{0, "explorer.exe", storage.ProcessRelationAncestor, storage.ProcessSourceObject, true},
+		{1, "cmd.exe", storage.ProcessRelationPivot, storage.ProcessSourceObject, true},
+		{2, "test.exe", storage.ProcessRelationChild, storage.ProcessSourceObject, true},
+	}
+	if len(tree.Nodes) != len(want) {
+		t.Fatalf("nodes = %d, want %d: %s", len(tree.Nodes), len(want), response.Body.String())
+	}
+	for index, node := range tree.Nodes {
+		got := row{node.Depth, node.Name, node.Relation, node.Source, node.EventID != ""}
+		if got != want[index] || node.ID != index+1 {
+			t.Fatalf("node %d = %+v (id %d), want %+v", index, got, node.ID, want[index])
+		}
+	}
+	pivot := tree.Nodes[tree.PivotNodeID-1]
+	if pivot.EventID != pivotID || pivot.ParentID != tree.Nodes[2].ID || pivot.ChildCount != 1 {
+		t.Fatalf("pivot = %+v", pivot)
+	}
+	// A root has no parent_id, and a process without a score still has one.
+	if body := response.Body.String(); !strings.Contains(body, `"score":0`) || strings.Contains(body, `"parent_id":0`) {
+		t.Fatalf("encoding: %s", body)
+	}
+}
+
+func TestHandleProcessTreeRefusesAnEventThatIsNoProcess(t *testing.T) {
+	handler := newReferenceTargetTestHandler(t, processTreeAudit)
+
+	response := requestProcessTree(handler, processTreeEventID(t, handler, "a-file"))
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "not a process") {
+		t.Fatalf("file event: status = %d body=%s", response.Code, response.Body.String())
+	}
+	response = requestProcessTree(handler, "0000000000000000")
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("unknown event: status = %d body=%s", response.Code, response.Body.String())
+	}
+}

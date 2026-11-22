@@ -344,6 +344,31 @@
     "count",
     "human"
   ],
+  "ProcessTreeNode": [
+    "child_count",
+    "command",
+    "created",
+    "depth",
+    "event_id",
+    "id",
+    "image",
+    "name",
+    "owner",
+    "parent_id",
+    "parent_inferred",
+    "parent_pid",
+    "pid",
+    "relation",
+    "score",
+    "source"
+  ],
+  "ProcessTreeResponse": [
+    "event_id",
+    "nodes",
+    "pivot_node_id",
+    "process_count",
+    "truncated"
+  ],
   "ReceivedLogInfo": [
     "bytes",
     "file_name",

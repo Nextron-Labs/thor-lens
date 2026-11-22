@@ -1570,9 +1570,9 @@ Configure `.mcp.json`:
 }
 ```
 
-The 51 tools take about 110 KB of every prompt. A client whose model has a
+The 52 tools take about 112 KB of every prompt. A client whose model has a
 small context window, such as a self-hosted model, appends `?catalogue=read`
-(the 36 read tools, 51 KB) or `?catalogue=triage` (19 of them, 34 KB) to the
+(the 37 read tools, 53 KB) or `?catalogue=triage` (19 of them, 34 KB) to the
 URL; see [Shorter catalogues](docs/MCP.md#shorter-catalogues).
 
 ### Remote access through SSH
@@ -1693,7 +1693,7 @@ The local HTTP API has these route groups; the web UI uses most of them:
 | Network ingestion health | `POST /api/ingest/health/acknowledge` (the session-level health causes the analyst saw; see [docs/network-ingestion.md](docs/network-ingestion.md#sender-provenance)) |
 | Case and counts | `GET /api/meta`, `/api/time-kinds`, `/api/hostname-counts`, `/api/filtered-counts` |
 | Buckets | `GET /api/buckets`, `/api/buckets-by-type`, `/api/buckets-by-score` |
-| Events | `GET /api/events`, `GET /api/event/{id}`, `GET /api/reference-targets`, and lane-aware `GET /api/case-events` (`actionable`, `needs_review`, `ai_cleared`, or `dismissed`; annotation `types` include `assessment`; `run_id` keeps one agent run's events; a row that Needs review holds for a benign AI verdict on a score of 60 or higher carries `case_lane_reason: "benign_high_score"`) |
+| Events | `GET /api/events`, `GET /api/event/{id}`, `GET /api/event/{id}/process-tree` (the processes of a process event's scan in tree order; `400` for another event), `GET /api/reference-targets`, and lane-aware `GET /api/case-events` (`actionable`, `needs_review`, `ai_cleared`, or `dismissed`; annotation `types` include `assessment`; `run_id` keeps one agent run's events; a row that Needs review holds for a benign AI verdict on a score of 60 or higher carries `case_lane_reason: "benign_high_score"`) |
 | Tags and comments | `GET/POST /api/event/{id}/tags`, `DELETE /api/event/{id}/tags/{tag}`, `GET/POST /api/event/{id}/comments`, `DELETE /api/event/{id}/comments/{commentId}`, `POST /api/event/{id}/comments/{commentId}/restore`, `GET/DELETE /api/tags` |
 | Tag merge | `POST /api/tags/merge` (gives the chosen tags one name; see below) |
 | Tag merge Undo | `POST /api/tags/merge/{id}/undo` (reverts that merge) |

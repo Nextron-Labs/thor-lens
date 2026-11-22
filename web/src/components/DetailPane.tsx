@@ -69,6 +69,7 @@ import { AIAssessmentCards, AIVerdictSummary } from './AIAssessmentCards';
 import { CaseVerdictMenu } from './CaseVerdictMenu';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
 import { GuardedTabPanel } from './PanelBoundary';
+import { ProcessTreeSection } from './ProcessTree';
 import { RawRecordView } from './RawRecordView';
 import { RoleAlert } from './RoleAlert';
 
@@ -1248,6 +1249,13 @@ export function DetailPane({
                 <EventTags
                   tags={tagDetails}
                   onRemove={(tag) => void saveAnnotation(() => onRemoveTag(tag), setTagError, 'Tag could not be removed')}
+                />
+              ) : null}
+              context={event.object_type.trim().toLowerCase() === 'process' ? (
+                <ProcessTreeSection
+                  key={eventKey}
+                  eventId={event.event_id}
+                  onSelectEvent={onSelectRelatedEvent}
                 />
               ) : null}
             />
