@@ -29,7 +29,7 @@ const sorted = (rows: string[][]) => rows.map((keys) => keys.join(' ')).sort();
 
 describe('the documented shortcuts', () => {
   it.each([
-    ['README.md', readme, 'Keyboard shortcuts:'],
+    ['README.md', readme, '### Keyboard shortcuts'],
     ['docs/timeline-ui.md', timelineGuide, '## Keyboard shortcuts'],
   ])('%s lists every timeline shortcut once', (_, markdown, heading) => {
     expect(sorted(documentedShortcutKeys(markdown, heading))).toEqual(sorted(SHORTCUT_KEYS));

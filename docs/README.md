@@ -13,6 +13,8 @@ service mode.
   low-score AI review
 - [MCP server](MCP.md): transports, local and SSH-tunneled remote client setup,
   tools, resources, and security considerations
+- [HTTP API](http-api.md): every route, parameter and status code of the
+  local HTTP API, and the request checks
 - [Network ingestion](network-ingestion.md): direct THOR TCP/TLS reception,
   completeness semantics, security, finalization, and operational limits
 - [Timeline interface](timeline-ui.md): the guided tours for new users,
