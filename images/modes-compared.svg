@@ -1,0 +1,141 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1060" width="1200" height="1060" role="img" aria-labelledby="title desc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title id="title">Workstation or service: THOR Lens at a glance</title>
+  <desc id="desc">A comparison of the two modes of THOR Lens. Workstation, in blue: an analyst examines the THOR logs of one or a few systems as files on their own computer; started with ./thorlens serve; evidence is imported in the browser or with thorlens import; reached from this system only on 127.0.0.1:8080; no sign-in; local AI clients such as Claude Code or Codex, from elsewhere through an SSH tunnel; the start page offers Import logs, Open case and Connect AI; nothing to set up: no exposed port, no token, no container. Service, in green: many systems send their scans while THOR runs and a team and AI agents work on them; started with the container image or thorlens serve --ingest-listen; evidence arrives at the network receiver on port 9443 over TCP or TLS, and files too; other systems reach the web interface and MCP on port 8080; sign-in with the access token, a Bearer token for MCP clients; the start page shows the network receiver and Connect AI first and the receiver's case opens with its first data; only the service has the live view of sending hosts, scan progress, scan details and Thunderstorm collections. Both modes share the Timeline, Case lanes, System view, AI investigations and agents, muted rules, MCP tools and CSV and HTML reports. A mode is not a setting: THOR Lens is a service when the network receiver is on or the web interface listens beyond loopback.</desc>
+
+  <!--
+    Mode colors as in the web interface (web/src/theme.ts, shade 5 of
+    forensicBlue and forensicGreen; web/src/utils/operatingMode.ts). The greys
+    and the layout follow images/modes.svg, which shows how evidence flows.
+  -->
+
+  <rect x="0" y="0" width="1200" height="1060" rx="14" fill="#0b1115"/>
+
+  <text x="36" y="54" fill="#f1f5f7" font-size="26" font-weight="700">Workstation or service: THOR Lens at a glance</text>
+  <text x="36" y="84" fill="#9fb0ba" font-size="15">One program, two modes. The mode follows from how <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#d6e0e5">thorlens serve</tspan> starts; everything else is the same code.</text>
+
+  <!-- Column panels -->
+  <rect x="232" y="112" width="454" height="742" rx="12" fill="#0f171c" stroke="#1d2a33"/>
+  <rect x="710" y="112" width="454" height="742" rx="12" fill="#0f171c" stroke="#1d2a33"/>
+
+  <!-- Workstation header -->
+  <rect x="232" y="112" width="454" height="136" rx="12" fill="#111a20" stroke="#22303a"/>
+  <rect x="246" y="112" width="426" height="4" rx="2" fill="#2aa0bd"/>
+  <rect x="256" y="134" width="146" height="28" rx="14" fill="#2aa0bd" fill-opacity="0.18"/>
+  <text x="329" y="153" text-anchor="middle" fill="#88dbef" font-size="13" font-weight="700" letter-spacing="2">WORKSTATION</text>
+  <g fill="none" stroke="#69cee6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+    <rect x="612" y="134" width="44" height="28" rx="3"/>
+    <path d="M604 168 H664 L660 174 H608 Z"/>
+    <path d="M624 154 l6 -6 l5 4 l9 -9"/>
+  </g>
+  <text x="256" y="196" fill="#f1f5f7" font-size="19" font-weight="700">An analyst examines THOR logs</text>
+  <text x="256" y="222" fill="#9fb0ba" font-size="14.5">on their own computer, from files</text>
+
+  <!-- Service header -->
+  <rect x="710" y="112" width="454" height="136" rx="12" fill="#111a20" stroke="#22303a"/>
+  <rect x="724" y="112" width="426" height="4" rx="2" fill="#76be86"/>
+  <rect x="734" y="134" width="108" height="28" rx="14" fill="#76be86" fill-opacity="0.18"/>
+  <text x="788" y="153" text-anchor="middle" fill="#a2ddad" font-size="13" font-weight="700" letter-spacing="2">SERVICE</text>
+  <g fill="none" stroke="#8bd19a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+    <rect x="1094" y="132" width="44" height="12" rx="2"/>
+    <rect x="1094" y="148" width="44" height="12" rx="2"/>
+    <rect x="1094" y="164" width="44" height="12" rx="2"/>
+  </g>
+  <g fill="#8bd19a">
+    <circle cx="1130" cy="138" r="1.8"/>
+    <circle cx="1130" cy="154" r="1.8"/>
+    <circle cx="1130" cy="170" r="1.8"/>
+  </g>
+  <text x="734" y="196" fill="#f1f5f7" font-size="19" font-weight="700">A team and AI agents work on the scans</text>
+  <text x="734" y="222" fill="#9fb0ba" font-size="14.5">of many systems, received while THOR runs</text>
+
+  <!-- Rows: a label on the left, then one cell per mode. -->
+  <g font-size="12" font-weight="700" letter-spacing="1.4" fill="#9fb0ba">
+    <text x="36" y="292">TYPICAL USE</text>
+    <text x="36" y="362">START</text>
+    <text x="36" y="432">EVIDENCE</text>
+    <text x="36" y="494">REACHED FROM</text>
+    <text x="36" y="552">SIGN-IN</text>
+    <text x="36" y="622">AI CLIENTS (MCP)</text>
+    <text x="36" y="692">START PAGE</text>
+    <text x="36" y="762">ONLY HERE</text>
+    <text x="36" y="832">COLOR</text>
+  </g>
+
+  <g stroke="#1d2a33" stroke-width="1">
+    <line x1="36" y1="324" x2="1164" y2="324"/>
+    <line x1="36" y1="394" x2="1164" y2="394"/>
+    <line x1="36" y1="464" x2="1164" y2="464"/>
+    <line x1="36" y1="514" x2="1164" y2="514"/>
+    <line x1="36" y1="584" x2="1164" y2="584"/>
+    <line x1="36" y1="654" x2="1164" y2="654"/>
+    <line x1="36" y1="724" x2="1164" y2="724"/>
+    <line x1="36" y1="794" x2="1164" y2="794"/>
+  </g>
+
+  <!-- Workstation cells -->
+  <g font-size="14.5" fill="#e3eaee">
+    <text x="256" y="292">The THOR logs of one or a few systems,</text>
+    <text x="256" y="314">as files, on the analyst’s own computer</text>
+
+    <text x="256" y="362" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#88dbef">./thorlens serve</text>
+    <text x="256" y="384">then <tspan font-weight="600">Import logs</tspan> in the browser</text>
+
+    <text x="256" y="432">Files, imported in the browser or with</text>
+    <text x="256" y="454"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#88dbef">thorlens import</tspan>: audit trail, JSON v3 or v2</text>
+
+    <text x="256" y="494">This system only: <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#88dbef">127.0.0.1:8080</tspan></text>
+
+    <text x="256" y="552">None</text>
+
+    <text x="256" y="622">Claude Code, Codex and others on the same</text>
+    <text x="256" y="644">system; from elsewhere through an SSH tunnel</text>
+
+    <text x="256" y="692">Import logs, Open case, Connect AI</text>
+
+    <text x="256" y="762">Nothing to set up: no exposed port, no token, no container</text>
+
+    <circle cx="263" cy="827" r="6" fill="#2aa0bd"/>
+    <text x="278" y="832">Blue: the mode’s icon in the toolbar</text>
+  </g>
+
+  <!-- Service cells -->
+  <g font-size="14.5" fill="#e3eaee">
+    <text x="734" y="292">Collect the scans of many systems while THOR</text>
+    <text x="734" y="314">runs; a team and AI agents work on them</text>
+
+    <text x="734" y="362" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#a2ddad">docker run -p 8080:8080 -p 9443:9443 thor-lens</text>
+    <text x="734" y="384">or <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#a2ddad">./thorlens serve --ingest-listen 0.0.0.0:9443</tspan></text>
+
+    <text x="734" y="432">Scans that THOR sends while it runs, to the</text>
+    <text x="734" y="454">receiver on port 9443 (TCP or TLS); files too</text>
+
+    <text x="734" y="494">Other systems: web interface and MCP on port 8080</text>
+
+    <text x="734" y="552">Access token: a sign-in page in the browser,</text>
+    <text x="734" y="574">a Bearer token for MCP clients</text>
+
+    <text x="734" y="622">AI agents and assistants on other systems,</text>
+    <text x="734" y="644">with the access token</text>
+
+    <text x="734" y="692">Network receiver and Connect AI first; the</text>
+    <text x="734" y="714">receiver’s case opens with its first data</text>
+
+    <text x="734" y="762">Live view of the sending hosts, progress per</text>
+    <text x="734" y="784">scan, scan details, Thunderstorm collections</text>
+
+    <circle cx="741" cy="827" r="6" fill="#76be86"/>
+    <text x="756" y="832">Green: the mode’s icon in the toolbar</text>
+  </g>
+
+  <!-- Shared core -->
+  <rect x="36" y="876" width="1128" height="104" rx="12" fill="#111a20" stroke="#33434e"/>
+  <text x="60" y="906" fill="#9fb0ba" font-size="12" font-weight="700" letter-spacing="2">THE SAME IN BOTH MODES</text>
+  <text x="60" y="934" fill="#f1f5f7" font-size="16">Timeline · Case lanes · System view · AI investigations and agents · muted rules · MCP tools · CSV and HTML reports</text>
+  <text x="60" y="960" fill="#9fb0ba" font-size="14">Evidence in Parquet and DuckDB, the work of analysts and AI in SQLite: the same code and the same cases in both modes.</text>
+
+  <!-- How the mode is chosen -->
+  <g font-size="13" fill="#9fb0ba">
+    <text x="36" y="1012">A mode is not a setting: THOR Lens is a service when the network receiver is on (<tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#d6e0e5">--ingest-listen</tspan>) or the web interface listens beyond loopback (<tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#d6e0e5">--bind-address</tspan>).</text>
+    <text x="36" y="1034">A service with only the receiver on keeps its web interface and MCP on 127.0.0.1, without the access token.</text>
+  </g>
+</svg>

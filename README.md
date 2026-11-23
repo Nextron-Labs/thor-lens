@@ -15,6 +15,8 @@ THOR Lens is one program that runs in two modes. One rule separates them:
   their THOR scans over the network, or they reach its web interface and MCP,
   or both.
 
+![Workstation or service, THOR Lens at a glance: the two modes compared by typical use, start, evidence, who reaches them, sign-in, AI clients, start page and what only each has, above what both share](images/modes-compared.svg)
+
 | | Workstation | Service |
 |---|---|---|
 | For | An analyst who examines THOR logs on their own system | A team or AI agents that work on the scans of many systems |
