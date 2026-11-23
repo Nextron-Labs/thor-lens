@@ -261,7 +261,7 @@ MCP clients at once, and a Linux server with a physical disk.
   through an SSH tunnel ([MCP remote access](MCP.md#remote-access-through-ssh)).
 - **The request checks are not authentication.** They refuse requests a web page
   could send from the analyst's browser (see
-  [Request checks](../README.md#request-checks)), but every user and process on
+  [Request checks](http-api.md#request-checks)), but every user and process on
   the host can call the API and MCP, read every case, change annotations and
   delete cases. Run THOR Lens on a host whose local users you trust.
 - **Network access.** `--bind-address` beyond loopback makes the API and MCP

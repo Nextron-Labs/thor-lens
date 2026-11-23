@@ -17,7 +17,9 @@ set of `serve` options.
 ## Source of truth
 
 - [`README.md`](README.md) covers installation, imports, serving, the case
-  layout, the web UI, the HTTP API, and troubleshooting.
+  layout, the web UI, an overview of the HTTP API, and troubleshooting. It is
+  written as tables and short lists, not long prose.
+- [`docs/http-api.md`](docs/http-api.md) is the complete HTTP API reference.
 - [`docs/README.md`](docs/README.md) indexes the focused documentation.
 - [`docs/MCP.md`](docs/MCP.md) is the canonical MCP transport and tool reference.
 - [`scenarios/README.md`](scenarios/README.md) is the canonical scenario-schema

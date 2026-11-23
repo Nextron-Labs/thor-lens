@@ -155,7 +155,7 @@ that a browser marks `Sec-Fetch-Site: cross-site` or `same-site`, answers
 `403` too, so a web page the analyst opens cannot call the tools. MCP clients
 send none of these headers and need no extra one. These checks are not
 authentication: any local user or process can still call the endpoint. See
-[Request checks](../README.md#request-checks).
+[Request checks](http-api.md#request-checks).
 
 ### Access token
 
