@@ -121,6 +121,11 @@ type DeterministicDiscoveryConfig struct {
 	PageSize         int                            `yaml:"page_size,omitempty" json:"page_size,omitempty"`
 	MaxPagesPerQuery int                            `yaml:"max_pages_per_query,omitempty" json:"max_pages_per_query,omitempty"`
 	Families         []DeterministicDiscoveryFamily `yaml:"families" json:"families"`
+	// RootsOnly keeps a run to the candidates its families select: no event
+	// from the context of a candidate and no follow-up of the model becomes a
+	// candidate, whatever the depth limit allows. A run that starts from an
+	// event sets it (WithEventSeed); a scenario file cannot.
+	RootsOnly bool `yaml:"-" json:"-"`
 }
 
 // DeterministicDiscoveryFamily is one independently budgeted artifact or
@@ -133,6 +138,12 @@ type DeterministicDiscoveryFamily struct {
 	MatchTerms  []string                      `yaml:"match_terms" json:"match_terms"`
 	ObjectTypes []string                      `yaml:"object_types,omitempty" json:"object_types,omitempty"`
 	Modules     []string                      `yaml:"modules,omitempty" json:"modules,omitempty"`
+	// EventIDs, when set, are the only events the family admits. The engine
+	// reads them by ID instead of searching for them, so the family finds
+	// them however many other events its queries would match. A run that
+	// starts from an event sets it for the seed (WithEventSeed); a scenario
+	// file cannot.
+	EventIDs []string `yaml:"-" json:"-"`
 }
 
 // DeterministicDiscoveryQuery is a literal search_events query with an

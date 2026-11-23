@@ -380,9 +380,9 @@ and the fixed names of the dimensions only.
 The built-in
 [`event-investigation.yaml`](../../scenarios/built-in/event-investigation.yaml)
 is short on purpose: 30 minutes, 100 model calls and 1,000,000 tokens for at
-most 31 events, and `max_depth: 1`, so that it assesses those events and does
-not follow others from their context. Its first run on a Windows case took 50
-seconds and about 26,000 tokens for each event. Its section and the rules for each dimension are in the
+most 31 events. A run that starts from an event assesses those events and
+follows no other from their context, whatever its `max_depth`. Its first run
+on a Windows case took 50 seconds and about 26,000 tokens for each event. Its section and the rules for each dimension are in the
 [canonical schema](../../scenarios/README.md#event-investigation).
 
 ## View and edit in Agent Management

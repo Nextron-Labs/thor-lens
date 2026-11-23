@@ -183,51 +183,67 @@ func TestHandleEventInvestigationSaysWhyItCannotStart(t *testing.T) {
 	}
 }
 
-// newRecordingLens answers every MCP call as an empty search page and
-// records the query of each search_events call.
+// newRecordingLens answers every search as an empty page and every read of
+// an event as an event the case does not have. It records the query of each
+// search_events call and, with an "id:" prefix, the event of each get_event
+// call.
 func newRecordingLens(t *testing.T) (*httptest.Server, func() []string) {
 	t.Helper()
-	answer, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      1,
-		"result":  map[string]any{"content": []map[string]any{{"type": "text", "text": lifecycleCompletePage}}},
-	})
-	if err != nil {
-		t.Fatal(err)
+	answer := func(isError bool, text string) []byte {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"result":  map[string]any{"isError": isError, "content": []map[string]any{{"type": "text", "text": text}}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return body
 	}
+	emptyPage := answer(false, lifecycleCompletePage)
+	notFound := answer(true, `{"error":"Event not found"}`)
 	var mu sync.Mutex
-	var queries []string
+	var calls []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var call struct {
 			Params struct {
 				Name      string `json:"name"`
 				Arguments struct {
-					Query string `json:"query"`
+					Query   string `json:"query"`
+					EventID string `json:"event_id"`
 				} `json:"arguments"`
 			} `json:"params"`
 		}
-		if json.Unmarshal(body, &call) == nil && call.Params.Name == "search_events" {
+		reply := emptyPage
+		if json.Unmarshal(body, &call) == nil {
 			mu.Lock()
-			queries = append(queries, call.Params.Arguments.Query)
+			switch call.Params.Name {
+			case "search_events":
+				calls = append(calls, call.Params.Arguments.Query)
+			case "get_event":
+				calls = append(calls, "id:"+call.Params.Arguments.EventID)
+				reply = notFound
+			}
 			mu.Unlock()
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(answer)
+		_, _ = w.Write(reply)
 	}))
 	t.Cleanup(server.Close)
 	return server, func() []string {
 		mu.Lock()
 		defer mu.Unlock()
-		found := slices.Clone(queries)
+		found := slices.Clone(calls)
 		slices.Sort(found)
 		return slices.Compact(found)
 	}
 }
 
-// An investigation runs as a deterministic discovery: the engine searches the
-// case for the seed and for what the asked-for dimensions name, without a
-// model choosing the searches.
+// An investigation runs as a deterministic discovery: the engine reads the
+// seed by its event ID and searches the case for what the asked-for
+// dimensions name, without a model choosing the searches.
 func TestStartEventInvestigationSearchesForTheSeedAndItsDimensions(t *testing.T) {
 	// The model address refuses connections: discovery never calls it.
 	storeLifecycleConfig(t, "http://127.0.0.1:1")
@@ -247,21 +263,22 @@ func TestStartEventInvestigationSearchesForTheSeedAndItsDimensions(t *testing.T)
 	if run.Status != "completed" {
 		t.Errorf("run status = %q (%v), want completed: no candidate was found", run.Status, run.ErrorMessage)
 	}
-	// The seed by its object ID, the folder and the rule; not the account,
-	// which was not asked for.
-	want := []string{`C:\xampp\htdocs\plugins\`, "SUSP_Shellcode_Test", "p-test"}
+	// The seed by its event ID, never by a search for its object ID, which
+	// other events name too; the folder and the rule; not the account, which
+	// was not asked for.
+	want := []string{`C:\xampp\htdocs\plugins\`, "SUSP_Shellcode_Test", "id:" + eventID}
 	if got := searched(); !reflect.DeepEqual(got, want) {
-		t.Errorf("searches = %q, want %q", got, want)
+		t.Errorf("searches and reads = %q, want %q", got, want)
 	}
 
-	// An empty list searches for the event alone.
+	// An empty list reads the event alone and searches for nothing.
 	lensAlone, searchedAlone := newRecordingLens(t)
 	service.SetMCPServerURL(lensAlone.URL + "/mcp")
 	startedRunID(t, serveAgentRequest(handler.HandleStartAgentRun, http.MethodPost, "/api/agents/runs", "",
 		`{"seed_event_id":"`+eventID+`","dimensions":[],"dry_run":true}`))
 	waitForAgentWorkers(t, service)
-	if got := searchedAlone(); !reflect.DeepEqual(got, []string{"p-test"}) {
-		t.Errorf("searches of the event alone = %q", got)
+	if got := searchedAlone(); !reflect.DeepEqual(got, []string{"id:" + eventID}) {
+		t.Errorf("searches and reads of the event alone = %q", got)
 	}
 	service.SetMCPServerURL(lens.URL + "/mcp")
 

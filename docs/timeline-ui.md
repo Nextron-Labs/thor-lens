@@ -1077,7 +1077,8 @@ nothing for is disabled and says why: a file directly below a drive or a
 top-level folder has no folder of its own and a system folder such as
 `System32` holds too much, a system account is no lead, and
 an event without a rule match has no rule. With every dimension off the agent
-assesses the event alone, with the time around it.
+assesses the event alone, with the time around it: one assessment, of the row
+the investigation was started from.
 
 The service selects these events with literal searches; the model does not
 choose what is searched, and a common account or folder also brings ordinary

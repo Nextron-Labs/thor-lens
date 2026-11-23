@@ -1774,7 +1774,7 @@ func (e *Engine) recordEventAssessment(
 }
 
 func (e *Engine) queueModelFollowUps(todo *TodoItem, event *mcpclient.Event, analysis *llm.Analysis, actionPlan *llm.ActionPlan) {
-	if todo == nil || event == nil || analysis == nil || actionPlan == nil || todo.Depth >= e.limits.maxDepth {
+	if todo == nil || event == nil || analysis == nil || actionPlan == nil || todo.Depth >= e.limits.maxDepth || e.discoveryRootsOnly() {
 		return
 	}
 	if e.deterministicDiscoveryPolicy() != nil {
@@ -2248,7 +2248,7 @@ func eventHasUsableTimestamp(event *mcpclient.Event) bool {
 }
 
 func (e *Engine) promoteContextEvents(todo *TodoItem, primary *mcpclient.Event, rawContext []mcpclient.Event, contextData []llm.EventData, analysis *llm.Analysis, actionPlan *llm.ActionPlan) {
-	if todo == nil || primary == nil || todo.Depth >= e.limits.maxDepth || len(contextData) == 0 {
+	if todo == nil || primary == nil || todo.Depth >= e.limits.maxDepth || len(contextData) == 0 || e.discoveryRootsOnly() {
 		return
 	}
 	if e.scoreShadowBenignEndsBranch(primary, analysis) || e.populationBenignEndsBranch(analysis) {
@@ -2461,7 +2461,7 @@ func describeContextRelationship(primary, candidate *mcpclient.Event) string {
 }
 
 func (e *Engine) queueContextInvestigation(event mcpclient.Event, priority, depth int, sourceEventID string, parentTodo *TodoItem, relationship string) bool {
-	if depth > e.limits.maxDepth || e.state.IsEventProcessed(event.EventID) {
+	if depth > e.limits.maxDepth || e.discoveryRootsOnly() || e.state.IsEventProcessed(event.EventID) {
 		return false
 	}
 	source := "context:" + sourceEventID

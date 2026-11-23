@@ -80,6 +80,20 @@ func TestWithEventSeedSearchesForTheSeedAndItsDimensions(t *testing.T) {
 	if got := familyOutline(seeded); !reflect.DeepEqual(got, want) {
 		t.Fatalf("families =\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
+	// The seed is read by its event ID, not found by the search for its
+	// object ID, and the run follows nothing from what it selected.
+	discovery := seeded.DeterministicDiscovery
+	if got := discovery.Families[0].EventIDs; !reflect.DeepEqual(got, []string{testSeed.EventID}) {
+		t.Errorf("events of the seed family = %q, want the seed alone", got)
+	}
+	for _, family := range discovery.Families[1:] {
+		if len(family.EventIDs) != 0 {
+			t.Errorf("family %s names events %q, want a dimension to search", family.ID, family.EventIDs)
+		}
+	}
+	if !discovery.RootsOnly {
+		t.Error("the seeded discovery follows the context of its candidates")
+	}
 	// The folder and the rules are searched in every event. The account is
 	// searched in what an account does, once for each of those object types:
 	// not in files, whose paths below a user's profile name the account.

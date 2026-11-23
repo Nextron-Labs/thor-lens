@@ -126,6 +126,26 @@ func (e *Engine) collectDeterministicDiscoveryPools(
 	pageSize, maxPages int,
 	stats *discoveryStats,
 ) ([][]deterministicDiscoveryCandidate, error) {
+	if len(family.EventIDs) > 0 {
+		// The family names its events: they are read by ID. A search for
+		// what they have in common also returns every other event that
+		// names it, and may not return the named ones among them.
+		hits := make([]searchHit, 0, len(family.EventIDs))
+		for rank, eventID := range family.EventIDs {
+			if eventID = strings.TrimSpace(eventID); eventID != "" {
+				hits = append(hits, searchHit{event: mcpclient.Event{EventID: eventID}, rank: rank})
+			}
+		}
+		var query scenario.DeterministicDiscoveryQuery
+		if len(family.Queries) > 0 {
+			query = family.Queries[0]
+		}
+		candidates, err := e.classifyDeterministicDiscoveryHits(ctx, hits, family, query, stats)
+		if err != nil {
+			return nil, err
+		}
+		return [][]deterministicDiscoveryCandidate{candidates}, nil
+	}
 	walks := e.discoveryReads.discoveryWalks
 	pools := make([][]deterministicDiscoveryCandidate, len(family.Queries))
 	for queryIndex, query := range family.Queries {
@@ -192,6 +212,13 @@ func (e *Engine) classifyDeterministicDiscoveryHits(
 		}
 	}
 	return candidates, nil
+}
+
+// discoveryRootsOnly reports a run that assesses the candidates its discovery
+// selected and nothing found from them: a run that starts from an event.
+func (e *Engine) discoveryRootsOnly() bool {
+	policy := e.deterministicDiscoveryPolicy()
+	return policy != nil && policy.RootsOnly
 }
 
 func (e *Engine) deterministicDiscoveryPolicy() *scenario.DeterministicDiscoveryConfig {
