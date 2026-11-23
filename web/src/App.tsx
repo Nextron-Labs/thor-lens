@@ -66,6 +66,7 @@ import { formatUtcDateTime } from './utils/eventTime';
 import { caseDecisionLabel, currentCaseDecision } from './utils/caseDecision';
 import { clearedFiltersSummary, quotedSearch } from './utils/filterSummary';
 import { fileTreePathOf } from './utils/systemTree';
+import { tourAnchor } from './tour/tours';
 import {
   DEFAULT_CASE_LANE,
   DEFAULT_SYSTEM_SECTION,
@@ -1645,7 +1646,7 @@ function App({
 
   // Center panel: Event list
   const centerPanel = (
-    <Box style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+    <Box style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }} {...tourAnchor('timeline-table')}>
       <CaseWarnings
         meta={meta}
         importWarningDismissed={importWarningDismissed}

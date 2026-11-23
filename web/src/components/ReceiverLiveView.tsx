@@ -58,6 +58,7 @@ import { Disclosure } from './Disclosure';
 import { ScanInitDetails } from './ScanInitDetails';
 import { StateDot } from './WindowFrame';
 import './ReceiverLiveView.css';
+import { tourAnchor } from '../tour/tours';
 
 // The live view of a receiver: THOR Lens in the middle, the hosts that send
 // scans to it around it, and on each link whether records arrive right now.
@@ -508,6 +509,7 @@ export function ReceiverLiveView({
           value={detail}
           onChange={selectDetail}
           aria-label="What each host shows"
+          {...tourAnchor('live-detail')}
           data={[
             { value: 'details', label: 'Details' },
             { value: 'names', label: 'Names only' },
@@ -515,7 +517,7 @@ export function ReceiverLiveView({
         />
       </Group>
 
-      <div className="lens-live">
+      <div className="lens-live" {...tourAnchor('live-map')}>
         <div
           ref={canvasRef}
           className="lens-live-canvas"
@@ -710,7 +712,7 @@ export function ReceiverLiveView({
 
       </div>
 
-      <div className="lens-live-legend" aria-label="What the links mean">
+      <div className="lens-live-legend" aria-label="What the links mean" {...tourAnchor('live-legend')}>
         {LEGEND.map(({ state, text }) => (
           <span key={state} data-state={state}>
             <LegendLine state={state} flow={state === 'sending'} />

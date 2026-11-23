@@ -64,6 +64,82 @@ scans** holds the sender instructions. When the receiver writes to another
 case, the overview shows the receiver's status and says where its controls
 are, and **Received scans** lists only the scans this case holds.
 
+## Guided tours
+
+The first time a browser shows a section of the interface, a short tour
+explains what the section shows and where its main controls are. A tour is a
+small explanation that stands beside one part of the section after the other,
+with an outline around that part: a title, two or three sentences, the number
+of the step (`2 of 6`), **Back** and **Next**.
+
+| Tour | Starts | Its steps point at |
+|------|--------|--------------------|
+| **Start page** | On the start page | The tasks, the network receiver of a service, the area that takes a log, the mode, the status bar |
+| **Timeline** | In the Timeline | The histogram, the filters, the evidence table, the bar of keyboard shortcuts |
+| **Evidence details** | When the details of an event open, in the Timeline, the Case view or the System view | The **Related** row with **System** and **Investigate**, the tabs, the tag, bookmark and verdict controls |
+| **Muted rules** | When a finding is shown for the first time, in the **Reasons** tab of the details | **Mute this rule** on the finding, then **Muted rules** in the status bar |
+| **Case** | In the Case view | The lanes, the lane's search and filters, the layout and **Export** |
+| **System** | In the System view | The system, the trees and lists, the filter with **Min score**, the entries |
+| **Agents** | In Agents | The run lists and **Scenarios**, **Configure LLM**, **Start Agent** |
+| **Operations** | In Operations | The sections, where to connect, the figures of the case |
+| **Live view** | When the Live view of Operations opens | The hosts around the service, **Details** and **Names only**, the legend |
+
+The first tour in a case starts with a step on the toolbar, which names the
+five views and the case menu, and ends with a step on the status bar, which
+names **Muted rules** and **Tour**. The tours after it leave these two steps
+out.
+
+A tour takes nothing away from the interface:
+
+- Clicks reach what is behind the explanation, and the tour stays open while
+  you use the view. It ends when you leave the view.
+- **Skip tour**, the close button and `Esc` leave it at any step. A tour
+  counts as seen as soon as it is shown, so it does not come back after that.
+- **Skip all tours**, on the first step of a tour that started by itself,
+  counts every tour as seen: no section shows one by itself any more.
+- A step whose part is not on screen is left out, and the steps are counted
+  without it: the network receiver on a workstation, the filters in a narrow
+  window, where they are in a drawer, the shortcut bar on a touch screen. No
+  step depends on the mode THOR Lens runs in.
+- A tour does not start while a dialog or a menu is open, and an open tour
+  steps aside while one is: it is back when the dialog or the menu closes.
+  In a narrow window the evidence details are such a dialog, so their tour
+  is shown in a window wide enough for the details column.
+- The tour of a part that opens in a view (the evidence details, a finding
+  in their **Reasons** tab, the Live view) does not follow directly on
+  another tour: it starts the next time the part opens.
+- A step points only at what its pane shows: of several findings, the first
+  one that is not scrolled out of the **Reasons** tab.
+- In a narrow window the explanation takes the window's width, at the edge
+  its part leaves free.
+
+**Tour**, at the right end of the status bar, shows the tour of the open view
+again from its first step, whether it was seen or not. It includes the two
+steps on the window, the step on **Muted rules** in the Timeline, the Case
+view and the System view, and the steps of the evidence details, of a finding
+or of the Live view while they are open.
+
+From the keyboard: a tour that opens takes the focus to **Next**, unless the
+focus is in a text field. `Right` and `Left` step forwards and back, `Enter`
+presses the focused button, and `Esc` closes the tour wherever the focus is.
+While a dialog or a menu is open, `Esc` closes that first. The keys pressed in
+the explanation do not reach the shortcuts of the view behind it. When the
+tour closes, the focus returns to where it was.
+
+The browser remembers the tours it has shown (`thor-lens:tours-seen:v1` in its
+local storage), for the address of this THOR Lens. The service keeps nothing
+about them, since a workstation has no login: another browser, or a private
+window, shows them again, and a new case does not. A browser that refuses
+storage cannot remember a tour, so no tour starts by itself there; **Tour**
+still shows one. When a later version changes a section so much that its tour
+is worth seeing again, that one tour is shown once more.
+
+The dialogs have no tour: **Muted rules**, the settings, **Investigate this
+event** and the others say what they do in their first lines. The tours are
+data in `web/src/tour/tours.ts`: a step names the place it points at, its
+title and its text, and an element of the interface takes that place with
+`tourAnchor('<place>')`.
+
 ## Case setup
 
 Starting `./thorlens serve` without `--case` opens the setup page. It can:
@@ -694,7 +770,9 @@ its summary, for example "PE-Sieve found process with implanted section".
 **To mute a rule**, open an event that carries it and choose **Mute this
 rule** on the finding in the **Reasons** tab; **Unmute** there lets it count
 again. Or open the list: **Muted rules** in the status bar at the bottom of
-the window, which also says how many rules are muted. The list shows
+the window, under the same icon as **Mute this rule**. The item is there in
+every view of a case, also while no rule is muted (**Muted rules: none**),
+and says how many rules are muted. The list shows
 
 - the muted rules, each with the objects and rows it reaches and **Unmute**,
   and how many of the objects THOR scored have no score now, with the
@@ -1252,7 +1330,10 @@ the details of the selected event, and `t` moves to their tag input (see the
 table above). In the details, who added an AI tag or bookmark, and the
 reference an event was reached by, are tooltips that open on keyboard focus as
 well as on hover. A dialog's close button is named **Close dialog** unless the
-dialog names it more precisely. The browser import speaks through one status
+dialog names it more precisely. A [guided tour](#guided-tours) is a dialog
+that is not modal: it is named by the title of its step and described by the
+step's text, which is announced when the step changes, and the rest of the
+page stays reachable with `Tab`. The browser import speaks through one status
 line, at its milestones only: each phase, and every quarter of the upload and
 of the import. It says when the import completes, fails or is cancelled, and
 the focus then moves to the summary, the failure or the import form.

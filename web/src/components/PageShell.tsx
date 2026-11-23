@@ -1,11 +1,13 @@
 import { useId, useRef, type ReactNode } from 'react';
 import { Alert, Box, Button, Group, Text, VisuallyHidden } from '@mantine/core';
-import { IconAlertTriangle } from '@tabler/icons-react';
+import { IconAlertTriangle, IconVolumeOff } from '@tabler/icons-react';
 import type { ViewMode } from '../App';
 import type { CaseMeta, ExclusionFilter, MCPInfo, UIConfig } from '../api/types';
 import { formatCount } from '../utils/format';
 import { mcpConnection } from '../utils/mcpEndpoint';
 import { mcpStatus } from '../utils/mcpStatus';
+import { useGuidedTour } from '../tour/GuidedTour';
+import { tourAnchor } from '../tour/tours';
 import { Header } from './Header';
 import { LiveCaseStatus } from './LiveCaseStatus';
 import { SettingsModal } from './SettingsModal';
@@ -88,6 +90,7 @@ export function PageShell({
 }: PageShellProps) {
   const mainRef = useRef<HTMLElement>(null);
   const headingId = useId();
+  const tour = useGuidedTour(currentView);
   const viewHeading = meta ? `${VIEW_NAMES[currentView]}: ${meta.case_name}` : VIEW_NAMES[currentView];
 
   // The status bar names the open case and says whether MCP serves it,
@@ -106,17 +109,21 @@ export function PageShell({
     });
   }
   // Muted rules change every score of the case, so every view says that
-  // some are muted, and leads to their list.
+  // some are muted, and leads to their list. The item is there with no muted
+  // rule too, under the icon of "Mute this rule" on a finding: the list is
+  // also where the rules that make the most noise in a case are found.
   if (meta && mutedRules && onOpenMutedRules) {
     const { count, paused } = mutedRules;
     statusItems.push({
       key: 'muted-rules',
+      icon: <IconVolumeOff size={13} />,
       color: count > 0 && !paused ? 'orange' : undefined,
       text: count === 0 ? 'Muted rules: none' : `Muted rules: ${formatCount(count)}${paused ? ', paused' : ''}`,
       title: count > 0 && !paused
         ? 'Rules of THOR that do not count towards the scores of this case. Open the list.'
         : 'Leave a rule that only makes noise in this case out of its scores. Open the list.',
       onClick: onOpenMutedRules,
+      tour: tourAnchor('muted-rules'),
     });
   }
   if (mcpInfo) {
@@ -206,7 +213,8 @@ export function PageShell({
         onClearAllTags={onClearAllTags}
       />
 
-      <StatusBar items={statusItems} />
+      <StatusBar items={statusItems} onShowTour={tour.start} />
+      {tour.element}
 
       {undoNotice ? (
         <UndoToast {...undoNotice} onDismiss={onDismissUndo} />

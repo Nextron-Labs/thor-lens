@@ -15,8 +15,9 @@ service mode.
   tools, resources, and security considerations
 - [Network ingestion](network-ingestion.md): direct THOR TCP/TLS reception,
   completeness semantics, security, finalization, and operational limits
-- [Timeline interface](timeline-ui.md): filters, histogram controls, and event
-  inspection, assessment-aware Case lanes, exports, and keyboard controls
+- [Timeline interface](timeline-ui.md): the guided tours for new users,
+  filters, histogram controls, and event inspection, assessment-aware Case
+  lanes, exports, and keyboard controls
 - [Agent configuration](agents/config.md): providers, default selection,
   reliability controls, limits, and cloud safety
 - [Agent scenarios](agents/scenarios.md): mission-based scenario format,

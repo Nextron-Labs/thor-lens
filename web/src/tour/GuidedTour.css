@@ -1,0 +1,102 @@
+/* The guided tour: an outline around one element and a small explanation
+   beside it, in the greys of the window's frame. Clicks pass through
+   everything but the explanation. It has the level of the shortcut hints,
+   which are in the page and so stay below it. */
+.lens-tour {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* A dialog or a menu of the interface is open. The tour would stand over it,
+   so it steps aside until that closes. */
+.lens-tour[data-covered] {
+  visibility: hidden;
+}
+
+/* The outline. Its shadow dims the rest of the window a little, so that the
+   eye finds the place; nothing is covered. */
+.lens-tour-ring {
+  position: fixed;
+  border-radius: var(--mantine-radius-sm);
+  outline: 2px solid var(--mantine-color-forensicBlue-4);
+  box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.38);
+}
+
+.lens-tour-callout {
+  position: fixed;
+  width: 340px;
+  max-width: calc(100vw - 16px);
+  padding: 8px 12px 12px;
+  border: 1px solid var(--mantine-color-dark-4);
+  border-radius: var(--mantine-radius-md);
+  background: var(--mantine-color-dark-6);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+  color: var(--mantine-color-dark-0);
+  pointer-events: auto;
+}
+
+.lens-tour-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--mantine-color-dark-2);
+  font-size: 11px;
+}
+
+.lens-tour-head {
+  font-variant-numeric: tabular-nums;
+}
+
+.lens-tour-name {
+  margin-right: auto;
+}
+
+.lens-tour-head .mantine-CloseButton-root {
+  margin-right: -4px;
+}
+
+.lens-tour-title {
+  margin: 4px 0 4px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.lens-tour-text {
+  margin: 0;
+  color: var(--mantine-color-dark-1);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.lens-tour-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+/* "Skip tour" and "Skip all tours", as quiet as links, left of the steps. */
+.lens-tour-leave {
+  display: flex;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+  margin-left: -6px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .lens-tour-ring {
+    transition: left 0.18s ease, top 0.18s ease, width 0.18s ease, height 0.18s ease;
+  }
+}
+
+/* A narrow window: the explanation takes the width at the top or the bottom. */
+@media (max-width: 720px) {
+  .lens-tour-callout {
+    width: calc(100vw - 16px);
+  }
+}

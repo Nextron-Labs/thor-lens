@@ -52,6 +52,8 @@ import { SignOutButton } from './SignOutButton';
 import { RoleAlert } from './RoleAlert';
 import { Disclosure } from './Disclosure';
 import { StateDot, StatusBar, ToolbarBrand, type StatusBarItem } from './WindowFrame';
+import { useGuidedTour } from '../tour/GuidedTour';
+import { tourAnchor } from '../tour/tours';
 
 export type SetupTab = 'import' | 'cases' | 'receiver' | 'mcp';
 
@@ -77,6 +79,7 @@ export function SetupPage({
   onReady,
 }: SetupPageProps) {
   const pageRef = useRef<HTMLElement>(null);
+  const tour = useGuidedTour('start');
   const mode = useOperatingMode();
   const modeInfo = OPERATING_MODES[mode];
   const [activeTab, setActiveTab] = useState<SetupTab>(initialTab);
@@ -484,6 +487,7 @@ export function SetupPage({
       key={value}
       value={value}
       disabled={disabled}
+      {...(value === 'receiver' ? tourAnchor('start-receiver') : undefined)}
       leftSection={<span className="lens-source-icon">{icon}</span>}
     >
       <span className="lens-source-label">
@@ -570,13 +574,13 @@ export function SetupPage({
         keepMounted
       >
         <nav className="lens-sidebar" aria-label="Tasks">
-          <Tabs.List aria-label="Investigation workspace tasks">
+          <Tabs.List aria-label="Investigation workspace tasks" {...tourAnchor('start-tasks')}>
             {tabOrder.map((tab) => tabs[tab])}
           </Tabs.List>
 
           {/* The mode and what it means here; what a mode is opens on
               request. */}
-          <section className="lens-sidebar-foot" aria-label={`${modeInfo.label} mode`}>
+          <section className="lens-sidebar-foot" aria-label={`${modeInfo.label} mode`} {...tourAnchor('start-mode')}>
             <div className="lens-sidebar-heading" style={{ padding: 0 }}>{modeInfo.label} mode</div>
             <dl className="lens-facts">
               {modeFacts(mode, mcpInfo, ingestionInfo).map((fact) => (
@@ -698,7 +702,8 @@ export function SetupPage({
         </main>
       </Tabs>
 
-      <StatusBar items={statusItems} />
+      <StatusBar items={statusItems} onShowTour={tour.start} />
+      {tour.element}
 
       <DeactivateServiceCaseModal
         opened={closeActiveCaseConfirmationOpen}

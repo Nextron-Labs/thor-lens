@@ -34,6 +34,7 @@ import { formatBytes } from '../utils/format';
 import type { ImportFormErrors } from '../utils/importFlow';
 import { MAX_IMPORT_FILES, duplicateLogicalSources } from '../utils/setupImport';
 import { RoleAlert } from './RoleAlert';
+import { tourAnchor } from '../tour/tours';
 
 interface ImportFormProps {
   selection: ImportSelection;
@@ -192,6 +193,7 @@ export function ImportForm({
               addFiles(event.dataTransfer.files);
             }}
             aria-describedby="audit-file-help"
+            {...tourAnchor('start-import')}
           >
             <Stack align="center" gap="xs">
               <ThemeIcon size={48} radius="xl" variant="light" color={files.length ? 'forensicGreen' : 'forensicBlue'}>

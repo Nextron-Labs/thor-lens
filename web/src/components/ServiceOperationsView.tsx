@@ -61,6 +61,7 @@ import { NetworkIngestPanel } from './NetworkIngestPanel';
 import { useReceivedLogs } from '../hooks/useReceivedLogs';
 import { ReceivedScansTable } from './ReceivedScansTable';
 import { ReceiverLiveView } from './ReceiverLiveView';
+import { tourAnchor } from '../tour/tours';
 
 const POLL_INTERVAL_MS = 5_000;
 // The live view measures rates between two readings, so it reads more often.
@@ -477,7 +478,7 @@ export function ServiceOperationsView({
     >
       {meta ? (
         <nav className="lens-sidebar" aria-label="Operations">
-          <Tabs.List aria-label="Operations sections">
+          <Tabs.List aria-label="Operations sections" {...tourAnchor('operations-sections')}>
             {section('overview', <IconLayoutDashboard size={15} />, 'Overview')}
             {showScansTab
               ? section('live', <IconTopologyStar3 size={15} />, 'Live view')
@@ -562,7 +563,7 @@ export function ServiceOperationsView({
             <>
               <Tabs.Panel value="overview">
                 <Stack gap="lg">
-                  <div className="lens-columns" data-columns={showReceiverCard ? 2 : 1} aria-label="Where to connect" role="group">
+                  <div className="lens-columns" data-columns={showReceiverCard ? 2 : 1} aria-label="Where to connect" role="group" {...tourAnchor('operations-connect')}>
                     {showReceiverCard ? (
                       <ConnectionCard
                         icon={<IconNetwork size={18} />}
@@ -712,7 +713,7 @@ export function ServiceOperationsView({
 
                   <Divider />
 
-                  <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="sm" aria-label="Case summary">
+                  <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="sm" aria-label="Case summary" {...tourAnchor('operations-summary')}>
                     <Metric
                       size="lg"
                       label="Case storage"

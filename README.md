@@ -1268,7 +1268,13 @@ change it), and drives the installed Google Chrome: it imports
 `testdata/standard-log-seeds.jsonl` through the browser importer, filters the
 Timeline, opens the inspector on a row and bookmarks it, and checks the Case
 view, the built-in scenarios on the Agents page, and the case in
-Operations. With Go's build cache warm, it takes about 10 seconds. A failure
+Operations. Its browser is new, so it meets the
+[guided tours](docs/timeline-ui.md#guided-tours) as a new user does and leaves
+each one before it uses the section: it skips the start page's tour, steps
+through the Timeline's, closes the tour of the details with `Esc`, follows
+the tour of the muted rules from a finding to the status bar, chooses
+**Skip all tours** in the Case view, and starts a tour again with **Tour**.
+With Go's build cache warm, it takes about 15 seconds. A failure
 prints the step and what it waited for, and keeps a screenshot and a trace in
 `web/test-results/` and the HTML report in `web/playwright-report/`; open them
 with `npx playwright show-report playwright-report` in `web/`. The test needs
@@ -1393,6 +1399,7 @@ lock are covered under
 The web UI is organized around analyst review workflows:
 
 - Start page for browser imports and opening or permanently deleting saved cases.
+- Guided tours for new users: the first time a browser shows the start page, a view of a case, the details of an event, a finding with **Mute this rule** or the Live view, a short tour points at its parts one after the other. It never blocks the interface, `Esc` or **Skip tour** leaves it at any step, **Skip all tours** turns the tours off, and **Tour** in the status bar shows the tour of the open view again. See [Guided tours](docs/timeline-ui.md#guided-tours).
 - Header with case metadata, a case-name menu with **Switch case…** and **Close case…**, and navigation between Timeline, Case, System, Agents, and Operations.
 - System view with one system section by section: its process tree (who started what, listening ports and remote connections, PE-Sieve findings and scores), its file system and registry as far as the log names them, each read level by level, with a search and a jump from an event to its place in the tree, and lists of its services, scheduled tasks, autoruns, network connections, firewall rules, users, executed programs, browser history and more. An account in any of them leads to that account's processes, files, connections, services and sessions, and a file path to its place in the file tree. A process's sockets, handles, memory ranges and the other objects of its image are in the details.
 - Histogram with count and score modes, a selected-versus-total baseline, stable host accents, active-filter parity, brush selection, bucket zooming, and date presets.

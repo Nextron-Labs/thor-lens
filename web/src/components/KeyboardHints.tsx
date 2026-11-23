@@ -3,6 +3,7 @@ import { ActionIcon, Box, Group, Kbd, Text, Tooltip } from '@mantine/core';
 import { useLocalStorage, useMediaQuery } from '@mantine/hooks';
 import { IconKeyboard, IconX } from '@tabler/icons-react';
 import { SHORTCUTS, shortcutKeyLabel } from '../hooks/shortcuts';
+import { tourAnchor } from '../tour/tours';
 
 // One hint per shortcut that has one; neighbours with the same label, the
 // previous and the next event, share it.
@@ -73,6 +74,7 @@ export function KeyboardHints({ visible = true }: KeyboardHintsProps) {
           onClick={() => setCollapsed(false)}
           aria-label="Show keyboard shortcuts"
           style={{ zIndex: 200 }}
+          {...tourAnchor('timeline-shortcuts')}
         >
           <IconKeyboard size={18} />
         </ActionIcon>
@@ -87,6 +89,7 @@ export function KeyboardHints({ visible = true }: KeyboardHintsProps) {
       right={8}
       px="sm"
       py="xs"
+      {...tourAnchor('timeline-shortcuts')}
       style={{
         zIndex: 200,
         // A narrow window wraps the hints instead of pushing them off screen.
