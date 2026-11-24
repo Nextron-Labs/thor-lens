@@ -74,6 +74,21 @@ follows from the options of `thorlens serve`.
 - **Imports.** A workstation has no receiver. A service imports files too, so
   a case can hold received scans and imported logs side by side.
 
+## Demo Video
+
+Both modes in 10:43 minutes, with captions and no sound, in THOR Lens 0.10.
+
+https://github.com/user-attachments/assets/44ce648d-aab6-4c35-a3b7-8369417e502f
+
+- **Service.** The start page, Operations with its sections, the MCP setup,
+  and the live view while ten hosts send their scans.
+- **Workstation.** An import of the
+  [approved shared audit trail](testdata/audit/README.md#the-approved-shared-audit-trail),
+  the Timeline and the System view, muting a noisy rule (PE-Sieve), an analyst
+  comment, an AI investigation and the exports. It ends in the Case view.
+
+The ten hosts of the service part, their systems and findings are invented.
+
 ## Screenshots
 
 | | |
