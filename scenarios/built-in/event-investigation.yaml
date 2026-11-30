@@ -27,9 +27,9 @@ goals:
 
 # A run assesses at most 31 events: the event and ten for each of three
 # dimensions. The first run on a Windows case used about 26,000 tokens, 2.4
-# model calls and 50 seconds for each event. max_depth 1 keeps the run to
-# these events: at 2 it also follows events from their context, which took a
-# fifth of that run's budget.
+# model calls and 50 seconds for each event. The engine keeps a run that
+# starts from an event to these events whatever max_depth says: it follows
+# nothing from their context, which had taken a fifth of that run's budget.
 limits:
   max_runtime: 30m
   max_steps: 120

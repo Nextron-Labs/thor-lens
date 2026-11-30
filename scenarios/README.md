@@ -422,7 +422,7 @@ that one run. Its families are fixed:
 
 | Family | Searches the case for | Quota |
 |---|---|---:|
-| `seed-event` | The object ID of the seed | 1 |
+| `seed-event` | The seed itself, read by its event ID | 1 |
 | `same-folder` | The folder of the seed's file, or of a process's image, with its trailing separator | `quota` |
 | `same-account` | The account the seed names (`owner`, `user`, `run_as_user`, or the owner in `permissions`), without its domain, in what an account does or has: processes, process starts, event log entries and log lines, sessions and users, tasks, services and autoruns, web visits and downloads, jump lists, shellbags and shares | `quota` |
 | `same-rule` | The names of up to three rules that matched the seed | `quota` |
@@ -447,12 +447,15 @@ boundary is the same: the run may annotate the seed and the events its
 dimensions found, and reads the events around them only as context.
 
 A run assesses the seed and what its dimensions found, 31 events at most with
-the default quota, and nothing else when the scenario sets `max_depth: 1`, as
-the built-in one does. With a higher depth the engine also follows events
-from the context of a candidate; in the first run on a Windows case, with
-depth 2, five of 23 assessments went to such events, four of them to THOR's
-own report files. That run used about 26,000 tokens, 2.4 model calls and 50
-seconds for each event; the built-in limits follow from these numbers.
+the default quota, and nothing else: no event from the context of a candidate
+and no follow-up of the model becomes a candidate, so `max_depth` has no
+effect on such a run. With every dimension off it assesses the seed alone.
+The seed is the row the analyst started from: an object with several
+timestamps has one row for each, and the run does not assess the others. In
+the first run on a Windows case, which still followed context, five of 23
+assessments went to such events, four of them to THOR's own report files.
+That run used about 26,000 tokens, 2.4 model calls and 50 seconds for each
+event; the built-in limits follow from these numbers.
 
 The mission of the file is used as written, followed by a note that names the
 seed by its event ID and the families by their fixed names. No path, account

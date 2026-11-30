@@ -177,6 +177,11 @@ func (e *Engine) matchingDiscoveryFamily(event mcpclient.Event, preferredID stri
 }
 
 func matchesDeterministicDiscoveryFamily(event mcpclient.Event, family scenario.DeterministicDiscoveryFamily) bool {
+	// A family of named events admits no other, whatever else names what
+	// its terms name.
+	if len(family.EventIDs) > 0 && !containsFold(family.EventIDs, event.EventID) {
+		return false
+	}
 	if len(family.ObjectTypes) > 0 && !containsFold(family.ObjectTypes, event.ObjectType) {
 		return false
 	}

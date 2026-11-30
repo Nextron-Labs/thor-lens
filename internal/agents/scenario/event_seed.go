@@ -101,7 +101,8 @@ func (seed EventSeed) Literal(dimension string) string {
 // dimension names, and the mission with a note on where the run starts. A
 // dimension the seed has nothing for is left out, as is one that is not
 // asked for. Nil dimensions ask for every one; an empty list asks for none,
-// which investigates the seed alone.
+// which investigates the seed alone. The run assesses these candidates only:
+// the events around them are context, and none of them becomes a candidate.
 //
 // The mission is an instruction to the model, and an event is evidence an
 // attacker may have written. The note therefore names the seed by its event
@@ -140,7 +141,12 @@ func (s *Scenario) WithEventSeed(seed EventSeed, dimensions []string) (*Scenario
 		}
 		return added
 	}
-	families := []DeterministicDiscoveryFamily{family(eventSeedFamily, 1, objectID)}
+	// The seed is read by its event ID. Its object ID is what the family's
+	// search would ask for, and other events name it too: the other rows of
+	// the object, one for each of its timestamps, and what refers to it.
+	seedFamily := family(eventSeedFamily, 1, objectID)
+	seedFamily.EventIDs = []string{eventID}
+	families := []DeterministicDiscoveryFamily{seedFamily}
 	var notes []string
 	if folder := seed.Literal(EventDimensionFolder); folder != "" && (all || wanted[EventDimensionFolder]) {
 		families = append(families, family(eventFolderFamily, quota, folder))
@@ -178,7 +184,9 @@ func (s *Scenario) WithEventSeed(seed EventSeed, dimensions []string) (*Scenario
 	seeded.EventInvestigation = nil
 	// The run list tells one investigation from another by its event.
 	seeded.Name = fmt.Sprintf("%s (event %s)", s.Name, eventID)
-	seeded.DeterministicDiscovery = &DeterministicDiscoveryConfig{Families: families}
+	// The run assesses the seed and what its dimensions select, and follows
+	// nothing from there: the analyst chose its extent in the dialog.
+	seeded.DeterministicDiscovery = &DeterministicDiscoveryConfig{Families: families, RootsOnly: true}
 	var note strings.Builder
 	note.WriteString(strings.TrimRight(s.Mission, "\n"))
 	note.WriteString("\n\nWhere this run starts:\n")
