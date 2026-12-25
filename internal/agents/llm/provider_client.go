@@ -27,9 +27,10 @@ type providerClient struct {
 	send completeFunc
 }
 
-// completeFunc sends one request in a provider's wire format. structured
-// asks for the provider's JSON mode, where it has one.
-type completeFunc func(ctx context.Context, systemPrompt, userMessage string, structured bool, maxTokens int) (chatCompletion, error)
+// completeFunc sends one request in a provider's wire format. answer is the
+// value the answer will be decoded into, nil for text: it asks for the
+// provider's JSON mode, where it has one.
+type completeFunc func(ctx context.Context, systemPrompt, userMessage string, answer interface{}, maxTokens int) (chatCompletion, error)
 
 // newProviderClient applies the defaults that are the same for every
 // provider. baseURL and model are the provider's own, already defaulted.
@@ -138,7 +139,7 @@ func (c *providerClient) setBearerToken(req *http.Request) {
 
 // Chat sends a generic chat message and returns the response.
 func (c *providerClient) Chat(ctx context.Context, systemPrompt, userMessage string) (string, error) {
-	completion, err := c.send(ctx, systemPrompt, userMessage, false, c.maxTokens)
+	completion, err := c.send(ctx, systemPrompt, userMessage, nil, c.maxTokens)
 	return completion.Text, err
 }
 
@@ -157,7 +158,7 @@ func (c *providerClient) ChatStructured(ctx context.Context, systemPrompt, userM
 		c.structuredOutputRetries,
 		c.maxTokens,
 		func(ctx context.Context, structuredSystemPrompt, structuredUserMessage string, maxTokens int) (chatCompletion, error) {
-			return c.send(ctx, structuredSystemPrompt, structuredUserMessage, true, maxTokens)
+			return c.send(ctx, structuredSystemPrompt, structuredUserMessage, schema, maxTokens)
 		},
 	)
 }

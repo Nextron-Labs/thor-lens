@@ -116,7 +116,7 @@ type ollamaChatResponse struct {
 	EvalCount       int64  `json:"eval_count,omitempty"`
 }
 
-func (c *OllamaClient) complete(ctx context.Context, systemPrompt, userMessage string, structured bool, maxTokens int) (chatCompletion, error) {
+func (c *OllamaClient) complete(ctx context.Context, systemPrompt, userMessage string, answer interface{}, maxTokens int) (chatCompletion, error) {
 	messages := []ollamaMessage{}
 	if strings.TrimSpace(systemPrompt) != "" {
 		messages = append(messages, ollamaMessage{Role: "system", Content: systemPrompt})
@@ -132,7 +132,7 @@ func (c *OllamaClient) complete(ctx context.Context, systemPrompt, userMessage s
 	if c.evidenceTokens > 0 {
 		req.Options.NumCtx = ollamaNumCtx(c.evidenceTokens, maxTokens)
 	}
-	if structured {
+	if answer != nil {
 		req.Format = "json"
 	}
 

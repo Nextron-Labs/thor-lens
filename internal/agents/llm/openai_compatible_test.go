@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -110,36 +111,56 @@ func TestOpenAICompatibleNeedsBaseURLAndModel(t *testing.T) {
 	}
 }
 
-// Some servers refuse the JSON mode. The client then goes on without it and
-// does not offer it again.
-func TestOpenAICompatibleGoesOnWithoutRefusedJSONMode(t *testing.T) {
-	server := newCompatibleServer(t, func(body map[string]any) (int, string) {
-		if body["response_format"] != nil {
-			return http.StatusBadRequest, `{"error":"'response_format.type' must be 'json_schema' or 'text'"}`
-		}
-		return http.StatusOK, compatiblePlan
-	})
-	config := ProviderConfig{APIKey: "k", BaseURL: server.URL + "/v1", Model: "m"}
-	client, err := NewClient(ProviderOpenAICompatible, config)
-	if err != nil {
-		t.Fatal(err)
+// Servers refuse one format or the other; the client then goes on with the
+// next and does not go back.
+func TestOpenAICompatibleResponseFormats(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		accepts func(format string) bool
+		want    []string
+	}{
+		{"takes a schema", func(string) bool { return true }, []string{"json_schema", "json_schema"}},
+		{"knows only the JSON mode", func(f string) bool { return f != "json_schema" }, []string{"json_schema", "json_object", "json_object"}},
+		{"knows no format", func(f string) bool { return f == "" }, []string{"json_schema", "json_object", "", ""}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var got []string
+			server := newCompatibleServer(t, func(body map[string]any) (int, string) {
+				format, _ := body["response_format"].(map[string]any)
+				kind, _ := format["type"].(string)
+				got = append(got, kind)
+				if !test.accepts(kind) {
+					return http.StatusBadRequest, `{"error":"'response_format.type' is not supported"}`
+				}
+				return http.StatusOK, compatiblePlan
+			})
+			client, err := NewClient(ProviderOpenAICompatible, ProviderConfig{BaseURL: server.URL + "/v1", Model: "m"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if _, err := client.ParseMission(context.Background(), "mission"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !slices.Equal(got, test.want) {
+				t.Errorf("formats = %q, want %q", got, test.want)
+			}
+		})
 	}
-	for range 2 {
-		if _, err := client.ParseMission(context.Background(), "mission"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := len(server.bodies); got != 3 {
-		t.Errorf("requests = %d, want 3: one refused, then two without the JSON mode", got)
-	}
+}
 
-	// The cloud providers keep the refusal: they all have the JSON mode.
-	client, err = NewClient(ProviderOpenRouter, config)
+// The cloud providers all have the JSON mode, so its refusal ends the call.
+func TestOpenRouterKeepsTheJSONMode(t *testing.T) {
+	server := newCompatibleServer(t, func(map[string]any) (int, string) {
+		return http.StatusBadRequest, `{"error":"response_format is not supported"}`
+	})
+	client, err := NewClient(ProviderOpenRouter, ProviderConfig{APIKey: "k", BaseURL: server.URL + "/v1", Model: "m"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.ParseMission(context.Background(), "mission"); err == nil {
-		t.Error("OpenRouter went on without the JSON mode")
+	if _, err := client.ParseMission(context.Background(), "mission"); err == nil || len(server.bodies) != 1 {
+		t.Errorf("error = %v after %d requests, want the refusal after one", err, len(server.bodies))
 	}
 }
 
@@ -230,5 +251,48 @@ func TestCheckConnection(t *testing.T) {
 				t.Errorf("requests = %d, want 1", len(server.bodies))
 			}
 		})
+	}
+}
+
+// A small local model that is only held to JSON answers [1] or an object with
+// other fields, so the request carries the exact shape of the answer.
+func TestAnswerSchemaDescribesTheAnswerTypes(t *testing.T) {
+	for _, test := range []struct {
+		answer   interface{}
+		required []string
+	}{
+		{&MissionPlan{}, []string{"goals", "initial_todos", "strategy", "reasoning"}},
+		{&Analysis{}, []string{"summary", "severity", "verdict", "confidence", "related_findings", "indicators", "reasoning", "suggested_tags"}},
+		{&ActionPlan{}, []string{"actions", "explanation", "next_steps"}},
+	} {
+		var schema struct {
+			Type       string                    `json:"type"`
+			Properties map[string]map[string]any `json:"properties"`
+			Required   []string                  `json:"required"`
+		}
+		if err := json.Unmarshal(answerSchema(test.answer), &schema); err != nil {
+			t.Fatal(err)
+		}
+		if schema.Type != "object" || !slices.Equal(schema.Required, test.required) {
+			t.Errorf("%T: type %q, required %q; want an object with %q", test.answer, schema.Type, schema.Required, test.required)
+		}
+		for _, name := range test.required {
+			if schema.Properties[name]["type"] == nil {
+				t.Errorf("%T: property %q has no type", test.answer, name)
+			}
+		}
+	}
+
+	// Spot checks: a list of strings, an optional field, and a value that may
+	// be a text or a switch.
+	encoded := string(answerSchema(&Analysis{}))
+	if want := `"related_findings":{"items":{"type":"string"},"type":"array"}`; !strings.Contains(encoded, want) {
+		t.Errorf("schema %s lacks %s", encoded, want)
+	}
+	if want := `"follow_up_requests":{"items":{"properties":`; !strings.Contains(encoded, want) {
+		t.Errorf("schema %s lacks %s", encoded, want)
+	}
+	if want := `"value":{}`; !strings.Contains(string(answerSchema(&ActionPlan{})), want) {
+		t.Errorf("action schema lacks %s", want)
 	}
 }

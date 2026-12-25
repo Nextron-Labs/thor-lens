@@ -293,8 +293,12 @@ Then choose **Test connection**. Common answers:
   settings.
 - **Slow models:** raise `timeout_seconds` when a call ends with *did not answer
   within*, and `max_output_tokens` for a model that reasons before it answers.
-- **JSON mode:** THOR Lens asks for a JSON answer with `response_format`. When
-  the server refuses that field, the run goes on without it.
+- **Answer format:** THOR Lens sends the JSON schema of the answer it needs
+  (`response_format` with `json_schema`), which keeps a small model to the right
+  fields. When the server refuses it, the run goes on with the plain JSON mode,
+  and then without a format. The other providers use the plain JSON mode, in
+  which a local reasoning model may answer with a bare list, so prefer this
+  provider for a local server.
 
 For Ollama, use the `ollama` provider: it sets the context window itself.
 

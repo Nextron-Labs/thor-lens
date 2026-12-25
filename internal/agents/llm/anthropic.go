@@ -75,9 +75,9 @@ type anthropicResponse struct {
 	} `json:"usage,omitempty"`
 }
 
-// complete ignores structured: the Messages API has no JSON mode, so the
+// complete ignores answer: the Messages API has no JSON mode, so the
 // system prompt alone asks for JSON.
-func (c *AnthropicClient) complete(ctx context.Context, systemPrompt, userMessage string, _ bool, maxTokens int) (chatCompletion, error) {
+func (c *AnthropicClient) complete(ctx context.Context, systemPrompt, userMessage string, _ interface{}, maxTokens int) (chatCompletion, error) {
 	req := anthropicRequest{
 		Model:     c.model,
 		MaxTokens: maxTokens,
