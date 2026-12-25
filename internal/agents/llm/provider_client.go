@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
+	"time"
 )
 
 // providerClient is what the provider clients share: the settings of one
@@ -82,11 +84,11 @@ func (c *providerClient) postJSON(ctx context.Context, path string, request, res
 			// The run ended the request; the provider did not fail.
 			return err
 		}
-		var timeout net.Error
-		if errors.As(err, &timeout) && timeout.Timeout() {
-			err = fmt.Errorf("the model did not answer within %s; raise llm.timeout_seconds (Request Timeout) for a slow model: %w", c.httpClient.Timeout, err)
+		message := transportMessage(err, c.httpClient.Timeout)
+		if message != "" {
+			err = fmt.Errorf("%s: %w", message, err)
 		}
-		return &ProviderError{err: err}
+		return &ProviderError{Message: message, err: err}
 	}
 
 	if statusCode != http.StatusOK {
@@ -97,6 +99,22 @@ func (c *providerClient) postJSON(ctx context.Context, path string, request, res
 		return &ProviderError{Status: statusCode, err: responseParseError(statusCode, respBody, err)}
 	}
 	return nil
+}
+
+// transportMessage says in one sentence why a request got no answer: the
+// model took longer than timeout, or the server cannot be reached. It is empty
+// for any other error.
+func transportMessage(err error, timeout time.Duration) string {
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return fmt.Sprintf("the model did not answer within %s; raise llm.timeout_seconds (Request Timeout) for a slow model", timeout)
+	}
+	var opErr *net.OpError
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && errors.As(err, &opErr) && opErr.Op == "dial" {
+		return fmt.Sprintf("could not reach %s: %v", urlErr.URL, opErr)
+	}
+	return ""
 }
 
 // recordUsage records the tokens the provider reported for one answer. An

@@ -19,7 +19,8 @@ type ProviderError struct {
 	// Status is the HTTP status of the provider's answer; 0 without one.
 	Status int
 	// Message is the provider's own message, trimmed, with anything that
-	// looks like an API key replaced; empty without one.
+	// looks like an API key replaced, or for a request without an answer the
+	// reason in one sentence; empty without one.
 	Message string
 	err     error
 }
@@ -49,6 +50,9 @@ func (e *ProviderError) Permanent() bool {
 // with: the status and the provider's message, or the transport error.
 func (e *ProviderError) Cause() string {
 	if e.Status == 0 {
+		if e.Message != "" {
+			return e.Message
+		}
 		return e.err.Error()
 	}
 	cause := strings.TrimSpace(fmt.Sprintf("HTTP %d %s", e.Status, http.StatusText(e.Status)))

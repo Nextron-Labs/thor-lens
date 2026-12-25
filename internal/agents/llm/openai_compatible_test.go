@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -154,6 +155,19 @@ func TestTimeoutNamesTheSetting(t *testing.T) {
 	_, err = client.Chat(context.Background(), "s", "u")
 	if err == nil || !strings.Contains(err.Error(), "did not answer within 1s; raise llm.timeout_seconds") {
 		t.Errorf("error after %s = %v, want one that names llm.timeout_seconds", time.Since(started), err)
+	}
+}
+
+func TestUnreachableServerIsNamedOnce(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	server.Close()
+	err := CheckConnection(context.Background(), ProviderOpenAICompatible, ProviderConfig{BaseURL: server.URL, Model: "m"})
+	var providerErr *ProviderError
+	if !errors.As(err, &providerErr) {
+		t.Fatalf("CheckConnection() = %v, want a ProviderError", err)
+	}
+	if got, want := providerErr.Cause(), "could not reach "+server.URL+"/v1/chat/completions: dial tcp "; !strings.HasPrefix(got, want) {
+		t.Errorf("Cause() = %q, want it to start with %q", got, want)
 	}
 }
 
