@@ -293,6 +293,10 @@ Then choose **Test connection**. Common answers:
   settings.
 - **Slow models:** raise `timeout_seconds` when a call ends with *did not answer
   within*, and `max_output_tokens` for a model that reasons before it answers.
+  The defaults are enough for a 9B model on a recent Mac: `Qwen3.5-9B-MLX-4bit`
+  in oMLX 0.8.9 finished the scenario **Top score neighborhood triage** on a
+  case of 1,787 records in 8 minutes, with 45 calls of 9 seconds each (median)
+  and 29 seconds at most.
 - **Answer format:** THOR Lens sends the JSON schema of the answer it needs
   (`response_format` with `json_schema`), which keeps a small model to the right
   fields. When the server refuses it, the run goes on with the plain JSON mode,
