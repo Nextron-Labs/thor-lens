@@ -119,6 +119,9 @@ func (c *AnthropicClient) complete(ctx context.Context, systemPrompt, userMessag
 	}
 	truncated := anthropicResp.StopReason == "max_tokens"
 	if len(textParts) == 0 {
+		if anthropicResp.StopReason == "" && len(anthropicResp.Content) == 0 {
+			return chatCompletion{}, notAChatAnswerError("no text content returned")
+		}
 		diagnostic := "no text content returned"
 		if anthropicResp.StopReason != "" {
 			diagnostic += fmt.Sprintf(" (stop_reason=%q)", anthropicResp.StopReason)

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -169,5 +170,26 @@ func TestAgentConnectionTestDoesNotHoldTheCase(t *testing.T) {
 	close(release)
 	if body := <-tested; !strings.Contains(body, `"ok":true`) {
 		t.Errorf("connection test: %s, want ok", body)
+	}
+}
+
+// Closing the case ends the test's context while the dialog still waits.
+func TestAgentConnectionTestSaysThatTheCaseWasClosed(t *testing.T) {
+	restoreCWD := chdirTemp(t)
+	defer restoreCWD()
+	ctx, cancel := context.WithCancelCause(t.Context())
+	release := make(chan struct{})
+	model := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		cancel(errCaseClosed)
+		<-release
+	}))
+	defer model.Close()
+	defer close(release)
+	request := httptest.NewRequest(http.MethodPost, "/api/agents/config/test",
+		strings.NewReader(`{"provider":"openai_compatible","settings":{"enabled":true,"model":"m","base_url":"`+model.URL+`"}}`)).WithContext(ctx)
+	response := httptest.NewRecorder()
+	(&APIHandler{agentService: &AgentService{}}).HandleTestAgentConnection(response, request)
+	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), errCaseClosed.Error()) {
+		t.Errorf("status %d, body %s; want 503 with the reason", response.Code, response.Body.String())
 	}
 }

@@ -80,8 +80,7 @@ func (h *APIHandler) HandleTestAgentConnection(w http.ResponseWriter, r *http.Re
 
 	started := time.Now()
 	err = llm.CheckConnection(r.Context(), provider.ID, provider.Config)
-	if r.Context().Err() != nil {
-		// The dialog was closed; nobody reads the answer.
+	if requestCancelled(w, r) {
 		return
 	}
 	response := agentConnectionCheckResponse{OK: err == nil, DurationMS: time.Since(started).Milliseconds()}

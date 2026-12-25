@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -168,6 +170,38 @@ func TestUnreachableServerIsNamedOnce(t *testing.T) {
 	}
 	if got, want := providerErr.Cause(), "could not reach "+server.URL+"/v1/chat/completions: dial tcp "; !strings.HasPrefix(got, want) {
 		t.Errorf("Cause() = %q, want it to start with %q", got, want)
+	}
+}
+
+type dialTimeout struct{}
+
+func (dialTimeout) Error() string { return "i/o timeout" }
+func (dialTimeout) Timeout() bool { return true }
+
+func TestDialTimeoutIsNotASlowModel(t *testing.T) {
+	err := &url.Error{Op: "Post", URL: "http://192.168.1.10:8000/v1/chat/completions", Err: &net.OpError{Op: "dial", Net: "tcp", Err: dialTimeout{}}}
+	if got := transportMessage(err, time.Minute); !strings.HasPrefix(got, "could not reach http://192.168.1.10:8000/") {
+		t.Errorf("transportMessage() = %q, want an unreachable server", got)
+	}
+}
+
+// A server of another kind may answer every path with 200.
+func TestCheckConnectionRefusesOtherServers(t *testing.T) {
+	for _, provider := range []Provider{ProviderOpenAICompatible, ProviderAnthropic, ProviderOllama} {
+		for _, answer := range []string{`{"status":"ok"}`, `<html>hello</html>`, `{"error":"Unexpected endpoint","message":3,"content":3,"choices":3}`} {
+			server := newCompatibleServer(t, func(map[string]any) (int, string) { return http.StatusOK, answer })
+			err := CheckConnection(context.Background(), provider, ProviderConfig{APIKey: "k", BaseURL: server.URL, Model: "m"})
+			var providerErr *ProviderError
+			text := ""
+			if errors.As(err, &providerErr) {
+				text = providerErr.Cause()
+			} else if err != nil {
+				text = err.Error()
+			}
+			if !strings.Contains(text, "check the base URL") {
+				t.Errorf("%s, answer %s: error = %q, want one that names the base URL", provider, answer, text)
+			}
+		}
 	}
 }
 

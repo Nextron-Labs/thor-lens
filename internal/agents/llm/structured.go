@@ -31,7 +31,10 @@ const (
 
 var (
 	errEmptyResponseContent = errors.New("empty LLM response content")
-	errOutputTruncated      = errors.New("model output was cut off at the output-token limit")
+	// errNotAChatAnswer is an empty answer that does not even say why the
+	// model stopped, as from a server that answers any path with some JSON.
+	errNotAChatAnswer  = errors.New("the answer is not one of this API; check the base URL")
+	errOutputTruncated = errors.New("model output was cut off at the output-token limit")
 )
 
 // chatCompletion is one provider answer. Truncated reports that the provider
@@ -71,6 +74,11 @@ func configuredStructuredOutputRetries(retries int) int {
 		return maxStructuredOutputRetries
 	}
 	return retries
+}
+
+// notAChatAnswerError is an empty response that is errNotAChatAnswer as well.
+func notAChatAnswerError(diagnostic string) error {
+	return fmt.Errorf("%w: %s; %w", errEmptyResponseContent, diagnostic, errNotAChatAnswer)
 }
 
 func emptyResponseError(diagnostic string) error {

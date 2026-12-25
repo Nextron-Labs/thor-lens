@@ -21,7 +21,7 @@ func CheckConnection(ctx context.Context, provider Provider, config ProviderConf
 		return err
 	}
 	_, err = client.Chat(ctx, "You check a connection.", "Reply with the word OK.")
-	if errors.Is(err, errEmptyResponseContent) {
+	if errors.Is(err, errEmptyResponseContent) && !errors.Is(err, errNotAChatAnswer) {
 		return nil
 	}
 	return err

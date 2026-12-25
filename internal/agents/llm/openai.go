@@ -137,7 +137,7 @@ func (c *OpenAIClient) complete(ctx context.Context, systemPrompt, userMessage s
 	}
 
 	if len(chatResp.Choices) == 0 {
-		return chatCompletion{}, emptyResponseError("no response choices returned")
+		return chatCompletion{}, notAChatAnswerError("no response choices returned")
 	}
 
 	choice := chatResp.Choices[0]

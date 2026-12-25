@@ -147,6 +147,9 @@ func (c *OllamaClient) complete(ctx context.Context, systemPrompt, userMessage s
 	c.warnIfPromptCut(chatResp.PromptEvalCount, req.Options.NumCtx, len(systemPrompt)+len(userMessage))
 	truncated := chatResp.DoneReason == "length"
 	if strings.TrimSpace(chatResp.Message.Content) == "" {
+		if !chatResp.Done && chatResp.DoneReason == "" && chatResp.Message.Role == "" {
+			return chatCompletion{}, notAChatAnswerError("no message content returned")
+		}
 		diagnostic := "no message content returned"
 		if chatResp.DoneReason != "" {
 			diagnostic += fmt.Sprintf(" (done_reason=%q)", chatResp.DoneReason)

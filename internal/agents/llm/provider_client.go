@@ -96,7 +96,7 @@ func (c *providerClient) postJSON(ctx context.Context, path string, request, res
 	}
 
 	if err := json.Unmarshal(respBody, response); err != nil {
-		return &ProviderError{Status: statusCode, err: responseParseError(statusCode, respBody, err)}
+		return &ProviderError{Status: statusCode, Message: "the answer is not one of this API; check the base URL", err: responseParseError(statusCode, respBody, err)}
 	}
 	return nil
 }
@@ -105,14 +105,15 @@ func (c *providerClient) postJSON(ctx context.Context, path string, request, res
 // model took longer than timeout, or the server cannot be reached. It is empty
 // for any other error.
 func transportMessage(err error, timeout time.Duration) string {
-	var netErr net.Error
-	if errors.As(err, &netErr) && netErr.Timeout() {
-		return fmt.Sprintf("the model did not answer within %s; raise llm.timeout_seconds (Request Timeout) for a slow model", timeout)
-	}
+	// A dial that times out is a timeout too, but no model is slow then.
 	var opErr *net.OpError
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) && errors.As(err, &opErr) && opErr.Op == "dial" {
 		return fmt.Sprintf("could not reach %s: %v", urlErr.URL, opErr)
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return fmt.Sprintf("the model did not answer within %s; raise llm.timeout_seconds (Request Timeout) for a slow model", timeout)
 	}
 	return ""
 }
