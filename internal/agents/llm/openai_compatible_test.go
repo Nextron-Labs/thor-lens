@@ -295,7 +295,7 @@ func TestAnswerSchemaDescribesTheAnswerTypes(t *testing.T) {
 	if want := `"follow_up_requests":{"items":{"properties":`; !strings.Contains(encoded, want) {
 		t.Errorf("schema %s lacks %s", encoded, want)
 	}
-	if want := `"value":{}`; !strings.Contains(string(answerSchema(&ActionPlan{})), want) {
+	if want := `"value":{"anyOf":[{"type":"string"},{"type":"boolean"}]}`; !strings.Contains(string(answerSchema(&ActionPlan{})), want) {
 		t.Errorf("action schema lacks %s", want)
 	}
 }

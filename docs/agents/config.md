@@ -300,9 +300,9 @@ Then choose **Test connection**. Common answers:
 - **Answer format:** THOR Lens sends the JSON schema of the answer it needs
   (`response_format` with `json_schema`), which keeps a small model to the right
   fields. When the server refuses it, the run goes on with the plain JSON mode,
-  and then without a format. The other providers use the plain JSON mode, in
-  which a local reasoning model may answer with a bare list, so prefer this
-  provider for a local server.
+  and then without a format. A local Ollama gets the schema as well. The other
+  providers and Ollama Cloud use the plain JSON mode, in which a small model may
+  answer with other fields, so do not reach a local server through them.
 
 For Ollama, use the `ollama` provider: it sets the context window itself.
 
