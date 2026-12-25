@@ -289,6 +289,9 @@ func TestAnswerSchemaDescribesTheAnswerTypes(t *testing.T) {
 	if want := `"related_findings":{"items":{"type":"string"},"type":"array"}`; !strings.Contains(encoded, want) {
 		t.Errorf("schema %s lacks %s", encoded, want)
 	}
+	if want := `"verdict":{"enum":["malicious","suspicious","benign","unknown"],"type":"string"}`; !strings.Contains(encoded, want) {
+		t.Errorf("schema %s lacks %s", encoded, want)
+	}
 	if want := `"follow_up_requests":{"items":{"properties":`; !strings.Contains(encoded, want) {
 		t.Errorf("schema %s lacks %s", encoded, want)
 	}

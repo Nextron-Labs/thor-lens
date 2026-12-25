@@ -8,8 +8,9 @@ import (
 
 // answerSchema describes the Go value an answer is decoded into as a JSON
 // schema: every field by its JSON name, and as required the fields without
-// omitempty. It covers the kinds the answer types use; a value of any other
-// kind, such as an interface, may be anything.
+// omitempty. A field's enum tag lists the only values it may have. The schema
+// covers the kinds the answer types use; a value of any other kind, such as an
+// interface, may be anything.
 func answerSchema(answer interface{}) json.RawMessage {
 	encoded, _ := json.Marshal(typeSchema(reflect.TypeOf(answer)))
 	return encoded
@@ -44,7 +45,11 @@ func typeSchema(t reflect.Type) map[string]interface{} {
 			if !field.IsExported() || name == "" || name == "-" {
 				continue
 			}
-			properties[name] = typeSchema(field.Type)
+			property := typeSchema(field.Type)
+			if values := field.Tag.Get("enum"); values != "" {
+				property["enum"] = strings.Split(values, ",")
+			}
+			properties[name] = property
 			if options != "omitempty" {
 				required = append(required, name)
 			}
