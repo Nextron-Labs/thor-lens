@@ -106,7 +106,7 @@ invented.
 
 | Requirement | Detail |
 |---|---|
-| Go | 1.26 or later. `go.mod` pins the `go1.26.11` toolchain; an older Go 1.26 downloads it on first use |
+| Go | 1.26 or later. `go.mod` pins the `go1.26.12` toolchain; an older Go 1.26 downloads it on first use |
 | C compiler | gcc or clang; MinGW-w64 gcc on Windows. DuckDB and SQLite are linked through cgo |
 | Node.js | `^20.19.0` or `>=22.12.0` for the build (Vite 8). The frontend unit tests need `^22.13.0`, `^24.0.0` or `>=26.0.0` |
 | npm | The version bundled with that Node.js |
