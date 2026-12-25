@@ -460,10 +460,12 @@ user names, file paths and IP addresses are redacted and which are sent as
 they are. An endpoint is local when its host is `localhost` or a loopback,
 private or link-local address (`127.0.0.0/8`, `::1`, `10.0.0.0/8`,
 `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `fc00::/7`,
-`fe80::/10`); any other host, a host name on the local network included, and
-Ollama Cloud count as cloud. **Start** is disabled, with the reason, when no
-default provider is set up, the provider is not enabled or has no API key, or
-the agent configuration cannot be loaded. The server checks the same before it
+`fe80::/10`), or a name that only a local network resolves (below `.local`,
+`.home.arpa`, `.docker.internal` or `.containers.internal`, or without a dot);
+any other host and Ollama Cloud count as cloud. **Start** is disabled, with the
+reason, when no default provider is set up, the provider is not enabled, lacks
+an API key it needs, or has no model or address, or the agent configuration
+cannot be loaded. The server checks the same before it
 accepts a start, without contacting the provider, and refuses a start it could
 not carry out with `400` (see the README's HTTP API).
 

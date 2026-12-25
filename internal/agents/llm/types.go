@@ -2,6 +2,7 @@ package llm
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 
 	agentconfig "github.com/NextronSystems/thor-lens/internal/agents/config"
@@ -15,7 +16,10 @@ const (
 	ProviderAnthropic  Provider = "anthropic"
 	ProviderOpenRouter Provider = "openrouter"
 	ProviderOllama     Provider = "ollama"
-	ProviderGemini     Provider = "gemini"
+	// ProviderOpenAICompatible is a server that speaks the OpenAI chat API,
+	// such as oMLX, LM Studio, vLLM or llama.cpp.
+	ProviderOpenAICompatible Provider = agentconfig.ProviderOpenAICompatible
+	ProviderGemini           Provider = "gemini"
 )
 
 // NewClient creates an LLM client based on the provider
@@ -77,11 +81,36 @@ func NewClient(provider Provider, config ProviderConfig) (Client, error) {
 		}
 		config.BaseURL = baseURL
 		return newLocalOllama(config), nil
+	case ProviderOpenAICompatible:
+		config.BaseURL = openAICompatibleBaseURL(config.BaseURL)
+		if config.BaseURL == "" {
+			return nil, fmt.Errorf("the OpenAI-compatible provider needs a base URL")
+		}
+		config.Model = strings.TrimSpace(config.Model)
+		if config.Model == "" {
+			return nil, fmt.Errorf("the OpenAI-compatible provider needs a model")
+		}
+		// max_tokens is the name every such server knows.
+		config.useLegacyMaxTokens = true
+		return newOpenAIClient(config, ProviderOpenAICompatible), nil
 	case ProviderGemini:
 		return nil, fmt.Errorf("LLM provider %q is not implemented", provider)
 	default:
 		return nil, fmt.Errorf("unknown LLM provider %q", provider)
 	}
+}
+
+// openAICompatibleBaseURL completes the base URL of an OpenAI-compatible
+// server. These servers serve the API below /v1, so an address without a path
+// gets it, and the path of the chat endpoint, copied with the address, is
+// removed. Any other path is a gateway's own and stays.
+func openAICompatibleBaseURL(raw string) string {
+	baseURL := strings.TrimRight(strings.TrimSpace(raw), "/")
+	baseURL = strings.TrimRight(strings.TrimSuffix(baseURL, "/chat/completions"), "/")
+	if u, err := url.Parse(baseURL); err == nil && u.Host != "" && u.Path == "" && u.RawQuery == "" {
+		baseURL += "/v1"
+	}
+	return baseURL
 }
 
 func isOllamaCloudConfig(config ProviderConfig, baseURL string) bool {

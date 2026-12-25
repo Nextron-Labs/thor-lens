@@ -3311,8 +3311,8 @@ describe('App reference inspection', () => {
 
   // The selected event and the 24 newest references stay: after 26
   // references, going back 23 times reaches the selected event's child.
-  // It opens 26 events: about 4 s, and over 10 s on a busy machine.
-  it('keeps the selected event and the newest references beyond 25 levels', { timeout: 40_000 }, async () => {
+  // It opens 26 events: about 4 s, and 34 to 42 s on a CI runner.
+  it('keeps the selected event and the newest references beyond 25 levels', { timeout: 90_000 }, async () => {
     server.events = makeEvents(27);
     for (let index = 0; index < 26; index += 1) reference(index, index + 1);
     await openEvent(0);

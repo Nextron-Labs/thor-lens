@@ -115,6 +115,8 @@ func TestResolveProviderMatrix(t *testing.T) {
 			cfg.Providers.OpenRouter = settings
 		case "ollama":
 			cfg.Providers.Ollama = settings
+		case config.ProviderOpenAICompatible:
+			cfg.Providers.OpenAICompatible = settings
 		}
 		// Another enabled provider must not be picked instead.
 		cfg.Providers.Gemini = config.ProviderConfig{Enabled: true, APIKey: "unused"}
@@ -142,6 +144,7 @@ func TestResolveProviderMatrix(t *testing.T) {
 		{name: "anthropic", config: withProvider("anthropic", settings("sk-test", false)), want: want(llm.ProviderAnthropic, "sk-test", false), wantName: "Anthropic"},
 		{name: "openrouter", config: withProvider("openrouter", settings("sk-test", false)), want: want(llm.ProviderOpenRouter, "sk-test", false), wantName: "OpenRouter"},
 		{name: "local ollama without key", config: withProvider("ollama", settings("", false)), want: want(llm.ProviderOllama, "", false), wantName: "Ollama"},
+		{name: "openai-compatible without key", config: withProvider("openai_compatible", settings("", false)), want: want(llm.ProviderOpenAICompatible, "", false), wantName: "OpenAI-compatible server"},
 		{name: "ollama cloud", config: withProvider("ollama", settings("sk-test", true)), want: want(llm.ProviderOllama, "sk-test", true), wantName: "Ollama"},
 		// The flag means something to Ollama only; it is passed through as is.
 		{name: "cloud flag on another provider", config: withProvider("openai", settings("sk-test", true)), want: want(llm.ProviderOpenAI, "sk-test", true), wantName: "OpenAI"},
@@ -155,6 +158,8 @@ func TestResolveProviderMatrix(t *testing.T) {
 		{name: "openai without key", config: withProvider("openai", settings("", false)), wantErr: "default LLM provider OpenAI has no API key configured"},
 		{name: "anthropic without key", config: withProvider("anthropic", settings("", false)), wantErr: "default LLM provider Anthropic has no API key configured"},
 		{name: "openrouter without key", config: withProvider("openrouter", settings("", false)), wantErr: "default LLM provider OpenRouter has no API key configured"},
+		{name: "openai-compatible without base URL", config: withProvider("openai_compatible", config.ProviderConfig{Enabled: true, Model: "m"}), wantErr: "default LLM provider OpenAI-compatible server has no base URL configured"},
+		{name: "openai-compatible without model", config: withProvider("openai_compatible", config.ProviderConfig{Enabled: true, BaseURL: "http://localhost:8000"}), wantErr: "default LLM provider OpenAI-compatible server has no model configured"},
 		{name: "ollama cloud without key", config: withProvider("ollama", settings("", true)), wantErr: "default LLM provider Ollama Cloud has no API key configured"},
 	}
 	for _, tt := range tests {

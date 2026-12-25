@@ -3,9 +3,12 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	agentconfig "github.com/NextronSystems/thor-lens/internal/agents/config"
 )
@@ -14,7 +17,30 @@ import (
 type OpenAIClient struct {
 	providerClient
 	useLegacyMaxTokens bool
+	// jsonFormats are the ways to ask for a JSON answer, the preferred one
+	// first. When the server refuses one, the client goes on with the next
+	// for the rest of the run. The last is never dropped.
+	jsonFormats []jsonFormat
+	jsonFormat  atomic.Int32
 }
+
+// jsonFormat is the response_format of a request whose answer is decoded into
+// answer.
+type jsonFormat func(answer interface{}) *chatResponseFormat
+
+func jsonObjectFormat(interface{}) *chatResponseFormat {
+	return &chatResponseFormat{Type: "json_object"}
+}
+
+// jsonSchemaFormat asks for the exact shape of the answer. A server that holds
+// a local model to json_object takes any JSON value, and a small model that
+// may not reason first then answers [1], or an object with other fields.
+func jsonSchemaFormat(answer interface{}) *chatResponseFormat {
+	return &chatResponseFormat{Type: "json_schema", JSONSchema: &chatJSONSchema{Name: "answer", Schema: answerSchema(answer)}}
+}
+
+// noJSONFormat leaves the format to the prompt, which asks for JSON anyway.
+func noJSONFormat(interface{}) *chatResponseFormat { return nil }
 
 func newOpenAIClient(config ProviderConfig, provider Provider) *OpenAIClient {
 	baseURL := strings.TrimRight(strings.TrimSpace(config.BaseURL), "/")
@@ -30,6 +56,10 @@ func newOpenAIClient(config ProviderConfig, provider Provider) *OpenAIClient {
 	client := &OpenAIClient{
 		providerClient:     newProviderClient(config, provider, baseURL, model),
 		useLegacyMaxTokens: config.useLegacyMaxTokens,
+		jsonFormats:        []jsonFormat{jsonObjectFormat},
+	}
+	if provider == ProviderOpenAICompatible {
+		client.jsonFormats = []jsonFormat{jsonSchemaFormat, jsonObjectFormat, noJSONFormat}
 	}
 	client.send = client.complete
 	return client
@@ -46,7 +76,13 @@ type chatRequest struct {
 }
 
 type chatResponseFormat struct {
-	Type string `json:"type"`
+	Type       string          `json:"type"`
+	JSONSchema *chatJSONSchema `json:"json_schema,omitempty"`
+}
+
+type chatJSONSchema struct {
+	Name   string          `json:"name"`
+	Schema json.RawMessage `json:"schema"`
 }
 
 type chatMessage struct {
@@ -78,7 +114,7 @@ type chatResponse struct {
 	} `json:"usage,omitempty"`
 }
 
-func (c *OpenAIClient) complete(ctx context.Context, systemPrompt, userMessage string, structured bool, maxTokens int) (chatCompletion, error) {
+func (c *OpenAIClient) complete(ctx context.Context, systemPrompt, userMessage string, answer interface{}, maxTokens int) (chatCompletion, error) {
 	req := chatRequest{
 		Model: c.model,
 		Messages: []chatMessage{
@@ -91,13 +127,21 @@ func (c *OpenAIClient) complete(ctx context.Context, systemPrompt, userMessage s
 	} else {
 		req.MaxCompletionTokens = maxTokens
 	}
-	if structured {
-		req.ResponseFormat = &chatResponseFormat{Type: "json_object"}
-	}
 
 	var chatResp chatResponse
-	if err := c.postJSON(ctx, "/chat/completions", req, &chatResp, maxTokens, c.setBearerToken); err != nil {
-		return chatCompletion{}, err
+	for {
+		format := c.jsonFormat.Load()
+		if answer != nil {
+			req.ResponseFormat = c.jsonFormats[format](answer)
+		}
+		err := c.postJSON(ctx, "/chat/completions", req, &chatResp, maxTokens, c.setBearerToken)
+		if err == nil {
+			break
+		}
+		if answer == nil || int(format) == len(c.jsonFormats)-1 || !refusesResponseFormat(err) {
+			return chatCompletion{}, err
+		}
+		c.jsonFormat.CompareAndSwap(format, format+1)
 	}
 	var inputTokens, outputTokens, totalTokens int64
 	if chatResp.Usage != nil {
@@ -122,7 +166,7 @@ func (c *OpenAIClient) complete(ctx context.Context, systemPrompt, userMessage s
 	}
 
 	if len(chatResp.Choices) == 0 {
-		return chatCompletion{}, emptyResponseError("no response choices returned")
+		return chatCompletion{}, notAChatAnswerError("no response choices returned")
 	}
 
 	choice := chatResp.Choices[0]
@@ -135,6 +179,17 @@ func (c *OpenAIClient) complete(ctx context.Context, systemPrompt, userMessage s
 	}
 
 	return chatCompletion{Text: choice.Message.Content, Truncated: truncated}, nil
+}
+
+// refusesResponseFormat reports whether err is a server's refusal of the
+// response_format field or of the schema in it.
+func refusesResponseFormat(err error) bool {
+	var providerErr *ProviderError
+	if !errors.As(err, &providerErr) {
+		return false
+	}
+	return (providerErr.Status == http.StatusBadRequest || providerErr.Status == http.StatusUnprocessableEntity) &&
+		(strings.Contains(providerErr.Message, "response_format") || strings.Contains(strings.ToLower(providerErr.Message), "schema"))
 }
 
 func openAIEmptyChoiceDiagnostic(finishReason string, nativeFinishReason json.RawMessage) string {

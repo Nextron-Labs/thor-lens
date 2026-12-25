@@ -41,7 +41,7 @@ type GoalData struct {
 
 // TodoData represents a todo item from LLM parsing
 type TodoData struct {
-	Type        string `json:"type"` // "query" or "initial_query"; the engine drops any other type
+	Type        string `json:"type" enum:"query,initial_query"` // "query" or "initial_query"; the engine drops any other type
 	Description string `json:"description"`
 	Priority    int    `json:"priority"`
 	Query       string `json:"query,omitempty"` // MCP query if applicable
@@ -214,10 +214,10 @@ type ToolRequest struct {
 // Analysis is the LLM's analysis of an event
 type Analysis struct {
 	Summary          string                 `json:"summary"`
-	Severity         string                 `json:"severity"`         // "critical", "high", "medium", "low", "info"
-	Disposition      string                 `json:"verdict"`          // malicious, suspicious, benign, unknown; retained as a Go field name for source compatibility
-	Confidence       float64                `json:"confidence"`       // 0.0 - 1.0
-	RelatedFindings  []string               `json:"related_findings"` // Narrative observations about related evidence
+	Severity         string                 `json:"severity" enum:"critical,high,medium,low,info"`
+	Disposition      string                 `json:"verdict" enum:"malicious,suspicious,benign,unknown"` // retained as a Go field name for source compatibility
+	Confidence       float64                `json:"confidence"`                                         // 0.0 - 1.0
+	RelatedFindings  []string               `json:"related_findings"`                                   // Narrative observations about related evidence
 	FollowUpRequests []ToolRequest          `json:"follow_up_requests,omitempty"`
 	Indicators       []string               `json:"indicators"` // IOCs or notable items
 	Reasoning        string                 `json:"reasoning"`
@@ -249,7 +249,7 @@ func (a *Analysis) UnmarshalJSON(data []byte) error {
 // relationship. The engine compares every field with its own deterministic
 // lineage proof and fails closed on any mismatch before allowing mutations.
 type CorrelationAssessment struct {
-	Verdict          string   `json:"verdict"` // verified, unverified, or unrelated
+	Verdict          string   `json:"verdict" enum:"verified,unverified,unrelated"`
 	SeedEventID      string   `json:"seed_event_id"`
 	ParentEventID    string   `json:"parent_event_id,omitempty"`
 	RelationType     string   `json:"relation_type"`
@@ -267,7 +267,7 @@ type ActionPlan struct {
 
 // Action represents a single action to perform
 type Action struct {
-	Type    string      `json:"type"` // "tag", "comment", "bookmark"
+	Type    string      `json:"type" enum:"tag,comment,bookmark"`
 	EventID string      `json:"event_id"`
 	Value   interface{} `json:"value"` // Tag name (string), comment text (string), or bookmark state (bool/string)
 }

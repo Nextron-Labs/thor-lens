@@ -18,7 +18,7 @@ type AnthropicClient struct {
 
 // NewAnthropicClient creates a new Anthropic client.
 func NewAnthropicClient(config ProviderConfig) *AnthropicClient {
-	baseURL := strings.TrimRight(config.BaseURL, "/")
+	baseURL := anthropicBaseURL(config.BaseURL)
 	if baseURL == "" {
 		baseURL = agentconfig.DefaultAnthropicBaseURL
 	}
@@ -33,6 +33,15 @@ func NewAnthropicClient(config ProviderConfig) *AnthropicClient {
 	}
 	client.send = client.complete
 	return client
+}
+
+// anthropicBaseURL removes the version, or the whole path of the Messages
+// API, from the end of a base URL: complete adds /v1/messages itself, while
+// the base URLs of the OpenAI protocol end in /v1.
+func anthropicBaseURL(raw string) string {
+	baseURL := strings.TrimRight(strings.TrimSpace(raw), "/")
+	baseURL = strings.TrimSuffix(baseURL, "/messages")
+	return strings.TrimRight(strings.TrimSuffix(baseURL, "/v1"), "/")
 }
 
 type anthropicRequest struct {
@@ -66,9 +75,9 @@ type anthropicResponse struct {
 	} `json:"usage,omitempty"`
 }
 
-// complete ignores structured: the Messages API has no JSON mode, so the
+// complete ignores answer: the Messages API has no JSON mode, so the
 // system prompt alone asks for JSON.
-func (c *AnthropicClient) complete(ctx context.Context, systemPrompt, userMessage string, _ bool, maxTokens int) (chatCompletion, error) {
+func (c *AnthropicClient) complete(ctx context.Context, systemPrompt, userMessage string, _ interface{}, maxTokens int) (chatCompletion, error) {
 	req := anthropicRequest{
 		Model:     c.model,
 		MaxTokens: maxTokens,
@@ -110,6 +119,9 @@ func (c *AnthropicClient) complete(ctx context.Context, systemPrompt, userMessag
 	}
 	truncated := anthropicResp.StopReason == "max_tokens"
 	if len(textParts) == 0 {
+		if anthropicResp.StopReason == "" && len(anthropicResp.Content) == 0 {
+			return chatCompletion{}, notAChatAnswerError("no text content returned")
+		}
 		diagnostic := "no text content returned"
 		if anthropicResp.StopReason != "" {
 			diagnostic += fmt.Sprintf(" (stop_reason=%q)", anthropicResp.StopReason)

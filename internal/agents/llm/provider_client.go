@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
+	"time"
 )
 
 // providerClient is what the provider clients share: the settings of one
@@ -24,9 +27,10 @@ type providerClient struct {
 	send completeFunc
 }
 
-// completeFunc sends one request in a provider's wire format. structured
-// asks for the provider's JSON mode, where it has one.
-type completeFunc func(ctx context.Context, systemPrompt, userMessage string, structured bool, maxTokens int) (chatCompletion, error)
+// completeFunc sends one request in a provider's wire format. answer is the
+// value the answer will be decoded into, nil for text: it asks for the
+// provider's JSON mode, where it has one.
+type completeFunc func(ctx context.Context, systemPrompt, userMessage string, answer interface{}, maxTokens int) (chatCompletion, error)
 
 // newProviderClient applies the defaults that are the same for every
 // provider. baseURL and model are the provider's own, already defaulted.
@@ -81,7 +85,11 @@ func (c *providerClient) postJSON(ctx context.Context, path string, request, res
 			// The run ended the request; the provider did not fail.
 			return err
 		}
-		return &ProviderError{err: err}
+		message := transportMessage(err, c.httpClient.Timeout)
+		if message != "" {
+			err = fmt.Errorf("%s: %w", message, err)
+		}
+		return &ProviderError{Message: message, err: err}
 	}
 
 	if statusCode != http.StatusOK {
@@ -89,9 +97,26 @@ func (c *providerClient) postJSON(ctx context.Context, path string, request, res
 	}
 
 	if err := json.Unmarshal(respBody, response); err != nil {
-		return &ProviderError{Status: statusCode, err: responseParseError(statusCode, respBody, err)}
+		return &ProviderError{Status: statusCode, Message: "the answer is not one of this API; check the base URL", err: responseParseError(statusCode, respBody, err)}
 	}
 	return nil
+}
+
+// transportMessage says in one sentence why a request got no answer: the
+// model took longer than timeout, or the server cannot be reached. It is empty
+// for any other error.
+func transportMessage(err error, timeout time.Duration) string {
+	// A dial that times out is a timeout too, but no model is slow then.
+	var opErr *net.OpError
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && errors.As(err, &opErr) && opErr.Op == "dial" {
+		return fmt.Sprintf("could not reach %s: %v", urlErr.URL, opErr)
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return fmt.Sprintf("the model did not answer within %s; raise llm.timeout_seconds (Request Timeout) for a slow model", timeout)
+	}
+	return ""
 }
 
 // recordUsage records the tokens the provider reported for one answer. An
@@ -114,7 +139,7 @@ func (c *providerClient) setBearerToken(req *http.Request) {
 
 // Chat sends a generic chat message and returns the response.
 func (c *providerClient) Chat(ctx context.Context, systemPrompt, userMessage string) (string, error) {
-	completion, err := c.send(ctx, systemPrompt, userMessage, false, c.maxTokens)
+	completion, err := c.send(ctx, systemPrompt, userMessage, nil, c.maxTokens)
 	return completion.Text, err
 }
 
@@ -133,7 +158,7 @@ func (c *providerClient) ChatStructured(ctx context.Context, systemPrompt, userM
 		c.structuredOutputRetries,
 		c.maxTokens,
 		func(ctx context.Context, structuredSystemPrompt, structuredUserMessage string, maxTokens int) (chatCompletion, error) {
-			return c.send(ctx, structuredSystemPrompt, structuredUserMessage, true, maxTokens)
+			return c.send(ctx, structuredSystemPrompt, structuredUserMessage, schema, maxTokens)
 		},
 	)
 }

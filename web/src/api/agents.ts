@@ -5,6 +5,8 @@ import type {
   AgentRunOutcome,
   AgentConfig,
   AgentConfigResponse,
+  LLMProviderName,
+  ProviderConfig,
   ScenarioDocument,
   ScenarioSaveResult,
   ScenariosResponse,
@@ -294,6 +296,29 @@ export async function saveAgentConfig(config: AgentConfig): Promise<AgentConfigS
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(config),
+  });
+}
+
+// The answer of a connection test. A provider that cannot be reached, or that
+// refuses the key or the model, is ok false with the reason.
+export interface AgentConnectionTestResult {
+  ok: boolean;
+  error?: string;
+  duration_ms: number;
+}
+
+// Send one short request without case data to a provider, with settings that
+// are not saved. A blank key stands for the stored one of the same endpoint.
+export async function testAgentConnection(
+  provider: LLMProviderName,
+  settings: ProviderConfig,
+  signal?: AbortSignal,
+): Promise<AgentConnectionTestResult> {
+  return fetchJSON<AgentConnectionTestResult>(`${API_BASE}/agents/config/test`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider, settings }),
+    signal,
   });
 }
 

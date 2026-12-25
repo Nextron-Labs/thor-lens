@@ -95,10 +95,24 @@ it stays open and names the provider whose key was removed, so that you can
 enter the key for the new endpoint. A new path on the same host keeps the key.
 
 A base URL set or changed in the dialog (or through the API) must be `https`,
-or `http` to `localhost`, `127.0.0.0/8`, or `::1`, and must not contain a user
-name or password. A base URL written into the file by hand, such as `http` to
-another machine on the network, keeps working, and the configuration API keeps
-it when a save does not change it.
+or `http` to this machine or a private network, and must not contain a user
+name or password. `http` is accepted for:
+
+- `localhost`, `127.0.0.0/8`, and `::1`;
+- `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, and `fc00::/7`;
+- names below `.local`, `.home.arpa`, `.docker.internal`, or
+  `.containers.internal`, and names without a dot, such as a container's.
+
+`http` sends evidence and the API key unencrypted. The dialog says so for every
+address except this machine's; use it only on a network you trust. A base URL
+written into the file by hand, such as `http` to a public name, keeps working,
+and the configuration API keeps it when a save does not change it.
+
+**Test connection** below a provider sends one short request, without case
+data, with the settings as the dialog shows them, saved or not. It says how
+long the model took, or why it did not answer: a wrong address, key, or model
+shows here instead of in a run. It stores nothing. A blank key field stands for
+the stored key, but only for the endpoint that key was saved for.
 
 Redaction is optional and all four options default to off. Save applies your
 choices to new runs; the Start Agent dialog shows what is redacted and what is
@@ -112,6 +126,8 @@ Implemented providers are:
 - `anthropic`
 - `openrouter`
 - `ollama` in local or cloud mode
+- `openai_compatible`, a server that speaks the OpenAI chat API, such as oMLX,
+  LM Studio, vLLM, or llama.cpp (see [Local model servers](#local-model-servers))
 
 Gemini fields remain in the serialized data model for compatibility, but there
 is no direct Gemini runtime provider. A Gemini-family model can be reached
@@ -147,6 +163,12 @@ providers:
     api_key: ""
     model: "gemma4:31b"
     base_url: "http://localhost:11434"
+
+  openai_compatible:
+    enabled: false
+    api_key: ""
+    model: "Qwen3.5-9B-MLX-4bit"
+    base_url: "http://localhost:8000/v1"
 
 llm:
   timeout_seconds: 120
@@ -199,7 +221,7 @@ Every provider accepts:
 | `enabled` | Makes the provider available for default selection. |
 | `api_key` | Provider credential; use an environment-variable reference where practical. |
 | `model` | Provider-specific model identifier. |
-| `base_url` | Optional endpoint override. A trailing `/` is ignored. Agent Management accepts a new value only for `https`, or `http` to the loopback interface; see [Configure in the web UI](#configure-in-the-web-ui). |
+| `base_url` | Optional endpoint override; required for `openai_compatible`. A trailing `/` is ignored. Agent Management accepts a new value only for `https`, or `http` to this machine or a private network; see [Configure in the web UI](#configure-in-the-web-ui). |
 
 `ollama` additionally accepts `cloud`. Local mode normally uses
 `http://localhost:11434` and calls Ollama's native chat API, `/api/chat`
@@ -224,6 +246,66 @@ providers:
 
 Cloud mode requires an API key and is treated as cloud data processing.
 
+`anthropic` calls `/v1/messages` below its base URL. A `/v1` at the end of the
+base URL is not repeated, so the address of a local server works with and
+without it.
+
+## Local model servers
+
+Use the **OpenAI-compatible server** provider for a model server on this
+machine or your network:
+
+```yaml
+default_provider: openai_compatible
+
+providers:
+  openai_compatible:
+    enabled: true
+    api_key: "${LOCAL_LLM_API_KEY}"
+    model: "Qwen3.5-9B-MLX-4bit"
+    base_url: "http://localhost:8000/v1"
+```
+
+| Field | Value |
+|---|---|
+| `base_url` | The server's address. `/v1` is added when the address has no path, and a copied `/chat/completions` at the end is removed. |
+| `model` | The name the server lists for the model (`GET /v1/models`). |
+| `api_key` | Only if the server asks for one. oMLX does unless its key check is turned off; its dashboard shows the key. |
+
+Then choose **Test connection**. Common answers:
+
+| Answer | Cause |
+|---|---|
+| `connection refused` | The server does not run, listens on another port, or listens only on its own loopback interface while THOR Lens runs on another machine or in a container. |
+| `401` | The server wants a key, or another one. |
+| `404` that names models | The model name is not one the server lists. |
+| `404` without a model | The path is wrong. The address usually ends in `/v1`. |
+| `did not answer within …` | The model is still loading, or is too slow for `timeout_seconds`. |
+
+- **THOR Lens in a container:** `localhost` is the container itself. Use
+  `http://host.docker.internal:8000/v1` for a server on the Docker host (on
+  Linux, start the container with
+  `--add-host=host.docker.internal:host-gateway`), and let the model server
+  listen on an address the container can reach.
+- **Context window:** the OpenAI protocol cannot set it. Give the model a window
+  of at least the value from the table in
+  [Local Ollama context window](#local-ollama-context-window) in the server's
+  settings.
+- **Slow models:** raise `timeout_seconds` when a call ends with *did not answer
+  within*, and `max_output_tokens` for a model that reasons before it answers.
+  The defaults are enough for a 9B model on a recent Mac: `Qwen3.5-9B-MLX-4bit`
+  in oMLX 0.8.9 finished the scenario **Top score neighborhood triage** on a
+  case of 1,787 records in 8 minutes, with 45 calls of 9 seconds each (median)
+  and 29 seconds at most.
+- **Answer format:** THOR Lens sends the JSON schema of the answer it needs
+  (`response_format` with `json_schema`), which keeps a small model to the right
+  fields. When the server refuses it, the run goes on with the plain JSON mode,
+  and then without a format. The other providers use the plain JSON mode, in
+  which a local reasoning model may answer with a bare list, so prefer this
+  provider for a local server.
+
+For Ollama, use the `ollama` provider: it sets the context window itself.
+
 ## Default-provider migration
 
 If a configuration from an older release enables providers but omits
@@ -234,6 +316,7 @@ order:
 2. Anthropic
 3. OpenRouter
 4. Ollama
+5. OpenAI-compatible server
 
 Save once to persist the explicit choice. If no provider is enabled, an empty
 default is valid, but a run cannot perform model analysis.
@@ -435,8 +518,8 @@ Saves from earlier versions also wrote an `mcp` block (`server_url`,
 `--server`, and the server gives its workers its own endpoint. The block is
 ignored, and saving drops it.
 
-Local Ollama avoids a cloud transfer only when its configured base URL actually
-points to a local service.
+Local Ollama and an OpenAI-compatible server avoid a cloud transfer only when
+their configured base URL actually points to a local service.
 
 ## Standalone CLI
 
