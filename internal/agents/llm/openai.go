@@ -3,9 +3,12 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	agentconfig "github.com/NextronSystems/thor-lens/internal/agents/config"
 )
@@ -14,6 +17,11 @@ import (
 type OpenAIClient struct {
 	providerClient
 	useLegacyMaxTokens bool
+	// jsonModeOptional drops the JSON mode for the rest of the run when the
+	// server refuses it: some OpenAI-compatible servers know only a JSON
+	// schema. The prompt asks for JSON in any case.
+	jsonModeOptional bool
+	jsonModeRefused  atomic.Bool
 }
 
 func newOpenAIClient(config ProviderConfig, provider Provider) *OpenAIClient {
@@ -30,6 +38,7 @@ func newOpenAIClient(config ProviderConfig, provider Provider) *OpenAIClient {
 	client := &OpenAIClient{
 		providerClient:     newProviderClient(config, provider, baseURL, model),
 		useLegacyMaxTokens: config.useLegacyMaxTokens,
+		jsonModeOptional:   provider == ProviderOpenAICompatible,
 	}
 	client.send = client.complete
 	return client
@@ -91,12 +100,18 @@ func (c *OpenAIClient) complete(ctx context.Context, systemPrompt, userMessage s
 	} else {
 		req.MaxCompletionTokens = maxTokens
 	}
-	if structured {
+	if structured && !c.jsonModeRefused.Load() {
 		req.ResponseFormat = &chatResponseFormat{Type: "json_object"}
 	}
 
 	var chatResp chatResponse
-	if err := c.postJSON(ctx, "/chat/completions", req, &chatResp, maxTokens, c.setBearerToken); err != nil {
+	err := c.postJSON(ctx, "/chat/completions", req, &chatResp, maxTokens, c.setBearerToken)
+	if c.jsonModeOptional && req.ResponseFormat != nil && refusesJSONMode(err) {
+		c.jsonModeRefused.Store(true)
+		req.ResponseFormat = nil
+		err = c.postJSON(ctx, "/chat/completions", req, &chatResp, maxTokens, c.setBearerToken)
+	}
+	if err != nil {
 		return chatCompletion{}, err
 	}
 	var inputTokens, outputTokens, totalTokens int64
@@ -135,6 +150,17 @@ func (c *OpenAIClient) complete(ctx context.Context, systemPrompt, userMessage s
 	}
 
 	return chatCompletion{Text: choice.Message.Content, Truncated: truncated}, nil
+}
+
+// refusesJSONMode reports whether err is a server's refusal of the
+// response_format field.
+func refusesJSONMode(err error) bool {
+	var providerErr *ProviderError
+	if !errors.As(err, &providerErr) {
+		return false
+	}
+	return (providerErr.Status == http.StatusBadRequest || providerErr.Status == http.StatusUnprocessableEntity) &&
+		strings.Contains(providerErr.Message, "response_format")
 }
 
 func openAIEmptyChoiceDiagnostic(finishReason string, nativeFinishReason json.RawMessage) string {

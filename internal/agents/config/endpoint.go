@@ -8,18 +8,21 @@ import (
 	"unicode"
 )
 
+// errBaseURL says which base URLs ValidateBaseURL accepts.
+var errBaseURL = errors.New("must be an absolute https URL, or http to this machine or a private network")
+
 // ValidateBaseURL checks a base URL that the settings API is asked to store:
-// an https URL, or an http URL to the loopback interface (localhost,
-// 127.0.0.0/8, ::1), without a user name or password. An empty value selects
-// the provider's default endpoint. The error never repeats the URL, which may
-// hold a password.
+// an https URL, or an http URL to this machine or a private network (see
+// isPrivateHost), without a user name or password. An empty value selects the
+// provider's default endpoint. The error never repeats the URL, which may hold
+// a password.
 func ValidateBaseURL(raw string) error {
 	if raw == "" {
 		return nil
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Opaque != "" || u.Hostname() == "" {
-		return errors.New("must be an absolute https URL, or http to localhost, 127.0.0.0/8 or ::1")
+		return errBaseURL
 	}
 	if u.User != nil {
 		return errors.New("must not contain a user name or password")
@@ -28,21 +31,42 @@ func ValidateBaseURL(raw string) error {
 	case "https":
 		return nil
 	case "http":
-		if isLoopbackHost(u.Hostname()) {
+		if isPrivateHost(u.Hostname()) {
 			return nil
 		}
-		return errors.New("may use http only for localhost, 127.0.0.0/8 or ::1; use https for any other host")
+		return errors.New("may use http only for this machine or a private network; use https for any other host")
 	default:
-		return errors.New("must be an absolute https URL, or http to localhost, 127.0.0.0/8 or ::1")
+		return errBaseURL
 	}
 }
 
-func isLoopbackHost(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
+// privateNameSuffixes are domains of names that only a local network or a
+// container engine resolves: multicast DNS, home networks, and the host as a
+// Docker or Podman container sees it (host.docker.internal). The rest of
+// .internal is left out: clouds serve their credentials below it.
+var privateNameSuffixes = []string{".local", ".home.arpa", ".docker.internal", ".containers.internal"}
+
+// isPrivateHost reports whether a URL's host is this machine or on a private
+// network: localhost, a loopback address, a private address (10.0.0.0/8,
+// 172.16.0.0/12, 192.168.0.0/16, fc00::/7), a name below one of the
+// privateNameSuffixes, or a name without a dot, such as a container's. A
+// link-local address does not count, because cloud machines serve their
+// credentials on one, and neither do the names for that service or a number,
+// which the resolver may read as any address (134744072 is 8.8.8.8).
+func isPrivateHost(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback() || ip.IsPrivate()
 	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	for _, suffix := range privateNameSuffixes {
+		if strings.HasSuffix(host, suffix) {
+			return true
+		}
+	}
+	if host == "" || host == "metadata" || host == "instance-data" {
+		return false
+	}
+	return !strings.ContainsAny(host, ".:%") && host[0] >= 'a' && host[0] <= 'z'
 }
 
 // SameEndpoint reports whether two base URLs of the named provider reach the
@@ -78,8 +102,8 @@ func endpointOrigin(provider, baseURL string) string {
 }
 
 // defaultBaseURL is the endpoint a provider's client uses when its base URL is
-// empty. The defaults fill in the OpenRouter and Ollama base URLs; Gemini has
-// no client.
+// empty. The defaults fill in the OpenRouter and Ollama base URLs. An
+// OpenAI-compatible server has no default, and Gemini has no client.
 func defaultBaseURL(provider string) string {
 	switch provider {
 	case "openai":

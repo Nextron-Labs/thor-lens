@@ -9,14 +9,17 @@ const providerLabels: Record<LLMProviderName, string> = {
   anthropic: 'Anthropic',
   openrouter: 'OpenRouter',
   ollama: 'Ollama',
+  openai_compatible: 'OpenAI-compatible server',
 };
 
-// The endpoint a provider's client uses when its base URL is empty.
+// The endpoint a provider's client uses when its base URL is empty; an
+// OpenAI-compatible server has none.
 const defaultBaseUrls: Record<LLMProviderName, string> = {
   openai: 'https://api.openai.com/v1',
   anthropic: 'https://api.anthropic.com',
   openrouter: 'https://openrouter.ai/api/v1',
   ollama: 'http://localhost:11434',
+  openai_compatible: '',
 };
 const ollamaCloudBaseUrl = 'https://ollama.com/api';
 
@@ -30,11 +33,14 @@ const redactionLabels: Array<[keyof RedactionConfig, string]> = [
 // isLocalHost reports whether a URL's host name is on this machine or its
 // private network: localhost, a loopback address (127.0.0.0/8, ::1), a
 // private IPv4 address (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16), a
-// unique local IPv6 address (fc00::/7) or a link-local one (169.254.0.0/16,
-// fe80::/10). Any other host, a name included, counts as cloud.
+// unique local IPv6 address (fc00::/7), a link-local one (169.254.0.0/16,
+// fe80::/10), or a name that only a local network or a container engine
+// resolves (below .local, .home.arpa, .docker.internal or
+// .containers.internal, or without a dot). Any other host counts as cloud.
 export function isLocalHost(hostname: string): boolean {
-  const host = hostname.replace(/^\[(.*)\]$/, '$1').toLowerCase();
-  if (host === 'localhost') return true;
+  const host = hostname.replace(/^\[(.*)\]$/, '$1').replace(/\.$/, '').toLowerCase();
+  if (/\.(local|home\.arpa|docker\.internal|containers\.internal)$/.test(host)) return true;
+  if (/^[a-z][^.:]*$/.test(host)) return true;
   const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/);
   if (ipv4) {
     const [first, second] = [Number(ipv4[1]), Number(ipv4[2])];
@@ -80,8 +86,11 @@ export function runDestination(config: AgentConfigResponse | null, loadFailure: 
     && (settings?.cloud === true || /^https:\/\/ollama\.com(\/api)?\/?$/i.test(baseUrl));
   const label = ollamaCloud ? 'Ollama Cloud' : providerLabels[name];
   if (!settings?.enabled) return blocked(`${label} is not enabled. Enable it in Configure LLM.`);
-  if ((name !== 'ollama' || ollamaCloud) && !settings.has_key) {
+  if (((name !== 'ollama' && name !== 'openai_compatible') || ollamaCloud) && !settings.has_key) {
     return blocked(`${label} has no API key. Add one in Configure LLM.`);
+  }
+  if (name === 'openai_compatible' && !settings.model.trim()) {
+    return blocked(`${label} has no model. Add one in Configure LLM.`);
   }
   let endpoint: URL;
   try {

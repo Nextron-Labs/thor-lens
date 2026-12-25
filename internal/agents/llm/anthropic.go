@@ -18,7 +18,7 @@ type AnthropicClient struct {
 
 // NewAnthropicClient creates a new Anthropic client.
 func NewAnthropicClient(config ProviderConfig) *AnthropicClient {
-	baseURL := strings.TrimRight(config.BaseURL, "/")
+	baseURL := anthropicBaseURL(config.BaseURL)
 	if baseURL == "" {
 		baseURL = agentconfig.DefaultAnthropicBaseURL
 	}
@@ -33,6 +33,15 @@ func NewAnthropicClient(config ProviderConfig) *AnthropicClient {
 	}
 	client.send = client.complete
 	return client
+}
+
+// anthropicBaseURL removes the version, or the whole path of the Messages
+// API, from the end of a base URL: complete adds /v1/messages itself, while
+// the base URLs of the OpenAI protocol end in /v1.
+func anthropicBaseURL(raw string) string {
+	baseURL := strings.TrimRight(strings.TrimSpace(raw), "/")
+	baseURL = strings.TrimSuffix(baseURL, "/messages")
+	return strings.TrimRight(strings.TrimSuffix(baseURL, "/v1"), "/")
 }
 
 type anthropicRequest struct {

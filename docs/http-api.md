@@ -133,7 +133,7 @@ Details in [network-ingestion.md](network-ingestion.md#local-api).
 | `POST /api/agents/runs/{id}/pause`, `…/resume`, `…/stop` | `404` for a run not active; `409` if it cannot pause or resume now. |
 | `GET /api/agents/runs/{id}/revert-preview`, `POST …/revert-annotations`, `GET /api/agents/annotation-runs` | Undo preview; undo; unrecorded runs with changes ([Undoing a run](#undoing-a-run)). |
 | `DELETE /api/agents/runs/{id}` | Deletes a run. |
-| `GET/POST /api/agents/config` | [Agent configuration](#agent-configuration). |
+| `GET/POST /api/agents/config`, `POST …/config/test` | Reads or saves the settings; tests a provider's connection ([Agent configuration](#agent-configuration)). |
 | `GET /api/agents/scenarios`, `GET/PUT …/scenarios/content` | Lists scenarios; reads or saves a file ([Scenarios](#scenarios)). |
 
 ## Operations in detail
@@ -388,13 +388,20 @@ A run's `limits` and a scenario's `effective_limits` carry `max_llm_tokens`, the
 
 ### Agent configuration
 
-`GET /api/agents/config` never returns API keys; `has_key` says whether one is stored. `POST` trims blanks around a key and answers `400` for a blank or control character inside a key; a base URL it sets or changes, unless `https`, or `http` to `localhost`, `127.0.0.0/8` or `::1`, without user name or password; a `${NAME}` reference outside `api_key`. See [Agent configuration](agents/config.md#configure-in-the-web-ui).
+`GET /api/agents/config` never returns API keys; `has_key` says whether one is stored. `POST` trims blanks around a key and answers `400` for a blank or control character inside a key; a base URL it sets or changes, unless `https`, or `http` to this machine or a private network, without user name or password; a `${NAME}` reference outside `api_key`. See [Agent configuration](agents/config.md#configure-in-the-web-ui).
 
 | Blank key, and | Stored key |
 |----------------|-----------|
 | nothing else | Kept. |
 | `"has_key": false` | Removed. |
 | new scheme, host or port in the base URL | Cleared; listed in `cleared_api_keys`. |
+
+`POST /api/agents/config/test` takes `{"provider": "openai_compatible", "settings": {…}}`, with one provider's settings as a save sends them, and stores nothing. It sends the model one short request without case data and waits for the answer, at most `llm.timeout_seconds`. The settings pass the checks of a save (`400`), and a blank key stands for the stored one under the rules above.
+
+| Answer (`200`) | Meaning |
+|----------------|---------|
+| `{"ok": true, "duration_ms": 3210}` | The model answered. |
+| `{"ok": false, "error": "HTTP 401 …", "duration_ms": 12}` | It did not; `error` says why. |
 
 ### Scenarios
 

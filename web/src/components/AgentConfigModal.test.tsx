@@ -368,3 +368,89 @@ describe('AgentConfigModal unreadable stored file', () => {
     expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false);
   });
 });
+
+function withProvider(name: string, change: Record<string, unknown>) {
+  const config = storedConfig();
+  const providers: Record<string, Record<string, unknown>> = { ...config.providers };
+  providers[name] = { ...(providers[name] ?? { api_key: '' }), ...change };
+  return { ...config, default_provider: name, providers };
+}
+
+describe('AgentConfigModal local model servers', () => {
+  // The dialog once showed http://localhost:11434 for every local Ollama, and
+  // a save of any other setting then stored it.
+  it.each([
+    ['another port', { base_url: 'http://localhost:8000/v1', cloud: false }],
+    ['another machine', { base_url: 'http://192.168.1.10:11434', cloud: false }],
+    ['a proxy for the cloud', { base_url: 'https://ollama-proxy.example/api', cloud: true }],
+  ])('keeps the stored Ollama address on %s', async (_name, change) => {
+    getResponses.push(() => jsonResponse(withProvider('ollama', { enabled: true, model: 'local', ...change })));
+    await openModal();
+    expect(screen.getByDisplayValue(change.base_url)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(savedBodies).toHaveLength(1));
+    expect(savedBodies[0].providers.ollama).toMatchObject({ ...change, model: 'local' });
+  });
+
+  it('saves an OpenAI-compatible server without a key', async () => {
+    getResponses.push(() => jsonResponse(withProvider('openai_compatible', { enabled: true, model: '', base_url: '' })));
+    await openModal();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(/Enter the base URL and the model/)).toBeTruthy();
+    expect(savedBodies).toEqual([]);
+
+    fireEvent.change(screen.getByPlaceholderText('http://localhost:8000/v1'), { target: { value: ' http://localhost:8000/v1 ' } });
+    fireEvent.change(screen.getByPlaceholderText('Qwen3.5-9B-MLX-4bit'), { target: { value: 'my-model' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(savedBodies).toHaveLength(1));
+    expect(savedBodies[0].providers.openai_compatible).toMatchObject({
+      enabled: true, base_url: 'http://localhost:8000/v1', model: 'my-model', api_key: '',
+    });
+  });
+
+  it('warns when evidence would cross a network unencrypted', async () => {
+    await openModal();
+    const address = screen.getByPlaceholderText('http://localhost:8000/v1');
+    for (const [value, warned] of [
+      ['http://localhost:8000/v1', false],
+      ['http://127.0.0.1:8000', false],
+      ['https://llm.example/v1', false],
+      ['http://192.168.1.10:8000/v1', true],
+      ['http://host.docker.internal:8000', true],
+    ] as const) {
+      fireEvent.change(address, { target: { value } });
+      expect(Boolean(screen.queryByText(/travel unencrypted/)), value).toBe(warned);
+    }
+  });
+
+  it('tests a connection with the unsaved settings and drops the result when they change', async () => {
+    const requests: Array<{ url: string; body: { provider: string; settings: ProviderBody } }> = [];
+    const answers = [
+      { ok: false, error: 'HTTP 401 Unauthorized: Invalid API key', duration_ms: 12 },
+      { ok: true, duration_ms: 3210 },
+    ];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      if ((init.method ?? 'GET').toUpperCase() === 'POST') {
+        requests.push({ url: String(input), body: JSON.parse(String(init.body)) });
+        return jsonResponse(answers.shift());
+      }
+      return jsonResponse(storedConfig());
+    }));
+    await openModal();
+    const address = screen.getByPlaceholderText('http://localhost:8000/v1');
+    fireEvent.change(address, { target: { value: 'http://localhost:8000' } });
+
+    const button = screen.getByRole('button', { name: 'Test the connection to OpenAI-compatible server' });
+    fireEvent.click(button);
+    expect(await screen.findByText('HTTP 401 Unauthorized: Invalid API key')).toBeTruthy();
+    expect(requests[0].url).toBe('/api/agents/config/test');
+    expect(requests[0].body).toMatchObject({ provider: 'openai_compatible', settings: { base_url: 'http://localhost:8000' } });
+
+    fireEvent.change(address, { target: { value: 'http://localhost:8000/v1' } });
+    expect(screen.queryByText('HTTP 401 Unauthorized: Invalid API key')).toBeNull();
+    fireEvent.click(button);
+    expect(await screen.findByText('The model answered in 3.2 s.')).toBeTruthy();
+  });
+});

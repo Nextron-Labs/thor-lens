@@ -283,6 +283,7 @@ providers:
   anthropic: {api_key: "${EXPAND_TEST_VALUE}"}
   openrouter: {api_key: "${EXPAND_TEST_VALUE}"}
   ollama: {api_key: "${EXPAND_TEST_VALUE}"}
+  openai_compatible: {api_key: "${EXPAND_TEST_VALUE}"}
   gemini: {api_key: "${EXPAND_TEST_VALUE}"}
 `)
 

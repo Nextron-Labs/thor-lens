@@ -6,6 +6,7 @@ package runtime
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/NextronSystems/thor-lens/internal/agents/config"
@@ -31,15 +32,18 @@ func (p Provider) Name() string {
 		return "OpenRouter"
 	case llm.ProviderOllama:
 		return "Ollama"
+	case llm.ProviderOpenAICompatible:
+		return "OpenAI-compatible server"
 	default:
 		return string(p.ID)
 	}
 }
 
 // ResolveProvider selects the default provider of cfg. It must be enabled and,
-// unless it is a local Ollama, have an API key. Its client configuration
-// carries the provider-independent reliability settings of cfg.LLM and the
-// evidence budget of cfg.DefaultLimits.
+// unless it is a local Ollama or an OpenAI-compatible server, have an API key;
+// an OpenAI-compatible server must have a base URL and a model, which have no
+// default. Its client configuration carries the provider-independent
+// reliability settings of cfg.LLM and the evidence budget of cfg.DefaultLimits.
 func ResolveProvider(cfg *config.Config) (Provider, error) {
 	if cfg == nil {
 		return Provider{}, fmt.Errorf("LLM configuration is missing")
@@ -56,6 +60,8 @@ func ResolveProvider(cfg *config.Config) (Provider, error) {
 		provider.ID, settings = llm.ProviderOpenRouter, cfg.Providers.OpenRouter
 	case "ollama":
 		provider.ID, settings = llm.ProviderOllama, cfg.Providers.Ollama
+	case config.ProviderOpenAICompatible:
+		provider.ID, settings = llm.ProviderOpenAICompatible, cfg.Providers.OpenAICompatible
 	case "":
 		return Provider{}, fmt.Errorf("no default LLM provider is configured")
 	default:
@@ -66,7 +72,20 @@ func ResolveProvider(cfg *config.Config) (Provider, error) {
 	if !settings.Enabled {
 		return Provider{}, fmt.Errorf("default LLM provider %s is not enabled", name)
 	}
-	if settings.APIKey == "" && (provider.ID != llm.ProviderOllama || settings.Cloud) {
+	needsKey := true
+	switch provider.ID {
+	case llm.ProviderOllama:
+		needsKey = settings.Cloud
+	case llm.ProviderOpenAICompatible:
+		needsKey = false
+		if strings.TrimSpace(settings.BaseURL) == "" {
+			return Provider{}, fmt.Errorf("default LLM provider %s has no base URL configured", name)
+		}
+		if strings.TrimSpace(settings.Model) == "" {
+			return Provider{}, fmt.Errorf("default LLM provider %s has no model configured", name)
+		}
+	}
+	if settings.APIKey == "" && needsKey {
 		if provider.ID == llm.ProviderOllama {
 			name = "Ollama Cloud"
 		}

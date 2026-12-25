@@ -313,7 +313,7 @@ func (r *caseRuntime) Close() {
 
 // newCaseAPIHandler routes the API of an open case: every route of
 // registerCaseAPIRoutes under the request-wide query-generation lease, and
-// GET /api/operations outside it.
+// the routes that must not hold it for as long as they run outside it.
 func newCaseAPIHandler(api *APIHandler, agentsAvailable bool) http.Handler {
 	apiMux := http.NewServeMux()
 	registerCaseAPIRoutes(apiMux, api, agentsAvailable)
@@ -327,6 +327,11 @@ func newCaseAPIHandler(api *APIHandler, agentsAvailable bool) http.Handler {
 	// registerCaseAPIRoutes lists it as well, so that another method still
 	// answers 405.
 	caseMux.HandleFunc("GET /api/case-events/export", api.HandleCaseEventsExport)
+	// A connection test waits for a model, which may take minutes to load. It
+	// reads no evidence, and registerCaseAPIRoutes lists it as well.
+	if agentsAvailable {
+		caseMux.HandleFunc("POST /api/agents/config/test", api.HandleTestAgentConnection)
+	}
 	// A change of the muted reasons changes the scores of the case, which is
 	// a publication: it waits for the leases of the other requests, so it
 	// cannot hold one itself.
@@ -466,6 +471,7 @@ func registerCaseAPIRoutes(mux *http.ServeMux, api *APIHandler, agentsAvailable 
 	mux.HandleFunc("DELETE /api/agents/runs/{run_id}", api.HandleDeleteAgentRun)
 	mux.HandleFunc("GET /api/agents/config", api.HandleGetAgentConfig)
 	mux.HandleFunc("POST /api/agents/config", api.HandleSaveAgentConfig)
+	mux.HandleFunc("POST /api/agents/config/test", api.HandleTestAgentConnection)
 	mux.HandleFunc("GET /api/agents/scenarios", api.HandleListScenarios)
 	mux.HandleFunc("GET /api/agents/scenarios/content", api.HandleGetScenario)
 	mux.HandleFunc("PUT /api/agents/scenarios/content", api.HandleSaveScenario)

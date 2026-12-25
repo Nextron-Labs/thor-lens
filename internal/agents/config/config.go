@@ -35,6 +35,10 @@ const (
 	MaxLLMOutputTokens             = 1000000
 )
 
+// ProviderOpenAICompatible is the name of the provider for a server that
+// speaks the OpenAI chat API, usually one on this machine or network.
+const ProviderOpenAICompatible = "openai_compatible"
+
 // Config represents the agent configuration
 type Config struct {
 	Providers       ProvidersConfig     `yaml:"providers" json:"providers"`
@@ -64,7 +68,11 @@ type ProvidersConfig struct {
 	Anthropic  ProviderConfig `yaml:"anthropic" json:"anthropic"`
 	OpenRouter ProviderConfig `yaml:"openrouter" json:"openrouter"`
 	Ollama     ProviderConfig `yaml:"ollama" json:"ollama"`
-	Gemini     ProviderConfig `yaml:"gemini" json:"gemini"`
+	// OpenAICompatible is a server that speaks the OpenAI chat API, such as
+	// oMLX, LM Studio, vLLM or llama.cpp. It has no default endpoint or model,
+	// and its key is optional.
+	OpenAICompatible ProviderConfig `yaml:"openai_compatible" json:"openai_compatible"`
+	Gemini           ProviderConfig `yaml:"gemini" json:"gemini"`
 }
 
 // ProviderConfig holds settings for a single provider
@@ -94,6 +102,7 @@ func (p *ProvidersConfig) Named() []NamedProvider {
 		{"anthropic", &p.Anthropic},
 		{"openrouter", &p.OpenRouter},
 		{"ollama", &p.Ollama},
+		{ProviderOpenAICompatible, &p.OpenAICompatible},
 		{"gemini", &p.Gemini},
 	}
 }
@@ -267,7 +276,7 @@ func Validate(config *Config) error {
 	return nil
 }
 
-var supportedProviderOrder = []string{"openai", "anthropic", "openrouter", "ollama"}
+var supportedProviderOrder = []string{"openai", "anthropic", "openrouter", "ollama", ProviderOpenAICompatible}
 
 // IsSupportedProvider reports whether the agent runtime implements a provider.
 func IsSupportedProvider(name string) bool {
@@ -293,6 +302,8 @@ func ProviderEnabled(config *Config, name string) bool {
 		return config.Providers.OpenRouter.Enabled
 	case "ollama":
 		return config.Providers.Ollama.Enabled
+	case ProviderOpenAICompatible:
+		return config.Providers.OpenAICompatible.Enabled
 	default:
 		return false
 	}
@@ -391,6 +402,12 @@ func expandEnvRefs(s string) string {
 	return envRefPattern.ReplaceAllStringFunc(s, func(ref string) string {
 		return os.Getenv(ref[len("${") : len(ref)-len("}")])
 	})
+}
+
+// ExpandEnv replaces the ${NAME} references in the API keys, as LoadConfig
+// does, in a configuration that was not read from a file.
+func ExpandEnv(config *Config) {
+	expandConfigEnv(config)
 }
 
 // expandConfigEnv expands ${NAME} references in the API keys, the only

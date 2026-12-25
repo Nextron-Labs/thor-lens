@@ -287,7 +287,8 @@ func loadRunConfig() (*agentconfig.Config, error) {
 
 func warnAboutProviders(cfg *agentconfig.Config) {
 	if !cfg.Providers.OpenAI.Enabled && !cfg.Providers.Anthropic.Enabled &&
-		!cfg.Providers.OpenRouter.Enabled && !cfg.Providers.Ollama.Enabled {
+		!cfg.Providers.OpenRouter.Enabled && !cfg.Providers.Ollama.Enabled &&
+		!cfg.Providers.OpenAICompatible.Enabled {
 		fmt.Println("⚠️  WARNING: No LLM provider enabled!")
 		fmt.Println("   Configure an LLM in ./config/agent_config.yaml or pass --config")
 		fmt.Println()

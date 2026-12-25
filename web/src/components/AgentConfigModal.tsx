@@ -21,6 +21,7 @@ import type { NumberInputProps } from '@mantine/core';
 import { IconAlertCircle, IconShieldHalf } from '@tabler/icons-react';
 import { getAgentConfig, saveAgentConfig } from '../api/agents';
 import type { AgentConfig, LLMProviderName, ProviderConfig } from '../api/types';
+import { AgentConnectionTest } from './AgentConnectionTest';
 
 interface AgentConfigModalProps {
   opened: boolean;
@@ -38,6 +39,7 @@ const defaultProviders: AgentConfig['providers'] = {
     base_url: 'https://openrouter.ai/api/v1',
   },
   ollama: { enabled: false, model: 'gemma4:31b', api_key: '', base_url: 'http://localhost:11434' },
+  openai_compatible: { enabled: false, model: '', api_key: '', base_url: '' },
   gemini: { enabled: false, model: '', api_key: '', base_url: '' },
 };
 
@@ -57,6 +59,7 @@ const providerLabels: Record<LLMProviderName, string> = {
   anthropic: 'Anthropic',
   openrouter: 'OpenRouter',
   ollama: 'Ollama',
+  openai_compatible: 'OpenAI-compatible server',
 };
 const supportedProviders = Object.keys(providerLabels) as LLMProviderName[];
 
@@ -113,6 +116,27 @@ function endpointOrigin(provider: LLMProviderName, baseUrl: string | undefined):
   }
 }
 
+// Whether a base URL sends requests unencrypted over a network: http to
+// anything but this machine.
+function sendsUnencrypted(baseUrl: string | undefined): boolean {
+  try {
+    const url = new URL((baseUrl ?? '').trim());
+    return url.protocol === 'http:' && !/^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/i.test(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function UnencryptedNote({ baseUrl }: { baseUrl: string | undefined }) {
+  if (!sendsUnencrypted(baseUrl)) return null;
+  return (
+    <Text size="xs" c="orange">
+      Evidence and the API key travel unencrypted to this server. Use http only on a network you
+      trust; a server outside it needs https.
+    </Text>
+  );
+}
+
 // An API key is stored without the blanks around it and must have none inside.
 // eslint-disable-next-line no-control-regex
 const invalidKeyCharacters = /[\s\u0000-\u001f\u007f-\u009f]/;
@@ -128,12 +152,14 @@ interface ApiKeyFieldProps {
   settings: ProviderConfig;
   // The provider as loaded: whether a key is stored, and its base URL.
   loaded: ProviderConfig | undefined;
+  // The provider also works without a key.
+  optional?: boolean;
   onChange: (change: Partial<ProviderConfig>) => void;
 }
 
 // The API key of one provider. The server never returns a stored key, only
 // has_key; Remove key sends has_key false, which removes it on save.
-function ApiKeyField({ provider, settings, loaded, onChange }: ApiKeyFieldProps) {
+function ApiKeyField({ provider, settings, loaded, optional, onChange }: ApiKeyFieldProps) {
   const label = providerLabels[provider];
   const stored = loaded?.has_key === true;
   const removing = stored && settings.has_key === false;
@@ -146,7 +172,7 @@ function ApiKeyField({ provider, settings, loaded, onChange }: ApiKeyFieldProps)
   return (
     <Stack gap={4}>
       <TextInput
-        label="API Key"
+        label={optional ? 'API Key (optional)' : 'API Key'}
         type="password"
         autoComplete="off"
         placeholder={stored && !removing ? 'Leave blank to keep the stored key' : 'No key stored'}
@@ -221,16 +247,17 @@ function setOllamaCloud(provider: ProviderConfig, enabled: boolean): ProviderCon
 }
 
 function normalizeAgentConfig(data: AgentConfig): AgentConfig {
+  // The stored base URL stays as it is, in local and in cloud mode: it may
+  // name another machine or a proxy.
   const ollama = mergeProviderDefaults(data.providers?.ollama, defaultProviders.ollama);
-  const normalizedOllama = ollama.cloud || ollama.base_url === ollamaCloudBaseUrl
-    ? setOllamaCloud(ollama, true)
-    : setOllamaCloud(ollama, false);
+  const normalizedOllama = { ...ollama, cloud: ollama.cloud || ollama.base_url === ollamaCloudBaseUrl };
 
   const providers = {
     openai: mergeProviderDefaults(data.providers?.openai, defaultProviders.openai),
     anthropic: mergeProviderDefaults(data.providers?.anthropic, defaultProviders.anthropic),
     openrouter: mergeProviderDefaults(data.providers?.openrouter, defaultProviders.openrouter),
     ollama: normalizedOllama,
+    openai_compatible: mergeProviderDefaults(data.providers?.openai_compatible, defaultProviders.openai_compatible),
     gemini: { ...mergeProviderDefaults(data.providers?.gemini, defaultProviders.gemini), enabled: false },
   };
   const enabledProviders = supportedProviders.filter((provider) => providers[provider].enabled);
@@ -354,7 +381,16 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
     }
     const providers = { ...config.providers };
     for (const provider of providerNames) {
-      providers[provider] = { ...providers[provider], api_key: (providers[provider].api_key ?? '').trim() };
+      providers[provider] = {
+        ...providers[provider],
+        api_key: (providers[provider].api_key ?? '').trim(),
+        base_url: (providers[provider].base_url ?? '').trim(),
+      };
+    }
+    const compatible = providers.openai_compatible;
+    if (compatible.enabled && (!compatible.base_url || !compatible.model.trim())) {
+      setError('Enter the base URL and the model of the OpenAI-compatible server before saving.');
+      return;
     }
     setSaving(true);
     setError(null);
@@ -440,12 +476,21 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
       providers: { ...current.providers, [provider]: { ...current.providers[provider], ...change } },
     } : current);
   };
-  const apiKeyField = (provider: LLMProviderName) => (
+  const apiKeyField = (provider: LLMProviderName, optional = false) => (
     <ApiKeyField
       provider={provider}
+      optional={optional}
       settings={config.providers[provider]}
       loaded={loadedConfig?.providers[provider]}
       onChange={(change) => updateProvider(provider, change)}
+    />
+  );
+
+  const connectionTest = (provider: LLMProviderName) => (
+    <AgentConnectionTest
+      provider={provider}
+      label={providerLabels[provider]}
+      settings={config.providers[provider]}
     />
   );
 
@@ -597,6 +642,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
                     })
                   }
                 />
+                {connectionTest('openai')}
               </Stack>
             </Box>
 
@@ -624,6 +670,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
                     })
                   }
                 />
+                <UnencryptedNote baseUrl={config.providers.anthropic.base_url} />
                 <TextInput
                   label="Model"
                   value={config.providers.anthropic.model}
@@ -637,6 +684,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
                     })
                   }
                 />
+                {connectionTest('anthropic')}
               </Stack>
             </Box>
 
@@ -663,6 +711,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
                     })
                   }
                 />
+                <UnencryptedNote baseUrl={config.providers.openrouter.base_url} />
                 <TextInput
                   label="Model"
                   value={config.providers.openrouter.model}
@@ -676,6 +725,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
                     })
                   }
                 />
+                {connectionTest('openrouter')}
               </Stack>
             </Box>
 
@@ -701,7 +751,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
                     })
                   }
                 />
-                {config.providers.ollama.cloud && apiKeyField('ollama')}
+                {apiKeyField('ollama', !config.providers.ollama.cloud)}
                 <TextInput
                   label="Base URL"
                   value={config.providers.ollama.base_url}
@@ -715,6 +765,7 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
                     })
                   }
                 />
+                <UnencryptedNote baseUrl={config.providers.ollama.base_url} />
                 <TextInput
                   label="Model"
                   value={config.providers.ollama.model}
@@ -728,9 +779,42 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
                     })
                   }
                 />
+                {connectionTest('ollama')}
               </Stack>
             </Box>
 
+            {/* OpenAI-compatible server */}
+            <Box p="sm" style={{ background: 'var(--mantine-color-dark-7)', borderRadius: 'var(--mantine-radius-sm)' }}>
+              <Text fw={600} size="sm">OpenAI-compatible server</Text>
+              <Text size="xs" c="dimmed" mb="xs">
+                A model server on this machine or your network, such as oMLX, LM Studio, vLLM or
+                llama.cpp.
+              </Text>
+              <Stack gap="xs">
+                <Switch
+                  label="Enable OpenAI-compatible server"
+                  checked={config.providers.openai_compatible.enabled}
+                  onChange={(e) => setProviderEnabled('openai_compatible', e.currentTarget.checked)}
+                />
+                <TextInput
+                  label="Base URL"
+                  description="In a container, localhost is the container: use host.docker.internal for the machine it runs on."
+                  placeholder="http://localhost:8000/v1"
+                  value={config.providers.openai_compatible.base_url || ''}
+                  onChange={(e) => updateProvider('openai_compatible', { base_url: e.currentTarget.value })}
+                />
+                <UnencryptedNote baseUrl={config.providers.openai_compatible.base_url} />
+                {apiKeyField('openai_compatible', true)}
+                <TextInput
+                  label="Model"
+                  description="The name the server lists for the model."
+                  placeholder="Qwen3.5-9B-MLX-4bit"
+                  value={config.providers.openai_compatible.model}
+                  onChange={(e) => updateProvider('openai_compatible', { model: e.currentTarget.value })}
+                />
+                {connectionTest('openai_compatible')}
+              </Stack>
+            </Box>
           </Stack>
         </Tabs.Panel>
 
@@ -819,8 +903,8 @@ export function AgentConfigModal({ opened, onClose, onSave }: AgentConfigModalPr
               <Text component="h3" size="sm" fw={600} m={0}>Where your data goes</Text>
               <Text size="sm" c="dimmed" mt={4}>
                 Starting an agent run sends the evidence it uses to your selected model provider.
-                Cloud providers process it outside this computer. Ollama uses the server address
-                you configure.
+                Cloud providers process it outside this computer. Ollama and an OpenAI-compatible
+                server use the address you configure.
               </Text>
               <Text size="xs" c="dimmed" mt={4}>
                 Saving these settings does not start a run or send case evidence.

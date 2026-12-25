@@ -1237,6 +1237,7 @@ export interface AgentConfig {
     anthropic: ProviderConfig;
     openrouter: ProviderConfig;
     ollama: ProviderConfig;
+    openai_compatible: ProviderConfig;
     gemini: ProviderConfig;
   };
   llm: LLMConfig;
@@ -1251,7 +1252,7 @@ export interface AgentConfigResponse extends AgentConfig {
   load_error?: string;
 }
 
-export type LLMProviderName = 'openai' | 'anthropic' | 'openrouter' | 'ollama';
+export type LLMProviderName = 'openai' | 'anthropic' | 'openrouter' | 'ollama' | 'openai_compatible';
 
 export interface LLMConfig {
   timeout_seconds: number;

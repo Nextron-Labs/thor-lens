@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 )
 
@@ -80,6 +81,10 @@ func (c *providerClient) postJSON(ctx context.Context, path string, request, res
 		if ctx.Err() != nil {
 			// The run ended the request; the provider did not fail.
 			return err
+		}
+		var timeout net.Error
+		if errors.As(err, &timeout) && timeout.Timeout() {
+			err = fmt.Errorf("the model did not answer within %s; raise llm.timeout_seconds (Request Timeout) for a slow model: %w", c.httpClient.Timeout, err)
 		}
 		return &ProviderError{err: err}
 	}

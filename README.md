@@ -961,7 +961,7 @@ comments or bookmarks only where the engine's mutation policy allows it.
 |---|---|
 | Scenarios | Mission-based YAML in the scenario directory (`./scenarios/`, or `scenarios/` in `--data-dir`). Built-in scenarios live in `built-in/` and are written at every start when missing. Existing files can be viewed and edited, with validation, in **Agents** |
 | Evidence selection | Deterministic candidate discovery bounds the evidence before a model assesses it. Deterministic score-shadow correlation connects high-score seeds with related low-score evidence |
-| Providers | OpenAI, Anthropic, OpenRouter and Ollama. Configurable timeouts, transient retries, structured-output repair retries and output limits |
+| Providers | OpenAI, Anthropic, OpenRouter, Ollama, and any server that speaks the OpenAI chat API, such as oMLX, LM Studio, vLLM or llama.cpp ([Local model servers](docs/agents/config.md#local-model-servers)). A connection test in the settings. Configurable timeouts, transient retries, structured-output repair retries and output limits |
 | Verdicts | `malicious`, `suspicious`, `benign` or `unknown`, with confidence, summary, evidence references, provider, model, run, schema version and time |
 | Monitoring | Outcomes completed, partial, failed and cancelled; progress, investigation traces, steps and stats |
 | Comments | Equivalent narrative comments are not repeated across runs; the full assessment history stays, and corroborating assessments are grouped in the Case view |
