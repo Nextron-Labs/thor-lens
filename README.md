@@ -483,7 +483,7 @@ in, and how an AI client connects. A workstation without a case:
 
 ```text
 ==============================================================================
-  THOR Lens 0.10 | workstation mode | this system only, no login
+  THOR Lens 0.11 | workstation mode | this system only, no login
 ==============================================================================
 
 --- Web interface ------------------------------------------------------------
@@ -711,7 +711,7 @@ docker run -d --name thor-lens -p 8080:8080 -p 9443:9443 -v thor-lens-data:/data
 | Bind mount at `/data` | Must be writable by user `10001`. A named volume needs nothing |
 | Encryption | Neither port is encrypted by default. Put a TLS reverse proxy in front of port 8080, and give the receiver `THORLENS_INGEST_TLS_CERT` and `THORLENS_INGEST_TLS_KEY` |
 | Health | The image's health check asks `/healthz`, which needs no token |
-| Version | `docker build --build-arg THORLENS_VERSION=0.10.0 -t thor-lens:0.10.0 .` sets the version the binaries and the web interface show. The build needs the Go module proxy and the npm registry |
+| Version | `docker build --build-arg THORLENS_VERSION=0.11.0 -t thor-lens:0.11.0 .` sets the version the binaries and the web interface show. The build needs the Go module proxy and the npm registry |
 
 ```bash
 docker run -d --name thor-lens -p 8080:8080 -v thor-lens-data:/data -v "$PWD/logs:/import:ro" thor-lens
@@ -1284,7 +1284,7 @@ keeps the old stores to copy). The ID depends on:
 | `make build-frontend` | Install the frontend dependencies and build the web UI into `internal/server/static/dist/`, which the binary embeds |
 | `make build-backend` | Build `./thorlens` with the last web UI build, without rebuilding it. It says whether it embeds that build, one older than the files in `web/`, or the placeholder page |
 | `make build-agents` | Build `./thorlens-agents` |
-| `make build-release` | Build a release for this platform into `dist/`, as the Release workflow does ([Releases](#releases)): the web UI from `npm ci`, both binaries with one version (the release line of `internal/version/VERSION` and the commit, such as `0.10-4f3d2e6`, or `THORLENS_VERSION=...`), the smoke test, the archive, its SBOM and `SHA256SUMS`. The other targets stamp the binaries the same way, but their web UI shows only the release line; a plain `go build` reports the release line |
+| `make build-release` | Build a release for this platform into `dist/`, as the Release workflow does ([Releases](#releases)): the web UI from `npm ci`, both binaries with one version (the release line of `internal/version/VERSION` and the commit, such as `0.11-4f3d2e6`, or `THORLENS_VERSION=...`), the smoke test, the archive, its SBOM and `SHA256SUMS`. The other targets stamp the binaries the same way, but their web UI shows only the release line; a plain `go build` reports the release line |
 | `make notices` | Write the third-party notices of this platform's binaries to `dist/THIRD_PARTY_NOTICES.txt` |
 | `make check-licenses` | Check the licences of the linked Go modules and production web packages against `.github/third-party-licenses.json` |
 | `make check` | What CI runs on every pull request, with its commands: the required-file and `.gitignore` check, `gofmt`, `go vet ./...`, `go test -race ./...`, `npm ci`, `npm run lint` and `npm test` in `web/`, `make build`, `make build-agents`, `make check-licenses` and the smoke test (port `18080`, or `THORLENS_SMOKE_PORT=...`). Needs `curl` and `jq`; leaves both binaries built. The Windows, macOS, vulnerability and fuzz jobs run only in CI |
@@ -1354,7 +1354,7 @@ port then serves the placeholder page).
 
 | Topic | Detail |
 |---|---|
-| Trigger | A version tag such as `v0.10.0` runs the **Release** workflow (`.github/workflows/release.yml`) and uploads the files to a **draft** GitHub release. The tag must be on the release line of `internal/version/VERSION`, such as `v0.10.0` or `v0.10.1` for `0.10` |
+| Trigger | A version tag such as `v0.11.0` runs the **Release** workflow (`.github/workflows/release.yml`) and uploads the files to a **draft** GitHub release. The tag must be on the release line of `internal/version/VERSION`, such as `v0.11.0` or `v0.11.1` for `0.11` |
 | Manual run | `gh workflow run release.yml --ref master`, or **Actions → Release → Run workflow**: the same files, kept as workflow artifacts for seven days |
 | Signing | Nextron's release process signs the binaries and publishes the release. This repository holds no signing key, and its workflows sign nothing |
 | Checks | Before the draft is created, `govulncheck` scans the six binaries and `npm audit --omit=dev` the web packages; a finding fails the release |
@@ -1454,7 +1454,7 @@ runs.
 - **Log collectors:** run the service with `--log-format json`.
 
 ```json
-{"status":"ok","version":"0.10","case_active":true,"receiver":{"lifecycle":"open","health":"healthy","transport":"idle","active_connections":0,"receipt_paused":false,"receipt_stopped":false,"projection_status":"current"}}
+{"status":"ok","version":"0.11","case_active":true,"receiver":{"lifecycle":"open","health":"healthy","transport":"idle","active_connections":0,"receipt_paused":false,"receipt_stopped":false,"projection_status":"current"}}
 ```
 
 ### Case is already open by another THOR Lens process

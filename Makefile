@@ -9,10 +9,10 @@
 all: build
 
 # The version: the release line from internal/version/VERSION, the only place
-# that names it, and the commit, such as 0.10-4f3d2e6. The binaries get it with
+# that names it, and the commit, such as 0.11-4f3d2e6. The binaries get it with
 # -X; build-release builds it into the web UI as well. Other builds show the
 # release line in the web UI. Override it for a release:
-# make build-release THORLENS_VERSION=0.10.0
+# make build-release THORLENS_VERSION=0.11.0
 THORLENS_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null)
 THORLENS_VERSION ?= $(shell cat internal/version/VERSION)$(if $(THORLENS_COMMIT),-$(THORLENS_COMMIT))
 GO_LDFLAGS = -X github.com/NextronSystems/thor-lens/internal/version.Version=$(THORLENS_VERSION)

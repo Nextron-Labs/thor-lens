@@ -34,7 +34,7 @@ RUN --mount=type=cache,target=/root/.npm \
 
 COPY . .
 
-# The version the binaries and the web UI show, such as 0.10.0. The default is
+# The version the binaries and the web UI show, such as 0.11.0. The default is
 # the release line of internal/version/VERSION with the suffix -container.
 ARG THORLENS_VERSION=
 RUN --mount=type=cache,target=/go/pkg/mod \
