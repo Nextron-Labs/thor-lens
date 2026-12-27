@@ -437,7 +437,7 @@ func TestOllamaAnswerFormats(t *testing.T) {
 // another reason keeps the schema for the next request.
 func TestOllamaKeepsTheSchemaAfterAnotherError(t *testing.T) {
 	server := newCompatibleServer(t, func(map[string]any) (int, string) {
-		return http.StatusInternalServerError, `{"error":"model runner has unexpectedly stopped"}`
+		return http.StatusInternalServerError, `{"error":"model runner has unexpectedly stopped, check the server logs for more information"}`
 	})
 	client := newLocalOllamaClient(t, ProviderConfig{BaseURL: server.URL, Model: "m"})
 	if _, err := client.ParseMission(context.Background(), "mission"); err == nil {

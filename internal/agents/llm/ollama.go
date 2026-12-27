@@ -161,7 +161,7 @@ func (c *OllamaClient) complete(ctx context.Context, systemPrompt, userMessage s
 		if err == nil {
 			break
 		}
-		if !withSchema || !refusesFormat(err, "format") {
+		if !withSchema || !refusesFormat(err, "request.format") { // "ChatRequest.format", not "information"
 			return chatCompletion{}, err
 		}
 		c.answerSchema.Store(false)

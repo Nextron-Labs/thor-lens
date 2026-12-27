@@ -304,7 +304,10 @@ Then choose **Test connection**. Common answers:
   providers and Ollama Cloud use the plain JSON mode, in which a small model may
   answer with other fields, so do not reach a local server through them.
 
-For Ollama, use the `ollama` provider: it sets the context window itself.
+For Ollama, use the `ollama` provider: it sets the context window itself. The
+same scenario and case with `qwen3.5:9b` in Ollama 0.40.26 took 22 minutes, with
+35 calls of 33 seconds each (median) and 75 seconds at most. Unlike in the oMLX
+run, the model reasoned before each answer, which took most of that time.
 
 ## Default-provider migration
 
