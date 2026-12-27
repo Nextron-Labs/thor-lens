@@ -107,10 +107,12 @@ jobs:
           go build -o "${RUNNER_TEMP}/thorlens-agents-build" ./cmd/thorlens-agents
 
       # go test reports each package that builds, so the packages without cgo
-      # still run when a cgo package does not compile.
+      # still run when a cgo package does not compile. On Windows the largest
+      # packages take about nine minutes each, too close to the ten that go test
+      # allows a package by default.
       - name: Run Go tests
         if: ${{ !cancelled() }}
-        run: go test ./...
+        run: go test -timeout 20m ./...
 
   scan:
     name: Vulnerability scan
