@@ -85,7 +85,7 @@ func TestOllamaChatStructuredRequestsJSONModeAndCorrectsEmptyOutput(t *testing.T
 		t.Fatalf("result/requests = %#v/%d, want OK/two requests", result, len(requests))
 	}
 	for i, request := range requests {
-		if request.Format != "json" {
+		if string(request.Format) != `"json"` {
 			t.Fatalf("request %d format = %q, want json", i+1, request.Format)
 		}
 		if request.Options == nil || request.Options.NumPredict != 888 {
@@ -114,7 +114,7 @@ func TestOllamaGenericChatDoesNotRequestJSONMode(t *testing.T) {
 		if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
 			t.Fatalf("decode request: %v", err)
 		}
-		if payload.Format != "" {
+		if len(payload.Format) != 0 {
 			t.Fatalf("generic Chat format = %q, want empty", payload.Format)
 		}
 		if payload.Options == nil || payload.Options.NumPredict != 999 {

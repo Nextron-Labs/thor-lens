@@ -58,7 +58,7 @@ func newOpenAIClient(config ProviderConfig, provider Provider) *OpenAIClient {
 		useLegacyMaxTokens: config.useLegacyMaxTokens,
 		jsonFormats:        []jsonFormat{jsonObjectFormat},
 	}
-	if provider == ProviderOpenAICompatible {
+	if provider == ProviderOpenAICompatible || provider == ProviderOllama && ollamaTakesSchema(config) {
 		client.jsonFormats = []jsonFormat{jsonSchemaFormat, jsonObjectFormat, noJSONFormat}
 	}
 	client.send = client.complete
@@ -138,7 +138,7 @@ func (c *OpenAIClient) complete(ctx context.Context, systemPrompt, userMessage s
 		if err == nil {
 			break
 		}
-		if answer == nil || int(format) == len(c.jsonFormats)-1 || !refusesResponseFormat(err) {
+		if answer == nil || int(format) == len(c.jsonFormats)-1 || !refusesFormat(err, "response_format") {
 			return chatCompletion{}, err
 		}
 		c.jsonFormat.CompareAndSwap(format, format+1)
@@ -181,15 +181,21 @@ func (c *OpenAIClient) complete(ctx context.Context, systemPrompt, userMessage s
 	return chatCompletion{Text: choice.Message.Content, Truncated: truncated}, nil
 }
 
-// refusesResponseFormat reports whether err is a server's refusal of the
-// response_format field or of the schema in it.
-func refusesResponseFormat(err error) bool {
+// refusesFormat reports whether err is a server's refusal of the answer format
+// in the named field of the request, or of the schema in it. Ollama answers a
+// schema it cannot use with 500.
+func refusesFormat(err error, field string) bool {
 	var providerErr *ProviderError
 	if !errors.As(err, &providerErr) {
 		return false
 	}
-	return (providerErr.Status == http.StatusBadRequest || providerErr.Status == http.StatusUnprocessableEntity) &&
-		(strings.Contains(providerErr.Message, "response_format") || strings.Contains(strings.ToLower(providerErr.Message), "schema"))
+	switch providerErr.Status {
+	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusInternalServerError:
+		message := strings.ToLower(providerErr.Message)
+		return strings.Contains(message, field) || strings.Contains(message, "schema")
+	default:
+		return false
+	}
 }
 
 func openAIEmptyChoiceDiagnostic(finishReason string, nativeFinishReason json.RawMessage) string {

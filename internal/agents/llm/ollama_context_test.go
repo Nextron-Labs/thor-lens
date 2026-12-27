@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -65,8 +66,8 @@ func newFakeOllama(t *testing.T, reply func(fakeOllamaRequest) fakeOllamaReply) 
 	fake.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		var payload struct {
-			Format    string `json:"format"`
-			MaxTokens int    `json:"max_tokens"`
+			Format    json.RawMessage `json:"format"`
+			MaxTokens int             `json:"max_tokens"`
 			Messages  []struct {
 				Content string `json:"content"`
 			} `json:"messages"`
@@ -78,7 +79,7 @@ func newFakeOllama(t *testing.T, reply func(fakeOllamaRequest) fakeOllamaReply) 
 		}
 		request := fakeOllamaRequest{
 			path:       r.URL.Path,
-			format:     payload.Format,
+			format:     string(payload.Format),
 			maxTokens:  payload.MaxTokens,
 			hasOptions: payload.Options != nil,
 		}
@@ -163,15 +164,15 @@ func newLocalOllamaClient(t *testing.T, config ProviderConfig) Client {
 }
 
 // assertNativeRequestFits checks that a local request went to the native chat
-// endpoint in JSON mode and asked for a context window that holds its prompt
+// endpoint with the schema of its answer and asked for a context window that holds its prompt
 // and its answer.
 func assertNativeRequestFits(t *testing.T, request fakeOllamaRequest, wantNumPredict int) {
 	t.Helper()
 	if request.path != "/api/chat" {
 		t.Fatalf("request path = %q, want the native /api/chat (the OpenAI-compatible API cannot set num_ctx)", request.path)
 	}
-	if request.format != "json" {
-		t.Errorf("request format = %q, want json", request.format)
+	if !strings.HasPrefix(request.format, `{"properties":`) {
+		t.Errorf("request format = %q, want the schema of the answer", request.format)
 	}
 	if request.numPredict != wantNumPredict {
 		t.Errorf("options.num_predict = %d, want %d", request.numPredict, wantNumPredict)
@@ -370,6 +371,82 @@ func TestLocalOllamaV1BaseURLKeepsTheOpenAICompatibleAPI(t *testing.T) {
 	request := fake.received()[0]
 	if request.path != "/v1/chat/completions" || request.maxTokens != 512 || request.hasOptions {
 		t.Fatalf("request = %+v, want /v1/chat/completions with max_tokens 512 and no options", request)
+	}
+}
+
+// Ollama runs a local model with the schema of the answer. Versions before 0.5
+// know only "json", others refuse a schema they cannot use, and Ollama Cloud
+// takes none, also behind a local server.
+func TestOllamaAnswerFormats(t *testing.T) {
+	const native = `{"message":{"role":"assistant","content":"{\"goals\":[],\"initial_todos\":[],\"strategy\":\"s\",\"reasoning\":\"r\"}"},"done":true,"done_reason":"stop"}`
+	for _, test := range []struct {
+		name    string
+		path    string
+		model   string
+		cloud   bool
+		status  int    // the answer to a schema, 200 when it is taken
+		refusal string // its text
+		want    []string
+	}{
+		{name: "takes a schema", want: []string{"schema", "schema"}},
+		{name: "before 0.5", status: 400, refusal: `{"error":"json: cannot unmarshal object into Go struct field ChatRequest.format of type string"}`, want: []string{"schema", "json", "json"}},
+		{name: "cannot use the schema", status: 500, refusal: `{"error":"invalid JSON schema in format"}`, want: []string{"schema", "json", "json"}},
+		{name: "cloud", cloud: true, want: []string{"json", "json"}},
+		{name: "cloud model behind a local server", model: "gpt-oss:120b-cloud", want: []string{"json", "json"}},
+		{name: "OpenAI API", path: "/v1", want: []string{"schema", "schema"}},
+		{name: "OpenAI API with a cloud model", path: "/v1", model: "gemma4:cloud", want: []string{"json", "json"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var got []string
+			server := newCompatibleServer(t, func(body map[string]any) (int, string) {
+				kind := "json"
+				if format, ok := body["response_format"].(map[string]any); ok && format["type"] == "json_schema" {
+					kind = "schema"
+				} else if _, ok := body["format"].(map[string]any); ok {
+					kind = "schema"
+				} else if body["format"] == nil && body["response_format"] == nil {
+					kind = "none"
+				}
+				got = append(got, kind)
+				if kind == "schema" && test.status != 0 {
+					return test.status, test.refusal
+				}
+				if test.path == "/v1" {
+					return http.StatusOK, compatiblePlan
+				}
+				return http.StatusOK, native
+			})
+			config := ProviderConfig{BaseURL: server.URL + test.path, Model: test.model, Cloud: test.cloud, APIKey: "k"}
+			if test.model == "" {
+				config.Model = "qwen3.5:9b"
+			}
+			client := newLocalOllamaClient(t, config)
+			for range 2 {
+				if _, err := client.ParseMission(context.Background(), "mission"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !slices.Equal(got, test.want) {
+				t.Errorf("formats = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+// Only a refusal of the format changes the format: a server that fails for
+// another reason keeps the schema for the next request.
+func TestOllamaKeepsTheSchemaAfterAnotherError(t *testing.T) {
+	server := newCompatibleServer(t, func(map[string]any) (int, string) {
+		return http.StatusInternalServerError, `{"error":"model runner has unexpectedly stopped, check the server logs for more information"}`
+	})
+	client := newLocalOllamaClient(t, ProviderConfig{BaseURL: server.URL, Model: "m"})
+	if _, err := client.ParseMission(context.Background(), "mission"); err == nil {
+		t.Fatal("no error")
+	}
+	for i, body := range server.bodies {
+		if _, ok := body["format"].(map[string]any); !ok {
+			t.Errorf("request %d: format = %v, want the schema", i+1, body["format"])
+		}
 	}
 }
 

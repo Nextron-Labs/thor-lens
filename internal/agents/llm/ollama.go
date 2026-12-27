@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -37,6 +38,11 @@ type OllamaClient struct {
 	// for. Zero leaves the context window to the server (Ollama Cloud runs
 	// models at their maximum context).
 	evidenceTokens int
+	// answerSchema sends the schema of the answer as its format, which keeps
+	// a small model to the right fields. It is cleared when the server
+	// refuses the schema, as Ollama before 0.5 does; the run then goes on
+	// with the plain JSON mode.
+	answerSchema atomic.Bool
 	// truncationWarned is set once the client has warned that Ollama cut
 	// a prompt.
 	truncationWarned atomic.Bool
@@ -71,7 +77,17 @@ func newLocalOllama(config ProviderConfig) *OllamaClient {
 	if client.evidenceTokens <= 0 {
 		client.evidenceTokens = defaultOllamaEvidenceTokens
 	}
+	client.answerSchema.Store(ollamaTakesSchema(config))
 	return client
+}
+
+// ollamaTakesSchema reports whether an Ollama server runs the model itself.
+// Ollama Cloud takes no schema as the answer format, also not through a local
+// server that passes a model such as gpt-oss:120b-cloud on to it.
+func ollamaTakesSchema(config ProviderConfig) bool {
+	model := strings.ToLower(strings.TrimSpace(config.Model))
+	return !strings.HasSuffix(model, ":cloud") && !strings.HasSuffix(model, "-cloud") &&
+		!strings.HasPrefix(strings.ToLower(config.BaseURL), "https://ollama.com/")
 }
 
 // ollamaNumCtx is the context window a local request asks for: the longest
@@ -89,7 +105,7 @@ type ollamaChatRequest struct {
 	Model    string          `json:"model"`
 	Messages []ollamaMessage `json:"messages"`
 	Stream   bool            `json:"stream"`
-	Format   string          `json:"format,omitempty"`
+	Format   json.RawMessage `json:"format,omitempty"` // "json" or a JSON schema
 	Options  *ollamaOptions  `json:"options,omitempty"`
 }
 
@@ -132,13 +148,23 @@ func (c *OllamaClient) complete(ctx context.Context, systemPrompt, userMessage s
 	if c.evidenceTokens > 0 {
 		req.Options.NumCtx = ollamaNumCtx(c.evidenceTokens, maxTokens)
 	}
-	if answer != nil {
-		req.Format = "json"
-	}
 
 	var chatResp ollamaChatResponse
-	if err := c.postJSON(ctx, "/chat", req, &chatResp, maxTokens, c.setBearerToken); err != nil {
-		return chatCompletion{}, err
+	for {
+		withSchema := answer != nil && c.answerSchema.Load()
+		if withSchema {
+			req.Format = answerSchema(answer)
+		} else if answer != nil {
+			req.Format = json.RawMessage(`"json"`)
+		}
+		err := c.postJSON(ctx, "/chat", req, &chatResp, maxTokens, c.setBearerToken)
+		if err == nil {
+			break
+		}
+		if !withSchema || !refusesFormat(err, "request.format") { // "ChatRequest.format", not "information"
+			return chatCompletion{}, err
+		}
+		c.answerSchema.Store(false)
 	}
 	c.recordUsage(chatResp.Model, chatResp.PromptEvalCount, chatResp.EvalCount, 0, len(systemPrompt)+len(userMessage), len(chatResp.Message.Content))
 	if chatResp.Error != "" {

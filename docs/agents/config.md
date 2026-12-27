@@ -300,11 +300,14 @@ Then choose **Test connection**. Common answers:
 - **Answer format:** THOR Lens sends the JSON schema of the answer it needs
   (`response_format` with `json_schema`), which keeps a small model to the right
   fields. When the server refuses it, the run goes on with the plain JSON mode,
-  and then without a format. The other providers use the plain JSON mode, in
-  which a local reasoning model may answer with a bare list, so prefer this
-  provider for a local server.
+  and then without a format. A local Ollama gets the schema as well. The other
+  providers and Ollama Cloud use the plain JSON mode, in which a small model may
+  answer with other fields, so do not reach a local server through them.
 
-For Ollama, use the `ollama` provider: it sets the context window itself.
+For Ollama, use the `ollama` provider: it sets the context window itself. The
+same scenario and case with `qwen3.5:9b` in Ollama 0.40.26 took 22 minutes, with
+35 calls of 33 seconds each (median) and 75 seconds at most. Unlike in the oMLX
+run, the model reasoned before each answer, which took most of that time.
 
 ## Default-provider migration
 

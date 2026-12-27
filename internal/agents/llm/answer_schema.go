@@ -9,8 +9,10 @@ import (
 // answerSchema describes the Go value an answer is decoded into as a JSON
 // schema: every field by its JSON name, and as required the fields without
 // omitempty. A field's enum tag lists the only values it may have. The schema
-// covers the kinds the answer types use; a value of any other kind, such as an
-// interface, may be anything.
+// covers the kinds the answer types use; the one interface among them, the
+// value of an action, is a text or a switch. An empty schema would say
+// "anything", but llama.cpp long took it for an object, and with it the
+// Ollama versions built on that.
 func answerSchema(answer interface{}) json.RawMessage {
 	encoded, _ := json.Marshal(typeSchema(reflect.TypeOf(answer)))
 	return encoded
@@ -56,6 +58,9 @@ func typeSchema(t reflect.Type) map[string]interface{} {
 		}
 		return map[string]interface{}{"type": "object", "properties": properties, "required": required}
 	default:
-		return map[string]interface{}{}
+		return map[string]interface{}{"anyOf": []interface{}{
+			map[string]interface{}{"type": "string"},
+			map[string]interface{}{"type": "boolean"},
+		}}
 	}
 }
