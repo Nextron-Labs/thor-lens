@@ -46,6 +46,9 @@ type caseHost struct {
 	shutdownCtx    context.Context
 	shutdownCancel context.CancelFunc
 
+	// casesElsewhere is what FindCasesElsewhere found at start.
+	casesElsewhere []CasesElsewhere
+
 	removalTokensMu sync.Mutex
 	removalTokens   map[string]caseRemovalToken
 
@@ -76,10 +79,11 @@ func newCaseHost(cfg Config) (*caseHost, error) {
 	}
 	sweepStaleStaging(casesDir, time.Now())
 	host := &caseHost{
-		cfg:           cfg,
-		casesDir:      casesDir,
-		jobs:          make(map[string]*importJobState),
-		removalTokens: make(map[string]caseRemovalToken),
+		cfg:            cfg,
+		casesElsewhere: FindCasesElsewhere(cfg),
+		casesDir:       casesDir,
+		jobs:           make(map[string]*importJobState),
+		removalTokens:  make(map[string]caseRemovalToken),
 		removeCaseTree: func(root *os.Root, name string) error {
 			return root.RemoveAll(name)
 		},

@@ -92,6 +92,11 @@
     "receive_session",
     "saved_work"
   ],
+  "CasesElsewhere": [
+    "cases",
+    "command",
+    "data_dir"
+  ],
   "CaseSummary": [
     "assessment_source_records",
     "detection_bearing_source_records",
@@ -375,6 +380,7 @@
   "ServerAppState": [
     "active_case",
     "active_import",
+    "cases_elsewhere",
     "exclusion_filters_version",
     "ingestion",
     "mcp",

@@ -32,6 +32,9 @@ type serverAppState struct {
 	// active case is added or removed, from any tab or MCP client, so an open
 	// tab knows when to load the filters again.
 	ExclusionFiltersVersion string `json:"exclusion_filters_version,omitempty"`
+	// CasesElsewhere names release folders with cases next to this one, when
+	// the case list was empty at start (see FindCasesElsewhere).
+	CasesElsewhere []CasesElsewhere `json:"cases_elsewhere,omitempty"`
 }
 
 // mcpSetupDTO exposes only safe service routing and activity metadata. It
@@ -70,10 +73,11 @@ func (h *caseHost) appState() serverAppState {
 
 func (h *caseHost) appStateWithLists(lists ingestionLists) serverAppState {
 	state := serverAppState{
-		Mode:          "setup",
-		OperatingMode: h.cfg.OperatingMode(),
-		Ingestion:     lists.applyToReceiver(h.ingestionState()),
-		MCP:           mcpSetupState(h.cfg),
+		Mode:           "setup",
+		OperatingMode:  h.cfg.OperatingMode(),
+		Ingestion:      lists.applyToReceiver(h.ingestionState()),
+		MCP:            mcpSetupState(h.cfg),
+		CasesElsewhere: h.casesElsewhere,
 	}
 
 	h.runtimeMu.RLock()

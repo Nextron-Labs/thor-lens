@@ -87,7 +87,7 @@ func TestAnnotationsUpgradeFailureIsReportedAndChangesNothing(t *testing.T) {
 					injector := &statementFailureInjector{}
 					injector.failAt.Store(failAt)
 					failing := openStatementFailureStore(t, dir, injector)
-					err := failing.migrate()
+					err := failing.migrate(dir)
 					if !injector.fired.Load() {
 						t.Fatal("the injected failure was never returned")
 					}
