@@ -179,6 +179,9 @@ func printServiceOutput(stdout, stderr io.Writer, cfg server.Config, state servi
 		printLoadSection(b, cfg, connection, state)
 	}
 	printMCPSection(b, cfg, connection, state)
+	if !state.caseOpen {
+		printCasesElsewhereSection(b, server.FindCasesElsewhere(cfg))
+	}
 	printDataSection(b, cfg, state, environment)
 
 	fmt.Fprintln(stdout)
@@ -452,6 +455,26 @@ func printMCPSection(b banner, cfg server.Config, connection server.Connection, 
 		other = `any client that speaks Streamable HTTP and sends "Authorization: Bearer <access token>"`
 	}
 	b.row("Other clients", other)
+}
+
+// printCasesElsewhereSection says why the case list is empty after an upgrade:
+// the cases are in the folder of the release used before.
+func printCasesElsewhereSection(b banner, folders []server.CasesElsewhere) {
+	if len(folders) == 0 {
+		return
+	}
+	b.section("Cases of another THOR Lens folder")
+	b.line("There are no cases here yet, but a folder next to this one has some.")
+	b.line("To work with them, stop THOR Lens and start it with their folder:")
+	for _, folder := range folders {
+		noun := "cases"
+		if folder.Cases == 1 {
+			noun = "case"
+		}
+		fmt.Fprintln(b.out)
+		b.row(fmt.Sprintf("%d %s", folder.Cases, noun), folder.DataDir)
+		b.row("Start", folder.Command)
+	}
 }
 
 // printDataSection says where the service keeps its files. Directories at

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -238,7 +239,7 @@ func NewAnnotationsStore(caseDir string) (*AnnotationsStore, error) {
 	}
 
 	store := &AnnotationsStore{db: db}
-	if err := store.migrate(); err != nil {
+	if err := store.migrate(caseDir); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -279,8 +280,10 @@ const oldestReadableAnnotationVersion = 1
 
 // migrate brings the database to the schema version of this build. Opening a
 // current database reads its schema version and runs closeStaleAgentProvenance,
-// which writes only when an older release left stale provenance.
-func (s *AnnotationsStore) migrate() error {
+// which writes only when an older release left stale provenance. Upgrading a
+// database that holds tables first keeps a copy of it in caseDir, for a return
+// to the older build; without the copy the upgrade fails and changes nothing.
+func (s *AnnotationsStore) migrate(caseDir string) error {
 	version, err := readAnnotationSchemaVersion(s.db)
 	if err != nil {
 		return err
@@ -300,7 +303,12 @@ func (s *AnnotationsStore) migrate() error {
 	if err != nil {
 		return err
 	}
+	from, backup := version, ""
 	if version < len(annotationMigrations) {
+		existing, err := hasTables(tx)
+		if err != nil {
+			return fmt.Errorf("upgrade annotations schema: %w", err)
+		}
 		for ; version < len(annotationMigrations); version++ {
 			if err := annotationMigrations[version](tx); err != nil {
 				if isReadOnlyDatabase(err) && version >= oldestReadableAnnotationVersion {
@@ -330,12 +338,28 @@ func (s *AnnotationsStore) migrate() error {
 				Msg("Opened a read-only annotations.sqlite without recording its schema version; the next writable opening records it")
 			return closeStaleAgentProvenance(s.db)
 		}
+		if existing {
+			if backup, err = backupAnnotationsBeforeUpgrade(s.db, caseDir, from); err != nil {
+				return fmt.Errorf("back up annotations.sqlite before the upgrade of its schema: %w", err)
+			}
+		}
 	}
+	committed := false
+	defer func() {
+		if backup != "" && !committed {
+			_ = os.Remove(backup) // the database is as it was
+		}
+	}()
 	if err := closeStaleAgentProvenance(tx); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("upgrade annotations schema: %w", err)
+	}
+	committed = true
+	if backup != "" {
+		log.Info().Int("from_version", from).Int("to_version", version).Str("backup", backup).
+			Msg("Upgraded annotations.sqlite; older THOR Lens versions refuse this case now, the backup keeps the file as it was")
 	}
 	return nil
 }

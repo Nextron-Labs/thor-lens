@@ -1530,6 +1530,28 @@ describe('SetupPage mode', () => {
       .toBeTruthy();
   });
 
+  const elsewhere = [{
+    data_dir: '/opt/thorlens_0.10.0_linux_amd64',
+    cases: 2,
+    command: './thorlens serve --data-dir /opt/thorlens_0.10.0_linux_amd64',
+  }];
+
+  it('names the folder of the previous version while no case is listed', async () => {
+    route('GET /api/cases', () => json([]));
+    renderWithMode('workstation', { casesElsewhere: elsewhere });
+    await settle();
+    expect(screen.getByText('Looking for your cases?')).toBeTruthy();
+    expect(screen.getByText('2 cases in /opt/thorlens_0.10.0_linux_amd64')).toBeTruthy();
+    expect(screen.getByText(elsewhere[0].command)).toBeTruthy();
+  });
+
+  it('does not point to another folder once a case is listed', async () => {
+    route('GET /api/cases', () => json([{ name: 'here' }]));
+    renderWithMode('workstation', { casesElsewhere: elsewhere });
+    await settle();
+    expect(screen.queryByText('Looking for your cases?')).toBeNull();
+  });
+
   it('opens a workstation on its importer when the address asks for the receiver', async () => {
     renderWithMode('workstation', { initialTab: 'receiver' });
     await settle();

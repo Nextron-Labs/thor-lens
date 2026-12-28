@@ -46,6 +46,9 @@ type caseHost struct {
 	shutdownCtx    context.Context
 	shutdownCancel context.CancelFunc
 
+	// casesElsewhere is what FindCasesElsewhere found at start.
+	casesElsewhere []CasesElsewhere
+
 	removalTokensMu sync.Mutex
 	removalTokens   map[string]caseRemovalToken
 
@@ -76,10 +79,11 @@ func newCaseHost(cfg Config) (*caseHost, error) {
 	}
 	sweepStaleStaging(casesDir, time.Now())
 	host := &caseHost{
-		cfg:           cfg,
-		casesDir:      casesDir,
-		jobs:          make(map[string]*importJobState),
-		removalTokens: make(map[string]caseRemovalToken),
+		cfg:            cfg,
+		casesElsewhere: FindCasesElsewhere(cfg),
+		casesDir:       casesDir,
+		jobs:           make(map[string]*importJobState),
+		removalTokens:  make(map[string]caseRemovalToken),
 		removeCaseTree: func(root *os.Root, name string) error {
 			return root.RemoveAll(name)
 		},
@@ -339,14 +343,17 @@ func writeNoActiveMCPCase(w http.ResponseWriter, r *http.Request) {
 	writeError(w, http.StatusServiceUnavailable, "no case is active")
 }
 
+// caseDirForName returns the directory of the case name, which often comes from
+// a request. Every path of a case starts with it, so it never returns one
+// outside the cases directory.
 func (h *caseHost) caseDirForName(name string) (string, error) {
 	if err := timeline.ValidateCaseName(name); err != nil {
 		return "", err
 	}
-	candidate := filepath.Join(h.casesDir, name)
-	relative, err := filepath.Rel(h.casesDir, candidate)
-	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+	// ValidateCaseName refuses such names already. This is the check that
+	// guarantees it, and the one that code scanning knows.
+	if !filepath.IsLocal(name) {
 		return "", fmt.Errorf("case directory escapes the configured cases directory")
 	}
-	return candidate, nil
+	return filepath.Join(h.casesDir, name), nil
 }

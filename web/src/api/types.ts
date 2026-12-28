@@ -538,6 +538,14 @@ export interface MCPInfo {
   case_activation_id?: string;
 }
 
+// A release folder next to this one that holds cases, and the command that
+// starts THOR Lens with them.
+export interface CasesElsewhere {
+  data_dir: string;
+  cases: number;
+  command: string;
+}
+
 export interface ServerAppState {
   mode: 'setup' | 'ready';
   // 'workstation' or 'service'; see utils/operatingMode.ts. Earlier services
@@ -553,6 +561,8 @@ export interface ServerAppState {
   // Changes whenever an exclusion filter of the active case is added or
   // removed, here, in another tab or over MCP.
   exclusion_filters_version?: string;
+  // Only when the case list was empty at start, usually after an upgrade.
+  cases_elsewhere?: CasesElsewhere[];
 }
 
 // UI configuration

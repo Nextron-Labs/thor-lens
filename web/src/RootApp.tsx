@@ -298,6 +298,7 @@ export default function RootApp() {
             initialActiveCase={bootstrap.appState.active_case}
             initialTab={setupInitialTab}
             initialCaseNotice={setupCaseNotice}
+            casesElsewhere={bootstrap.appState.cases_elsewhere}
             onReady={handleOpenAnalysis}
           />
         </TokenAccessContext.Provider>

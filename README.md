@@ -102,6 +102,81 @@ The timeline and the Case review show the
 The hosts of the four service pictures, their systems and findings are
 invented.
 
+## Install and Upgrade
+
+The [releases](https://github.com/Nextron-Labs/thor-lens/releases) have an
+archive for Linux amd64, Windows amd64 and macOS arm64. To build THOR Lens
+yourself, go on with [Before You Start](#before-you-start).
+
+### Install a release
+
+1. **Download** the archive for your platform and `SHA256SUMS`, and check the
+   archive (`shasum -a 256` instead of `sha256sum` on macOS):
+
+   ```bash
+   sha256sum --check --ignore-missing SHA256SUMS
+   ```
+
+   On Windows, compare the output of `Get-FileHash <archive>` with the file.
+2. **Unpack** it. Each version gets a folder of its own, such as
+   `thorlens_0.11.1_linux_amd64`.
+3. **Start** it in that folder, with a data directory outside of it:
+
+   ```bash
+   ./thorlens serve --data-dir ~/thorlens-data
+   ```
+
+The data directory holds the cases, scenarios and AI settings. Without
+`--data-dir` they go into the folder you start THOR Lens in, and the next
+version, in its own folder, does not see them. `thorlens import` takes
+`--cases-dir ~/thorlens-data/cases` instead.
+
+**macOS** blocks a downloaded program that is not signed and notarized. The
+release notes say whether the binaries are signed. If they are not, check the
+archive as above and then allow the unpacked folder:
+
+```bash
+xattr -dr com.apple.quarantine thorlens_0.11.1_darwin_arm64
+```
+
+### Upgrade
+
+Read **Before upgrading** in the release notes, stop THOR Lens (`Ctrl+C`), and
+[back up](docs/operations.md#backup-and-restore) the cases that matter. Then:
+
+| Installed as | Upgrade |
+|---|---|
+| Release, with `--data-dir` | Unpack the new version and start it with the same `--data-dir` |
+| Release, without `--data-dir` | Unpack the new version and start it with `--data-dir <old folder>`, or move the data out first (below). A new version that has no cases and finds some in a `thorlens_…` folder next to its own shows this command at start and on the start page |
+| Checkout | `git pull`, `make build` and start again. The cases stay in `./cases` |
+| Container | `git pull`, build the image, replace the container and keep the volume (below) |
+
+To move the data out of an old release folder, once:
+
+```bash
+mkdir ~/thorlens-data
+mv thorlens_0.10.0_linux_amd64/cases ~/thorlens-data/
+mv thorlens_0.10.0_linux_amd64/config ~/thorlens-data/   # AI settings, if there are any
+```
+
+Move `scenarios/` too if you edited or added scenarios. Otherwise leave it:
+THOR Lens writes the built-in ones of its version, but never replaces a file
+that is there.
+
+A container is replaced with the options it was started with; the cases and the
+access token are in the volume:
+
+```bash
+docker build -t thor-lens .
+docker stop thor-lens && docker rm thor-lens
+docker run -d --name thor-lens -p 8080:8080 -p 9443:9443 -v thor-lens-data:/data thor-lens
+```
+
+**Going back.** A newer version may upgrade the annotations of a case when it
+opens it, and older versions refuse the case afterwards. THOR Lens keeps a copy
+of the annotations in the case directory first; see
+[Upgrade and downgrade](docs/operations.md#upgrade-and-downgrade).
+
 ## Before You Start
 
 | Requirement | Detail |
@@ -515,6 +590,7 @@ in, and how an AI client connects. A workstation without a case:
 |---|---|
 | Load a THOR log | No case is open. The `Shell` line uploads a log, imports it and opens the case in one request; replace the case name and the file, and keep `case_name` before `file` |
 | The case | `--case` is given. MCP is ready at once |
+| Cases of another THOR Lens folder | A workstation has no cases, and a release folder next to its data directory has some, as after an [upgrade](#upgrade). It names the folder and the command that starts THOR Lens with it |
 | Send THOR scans here | The receiver is on: the THOR call for Linux, Windows and macOS, the destination case, the command that copies the received logs out, and a warning while the receiver is unencrypted or open to every source |
 | Access token | The service has a token. Its commands read it from `THORLENS_AUTH_TOKEN` instead of holding it |
 
@@ -1356,7 +1432,7 @@ port then serves the placeholder page).
 |---|---|
 | Trigger | A version tag such as `v0.11.0` runs the **Release** workflow (`.github/workflows/release.yml`) and uploads the files to a **draft** GitHub release. The tag must be on the release line of `internal/version/VERSION`, such as `v0.11.0` or `v0.11.1` for `0.11` |
 | Manual run | `gh workflow run release.yml --ref master`, or **Actions → Release → Run workflow**: the same files, kept as workflow artifacts for seven days |
-| Signing | Nextron's release process signs the binaries and publishes the release. This repository holds no signing key, and its workflows sign nothing |
+| Signing | This repository holds no signing key, and its workflows sign nothing. The binaries are unsigned unless the release notes say otherwise |
 | Checks | Before the draft is created, `govulncheck` scans the six binaries and `npm audit --omit=dev` the web packages; a finding fails the release |
 | Local build | `make build-release` builds this platform into `dist/`. Needs Go, Node.js, a C compiler, `curl` and `jq`, and access to the Go module proxy and the npm registry |
 
@@ -1532,12 +1608,15 @@ Each is deleted when its work finishes or fails.
 ### A case does not open after its annotations database could not be upgraded
 
 `annotations.sqlite` records its schema version. A newer THOR Lens upgrades the
-file in one transaction before the case opens.
+file in one transaction before the case opens, and first keeps a copy of it in
+the case directory
+([Automatic backup](docs/operations.md#automatic-backup)).
 
 | Message | Meaning | Fix |
 |---|---|---|
 | `upgrade annotations schema: database is locked`, `attempt to write a readonly database` | The upgrade failed; the case did not open, and the file is as it was | Fix the cause, such as another program writing to the file, and open again. For a read-only file, make `annotations.sqlite` and its `-wal` and `-shm` files writable |
-| `annotations.sqlite has schema version N, but this THOR Lens build supports versions 0 to M` | A newer build wrote the file; this build changes nothing, because it could lose the newer data | Open the case with the newer build |
+| `back up annotations.sqlite before the upgrade of its schema: …` | The copy could not be written; the case did not open, and the file is as it was | Free disk space, or make the case directory writable, and open again |
+| `annotations.sqlite has schema version N, but this THOR Lens build supports versions 0 to M` | A newer build wrote the file; this build changes nothing, because it could lose the newer data | Open the case with the newer build, or go back to the [automatic backup](docs/operations.md#automatic-backup) |
 | Log: `Opened a read-only annotations.sqlite without recording its schema version` | Read-only storage, current schema | The case opens for viewing; annotation changes fail. The next opening with write access records the version |
 | Log: `Opened a read-only annotations.sqlite without upgrading its schema` | Read-only storage at schema version 1 | The case opens for viewing; version 2 only adds an analyst's confirmed verdict |
 

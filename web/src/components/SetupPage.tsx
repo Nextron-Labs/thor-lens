@@ -19,6 +19,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as api from '../api/client';
 import type {
+  CasesElsewhere,
   CaseSummary,
   ImportJob,
   MCPInfo,
@@ -47,6 +48,7 @@ import { DeactivateServiceCaseModal, type ServiceCaseCloseTarget } from './Deact
 import { RemoveCaseModal } from './RemoveCaseModal';
 import { ConnectAIPanel } from './ConnectAIPanel';
 import { CaseList, type CaseRemovalNotice } from './CaseList';
+import { CasesElsewhereNotice } from './CasesElsewhereNotice';
 import { ModeBadge } from './ModeBadge';
 import { SignOutButton } from './SignOutButton';
 import { RoleAlert } from './RoleAlert';
@@ -66,6 +68,7 @@ interface SetupPageProps {
   // Shown above the case list, for example why a case switch did not open
   // the other case.
   initialCaseNotice?: CaseRemovalNotice;
+  casesElsewhere?: CasesElsewhere[];
   onReady: (caseName: string, initialView?: 'timeline' | 'operations') => void;
 }
 
@@ -76,6 +79,7 @@ export function SetupPage({
   initialActiveCase,
   initialTab = 'import',
   initialCaseNotice,
+  casesElsewhere,
   onReady,
 }: SetupPageProps) {
   const pageRef = useRef<HTMLElement>(null);
@@ -611,6 +615,9 @@ export function SetupPage({
                 is for a screen reader, as the heading of a case's view is. */}
             <VisuallyHidden component="h1">{pageTitle}</VisuallyHidden>
             <Stack gap="lg">
+              {contentMode === 'setup' && !activeServiceCase && !casesPending && !casesError && cases.length === 0 && casesElsewhere?.length ? (
+                <CasesElsewhereNotice folders={casesElsewhere} />
+              ) : null}
               {contentMode === 'setup' && activeServiceCase ? (
                 <RoleAlert
                   color="forensicBlue"

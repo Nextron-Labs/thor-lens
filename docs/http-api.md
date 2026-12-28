@@ -148,6 +148,8 @@ The web UI polls the summaries, so they leave out large lists: `ingestion.scans`
 - **`include`** brings lists back: comma-separated `scans`, `sources`, `hostnames`, `source_files` (`include=scans,sources`).
 - **`exclusion_filters_version`** in `GET /api/app-state` (case active) changes when a filter is added or removed, so open tabs reload the list.
 
+- **`cases_elsewhere`** in `GET /api/app-state` is there when a workstation had no case at start and a release folder next to its data directory has some: up to three of `data_dir`, `cases` (their number) and `command`, which starts THOR Lens with them ([Upgrade](../README.md#install-and-upgrade)).
+
 ### Case list
 
 `GET /api/cases` lists stored cases, newest created first, with two fields that `GET /api/app-state` does not send:

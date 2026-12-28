@@ -967,7 +967,7 @@ func countMigrationStatements(t *testing.T, schema historicAnnotationSchema) int
 	createHistoricAnnotationDatabase(t, dir, schema)
 	injector := &statementFailureInjector{}
 	store := openStatementFailureStore(t, dir, injector)
-	if err := store.migrate(); err != nil {
+	if err := store.migrate(dir); err != nil {
 		t.Fatalf("migrate() without an injected failure error = %v", err)
 	}
 	if err := store.db.Close(); err != nil {
@@ -991,7 +991,7 @@ func TestAnnotationsUpgradeFailingAtAnyStatementLeavesDatabaseOpenable(t *testin
 					injector := &statementFailureInjector{}
 					injector.failAt.Store(failAt)
 					failing := openStatementFailureStore(t, dir, injector)
-					_ = failing.migrate()
+					_ = failing.migrate(dir)
 					if !injector.fired.Load() {
 						t.Fatal("the injected failure was never returned")
 					}
@@ -1048,7 +1048,7 @@ func openAnnotationsStoreWithBusyTimeout(t *testing.T, dir string) (*Annotations
 		t.Fatalf("open database: %v", err)
 	}
 	store := &AnnotationsStore{db: db}
-	if err := store.migrate(); err != nil {
+	if err := store.migrate(dir); err != nil {
 		db.Close()
 		return nil, err
 	}

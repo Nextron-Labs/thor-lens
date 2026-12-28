@@ -87,15 +87,35 @@ To upgrade:
 
 1. Stop the service (`Ctrl+C` or `SIGTERM`). It closes the open case; agent runs
    still running are recorded as interrupted.
-2. Back up the cases you want to keep able to open with the old build, as
-   below. Opening a case with the new build upgrades `annotations.sqlite` and
-   `agent_status.sqlite`, and the old build refuses them afterwards.
-3. Replace the binaries and start the service. The start output shows the
-   data directory it uses.
+2. Back up the cases, as below. Opening a case with the new build upgrades
+   `annotations.sqlite` and `agent_status.sqlite`, and an old build may refuse
+   them afterwards. THOR Lens keeps a copy of the first by itself (see
+   [Automatic backup](#automatic-backup)), but of nothing else.
+3. Replace the binaries and start the service with the same data directory.
+   The start output shows the one it uses. The README has the commands for a
+   release archive, a checkout and a container
+   ([Install and upgrade](../README.md#install-and-upgrade)).
 
 To downgrade, restore the backup that was taken before the upgrade, or keep
 opening the upgraded cases with the newer build. A receive session that may go
 back to an older build should be sealed before the upgrade.
+
+### Automatic backup
+
+Before an upgrade of its schema changes `annotations.sqlite`, THOR Lens copies
+the file to `annotations-backup-v<old version>-<UTC time>.sqlite` in the case
+directory, and the log names the copy (`Upgraded annotations.sqlite; …`). If
+the copy cannot be written, for example on a full disk, the case does not open
+and the file stays as it was. THOR Lens never deletes or replaces these copies;
+delete one when you no longer need it. Deleting the case deletes them too.
+
+To open the case with the older build again:
+
+1. Stop THOR Lens.
+2. Move `annotations.sqlite`, `annotations.sqlite-wal` and
+   `annotations.sqlite-shm` out of the case directory. They hold the work done
+   since the upgrade, which the older build cannot read.
+3. Copy the backup to `annotations.sqlite` and start the older build.
 
 ## Backup and restore
 
