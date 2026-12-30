@@ -29,6 +29,7 @@ older build then refuses the case instead of writing to it:
 | 3 | Exclusion filter origin, deleted comments | Up to 2: `annotations.sqlite has schema version 3, but this THOR Lens build supports versions 0 to 2` |
 | 4 | Tag merge records | Up to 3 |
 | 5 | Muted rules | Up to 4 |
+| 6 | Rules muted on one host | Up to 5 |
 
 ## Routes
 
@@ -78,6 +79,9 @@ Details in [network-ingestion.md](network-ingestion.md#local-api).
 | `GET /api/event/{id}/investigation` | Preview of an [event investigation](#event-investigation). |
 | `GET /api/system-sections` | `system`: the lists that scan has objects for (`services`, `connections`, `users`, …) with object counts. |
 | `GET /api/system-list` | `system`, `list`: one row per object, highest score first, pages of 5,000, `offset` for later pages. A column with `link` `user` or `path` holds an account or file path. |
+| `GET /api/rules` | The rules and heuristics that gave objects a score, most objects first ([Rules view](#rules-view)). |
+| `GET /api/rules/objects` | `kind`, `name`: the objects one rule matched, one row per object and host. |
+| `GET /api/rules/detail` | `kind`, `name`: what muting the rule would do, where its objects are, the other rules that matched them, what the rule says about itself. |
 | `GET /api/reference-targets` | Resolves an exact reference target to events. |
 | `GET /api/case-events` | One Case view lane ([Case events](#case-events-and-export)). |
 
@@ -105,7 +109,7 @@ Details in [network-ingestion.md](network-ingestion.md#local-api).
 | `PUT/DELETE /api/event/{id}/case-disposition` | Analyst verdict on the source record ([Case disposition](#case-disposition)). |
 | `POST /api/case-dispositions` | Several verdicts, restores or an Undo at once ([Batch](#batch-case-dispositions)). |
 | `GET/POST /api/selections`, `GET/POST …/{id}/events`, `DELETE …/{id}/events/{eventId}` | Selections and their events. A taken name answers `409` with the selection's ID. |
-| `GET/POST /api/muted-reasons`, `DELETE …/{id}`, `PUT …/paused` | `{reasons: [{id, kind, name, created_at}], paused}`; mute `{kind, name}`; unmute; `{paused}`. Each answers the list ([Muted rules](#muted-rules)). |
+| `GET/POST /api/muted-reasons`, `DELETE …/{id}`, `PUT …/paused` | `{reasons: [{id, kind, name, host, created_at}], paused}`; mute `{kind, name, host}`; unmute; `{paused}`. Each answers the list ([Muted rules](#muted-rules)). |
 | `GET /api/reason-rules` | Rules and heuristics that gave events a score, the one reaching most objects first: `rules` with `events`, `objects`, `hosts`, `max_score`, `muted_id`; `thor_scored_objects`, `scored_objects`, `muted_max_score`. |
 | `GET/POST /api/exclusion-filters`, `DELETE …/{id}` | Exclusion filters ([Exclusion filters](#exclusion-filters)). |
 | `GET /api/exclusion-filters/preview?pattern=...`, `…/hidden` | Read-only counts: rows one pattern would hide; rows the saved filters hide together. |
@@ -278,8 +282,21 @@ A muted rule stays on its events but no longer counts towards their score ([Mute
 
 - **Scores:** every `score` of the API, export and MCP tools counts only unmuted reasons; `0` if all are muted. `GET /api/event/{id}` adds THOR's score as `thor_score` when muting changed it.
 - **Data version:** a list change rescores the whole case. Its answer carries the next `X-THOR-Lens-Data-Version`, as a receiver publication does; a request naming the earlier version answers `409`.
+- **Host:** with `host`, the rule is muted on that host's events alone; hosts compare without case and surrounding spaces. A rule has at most one entry for the whole case and one for each host; `host` is left out of the entries of the whole case. `GET /api/reason-rules` names only the entry of the whole case as `muted_id`.
 - **Pause:** `{"paused": true}` shows THOR's scores again and keeps the list.
-- **Errors:** `POST` `400` for a name empty, over 1,000 bytes or with control characters; `DELETE` `404` for an ID not listed.
+- **Errors:** `POST` `400` for a name empty, over 1,000 bytes or with control characters, or a host over 255 bytes or with control characters; `DELETE` `404` for an ID not listed.
+
+### Rules view
+
+An object is an object ID on one host. Every count is made on THOR's scores, so muting a rule keeps its place in the list; `scored` and an object's `score` leave the muted rules out. The first request after an import or a receiver publication reads the case once (about 2 s for 80,000 scored rows); a mute does not.
+
+| Route | Parameters | Answer |
+|-------|-----------|--------|
+| `GET /api/rules` | `host` (optional): that host's objects alone | `rules`: `kind`, `name`, `objects`, `rows`, `hosts`, `score` and `score_min` (the rule's own score), `bands` (objects by THOR's score: `alert`, `warning`, `notice`, `info`, `low`), `only_rule` (objects no other scored rule matched), `scored`, `first_seen`, `last_seen`, `muted` (its entries of the [muted list](#muted-rules)). A muted rule that matched nothing here follows with no objects. `truncated` past 5,000 rules; `objects`, `scored`; `hosts` (every named host of the case with its objects); `paused`. |
+| `GET /api/rules/objects` | `kind`, `name`; `host`; `order`: THOR's score (default), `entity`, `host`, `first_seen`, `last_seen` or `rules`; `offset`; `limit` up to 500 (default 200) | `objects`: `event_id` (the row with THOR's highest score), `object_id`, `object_type`, `title`, `entity`, `host`, `score`, `thor_score`, `rows`, `other_rules`, `first_seen`, `last_seen`; `total`, `offset`, `has_more`. |
+| `GET /api/rules/detail` | `kind`, `name`; `host`; `mute_host`: the impact of a mute on that host instead of the whole case | `impact`: `objects`, `loses` (objects that would have no score, by the band of their score now), `keep_other` (another rule keeps a score), `keep_unexplained` (a standard log's total that its reasons do not explain), `lowered`, `unscored`. `folders` (grouped as deep as most objects stay together, at most 8), `with_path`, `without_path`, `types`, `hosts`, `also_matched` (at most 25), `about` (`origin`, `description`, `author`, `date`, `id`, `tags`, `references`, `false_positives`). `404` for a rule that matched no object here. |
+
+`kind` and `name` follow the [muted rules](#muted-rules): a `400` for a name that could not be muted.
 
 ### Exclusion filters
 

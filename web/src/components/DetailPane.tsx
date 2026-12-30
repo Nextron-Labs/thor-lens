@@ -1421,7 +1421,7 @@ export function DetailPane({
 
         <GuardedTabPanel value="reasons" resetKey={eventKey} plainText={() => getDetailContent(event, 'reasons')}>
           <ScrollArea h="100%" p="xs" scrollbarSize={6}>
-            <ReasonsDetails key={eventKey} raw={event.raw_reasons} />
+            <ReasonsDetails key={eventKey} raw={event.raw_reasons} host={event.hostname} />
           </ScrollArea>
         </GuardedTabPanel>
 

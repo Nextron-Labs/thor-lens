@@ -1,4 +1,4 @@
-import type { AnnotationCategory, CaseLane, ScanState } from '../api/types';
+import type { AnnotationCategory, CaseLane, RuleRef, ScanState } from '../api/types';
 import type { ViewMode } from '../App';
 import { DEFAULT_FILTERS, type Filters } from '../hooks/useTimelineFilters';
 import { DEFAULT_OPERATIONS_TAB, OPERATIONS_TABS, type OperationsTab } from './operationsTabs';
@@ -19,6 +19,9 @@ export interface UrlState {
   // The section, a tree or a list, and the system the System view shows.
   systemSection: string | null;
   systemKey: string | null;
+  // The rule the Rules view shows, and the host it is narrowed to.
+  rule: RuleRef | null;
+  ruleHost: string | null;
   filters: Filters;
   // Show full case: the Timeline includes the outliers.
   fullCase: boolean;
@@ -26,11 +29,12 @@ export interface UrlState {
 
 export const DEFAULT_CASE_LANE: CaseLane = 'actionable';
 
-const VIEWS: readonly ViewMode[] = ['timeline', 'case', 'system', 'agents', 'operations'];
+const VIEWS: readonly ViewMode[] = ['timeline', 'case', 'system', 'rules', 'agents', 'operations'];
 const VIEW_LABELS: Record<ViewMode, string> = {
   timeline: 'Timeline',
   case: 'Case',
   system: 'System',
+  rules: 'Rules',
   agents: 'Agents',
   operations: 'Operations',
 };
@@ -133,9 +137,19 @@ export function parseUrlState(search: string): UrlState {
     operationsTab: oneOf(OPERATIONS_TABS, params.get('tab')),
     systemSection: SYSTEM_SECTION.test(params.get('section') ?? '') ? params.get('section') : null,
     systemKey: params.get('system') || null,
+    rule: ruleParam(params),
+    ruleHost: params.get('rule_host')?.trim() || null,
     filters,
     fullCase: params.get('full_case') === '1',
   };
+}
+
+// A rule as the address names it: rule, its name, and rule_kind, which a
+// heuristic may leave out.
+function ruleParam(params: URLSearchParams): RuleRef | null {
+  const name = params.get('rule')?.trim();
+  if (!name || name.length > 1024) return null;
+  return { kind: params.get('rule_kind')?.trim() ?? '', name };
 }
 
 // The query-string parameters of the Timeline's filters, defaults left out,
@@ -175,6 +189,13 @@ export function formatUrlState(state: UrlState): string {
   if (state.view === 'system') {
     if (state.systemSection && state.systemSection !== DEFAULT_SYSTEM_SECTION) params.set('section', state.systemSection);
     if (state.systemKey) params.set('system', state.systemKey);
+  }
+  if (state.view === 'rules') {
+    if (state.rule) {
+      if (state.rule.kind) params.set('rule_kind', state.rule.kind);
+      params.set('rule', state.rule.name);
+    }
+    if (state.ruleHost) params.set('rule_host', state.ruleHost);
   }
   filterParams(state.filters, state.fullCase).forEach((value, name) => params.append(name, value));
   const text = params.toString();

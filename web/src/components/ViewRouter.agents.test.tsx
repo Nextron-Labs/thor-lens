@@ -79,6 +79,7 @@ function renderRouter(view: ViewMode, agents: React.ReactNode) {
         timeline={<div>Timeline view</div>}
         caseView={<div>Case view</div>}
         system={<div>System view</div>}
+        rules={<div>Rules view</div>}
         agents={agents}
         operations={<div>Operations view</div>}
       />

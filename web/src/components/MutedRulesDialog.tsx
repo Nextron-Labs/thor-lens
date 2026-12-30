@@ -76,7 +76,10 @@ export function MutedRulesDialog({
       setBusy(null);
     }
   };
-  const unmute = (reason: MutedReason) => run(reasonKey(reason), () => control.unmute(reason));
+  // An entry of one host is its own entry: the rule may be muted in the
+  // whole case and on hosts.
+  const entryKey = (reason: MutedReason) => `${reasonKey(reason)}\u001e${reason.host ?? ''}`;
+  const unmute = (reason: MutedReason) => run(entryKey(reason), () => control.unmute(reason));
 
   const withoutScore = listed ? listed.thor_scored_objects - listed.scored_objects : 0;
   return (
@@ -129,15 +132,17 @@ export function MutedRulesDialog({
                   <Text size="sm" ff="monospace" style={{ overflowWrap: 'anywhere' }}>{reason.name}</Text>
                   <Text size="xs" c="dimmed">
                     {reason.kind ? `${reason.kind} · ` : ''}
-                    {listed ? reachText(rulesByKey.get(reasonKey(reason)), severalHosts) : ''}
+                    {reason.host
+                      ? `only on ${reason.host}`
+                      : listed ? reachText(rulesByKey.get(reasonKey(reason)), severalHosts) : ''}
                   </Text>
                 </Box>
                 <Button
                   size="compact-xs"
                   variant="default"
-                  aria-label={`Unmute ${reason.name}`}
-                  loading={busy === reasonKey(reason)}
-                  disabled={busy !== null && busy !== reasonKey(reason)}
+                  aria-label={reason.host ? `Unmute ${reason.name} on ${reason.host}` : `Unmute ${reason.name}`}
+                  loading={busy === entryKey(reason)}
+                  disabled={busy !== null && busy !== entryKey(reason)}
                   onClick={() => void unmute(reason)}
                 >
                   Unmute

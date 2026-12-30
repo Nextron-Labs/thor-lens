@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -17,11 +18,14 @@ import (
 //
 // A reason is identified by its kind, such as "Sigma Rule" or "YARA Rule",
 // and its name: the name of the rule, or the summary of a reason that has no
-// rule, such as an internal heuristic.
+// rule, such as an internal heuristic. A reason is muted in the whole case,
+// or on one host of it: a rule that is noise on a build server can be a lead
+// on a workstation.
 
 const (
 	maxMutedReasonKind = 200
 	maxMutedReasonName = 1000
+	maxMutedReasonHost = 255
 
 	// mutedReasonsPausedKey is the case setting that shows THOR's own scores
 	// while it keeps the list.
@@ -30,9 +34,12 @@ const (
 
 // MutedReason is one entry of a case's list of muted reasons.
 type MutedReason struct {
-	ID        int64     `json:"id"`
-	Kind      string    `json:"kind"`
-	Name      string    `json:"name"`
+	ID   int64  `json:"id"`
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+	// Host is the one host the reason is muted on, as its log names it, and
+	// empty for a reason muted in the whole case.
+	Host      string    `json:"host,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
@@ -42,21 +49,40 @@ func ReasonKey(kind, name string) string {
 	return kind + "\x1f" + name
 }
 
-// NormalizeMutedReason trims the kind and name of a reason to mute and
-// refuses what cannot name one.
-func NormalizeMutedReason(kind, name string) (string, string, error) {
-	kind, name = strings.TrimSpace(kind), strings.TrimSpace(name)
+// HostKey is how the events view compares the host of an event: trimmed and
+// in lower case, as the rest of the case counts hosts.
+func HostKey(host string) string {
+	return strings.ToLower(strings.TrimSpace(host))
+}
+
+// mutedKey is the key of an entry of the list in the events view: the key of
+// the reason, and for an entry of one host that host's key before it, with
+// another separator no log holds.
+func mutedKey(reason MutedReason) string {
+	key := ReasonKey(reason.Kind, reason.Name)
+	if host := HostKey(reason.Host); host != "" {
+		return host + "\x1e" + key
+	}
+	return key
+}
+
+// NormalizeMutedReason trims the kind, name and host of a reason to mute and
+// refuses what cannot name one. An empty host mutes it in the whole case.
+func NormalizeMutedReason(kind, name, host string) (string, string, string, error) {
+	kind, name, host = strings.TrimSpace(kind), strings.TrimSpace(name), strings.TrimSpace(host)
 	switch {
 	case name == "":
-		return "", "", fmt.Errorf("name is required: the rule name or the summary of the reason")
+		return "", "", "", fmt.Errorf("name is required: the rule name or the summary of the reason")
 	case len(kind) > maxMutedReasonKind:
-		return "", "", fmt.Errorf("kind is %d bytes; the limit is %d", len(kind), maxMutedReasonKind)
+		return "", "", "", fmt.Errorf("kind is %d bytes; the limit is %d", len(kind), maxMutedReasonKind)
 	case len(name) > maxMutedReasonName:
-		return "", "", fmt.Errorf("name is %d bytes; the limit is %d", len(name), maxMutedReasonName)
-	case strings.ContainsFunc(kind+name, unicode.IsControl):
-		return "", "", fmt.Errorf("kind and name must not hold control characters")
+		return "", "", "", fmt.Errorf("name is %d bytes; the limit is %d", len(name), maxMutedReasonName)
+	case len(host) > maxMutedReasonHost:
+		return "", "", "", fmt.Errorf("host is %d bytes; the limit is %d", len(host), maxMutedReasonHost)
+	case strings.ContainsFunc(kind+name+host, unicode.IsControl):
+		return "", "", "", fmt.Errorf("kind, name and host must not hold control characters")
 	}
-	return kind, name, nil
+	return kind, name, host, nil
 }
 
 // migrateMutedReasons adds the list of muted reasons, and case_settings for
@@ -82,13 +108,58 @@ func migrateMutedReasons(tx *sql.Tx) error {
 	return nil
 }
 
+// migrateMutedReasonHosts lets a reason be muted on one host: the list gets
+// a host, empty for the whole case, and a reason may be on it once for the
+// case and once for each host. SQLite cannot change a table's unique
+// constraint, so the table is built again with the entries and their IDs.
+func migrateMutedReasonHosts(tx *sql.Tx) error {
+	// The new table continues the IDs where the old one ended, so that an ID
+	// of a deleted entry is not given again, and has no sequence where the old
+	// one had none: an INSERT of no rows would start one.
+	var sequence sql.NullInt64
+	err := tx.QueryRow(`SELECT seq FROM sqlite_sequence WHERE name = 'muted_reasons'`).Scan(&sequence)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("give the muted reasons a host: %w", err)
+	}
+	statements := []string{
+		`CREATE TABLE muted_reasons_v6 (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			kind TEXT NOT NULL,
+			name TEXT NOT NULL,
+			host TEXT NOT NULL DEFAULT '',
+			created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+			UNIQUE (kind, name, host)
+		)`,
+		`INSERT INTO muted_reasons_v6 (id, kind, name, host, created_at)
+			SELECT id, kind, name, '', created_at FROM muted_reasons`,
+		`DROP TABLE muted_reasons`,
+		`ALTER TABLE muted_reasons_v6 RENAME TO muted_reasons`,
+		`DELETE FROM sqlite_sequence WHERE name IN ('muted_reasons', 'muted_reasons_v6')`,
+	}
+	if sequence.Valid {
+		statements = append(statements, fmt.Sprintf(
+			`INSERT INTO sqlite_sequence (name, seq) VALUES ('muted_reasons', %d)`, sequence.Int64))
+	}
+	for _, statement := range statements {
+		if _, err := tx.Exec(statement); err != nil {
+			return fmt.Errorf("give the muted reasons a host: %w", err)
+		}
+	}
+	return nil
+}
+
 // GetMutedReasons returns the muted reasons of the case, the newest first. A
-// read-only database older than schema version 5 has none.
+// read-only database older than schema version 5 has none, and one of
+// version 5 only reasons muted in the whole case.
 func (s *AnnotationsStore) GetMutedReasons() ([]MutedReason, error) {
 	if !s.schemaAtLeast(5) {
 		return nil, nil
 	}
-	rows, err := s.db.Query("SELECT id, kind, name, created_at FROM muted_reasons ORDER BY id DESC")
+	hostColumn := "host"
+	if !s.schemaAtLeast(6) {
+		hostColumn = "''"
+	}
+	rows, err := s.db.Query("SELECT id, kind, name, " + hostColumn + ", created_at FROM muted_reasons ORDER BY id DESC")
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +168,7 @@ func (s *AnnotationsStore) GetMutedReasons() ([]MutedReason, error) {
 	for rows.Next() {
 		var reason MutedReason
 		var createdAt string
-		if err := rows.Scan(&reason.ID, &reason.Kind, &reason.Name, &createdAt); err != nil {
+		if err := rows.Scan(&reason.ID, &reason.Kind, &reason.Name, &reason.Host, &createdAt); err != nil {
 			return nil, err
 		}
 		if reason.CreatedAt, err = parseSQLiteTimestamp(createdAt); err != nil {
@@ -108,11 +179,13 @@ func (s *AnnotationsStore) GetMutedReasons() ([]MutedReason, error) {
 	return reasons, rows.Err()
 }
 
-// AddMutedReason mutes a reason and returns its ID. A reason that is muted
+// AddMutedReason mutes a reason in the whole case, or with a host on that
+// host alone, and returns the ID of the entry. A reason that is muted there
 // already is left as it is and its ID returned; the boolean reports whether
-// this call added it.
-func (s *AnnotationsStore) AddMutedReason(kind, name string) (int64, bool, error) {
-	kind, name, err := NormalizeMutedReason(kind, name)
+// this call added it. Hosts are compared without regard to case, as the
+// events view compares them.
+func (s *AnnotationsStore) AddMutedReason(kind, name, host string) (int64, bool, error) {
+	kind, name, host, err := NormalizeMutedReason(kind, name, host)
 	if err != nil {
 		return 0, false, err
 	}
@@ -122,14 +195,16 @@ func (s *AnnotationsStore) AddMutedReason(kind, name string) (int64, bool, error
 	}
 	defer tx.Rollback()
 	var id int64
-	switch err := tx.QueryRow("SELECT id FROM muted_reasons WHERE kind = ? AND name = ?", kind, name).Scan(&id); err {
+	switch err := tx.QueryRow(
+		"SELECT id FROM muted_reasons WHERE kind = ? AND name = ? AND lower(host) = lower(?)", kind, name, host,
+	).Scan(&id); err {
 	case nil:
 		return id, false, nil
 	case sql.ErrNoRows:
 	default:
 		return 0, false, err
 	}
-	result, err := tx.Exec("INSERT INTO muted_reasons (kind, name) VALUES (?, ?)", kind, name)
+	result, err := tx.Exec("INSERT INTO muted_reasons (kind, name, host) VALUES (?, ?, ?)", kind, name, host)
 	if err != nil {
 		return 0, false, err
 	}
@@ -196,6 +271,13 @@ func (s *AnnotationsStore) SetMutedReasonsPaused(paused bool) error {
 // are left only when all its reasons explain the score it has; an event
 // whose reasons do not explain it keeps its score unless every one of them
 // is muted.
+//
+// A reason of an event is muted when the list holds its key (muted in the
+// whole case) or its key after the event's host (muted on that host, see
+// mutedKey). The host is the event's, as HostKey writes it.
+// lens_effective_score_of computes the score from the keys and scores of an
+// event's reasons, so that the Rules view can compute it from the lists it
+// keeps (ruleRowsTable) with the same formula.
 const mutedReasonMacrosSQL = `
 	CREATE TABLE IF NOT EXISTS lens_muted_reasons (key VARCHAR);
 	CREATE OR REPLACE MACRO lens_reason_kind(r) AS COALESCE(trim(json_extract_string(r, '$.signature.kind')), '');
@@ -203,32 +285,39 @@ const mutedReasonMacrosSQL = `
 		COALESCE(NULLIF(trim(json_extract_string(r, '$.signature.rule_name')), ''), trim(json_extract_string(r, '$.summary')), '');
 	CREATE OR REPLACE MACRO lens_reason_key(r) AS lens_reason_kind(r) || chr(31) || lens_reason_name(r);
 	CREATE OR REPLACE MACRO lens_reason_score(r) AS COALESCE(TRY_CAST(json_extract_string(r, '$.signature.score') AS DOUBLE), 0);
+	CREATE OR REPLACE MACRO lens_host_key(h) AS lower(trim(COALESCE(h, '')));
+	CREATE OR REPLACE MACRO lens_key_muted(key, host, muted) AS
+		list_contains(muted, key) OR (host <> '' AND list_contains(muted, host || chr(30) || key));
 	CREATE OR REPLACE MACRO lens_accumulate(scores) AS
 		100 * (1 - COALESCE(list_product(list_transform(
 			list_reverse_sort(list_filter(scores, s -> s > 0)), (s, i) -> 1 - s / 100 / pow(2, i - 1))), 1));
-	CREATE OR REPLACE MACRO lens_effective_score(score, reasons, muted) AS (
+	CREATE OR REPLACE MACRO lens_effective_score_of(score, keys, scores, muted, host) AS (
 		CASE
-			WHEN NOT list_has_any(list_transform(reasons, r -> lens_reason_key(r)), muted) THEN score
-			WHEN len(list_filter(reasons, r -> NOT list_contains(muted, lens_reason_key(r)))) = 0 THEN 0
-			WHEN abs(lens_accumulate(list_transform(reasons, r -> lens_reason_score(r))) - score) > 0.51 THEN score
-			ELSE round(lens_accumulate(list_transform(
-				list_filter(reasons, r -> NOT list_contains(muted, lens_reason_key(r))), r -> lens_reason_score(r))))
+			WHEN len(list_filter(keys, k -> lens_key_muted(k, host, muted))) = 0 THEN score
+			WHEN len(list_filter(keys, k -> NOT lens_key_muted(k, host, muted))) = 0 THEN 0
+			WHEN abs(lens_accumulate(scores) - score) > 0.51 THEN score
+			ELSE round(lens_accumulate(list_filter(scores, (s, i) -> NOT lens_key_muted(keys[i], host, muted))))
 		END);
+	CREATE OR REPLACE MACRO lens_effective_score(score, reasons, muted, host) AS
+		lens_effective_score_of(score, list_transform(reasons, r -> lens_reason_key(r)),
+			list_transform(reasons, r -> lens_reason_score(r)), muted, host);
 `
 
 // mutedScoreSQL is the score column of the events view: THOR's score, or for
-// an event with a muted reason the score of the reasons that are left. Only
-// an event with a score and reasons is looked at, and only while a reason is
-// muted, so the view costs a case without muted reasons nothing but the
-// comparison.
-const mutedScoreSQL = `CASE
+// an event with a muted reason the score of the reasons that are left.
+// hostSQL is the event's host as HostKey writes it. Only an event with a
+// score and reasons is looked at, and only while a reason is muted, so the
+// view costs a case without muted reasons nothing but the comparison.
+func mutedScoreSQL(hostSQL string) string {
+	return `CASE
 		WHEN CAST(score AS DOUBLE) > 0 AND len(lens_muted.muted) > 0
 		     AND raw_reasons IS NOT NULL AND raw_reasons NOT IN ('', 'null', '[]')
 		THEN COALESCE(
-			lens_effective_score(CAST(score AS DOUBLE), from_json(raw_reasons, '["JSON"]'), lens_muted.muted),
+			lens_effective_score(CAST(score AS DOUBLE), from_json(raw_reasons, '["JSON"]'), lens_muted.muted, ` + hostSQL + `),
 			CAST(score AS DOUBLE))
 		ELSE CAST(score AS DOUBLE)
 	END`
+}
 
 // mutedReasonsFromSQL joins the muted keys to every row of the events view
 // as one list.
@@ -250,7 +339,7 @@ func (e *DuckDBEngine) SetMutedReasons(ctx context.Context, reasons []MutedReaso
 		}
 		seen := make(map[string]bool, len(reasons))
 		for _, reason := range reasons {
-			key := ReasonKey(reason.Kind, reason.Name)
+			key := mutedKey(reason)
 			if seen[key] {
 				continue
 			}
@@ -259,7 +348,13 @@ func (e *DuckDBEngine) SetMutedReasons(ctx context.Context, reasons []MutedReaso
 				return err
 			}
 		}
-		return tx.Commit()
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		// The update runs under the gate's lock, which publishes the
+		// generation it counts.
+		e.gate.mutes++
+		return nil
 	})
 }
 

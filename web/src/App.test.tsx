@@ -3980,7 +3980,7 @@ describe('App guided tour', () => {
       fireEvent.click(next);
     }
     expect(steps).toEqual([
-      { head: 'Timeline tour1 of 6', title: 'Five views of one case' },
+      { head: 'Timeline tour1 of 6', title: 'Six views of one case' },
       { head: 'Timeline tour2 of 6', title: 'Evidence over time' },
       { head: 'Timeline tour3 of 6', title: 'Filters' },
       { head: 'Timeline tour4 of 6', title: 'Evidence table' },
@@ -4013,7 +4013,7 @@ describe('App guided tour', () => {
     // On request the tour also points at "Muted rules" in the status bar.
     fireEvent.click(screen.getByRole('button', { name: 'Tour' }));
     expect({ head: tourHead(), title: tourTitle() })
-      .toEqual({ head: 'Timeline tour1 of 7', title: 'Five views of one case' });
+      .toEqual({ head: 'Timeline tour1 of 7', title: 'Six views of one case' });
   });
 
   it('shows the tour of the details when an event is opened for the first time', async () => {

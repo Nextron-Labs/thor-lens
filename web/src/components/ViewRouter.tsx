@@ -27,6 +27,7 @@ interface ViewRouterProps {
   timeline: ReactNode;
   caseView: ReactNode;
   system: ReactNode;
+  rules: ReactNode;
   agents: ReactNode;
   operations: ReactNode;
 }
@@ -34,7 +35,7 @@ interface ViewRouterProps {
 // Shows the current case view. Agents and Operations mount only while shown;
 // the Agents view keeps its tab and an unsaved scenario edit in memory held
 // here.
-export function ViewRouter({ view, timeline, caseView, system, agents, operations }: ViewRouterProps) {
+export function ViewRouter({ view, timeline, caseView, system, rules, agents, operations }: ViewRouterProps) {
   const agentsMemory = useAgentsViewMemoryRoot();
   const timelineShown = view === 'timeline';
   const caseShown = view === 'case';
@@ -46,6 +47,9 @@ export function ViewRouter({ view, timeline, caseView, system, agents, operation
   const [timelineMounted, setTimelineMounted] = useState(timelineShown);
   const [caseMounted, setCaseMounted] = useState(false);
   const [systemMounted, setSystemMounted] = useState(false);
+  const rulesShown = view === 'rules';
+  const [rulesMounted, setRulesMounted] = useState(false);
+  if (rulesShown && !rulesMounted) setRulesMounted(true);
   if (timelineShown && !timelineMounted) setTimelineMounted(true);
   if (caseShown && !caseMounted) setCaseMounted(true);
   if (systemShown && !systemMounted) setSystemMounted(true);
@@ -62,6 +66,10 @@ export function ViewRouter({ view, timeline, caseView, system, agents, operation
 
       {systemMounted ? (
         <ViewPane shown={systemShown}>{system}</ViewPane>
+      ) : null}
+
+      {rulesMounted ? (
+        <ViewPane shown={rulesShown}>{rules}</ViewPane>
       ) : null}
 
       <AgentsViewMemoryContext.Provider value={agentsMemory}>

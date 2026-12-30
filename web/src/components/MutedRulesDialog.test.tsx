@@ -53,6 +53,7 @@ function control(overrides: Partial<MutedReasonsControl> = {}): MutedReasonsCont
   return {
     reasons,
     paused: false,
+    hosts: [],
     find: (identity: ReasonIdentity) => reasons.find((reason) => reasonKey(reason) === reasonKey(identity)),
     mute: vi.fn(async () => {}),
     unmute: vi.fn(async () => {}),
@@ -102,6 +103,16 @@ describe('MutedRulesDialog', () => {
     expect(within(muted).getByText('1 muted rule')).toBeTruthy();
     expect(within(muted).getByRole('status').textContent)
       .toBe('1,993 of 3,639 objects with a score of THOR have none now; the highest score left out is 50.');
+  });
+
+  it('names the host of a rule muted on one host, and unmutes that entry alone', async () => {
+    const onHost: MutedReason = { ...winsxs, id: 9, host: 'rune' };
+    const shown = control({ reasons: [winsxs, onHost] });
+    render(dialog(shown));
+    const muted = await screen.findByRole('group', { name: 'Muted rules of this case' });
+    expect(await within(muted).findByText('Sigma Rule · only on rune')).toBeTruthy();
+    fireEvent.click(within(muted).getByRole('button', { name: `Unmute ${winsxs.name} on rune` }));
+    await waitFor(() => expect(shown.unmute).toHaveBeenCalledWith(onHost));
   });
 
   it('lists the rules of the case by what they reach and marks the muted ones', async () => {

@@ -16,7 +16,7 @@ and keeps analyst decisions and AI work apart from the immutable evidence.
 | Network receiver | Receives THOR JSON logs v3 and v2 over TCP or TLS and tracks every host and scan as receiving, complete, partial or unknown, with THOR's reported errors kept apart |
 | Timeline | One source record becomes one event per timestamp; untimed records and outliers are counted separately |
 | Storage | Evidence in partitioned Parquet, queried with DuckDB; analyst work, AI assessments and agent runs in SQLite, per case |
-| Review | Timeline, Case view with four assessment-aware lanes, System view, keyboard navigation, CSV and HTML exports |
+| Review | Timeline, Case view with four assessment-aware lanes, System view, Rules view, keyboard navigation, CSV and HTML exports |
 | AI | Built-in agents run YAML scenarios and store verdicts (`malicious`, `suspicious`, `benign`, `unknown`) with confidence, evidence and full run, model and schema provenance |
 | MCP | AI clients such as Claude Code and Codex query and annotate the open case; the web interface shows copy-ready setup, also through an SSH tunnel |
 
@@ -984,7 +984,7 @@ Rules of the delete dialog:
 | Part | What it offers |
 |---|---|
 | Start page | Browser imports; open, search or delete saved cases; in a service, the network receiver and **Connect AI** |
-| Header | Case metadata; the case-name menu with **Switch case…** and **Close case…**; the views Timeline, Case, System, Agents and Operations |
+| Header | Case metadata; the case-name menu with **Switch case…** and **Close case…**; the views Timeline, Case, System, Rules, Agents and Operations |
 | Histogram | Count and score modes, a selected-versus-total baseline, stable host colors, filters applied alike, brush selection, bucket zoom, date presets |
 | Filters | Object types, time kinds and bases, assessment versus scan activity, detection-bearing evidence, hostnames, search, scores, annotations, exclusions |
 | Event table | Resizable columns, several hosts, observation-time sorting, source provenance, infinite scrolling. Source records, expanded timeline points, untimed assessments, scan activity and timestamp outliers are counted separately |
@@ -992,6 +992,7 @@ Rules of the delete dialog:
 | Event menu | Right click, the context-menu key or `Shift+F10`: bookmark, tag or exclude the event, show related events, copy its ID or entity. Text selection helpers for filters and search; `Command/Ctrl+C` copies a focused row |
 | Case view | The lanes **Actionable**, **Needs review**, **AI-cleared** and **Dismissed**; a list or cards, one item per source record; grouped AI consensus and provenance; human and AI annotation filters; analyst verdicts (confirm as malicious or suspicious, dismiss, restore) here and in the inspector; CSV or printable HTML export |
 | System view | One system, section by section. Its process tree (who started what, listening ports and remote connections, PE-Sieve findings, scores). Its file system and registry as far as the log names them, read level by level, with a search and a jump from an event to its place. Lists of services, scheduled tasks, autoruns, connections, firewall rules, users, executed programs, browser history and more. An account leads to its processes, files, connections, services and sessions, a path to its place in the file tree. A process's sockets, handles, memory ranges and the other objects of its image are in the details |
+| Rules view | The case from the side of THOR's rules: every rule and heuristic that gave an object a score, the one that matched most objects first, with its score bands and how many objects it alone matched. A rule shows its objects, where they are (folders, hosts, types), the other rules that matched them and what THOR says about it. Before a mute it says how many objects would lose their score and warns about Alerts and Warnings; a rule is muted in the whole case or, in a case of several hosts, on one host ([details](docs/timeline-ui.md#rules)) |
 | Agents | Scenario editing with validation, scenario runs, run monitoring, investigation traces, undo of a run's annotations |
 | Guided tours | The first time a browser shows the start page, a view of a case, an event's details, a finding with **Mute this rule** or the Live view, a short tour points at its parts. It never blocks: `Esc` or **Skip tour** leaves it, **Skip all tours** turns tours off, and **Tour** in the status bar replays the open view's tour ([details](docs/timeline-ui.md#guided-tours)) |
 
@@ -1254,6 +1255,7 @@ route, parameter and status code is in [docs/http-api.md](docs/http-api.md).
 | Network receiver | `GET /api/ingest`, `POST /api/ingest/finalize`, `GET /api/cases/{name}/received-logs` |
 | Events and counts | `GET /api/events`, `GET /api/event/{id}`, `GET /api/case-events`, `GET /api/filtered-counts`, `GET /api/buckets` |
 | System view | `GET /api/systems`, `GET /api/system-tree`, `GET /api/system-list` |
+| Rules view | `GET /api/rules`, `GET /api/rules/objects`, `GET /api/rules/detail` |
 | Annotations | Tags, comments, bookmarks, case dispositions, selections, exclusion filters, muted rules |
 | Agents | `/api/agents/...` |
 | Health | `GET /healthz`, without a case or token ([details](#monitoring-the-service)) |

@@ -29,6 +29,11 @@ export const TOUR_ANCHORS = [
   'system-sections',
   'system-tools',
   'system-rows',
+  'rules-tools',
+  'rules-list',
+  'rules-head',
+  'rules-mute',
+  'rules-tabs',
   'agents-sections',
   'agents-configure',
   'agents-start',
@@ -48,7 +53,7 @@ export function tourAnchor(name: TourAnchor): { 'data-tour': TourAnchor } {
 }
 
 // What the window shows: the start page or one view of the open case.
-export type TourView = 'start' | 'timeline' | 'case' | 'system' | 'agents' | 'operations';
+export type TourView = 'start' | 'timeline' | 'case' | 'system' | 'rules' | 'agents' | 'operations';
 
 export type TourId = TourView | 'details' | 'muted-rules' | 'live';
 
@@ -85,9 +90,10 @@ export interface Tour {
 export const FRAME_STEPS: { first: TourStep; last: TourStep } = {
   first: {
     anchor: 'toolbar',
-    title: 'Five views of one case',
+    title: 'Six views of one case',
     text: 'Timeline lists every event. Case holds what was assessed or marked. System rebuilds one host. '
-      + 'Agents runs AI investigations. Operations shows the service. The menu on the right switches or closes the case.',
+      + 'Rules shows what each rule matched. Agents runs AI investigations. Operations shows the service. '
+      + 'The menu on the right switches or closes the case.',
     side: 'bottom',
   },
   last: {
@@ -181,7 +187,7 @@ export const TOURS: Tour[] = [
     id: 'details',
     name: 'Evidence details',
     version: 1,
-    views: ['timeline', 'case', 'system'],
+    views: ['timeline', 'case', 'system', 'rules'],
     steps: [
       {
         anchor: 'details-related',
@@ -209,15 +215,15 @@ export const TOURS: Tour[] = [
     // Starts with the first finding that is shown, in the Reasons tab.
     id: 'muted-rules',
     name: 'Muted rules',
-    version: 1,
-    views: ['timeline', 'case', 'system'],
+    version: 2,
+    views: ['timeline', 'case', 'system', 'rules'],
     startsAt: 'reason-mute',
     steps: [
       {
         anchor: 'reason-mute',
         title: 'Mute a noisy rule',
-        text: 'A rule that only makes noise in this case? “Mute this rule” leaves it out of the scores of the whole case. '
-          + 'Every event keeps the finding, and no row disappears. Unmute lets it count again.',
+        text: 'A rule that only makes noise in this case? “Mute this rule” leaves it out of the scores of the whole case '
+          + 'or of this host. Every event keeps the finding, and no row disappears. “Rules view” shows every object the rule matched.',
         side: 'left',
       },
       {
@@ -289,6 +295,48 @@ export const TOURS: Tour[] = [
         text: 'Click an entry to open its details, where it is tagged and commented as in the Timeline. '
           + 'An account leads to what is that account’s: its processes, files and sessions.',
         side: 'left',
+      },
+    ],
+  },
+  {
+    id: 'rules',
+    name: 'Rules',
+    version: 1,
+    views: ['rules'],
+    steps: [
+      {
+        anchor: 'rules-list',
+        title: 'Every rule, the noisiest first',
+        text: 'Every rule and heuristic that gave an object a score, the one that matched most objects first. '
+          + 'Filter by name or kind, order by score, or keep the muted rules. The number is the rule’s objects.',
+        side: 'right',
+      },
+      {
+        anchor: 'rules-head',
+        title: 'One rule',
+        text: 'Its score, its objects by THOR’s score, and how many of them it alone matched. '
+          + 'A rule that alone matched many objects is often noise.',
+        side: 'bottom',
+      },
+      {
+        anchor: 'rules-mute',
+        title: 'Know what a mute does',
+        text: 'Before you mute, the line says how many objects would lose their score and why others keep one. '
+          + 'A warning names Alerts and Warnings that would lose theirs. With several hosts, mute the rule on one host alone.',
+        side: 'bottom',
+      },
+      {
+        anchor: 'rules-tabs',
+        title: 'Objects, places, neighbours',
+        text: 'Objects lists what the rule matched; a click opens the details. Where groups the objects by folder, '
+          + 'host and type. Also matched names the other rules on the same objects, and About the rule what THOR says about it.',
+        side: 'bottom',
+      },
+      {
+        anchor: 'rules-tools',
+        title: 'One host',
+        text: 'In a case of several hosts, narrow the view to one: the rules, their objects and the counts are that host’s.',
+        side: 'bottom',
       },
     ],
   },

@@ -1,45 +1,49 @@
 import type {
+  CaseDecision,
+  CaseDispositionDecision,
+  CaseDispositionsResponse,
+  CaseEventsFilter,
+  CaseEventsResponse,
   CaseMeta,
-  UIConfig,
-  EventsResponse,
+  CaseRemovalPreview,
+  CaseSummary,
+  CaseSystemInfo,
   EventDetail,
+  EventsFilter,
+  EventsResponse,
+  ExclusionFilter,
+  ExclusionMatches,
+  FilteredCounts,
+  ImportDiagnosticsResponse,
+  ImportJob,
+  IngestFinalizeCleanupScan,
+  IngestScanRemovalPreview,
+  IngestScanRemovalResult,
+  MutedReasonsResponse,
+  NetworkIngestResponse,
+  OperationsResponse,
   ProcessDetail,
   ProcessTreeResponse,
+  ReasonRulesResponse,
+  ReceivedLogsResponse,
+  ReferenceTargetResponse,
+  RuleDetail,
+  RuleObjectsResponse,
+  RuleRef,
+  RulesResponse,
+  ScanInitResponse,
+  ScoreBucket,
+  ServerAppState,
   SystemListResponse,
   SystemLocation,
   SystemSectionsResponse,
+  SystemsResponse,
   SystemTreeKind,
   SystemTreeResponse,
-  SystemsResponse,
-  ReferenceTargetResponse,
-  CaseDecision,
-  TimeBucket,
-  ScoreBucket,
-  FilteredCounts,
-  EventsFilter,
-  ExclusionFilter,
-  ExclusionMatches,
-  CaseEventsFilter,
-  CaseEventsResponse,
-  CaseDispositionDecision,
-  CaseDispositionsResponse,
-  ServerAppState,
-  CaseSummary,
-  CaseSystemInfo,
-  ImportJob,
-  ImportDiagnosticsResponse,
-  NetworkIngestResponse,
-  OperationsResponse,
-  ReceivedLogsResponse,
-  ScanInitResponse,
-  IngestFinalizeCleanupScan,
-  IngestScanRemovalPreview,
   TagOrigin,
   TagOriginCounts,
-  CaseRemovalPreview,
-  IngestScanRemovalResult,
-  MutedReasonsResponse,
-  ReasonRulesResponse,
+  TimeBucket,
+  UIConfig,
 } from './types';
 
 const API_BASE = '/api';
@@ -992,12 +996,13 @@ export async function getMutedReasons(signal?: AbortSignal): Promise<MutedReason
 }
 
 // Mutes a rule: the events keep it, and it no longer counts towards their
-// score. Every change of the list answers with the list.
-export async function addMutedReason(kind: string, name: string): Promise<MutedReasonsResponse> {
+// score; with host, on that host's events alone. Every change of the list
+// answers with the list.
+export async function addMutedReason(kind: string, name: string, host?: string): Promise<MutedReasonsResponse> {
   return fetchJSON<MutedReasonsResponse>(`${API_BASE}/muted-reasons`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ kind, name }),
+    body: JSON.stringify(host ? { kind, name, host } : { kind, name }),
   });
 }
 
@@ -1018,6 +1023,47 @@ export async function setMutedReasonsPaused(paused: boolean): Promise<MutedReaso
 // most objects first.
 export async function getReasonRules(signal?: AbortSignal): Promise<ReasonRulesResponse> {
   return fetchJSON<ReasonRulesResponse>(`${API_BASE}/reason-rules`, { signal, cache: 'no-store' });
+}
+
+// The rules and heuristics that gave objects a score, for the Rules view;
+// with host, that host's objects alone.
+export async function getRules(host: string, signal?: AbortSignal): Promise<RulesResponse> {
+  const params = new URLSearchParams();
+  if (host) params.set('host', host);
+  const query = params.toString();
+  return fetchJSON<RulesResponse>(`${API_BASE}/rules${query ? `?${query}` : ''}`, { signal, cache: 'no-store' });
+}
+
+export type RuleObjectOrder = '' | 'score' | 'entity' | 'host' | 'first_seen' | 'last_seen' | 'rules';
+
+// A page of the objects a rule matched, one per object and host.
+export async function getRuleObjects(
+  rule: RuleRef,
+  options: { host?: string; order?: RuleObjectOrder; offset?: number; limit?: number },
+  signal?: AbortSignal,
+): Promise<RuleObjectsResponse> {
+  const params = new URLSearchParams({ kind: rule.kind, name: rule.name });
+  if (options.host) params.set('host', options.host);
+  if (options.order) params.set('order', options.order);
+  if (options.offset) params.set('offset', String(options.offset));
+  if (options.limit) params.set('limit', String(options.limit));
+  return fetchJSON<RuleObjectsResponse>(`${API_BASE}/rules/objects?${params}`, { signal, cache: 'no-store' });
+}
+
+// What the Rules view says about one rule; muteHost asks what muting it on
+// that host alone would do. Null for a rule that matched nothing here.
+export async function getRuleDetail(
+  rule: RuleRef,
+  options: { host?: string; muteHost?: string },
+  signal?: AbortSignal,
+): Promise<RuleDetail | null> {
+  const params = new URLSearchParams({ kind: rule.kind, name: rule.name });
+  if (options.host) params.set('host', options.host);
+  if (options.muteHost) params.set('mute_host', options.muteHost);
+  const res = await fetchRepeatingGET(`${API_BASE}/rules/detail?${params}`, { signal, cache: 'no-store' });
+  if (res.status === 404) return null;
+  if (!res.ok) throw await apiResponseError(res);
+  return res.json();
 }
 
 // The rows the pattern would hide as an exclusion filter; nothing is saved.

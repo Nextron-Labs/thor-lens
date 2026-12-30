@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import * as api from '../api/client';
 import type { MutedReason, MutedReasonsResponse } from '../api/types';
-import { reasonKey, type ReasonIdentity } from '../utils/mutedReasons';
+import { findMutedReason, hostKey, reasonKey, type ReasonIdentity } from '../utils/mutedReasons';
 
 const NONE: MutedReasonsResponse = { reasons: [], paused: false };
 
@@ -29,16 +29,17 @@ export function useMutedReasons() {
     setListed({ reasons: answer.reasons ?? [], paused: answer.paused });
     setRevision((count) => count + 1);
   }, []);
-  const byKey = useMemo(
-    () => new Map(listed.reasons.map((reason) => [reasonKey(reason), reason])),
+  const find = useCallback(
+    (identity: ReasonIdentity, host?: string | null) => findMutedReason(listed.reasons, identity, host),
     [listed.reasons],
   );
-  const find = useCallback((identity: ReasonIdentity) => byKey.get(reasonKey(identity)), [byKey]);
-  // Returns the entry that mutes the rule now.
-  const mute = useCallback(async (identity: ReasonIdentity): Promise<MutedReason | undefined> => {
-    const answer = await api.addMutedReason(identity.kind, identity.name);
+  // Returns the entry that mutes the rule now: in the whole case, or with
+  // host on that host.
+  const mute = useCallback(async (identity: ReasonIdentity, host?: string): Promise<MutedReason | undefined> => {
+    const answer = await api.addMutedReason(identity.kind, identity.name, host);
     apply(answer);
-    return answer.reasons?.find((reason) => reasonKey(reason) === reasonKey(identity));
+    return answer.reasons?.find((reason) => reasonKey(reason) === reasonKey(identity)
+      && hostKey(reason.host) === hostKey(host));
   }, [apply]);
   const unmute = useCallback(async (reason: MutedReason) => {
     apply(await api.removeMutedReason(reason.id));

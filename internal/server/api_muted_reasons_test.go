@@ -218,7 +218,7 @@ func TestMutedReasonsRefuseWhatNamesNoReason(t *testing.T) {
 // A case that is opened again applies the list it kept.
 func TestApplyMutedReasonsReadsTheListOfTheCase(t *testing.T) {
 	c := newMutedCase(t)
-	if _, _, err := c.api.annotations.AddMutedReason("Sigma Rule", "WinSxS Executable File Creation"); err != nil {
+	if _, _, err := c.api.annotations.AddMutedReason("Sigma Rule", "WinSxS Executable File Creation", ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := c.scores(); got[0] != "f-noisy-1 50" {

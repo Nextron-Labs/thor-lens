@@ -13,6 +13,8 @@ function state(overrides: Partial<UrlState> = {}, filters: Partial<Filters> = {}
     operationsTab: null,
     systemSection: null,
     systemKey: null,
+    rule: null,
+    ruleHost: null,
     filters: { ...DEFAULT_FILTERS, ...filters },
     fullCase: false,
     ...overrides,

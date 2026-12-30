@@ -1220,6 +1220,7 @@ describe('ReasonsDetails with the muted rules of a case', () => {
     return {
       reasons: [muted],
       paused: false,
+      hosts: [],
       find: (identity) => (reasonKey(identity) === reasonKey(muted) ? muted : undefined),
       mute: vi.fn(async () => {}),
       unmute: vi.fn(async () => {}),
@@ -1229,14 +1230,36 @@ describe('ReasonsDetails with the muted rules of a case', () => {
     };
   }
 
-  function renderReasons(shown: MutedReasonsControl) {
+  function renderReasons(shown: MutedReasonsControl, host?: string) {
     renderView(
       <MutedReasonsContext.Provider value={shown}>
-        <ReasonsDetails raw={JSON.stringify([SIGMA_REASON, HEURISTIC_REASON, { summary: 'A note without a score' }])} />
+        <ReasonsDetails raw={JSON.stringify([SIGMA_REASON, HEURISTIC_REASON, { summary: 'A note without a score' }])} host={host} />
       </MutedReasonsContext.Provider>,
     );
     return cards('.reason-card');
   }
+
+  it('asks where to mute in a case of several hosts, and names a rule muted on this host', async () => {
+    const onHost: MutedReason = { ...muted, id: 8, host: 'RUNE' };
+    const shown = control({
+      hosts: ['rune', 'colossus'],
+      reasons: [onHost],
+      find: (identity, host) => (reasonKey(identity) === reasonKey(muted) && host?.toLowerCase() === 'rune' ? onHost : undefined),
+      showRule: vi.fn(),
+    });
+    const [sigma, heuristic] = renderReasons(shown, 'rune');
+    expect(within(sigma).getByText('Muted on RUNE')).toBeTruthy();
+    expect(within(sigma).getByText('This rule does not count towards the scores of this host.')).toBeTruthy();
+
+    fireEvent.click(within(heuristic).getByRole('button', { name: 'Mute this rule' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Only on rune' }));
+    await waitFor(() => expect(shown.mute).toHaveBeenCalledWith({
+      kind: 'Internal Heuristic', name: 'Uncommon size of registry key',
+    }, 'rune'));
+
+    fireEvent.click(within(heuristic).getByRole('button', { name: 'Rules view' }));
+    expect(shown.showRule).toHaveBeenCalledWith({ kind: 'Internal Heuristic', name: 'Uncommon size of registry key' });
+  });
 
   it('marks a muted rule and lets it count again', async () => {
     const shown = control();

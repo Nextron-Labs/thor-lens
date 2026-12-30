@@ -1396,6 +1396,9 @@ export interface MutedReason {
   kind: string;
   // The name of the rule, or the summary of a reason that has no rule.
   name: string;
+  // The one host it is muted on, as its log names it; absent for a rule
+  // muted in the whole case.
+  host?: string;
   created_at: string;
 }
 
@@ -1431,4 +1434,140 @@ export interface ReasonRulesResponse {
   thor_scored_objects: number;
   scored_objects: number;
   muted_max_score: number;
+}
+
+// The objects of a rule by the band of a score (see THOR_SCORE_BANDS); low
+// counts the scores from 1 to 20, which Lens draws as none.
+export interface RuleBands {
+  alert: number;
+  warning: number;
+  notice: number;
+  info: number;
+  low: number;
+}
+
+// A host of the case: key as the server compares hosts (trimmed, lower
+// case), host as its log names it.
+export interface RuleHost {
+  key: string;
+  host: string;
+  objects: number;
+}
+
+// A rule by its kind and name, or a heuristic by its summary.
+export interface RuleRef {
+  kind: string;
+  name: string;
+}
+
+// One rule or heuristic of the Rules view. An object is an object on one
+// host; every count is made on THOR's scores.
+export interface Rule {
+  kind: string;
+  name: string;
+  objects: number;
+  rows: number;
+  hosts: number;
+  // The rule's own score: the highest where its objects differ, and the
+  // lowest.
+  score: number;
+  score_min: number;
+  // Its objects by THOR's score of the object.
+  bands: RuleBands;
+  // Its objects no other rule with a score matched.
+  only_rule: number;
+  // Its objects that have a score with the muted rules left out.
+  scored: number;
+  first_seen?: string;
+  last_seen?: string;
+  // The entries of the muted list for it: the whole case, single hosts.
+  muted: MutedReason[];
+}
+
+// GET /api/rules.
+export interface RulesResponse {
+  rules: Rule[];
+  truncated: boolean;
+  objects: number;
+  scored: number;
+  hosts: RuleHost[];
+  paused: boolean;
+}
+
+// One object a rule matched.
+export interface RuleObject {
+  // The row to open: the one with THOR's highest score.
+  event_id: string;
+  object_id: string;
+  object_type: string;
+  title: string;
+  entity: string;
+  host?: string;
+  score: number;
+  thor_score: number;
+  rows: number;
+  other_rules: RuleRef[];
+  first_seen?: string;
+  last_seen?: string;
+}
+
+// GET /api/rules/objects.
+export interface RuleObjectsResponse {
+  objects: RuleObject[];
+  total: number;
+  offset: number;
+  has_more: boolean;
+}
+
+// What muting a rule (in the case, or on one host) would do to its objects.
+export interface RuleImpact {
+  host?: string;
+  objects: number;
+  // Objects that would have no score, by the band of their score now.
+  loses: RuleBands;
+  // Objects that keep a score: another rule matched them, or their reasons
+  // do not explain THOR's score; lowered is how many of them get a lower one.
+  keep_other: number;
+  keep_unexplained: number;
+  lowered: number;
+  // Objects that have no score now already.
+  unscored: number;
+}
+
+export interface RuleFolder {
+  folder: string;
+  objects: number;
+}
+
+export interface RuleCount extends RuleRef {
+  objects: number;
+}
+
+export interface RuleTypeCount {
+  type: string;
+  objects: number;
+}
+
+// What a rule says about itself in THOR's log.
+export interface RuleAbout {
+  origin?: string;
+  description?: string;
+  author?: string;
+  date?: string;
+  id?: string;
+  tags: string[];
+  references: string[];
+  false_positives: string[];
+}
+
+// GET /api/rules/detail.
+export interface RuleDetail extends RuleRef {
+  impact: RuleImpact;
+  folders: RuleFolder[];
+  with_path: number;
+  without_path: RuleTypeCount[];
+  types: RuleTypeCount[];
+  hosts: RuleHost[];
+  also_matched: RuleCount[];
+  about: RuleAbout;
 }

@@ -54,6 +54,7 @@ const VIEW_NAMES: Record<ViewMode, string> = {
   timeline: 'Timeline',
   case: 'Case',
   system: 'System',
+  rules: 'Rules',
   agents: 'Agents',
   operations: 'Operations',
 };
@@ -158,6 +159,7 @@ export function PageShell({
           onNavigateTimeline={() => onNavigate('timeline')}
           onNavigateCase={() => onNavigate('case')}
           onNavigateSystem={() => onNavigate('system')}
+          onNavigateRules={() => onNavigate('rules')}
           onNavigateAgents={() => onNavigate('agents')}
           onNavigateOperations={() => onNavigate('operations')}
           onRefreshServiceState={onRefreshServiceState}

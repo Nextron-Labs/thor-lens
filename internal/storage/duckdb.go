@@ -155,6 +155,7 @@ type DuckDBEngine struct {
 
 	scanEvidence    populationScanEvidenceCache
 	systemTreeExtra systemTreeExtraCache
+	ruleTables      ruleTablesCache
 }
 
 var ErrQueryGenerationChanged = errors.New("query generation changed")
@@ -162,6 +163,9 @@ var ErrQueryGenerationChanged = errors.New("query generation changed")
 type queryGenerationGate struct {
 	mu         sync.RWMutex
 	generation uint64
+	// mutes counts the generations a change of the muted reasons published:
+	// they change scores, not the evidence (see dataGeneration).
+	mutes uint64
 }
 
 // QueryGenerationLease pins one complete API request or MCP tool call to a
@@ -278,6 +282,16 @@ func (e *DuckDBEngine) CurrentQueryGeneration() uint64 {
 	return e.gate.generation
 }
 
+// dataGeneration counts the publications that changed the evidence: the
+// query generation without those of the muted reasons. What is built from
+// the evidence alone, and not from the scores, stays valid while it is the
+// same.
+func (e *DuckDBEngine) dataGeneration() uint64 {
+	e.gate.mu.RLock()
+	defer e.gate.mu.RUnlock()
+	return e.gate.generation - e.gate.mutes
+}
+
 // literalFilePattern returns path as a DuckDB file pattern that matches only
 // path itself: each pattern character becomes a set holding just that
 // character. DuckDB's patterns know *, ? and [...] sets (with ! for "not");
@@ -379,7 +393,11 @@ func (e *DuckDBEngine) createView() error {
 	}
 	scoreSQL := "CAST(score AS DOUBLE)"
 	if hasColumn("raw_reasons") {
-		scoreSQL = mutedScoreSQL
+		hostSQL := "''"
+		if hasColumn("hostname") {
+			hostSQL = `lens_host_key("hostname")`
+		}
+		scoreSQL = mutedScoreSQL(hostSQL)
 	}
 	query := fmt.Sprintf(`
 		CREATE OR REPLACE VIEW events AS
