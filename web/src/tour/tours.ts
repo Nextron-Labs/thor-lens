@@ -228,9 +228,9 @@ export const TOURS: Tour[] = [
       },
       {
         anchor: 'muted-rules',
-        title: 'The list of muted rules',
-        text: 'Down here, in every view: the rules you muted, and how many. The list also shows every rule of the case, '
-          + 'the one that reaches the most objects first, so the noisiest can be muted right there.',
+        title: 'The muted rules',
+        text: 'Down here, in every view: how many rules are muted. A click shows them in the Rules view, '
+          + 'where each can count again and the whole list can be paused.',
         side: 'top',
       },
     ],
@@ -334,8 +334,9 @@ export const TOURS: Tour[] = [
       },
       {
         anchor: 'rules-tools',
-        title: 'One host',
-        text: 'In a case of several hosts, narrow the view to one: the rules, their objects and the counts are that host’s.',
+        title: 'One host, and the muted rules',
+        text: 'In a case of several hosts, narrow the view to one: the rules, their objects and the counts are that host’s. '
+          + 'Switch off Apply the muted rules to see THOR’s own scores while the list is kept.',
         side: 'bottom',
       },
     ],

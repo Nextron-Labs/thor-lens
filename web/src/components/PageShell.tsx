@@ -110,9 +110,9 @@ export function PageShell({
     });
   }
   // Muted rules change every score of the case, so every view says that
-  // some are muted, and leads to their list. The item is there with no muted
-  // rule too, under the icon of "Mute this rule" on a finding: the list is
-  // also where the rules that make the most noise in a case are found.
+  // some are muted, and leads to them in the Rules view. The item is there
+  // with no muted rule too, under the icon of "Mute this rule" on a finding:
+  // the Rules view is also where the rules that make the most noise are.
   if (meta && mutedRules && onOpenMutedRules) {
     const { count, paused } = mutedRules;
     statusItems.push({
@@ -121,8 +121,8 @@ export function PageShell({
       color: count > 0 && !paused ? 'orange' : undefined,
       text: count === 0 ? 'Muted rules: none' : `Muted rules: ${formatCount(count)}${paused ? ', paused' : ''}`,
       title: count > 0 && !paused
-        ? 'Rules of THOR that do not count towards the scores of this case. Open the list.'
-        : 'Leave a rule that only makes noise in this case out of its scores. Open the list.',
+        ? 'Rules of THOR that do not count towards the scores of this case. Show them in the Rules view.'
+        : 'Leave a rule that only makes noise in this case out of its scores. Show the muted rules in the Rules view.',
       onClick: onOpenMutedRules,
       tour: tourAnchor('muted-rules'),
     });

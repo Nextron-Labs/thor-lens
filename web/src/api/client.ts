@@ -24,7 +24,6 @@ import type {
   OperationsResponse,
   ProcessDetail,
   ProcessTreeResponse,
-  ReasonRulesResponse,
   ReceivedLogsResponse,
   ReferenceTargetResponse,
   RuleDetail,
@@ -1017,12 +1016,6 @@ export async function setMutedReasonsPaused(paused: boolean): Promise<MutedReaso
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ paused }),
   });
-}
-
-// The rules and heuristics that gave events a score, the one that reaches
-// most objects first.
-export async function getReasonRules(signal?: AbortSignal): Promise<ReasonRulesResponse> {
-  return fetchJSON<ReasonRulesResponse>(`${API_BASE}/reason-rules`, { signal, cache: 'no-store' });
 }
 
 // The rules and heuristics that gave objects a score, for the Rules view;

@@ -1409,33 +1409,6 @@ export interface MutedReasonsResponse {
   paused: boolean;
 }
 
-// One rule or heuristic that gave events of the case a score.
-export interface ReasonRule {
-  kind: string;
-  name: string;
-  // The timeline rows, objects and hosts that carry it, and its highest
-  // score.
-  events: number;
-  objects: number;
-  hosts: number;
-  max_score: number;
-  // Its ID on the list of muted reasons; absent for a rule that counts.
-  muted_id?: number;
-}
-
-// GET /api/reason-rules: where the scores of the case come from.
-export interface ReasonRulesResponse {
-  // The rules that reach most objects, and every muted one.
-  rules: ReasonRule[];
-  total: number;
-  truncated: boolean;
-  // The objects THOR gave a score, the objects that have one without the
-  // muted rules, and the highest score of THOR among the events without one.
-  thor_scored_objects: number;
-  scored_objects: number;
-  muted_max_score: number;
-}
-
 // The objects of a rule by the band of a score (see THOR_SCORE_BANDS); low
 // counts the scores from 1 to 20, which Lens draws as none.
 export interface RuleBands {

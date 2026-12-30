@@ -233,6 +233,20 @@ async function respond(method: string, url: URL, body?: string): Promise<Respons
         });
       case '/api/agents/runs':
         return json(server.agentRuns);
+      case '/api/muted-reasons':
+        return json({ reasons: [], paused: false });
+      case '/api/rules':
+        return json({
+          rules: [{
+            kind: 'Sigma Rule', name: 'Noisy rule', objects: 3, rows: 3, hosts: 0, score: 50, score_min: 50,
+            bands: { alert: 0, warning: 0, notice: 3, info: 0, low: 0 }, only_rule: 3, scored: 3, muted: [],
+          }],
+          truncated: false, objects: 3, scored: 3, hosts: [], paused: false,
+        });
+      case '/api/rules/detail':
+        return json({ status: 404 }, 404, 'Not Found');
+      case '/api/rules/objects':
+        return json({ objects: [], total: 0, offset: 0, has_more: false });
       case '/api/reference-targets': {
         const target = url.searchParams.get('target_id');
         return json({
@@ -408,7 +422,7 @@ async function renderTimeline() {
   await screen.findByText('Event 0 title');
 }
 
-type ViewName = 'Timeline' | 'Case' | 'Agents' | 'Operations';
+type ViewName = 'Timeline' | 'Case' | 'Rules' | 'Agents' | 'Operations';
 
 const navButton = (view: ViewName) => screen.getByRole('button', { name: view });
 
@@ -2903,6 +2917,15 @@ describe('App view switches', () => {
       expect(timelineQueryCounts()).toEqual(before);
     }
     expect(screen.getByText('Event 0 title')).toBeTruthy();
+  });
+
+  it('shows the muted rules in the Rules view from the status bar', async () => {
+    await renderTimeline();
+    fireEvent.click(screen.getByText('Muted rules: none'));
+    expect(await screen.findByText('No rule is muted in this case.')).toBeTruthy();
+    expect(navButton('Rules').getAttribute('aria-current')).toBe('page');
+    expect(new URLSearchParams(window.location.search).get('view')).toBe('rules');
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('queries nothing when the shown Timeline tab is clicked', async () => {

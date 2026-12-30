@@ -1272,7 +1272,7 @@ describe('ReasonsDetails with the muted rules of a case', () => {
 
     fireEvent.click(within(sigma).getByRole('button', { name: 'Unmute' }));
     await waitFor(() => expect(shown.unmute).toHaveBeenCalledWith(muted));
-    fireEvent.click(within(sigma).getByRole('button', { name: 'Muted rules…' }));
+    fireEvent.click(within(sigma).getByRole('button', { name: 'Muted rules' }));
     expect(shown.openList).toHaveBeenCalled();
   });
 

@@ -135,8 +135,8 @@ storage cannot remember a tour, so no tour starts by itself there; **Tour**
 still shows one. When a later version changes a section so much that its tour
 is worth seeing again, that one tour is shown once more.
 
-The dialogs have no tour: **Muted rules**, the settings, **Investigate this
-event** and the others say what they do in their first lines. The tours are
+The dialogs have no tour: the settings, **Investigate this event** and the
+others say what they do in their first lines. The tours are
 data in `web/src/tour/tours.ts`: a step names the place it points at, its
 title and its text, and an element of the interface takes that place with
 `tourAnchor('<place>')`.
@@ -773,22 +773,16 @@ rule** on the finding in the **Reasons** tab; **Unmute** there lets it count
 again. In a case of several hosts, **Mute this rule** asks where: **In the
 whole case** or **Only on** the event's host. A rule muted on one host keeps
 its score on the others. The [Rules](#rules) view says before a mute what it
-would do, and **Rules view** on the finding opens it at that rule. Or open the list: **Muted rules** in the status bar at the bottom of
-the window, under the same icon as **Mute this rule**. The item is there in
-every view of a case, also while no rule is muted (**Muted rules: none**),
-and says how many rules are muted. The list shows
+would do, and **Rules view** on the finding opens it at that rule.
 
-- the muted rules, each with the objects and rows it reaches and **Unmute**,
-  and how many of the objects THOR scored have no score now, with the
-  highest score left out;
-- **Rules of this case**: every rule and heuristic that gave an event a
-  score, the one that reaches most objects first, with its rows, its highest
-  score and, in a case of several hosts, its hosts. This is where the noise
-  of a case shows: in an audit trail of one Windows host two Sigma rules
-  with the score 50 gave about 2,300 of the 3,600 scored objects. **Mute**
-  takes a rule out of the scores at once;
-- **Apply the muted rules**: switched off, every view shows THOR's own
-  scores again and the list is kept.
+**Muted rules** in the status bar at the bottom of the window, under the same
+icon as **Mute this rule**, says how many rules are muted. The item is there
+in every view of a case, also while no rule is muted (**Muted rules: none**).
+A click opens the [Rules](#rules) view with **Muted only** on and the first
+muted rule chosen; **Muted rules** in the **Reasons** tab does the same. There
+each muted rule shows where it is muted and has **Unmute**, and **Apply the
+muted rules** in the bar above the list, switched off, shows THOR's own scores
+in every view again while the list is kept.
 
 The list belongs to the case and is kept with its annotations. The views of
 this window read their scores again after a change; another window shows the
@@ -853,8 +847,9 @@ On the right is the chosen rule:
 In a case of several hosts, the host above the list narrows the whole view
 to one host: its rules, their objects and every count. The counts are made on
 THOR's scores, so a muted rule keeps its place; **Muted only** finds the
-muted ones. While the muted rules are paused, the bar says so and offers
-**Apply them again**.
+muted ones and counts them. **Apply the muted rules** in the bar above the
+list is there while a rule is muted: switched off, every view shows THOR's own
+scores and the list is kept.
 
 The view reads the case once after an import or a receiver publication
 (about two seconds for 80,000 scored rows) and is quick after that; a mute

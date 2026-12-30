@@ -80,7 +80,7 @@ export interface MutedReasonsControl {
   mute: (identity: ReasonIdentity, host?: string) => Promise<void>;
   unmute: (reason: MutedReason) => Promise<void>;
   setPaused: (paused: boolean) => Promise<void>;
-  // Opens the list of muted rules and of the rules that reach most.
+  // Shows the muted rules alone in the Rules view.
   openList: () => void;
   // Shows a rule in the Rules view, where there is one.
   showRule?: (identity: ReasonIdentity) => void;

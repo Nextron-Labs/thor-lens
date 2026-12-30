@@ -20,7 +20,6 @@ import { TextSelectionMenu } from './components/TextSelectionMenu';
 import { EventContextMenu } from './components/EventContextMenu';
 import { AgentManagementPage } from './components/AgentManagementPage';
 import { EventInvestigationModal } from './components/EventInvestigationModal';
-import { MutedRulesDialog } from './components/MutedRulesDialog';
 import { useMutedReasons } from './hooks/useMutedReasons';
 import { distinctHosts, MutedReasonsContext, type MutedReasonsControl } from './utils/mutedReasons';
 import { CaseView, type CaseRunFilter } from './components/CaseView';
@@ -244,6 +243,9 @@ function App({
   const [ruleHost, setRuleHost] = useState<string | null>(initialUrlState?.ruleHost ?? null);
   // Each time the Rules view is opened it lists the rules again.
   const [rulesVisit, setRulesVisit] = useState(0);
+  // Counts the requests to show the muted rules alone, from the status bar
+  // and the Reasons tab.
+  const [mutedRulesRequest, setMutedRulesRequest] = useState(0);
   const [rulesWasShown, setRulesWasShown] = useState(rulesShown);
   if (rulesShown !== rulesWasShown) {
     setRulesWasShown(rulesShown);
@@ -286,9 +288,8 @@ function App({
   const [exclusionRequest, setExclusionRequest] = useState<ExclusionRequest | null>(null);
   const [undoNotice, setUndoNotice] = useState<UndoNotice | null>(null);
   const [caseRefreshVersion, setCaseRefreshVersion] = useState(0);
-  // The rules the case leaves out of its scores, and their dialog.
+  // The rules the case leaves out of its scores.
   const mutedReasons = useMutedReasons();
-  const [mutedRulesOpen, setMutedRulesOpen] = useState(false);
   const [importWarningDismissed, setImportWarningDismissed] = useState(false);
   const [ingestionWarningDismissed, setIngestionWarningDismissed] = useState(false);
   const [mcpInfo, setMCPInfo] = useState<MCPInfo | undefined>();
@@ -760,6 +761,14 @@ function App({
     setShownRule({ kind: rule.kind, name: rule.name });
     setViewMode('rules');
   }, [requestHistoryEntry]);
+  // Muted rules in the status bar: the Rules view with the muted rules
+  // alone, at the first of them.
+  const openMutedRules = useCallback(() => {
+    requestHistoryEntry();
+    setShownRule(null);
+    setMutedRulesRequest((request) => request + 1);
+    setViewMode('rules');
+  }, [requestHistoryEntry]);
   // A section of a system is a place an analyst returns to with Back.
   const showSystemSection = useCallback((section: string) => {
     requestHistoryEntry();
@@ -958,10 +967,10 @@ function App({
         await setMutedPaused(paused);
         afterChange();
       },
-      openList: () => setMutedRulesOpen(true),
+      openList: openMutedRules,
       showRule: openRule,
     };
-  }, [caseHosts, findMuted, inspectedEventId, muteReason, mutedList, mutedPaused, openRule, refreshAnnotatedEvent, setMutedPaused, unmuteReason]);
+  }, [caseHosts, findMuted, inspectedEventId, muteReason, mutedList, mutedPaused, openMutedRules, openRule, refreshAnnotatedEvent, setMutedPaused, unmuteReason]);
 
   const handleToggleBookmark = useCallback(async () => {
     const change = await toggleBookmark().catch((error: unknown) => {
@@ -1892,7 +1901,7 @@ function App({
     onClearAllTags: () => void handleClearAllTags(),
     onDismissUndo: () => setUndoNotice(null),
     mutedRules: { count: mutedReasons.reasons.length, paused: mutedReasons.paused },
-    onOpenMutedRules: () => setMutedRulesOpen(true),
+    onOpenMutedRules: openMutedRules,
   };
 
   const detailsShown = timelineShown || caseShown || systemShown || rulesShown;
@@ -2007,6 +2016,7 @@ function App({
         host={ruleHost}
         onHostChange={showRuleHost}
         visit={rulesVisit}
+        mutedOnlyRequest={mutedRulesRequest}
         scoreRevision={mutedReasons.revision}
         selectedEventId={showDetailPanel ? selectedEvent?.event_id ?? null : null}
         onSelectEvent={selectEvent}
@@ -2031,12 +2041,6 @@ function App({
   return (
     <MutedReasonsContext.Provider value={mutedReasonsControl}>
     <PageShell currentView={viewMode} {...shellProps}>
-      <MutedRulesDialog
-        opened={mutedRulesOpen}
-        onClose={() => setMutedRulesOpen(false)}
-        control={mutedReasonsControl}
-        revision={mutedReasons.revision}
-      />
       {notice ? (
         <RoleAlert
           key={notice.id}

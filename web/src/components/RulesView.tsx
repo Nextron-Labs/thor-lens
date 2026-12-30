@@ -1,4 +1,4 @@
-import { Badge, Box, Button, Chip, Group, Select, Text, TextInput } from '@mantine/core';
+import { Badge, Box, Button, Chip, Group, Select, Switch, Text, TextInput } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { IconSearch, IconVolumeOff } from '@tabler/icons-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -28,11 +28,13 @@ export function RulesView({
   host,
   onHostChange,
   visit = 0,
+  mutedOnlyRequest = 0,
   scoreRevision = 0,
   selectedEventId = null,
   onSelectEvent,
 }: {
-  // The chosen rule; null for the one that matched most objects here.
+  // The chosen rule; null for the first the list shows, the one that
+  // matched most objects here unless the list is narrowed.
   rule: RuleRef | null;
   onRuleChange: (rule: RuleRef | null) => void;
   // The host the view is narrowed to, as the address names it; null for
@@ -42,6 +44,9 @@ export function RulesView({
   // Counts how often the view was opened: each visit lists the rules again,
   // since a receiver adds scans to an open case.
   visit?: number;
+  // Counts the requests to show the muted rules alone (Muted rules in the
+  // status bar): each one keeps the muted rules and clears the other filters.
+  mutedOnlyRequest?: number;
   // Counts the changes of the case's muted rules: the scores changed.
   scoreRevision?: number;
   // The event whose details are shown, to mark its object.
@@ -54,6 +59,15 @@ export function RulesView({
   const [kind, setKind] = useState<string | null>(null);
   const [mutedOnly, setMutedOnly] = useState(false);
   const [order, setOrder] = useState<RuleOrder>('objects');
+  const [seenMutedRequest, setSeenMutedRequest] = useState(0);
+  if (mutedOnlyRequest !== seenMutedRequest) {
+    setSeenMutedRequest(mutedOnlyRequest);
+    if (mutedOnlyRequest > 0) {
+      setMutedOnly(true);
+      setText('');
+      setKind(null);
+    }
+  }
   const narrow = useMediaQuery('(max-width: 62em)') ?? false;
   const shownHost = hostKey(host);
 
@@ -79,10 +93,11 @@ export function RulesView({
     () => shownRules(rules, { text, kind, mutedOnly }, order),
     [kind, mutedOnly, order, rules, text],
   );
-  // Without a chosen rule the view shows the noisiest one, as the server
-  // lists them.
-  const noisiest = rules[0]?.objects ? { kind: rules[0].kind, name: rules[0].name } : null;
-  const shownRule = rule ?? noisiest;
+  // Without a chosen rule the view shows the first the list shows: the
+  // noisiest, or the first muted one while Muted only is on.
+  const first = shown[0] ? { kind: shown[0].kind, name: shown[0].name } : null;
+  const shownRule = rule ?? first;
+  const mutedCount = useMemo(() => rules.filter(isMuted).length, [rules]);
   const chosen = shownRule ? rules.find((candidate) => sameRule(candidate, shownRule)) ?? null : null;
   // The hosts of the whole case, also while one is shown.
   const hosts = useMemo(() => listed?.hosts ?? [], [listed]);
@@ -127,6 +142,18 @@ export function RulesView({
       <Text size="sm" c="dimmed" p="md">
         {shownHost ? 'No rule gave an object of this host a score.' : 'No rule gave an object of this case a score.'}
       </Text>
+    );
+  } else if (mutedOnly && mutedCount === 0) {
+    list = (
+      <Box p="md">
+        <Text size="sm" fw={600}>No rule is muted in this case.</Text>
+        <Text size="xs" c="dimmed" mt={4}>
+          Choose a rule to see its objects and what muting it would do, in the whole case or on one host.
+        </Text>
+        <Button size="compact-xs" variant="default" mt="xs" onClick={() => setMutedOnly(false)}>
+          Show every rule
+        </Button>
+      </Box>
     );
   } else if (shown.length === 0) {
     list = (
@@ -193,7 +220,21 @@ export function RulesView({
     });
   }
 
-  const paused = listed?.paused ?? control?.paused ?? false;
+  const paused = control?.paused ?? listed?.paused ?? false;
+  const [pausing, setPausing] = useState(false);
+  const [pauseFailure, setPauseFailure] = useState<string | null>(null);
+  const changePaused = async (next: boolean) => {
+    if (!control) return;
+    setPausing(true);
+    setPauseFailure(null);
+    try {
+      await control.setPaused(next);
+    } catch (error) {
+      setPauseFailure(error instanceof Error ? error.message : 'The muted rules could not be paused');
+    } finally {
+      setPausing(false);
+    }
+  };
   return (
     <Box className="rules-view">
       <Group className="system-view-bar" gap="sm" wrap="wrap" {...tourAnchor('rules-tools')}>
@@ -214,16 +255,26 @@ export function RulesView({
         {listed ? (
           <Text size="xs" c="dimmed" aria-live="polite">
             {formatCount(rules.filter((entry) => entry.objects > 0).length)} rules matched{' '}
-            {formatCount(listed.objects)} objects{shownHost ? ` on ${hostName}` : ''};{' '}
-            {formatCount(listed.scored)} of them have a score{listed.truncated ? '. The list holds the rules with most objects.' : '.'}
+            {formatCount(listed.objects)} objects{shownHost ? ` on ${hostName}` : ''}.
+            {listed.objects > listed.scored
+              ? ` ${formatCount(listed.objects - listed.scored)} of them have no score with the muted rules left out.`
+              : ''}
+            {listed.truncated ? ' The list holds the rules with most objects.' : ''}
           </Text>
         ) : null}
-        {paused && control ? (
-          <Group gap={6} ml="auto" wrap="nowrap">
-            <Badge size="sm" variant="light" color="gray" tt="none">Muted rules paused</Badge>
-            <Button size="compact-xs" variant="default" onClick={() => void control.setPaused(false)}>
-              Apply them again
-            </Button>
+        {control && (control.reasons.length > 0 || paused) ? (
+          <Group gap={8} ml="auto" wrap="nowrap">
+            {pauseFailure ? <Text size="xs" c="red" role="alert">{pauseFailure}</Text> : null}
+            <Switch
+              size="xs"
+              label="Apply the muted rules"
+              checked={!paused}
+              disabled={pausing}
+              title={paused
+                ? 'Off: every view shows THOR’s own scores, and the list of muted rules is kept.'
+                : 'Switch off to see THOR’s own scores in every view; the list of muted rules is kept.'}
+              onChange={(change) => void changePaused(!change.currentTarget.checked)}
+            />
           </Group>
         ) : null}
       </Group>
@@ -265,8 +316,8 @@ export function RulesView({
               />
             </Group>
             <Group gap={6} justify="space-between" wrap="nowrap">
-              <Chip size="xs" checked={mutedOnly} onChange={setMutedOnly} disabled={!listed}>
-                Muted only
+              <Chip size="xs" checked={mutedOnly} onChange={setMutedOnly} disabled={!listed} aria-label="Muted only">
+                Muted only{mutedCount > 0 ? ` · ${formatCount(mutedCount)}` : ''}
               </Chip>
               {listed && filtering ? (
                 <Text size="xs" c="dimmed">{formatCount(shown.length)} of {formatCount(rules.length)}</Text>

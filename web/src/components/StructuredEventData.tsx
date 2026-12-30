@@ -1047,8 +1047,14 @@ function ReasonMute({ identity, host }: { identity: ReasonIdentity | null; host?
             Unmute
           </Button>
           {showRule}
-          <Button size="compact-xs" variant="subtle" color="gray" onClick={control.openList}>
-            Muted rules…
+          <Button
+            size="compact-xs"
+            variant="subtle"
+            color="gray"
+            title="Every muted rule of the case, in the Rules view"
+            onClick={control.openList}
+          >
+            Muted rules
           </Button>
         </Group>
       ) : (

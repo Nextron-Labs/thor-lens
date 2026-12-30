@@ -28,6 +28,8 @@ let onRuleChange: ReturnType<typeof vi.fn<(rule: RuleRef | null) => void>>;
 let onHostChange: ReturnType<typeof vi.fn<(host: string | null) => void>>;
 let mute: ReturnType<typeof vi.fn<(rule: RuleRef, host?: string) => Promise<void>>>;
 let unmute: ReturnType<typeof vi.fn<(reason: MutedReason) => Promise<void>>>;
+let setPaused: ReturnType<typeof vi.fn<(paused: boolean) => Promise<void>>>;
+let paused: boolean;
 
 function detail(rule: RuleRef, muteHost: string): RuleDetail {
   const onHost = muteHost === 'rune';
@@ -61,21 +63,28 @@ function detail(rule: RuleRef, muteHost: string): RuleDetail {
 function control(): MutedReasonsControl {
   return {
     reasons: muted,
-    paused: false,
+    paused,
     hosts: hosts.map((host) => host.host),
     find: (identity, host) => findMutedReason(muted, identity, host),
     mute,
     unmute,
-    setPaused: vi.fn(async () => {}),
+    setPaused,
     openList: () => {},
   };
 }
 
-function view(rule: RuleRef | null = null, host: string | null = null) {
+function view(rule: RuleRef | null = null, host: string | null = null, mutedOnlyRequest = 0) {
   return (
     <MantineProvider theme={theme} defaultColorScheme="dark">
       <MutedReasonsContext.Provider value={control()}>
-        <RulesView rule={rule} onRuleChange={onRuleChange} host={host} onHostChange={onHostChange} onSelectEvent={() => {}} />
+        <RulesView
+          rule={rule}
+          onRuleChange={onRuleChange}
+          host={host}
+          onHostChange={onHostChange}
+          mutedOnlyRequest={mutedOnlyRequest}
+          onSelectEvent={() => {}}
+        />
       </MutedReasonsContext.Provider>
     </MantineProvider>
   );
@@ -112,12 +121,14 @@ beforeEach(() => {
   onHostChange = vi.fn<(host: string | null) => void>();
   mute = vi.fn<(rule: RuleRef, host?: string) => Promise<void>>(async () => {});
   unmute = vi.fn<(reason: MutedReason) => Promise<void>>(async () => {});
+  setPaused = vi.fn<(paused: boolean) => Promise<void>>(async () => {});
+  paused = false;
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), window.location.origin);
     requests.push(`${url.pathname}${url.search}`);
     const rule = { kind: url.searchParams.get('kind') ?? '', name: url.searchParams.get('name') ?? '' };
     if (url.pathname === '/api/rules') {
-      return json({ rules: [WINSXS, PESIEVE].map((each) => ({ ...each, muted: muted.filter((entry) => entry.name === each.name) })), truncated: false, objects: 2016, scored: 2016, hosts, paused: false });
+      return json({ rules: [WINSXS, PESIEVE].map((each) => ({ ...each, muted: muted.filter((entry) => entry.name === each.name) })), truncated: false, objects: 2016, scored: muted.length > 0 ? 1998 : 2016, hosts, paused });
     }
     if (url.pathname === '/api/rules/detail') return json(detail(rule, url.searchParams.get('mute_host') ?? ''));
     if (url.pathname === '/api/rules/objects') {
@@ -196,11 +207,41 @@ describe('RulesView', () => {
     render(view());
     const list = await screen.findByRole('navigation', { name: 'Rules' });
     await waitFor(() => expect(within(list).getAllByRole('button')).toHaveLength(2));
-    fireEvent.click(screen.getByText('Muted only'));
+    fireEvent.click(screen.getByText('Muted only · 1'));
     await waitFor(() => expect(within(list).getAllByRole('button').map((button) => button.textContent))
       .toEqual([expect.stringContaining(PESIEVE.name)]));
-    fireEvent.click(screen.getByText('Muted only'));
+    fireEvent.click(screen.getByText('Muted only · 1'));
     fireEvent.change(screen.getByRole('textbox', { name: 'Filter rules' }), { target: { value: 'nothing like it' } });
     expect(await screen.findByText('No rule matches.')).toBeTruthy();
+  });
+
+  it('shows the muted rules alone on request, at the first of them, and pauses them', async () => {
+    muted = [{ id: 4, kind: PESIEVE.kind, name: PESIEVE.name, created_at: '2026-12-30T10:00:00Z' }];
+    const { rerender } = render(view());
+    const list = await screen.findByRole('navigation', { name: 'Rules' });
+    await waitFor(() => expect(within(list).getAllByRole('button')).toHaveLength(2));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Filter rules' }), { target: { value: 'winsxs' } });
+
+    // Muted rules in the status bar: the filters give way to the muted rules.
+    rerender(view(null, null, 1));
+    await waitFor(() => expect(within(list).getAllByRole('button').map((button) => button.getAttribute('data-rule-key')))
+      .toEqual([`Internal Heuristic\u001f${PESIEVE.name}`]));
+    expect(within(list).getAllByRole('button')[0].getAttribute('aria-current')).toBe('page');
+    expect((screen.getByRole('textbox', { name: 'Filter rules' }) as HTMLInputElement).value).toBe('');
+    expect(await screen.findByText('Muted in the whole case')).toBeTruthy();
+    expect(screen.getByText(/18 of them have no score with the muted rules left out\./)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Apply the muted rules' }));
+    await waitFor(() => expect(setPaused).toHaveBeenCalledWith(true));
+  });
+
+  it('says that no rule is muted when the muted rules are asked for', async () => {
+    render(view(null, null, 1));
+    expect(await screen.findByText('No rule is muted in this case.')).toBeTruthy();
+    // Nothing to pause.
+    expect(screen.queryByRole('switch', { name: 'Apply the muted rules' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show every rule' }));
+    const list = screen.getByRole('navigation', { name: 'Rules' });
+    await waitFor(() => expect(within(list).getAllByRole('button').filter((button) => button.hasAttribute('data-rule-key'))).toHaveLength(2));
   });
 });
