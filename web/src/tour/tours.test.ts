@@ -13,7 +13,7 @@ const placed = new Set(
 );
 
 const ALL_STEPS = [FRAME_STEPS.first, ...TOURS.flatMap((tour) => tour.steps), FRAME_STEPS.last];
-const VIEWS: TourView[] = ['start', 'timeline', 'case', 'system', 'agents', 'operations'];
+const VIEWS: TourView[] = ['start', 'timeline', 'case', 'system', 'rules', 'agents', 'operations'];
 
 const words = (text: string) => text.split(/\s+/).filter(Boolean).length;
 
@@ -40,6 +40,7 @@ describe('the guided tours', () => {
   it('show the tour of a view before the tours of its parts', () => {
     expect(toursOfView('timeline').map((tour) => tour.id)).toEqual(['timeline', 'details', 'muted-rules']);
     expect(toursOfView('system').map((tour) => tour.id)).toEqual(['system', 'details', 'muted-rules']);
+    expect(toursOfView('rules').map((tour) => tour.id)).toEqual(['rules', 'details', 'muted-rules']);
     expect(toursOfView('operations').map((tour) => tour.id)).toEqual(['operations', 'live']);
     expect(toursOfView('start').map((tour) => tour.id)).toEqual(['start']);
   });

@@ -259,6 +259,7 @@ var annotationMigrations = []func(*sql.Tx) error{
 	migrateExclusionOriginAndCommentDeletion, // to version 3
 	migrateTagMerges,                         // to version 4
 	migrateMutedReasons,                      // to version 5
+	migrateMutedReasonHosts,                  // to version 6
 }
 
 // oldestReadableAnnotationVersion is the oldest schema version this build
@@ -272,7 +273,9 @@ var annotationMigrations = []func(*sql.Tx) error{
 // such a database can hold. Version 4 adds the tag_merges table, which only a
 // tag merge and its Undo use, and SQLite refuses both on such a database.
 // Version 5 adds the muted reasons and the case settings; a read of them
-// checks schemaAtLeast(5), and an older database has neither.
+// checks schemaAtLeast(5), and an older database has neither. Version 6 gives
+// a muted reason a host; a read of it checks schemaAtLeast(6) and, on a
+// version 5 database, reads every reason as muted in the whole case.
 //
 // A build older than a database's version refuses it
 // (annotationSchemaTooNewError) instead of writing to it.

@@ -92,24 +92,26 @@ func (h *APIHandler) changeMutedReasons(w http.ResponseWriter, r *http.Request, 
 	writeJSON(w, listed)
 }
 
-// HandleAddMutedReason mutes a reason: the events that carry it keep it, and
-// it no longer counts towards their score.
+// HandleAddMutedReason mutes a reason in the whole case, or with a host on
+// that host: the events that carry it keep it, and it no longer counts
+// towards their score.
 func (h *APIHandler) HandleAddMutedReason(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Kind string `json:"kind"`
 		Name string `json:"name"`
+		Host string `json:"host"`
 	}
 	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeBodyError(w, err, "Invalid request body")
 		return
 	}
-	kind, name, err := storage.NormalizeMutedReason(req.Kind, req.Name)
+	kind, name, host, err := storage.NormalizeMutedReason(req.Kind, req.Name, req.Host)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	h.changeMutedReasons(w, r, func() (int, string, error) {
-		_, _, err := h.annotations.AddMutedReason(kind, name)
+		_, _, err := h.annotations.AddMutedReason(kind, name, host)
 		return 0, "", err
 	})
 }
@@ -190,7 +192,9 @@ func (h *APIHandler) HandleReasonRules(w http.ResponseWriter, r *http.Request) {
 	}
 	mutedIDs := make(map[string]int64, len(muted))
 	for _, reason := range muted {
-		mutedIDs[storage.ReasonKey(reason.Kind, reason.Name)] = reason.ID
+		if reason.Host == "" {
+			mutedIDs[storage.ReasonKey(reason.Kind, reason.Name)] = reason.ID
+		}
 	}
 	response := &reasonRulesResponse{
 		Rules:             make([]reasonRuleDTO, 0, min(len(listed.Rules), maxListedReasonRules)),

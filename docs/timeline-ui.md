@@ -76,16 +76,17 @@ of the step (`2 of 6`), **Back** and **Next**.
 |------|--------|--------------------|
 | **Start page** | On the start page | The tasks, the network receiver of a service, the area that takes a log, the mode, the status bar |
 | **Timeline** | In the Timeline | The histogram, the filters, the evidence table, the bar of keyboard shortcuts |
-| **Evidence details** | When the details of an event open, in the Timeline, the Case view or the System view | The **Related** row with **System** and **Investigate**, the tabs, the tag, bookmark and verdict controls |
-| **Muted rules** | When a finding is shown for the first time, in the **Reasons** tab of the details | **Mute this rule** on the finding, then **Muted rules** in the status bar |
+| **Evidence details** | When the details of an event open, in the Timeline, the Case view, the System view or the Rules view | The **Related** row with **System** and **Investigate**, the tabs, the tag, bookmark and verdict controls |
+| **Muted rules** | When a finding is shown for the first time, in the **Reasons** tab of the details | **Mute this rule** and **Rules view** on the finding, then **Muted rules** in the status bar |
 | **Case** | In the Case view | The lanes, the lane's search and filters, the layout and **Export** |
 | **System** | In the System view | The system, the trees and lists, the filter with **Min score**, the entries |
+| **Rules** | In the Rules view | The list of rules, the chosen rule, what a mute would do, the tabs, the host |
 | **Agents** | In Agents | The run lists and **Scenarios**, **Configure LLM**, **Start Agent** |
 | **Operations** | In Operations | The sections, where to connect, the figures of the case |
 | **Live view** | When the Live view of Operations opens | The hosts around the service, **Details** and **Names only**, the legend |
 
 The first tour in a case starts with a step on the toolbar, which names the
-five views and the case menu, and ends with a step on the status bar, which
+six views and the case menu, and ends with a step on the status bar, which
 names **Muted rules** and **Tour**. The tours after it leave these two steps
 out.
 
@@ -116,7 +117,7 @@ A tour takes nothing away from the interface:
 **Tour**, at the right end of the status bar, shows the tour of the open view
 again from its first step, whether it was seen or not. It includes the two
 steps on the window, the step on **Muted rules** in the Timeline, the Case
-view and the System view, and the steps of the evidence details, of a finding
+view, the System view and the Rules view, and the steps of the evidence details, of a finding
 or of the Live view while they are open.
 
 From the keyboard: a tour that opens takes the focus to **Next**, unless the
@@ -134,8 +135,8 @@ storage cannot remember a tour, so no tour starts by itself there; **Tour**
 still shows one. When a later version changes a section so much that its tour
 is worth seeing again, that one tour is shown once more.
 
-The dialogs have no tour: **Muted rules**, the settings, **Investigate this
-event** and the others say what they do in their first lines. The tours are
+The dialogs have no tour: the settings, **Investigate this event** and the
+others say what they do in their first lines. The tours are
 data in `web/src/tour/tours.ts`: a step names the place it points at, its
 title and its text, and an element of the interface takes that place with
 `tourAnchor('<place>')`.
@@ -278,7 +279,7 @@ an MCP client or an agent run while Agents is not open, wait for the refresh
 button.
 
 The page's address holds the open case, the view, the event whose details are
-shown, the System view's section and system (`&section=files&system=…`), the Case view's lane, the section of Operations, and the Timeline's
+shown, the System view's section and system (`&section=files&system=…`), the Rules view's rule and host (`&rule_kind=Sigma%20Rule&rule=…&rule_host=…`), the Case view's lane, the section of Operations, and the Timeline's
 filters: the search text, the
 minimum score, the time range and **Show full case**, object types, hosts, tags,
 time kinds and bases, record roles, annotation authors and scan states, for
@@ -769,22 +770,19 @@ its summary, for example "PE-Sieve found process with implanted section".
 
 **To mute a rule**, open an event that carries it and choose **Mute this
 rule** on the finding in the **Reasons** tab; **Unmute** there lets it count
-again. Or open the list: **Muted rules** in the status bar at the bottom of
-the window, under the same icon as **Mute this rule**. The item is there in
-every view of a case, also while no rule is muted (**Muted rules: none**),
-and says how many rules are muted. The list shows
+again. In a case of several hosts, **Mute this rule** asks where: **In the
+whole case** or **Only on** the event's host. A rule muted on one host keeps
+its score on the others. The [Rules](#rules) view says before a mute what it
+would do, and **Rules view** on the finding opens it at that rule.
 
-- the muted rules, each with the objects and rows it reaches and **Unmute**,
-  and how many of the objects THOR scored have no score now, with the
-  highest score left out;
-- **Rules of this case**: every rule and heuristic that gave an event a
-  score, the one that reaches most objects first, with its rows, its highest
-  score and, in a case of several hosts, its hosts. This is where the noise
-  of a case shows: in an audit trail of one Windows host two Sigma rules
-  with the score 50 gave about 2,300 of the 3,600 scored objects. **Mute**
-  takes a rule out of the scores at once;
-- **Apply the muted rules**: switched off, every view shows THOR's own
-  scores again and the list is kept.
+**Muted rules** in the status bar at the bottom of the window, under the same
+icon as **Mute this rule**, says how many rules are muted. The item is there
+in every view of a case, also while no rule is muted (**Muted rules: none**).
+A click opens the [Rules](#rules) view with **Muted only** on and the first
+muted rule chosen; **Muted rules** in the **Reasons** tab does the same. There
+each muted rule shows where it is muted and has **Unmute**, and **Apply the
+muted rules** in the bar above the list, switched off, shows THOR's own scores
+in every view again while the list is kept.
 
 The list belongs to the case and is kept with its annotations. The views of
 this window read their scores again after a change; another window shows the
@@ -800,6 +798,63 @@ one of them is muted.
 Muted rules differ from the saved [exclusions](#filters): an exclusion hides
 every row that contains a text, with whatever else THOR found on it, and only
 in the Timeline and the Case view.
+
+## Rules
+
+The **Rules** view shows the case from the side of THOR's rules: not the
+objects and what matched them, but each rule and what it matched. This is
+where the noise of a case shows, and where a noisy rule is
+[muted](#muted-rules) knowing what that does.
+
+On the left is every rule and heuristic that gave an object a score, the one
+that matched most objects first, with its score and its number of objects.
+An object is an object on one host: a file that THOR logged three times is
+one object, the same path on two hosts two. **Filter rules** finds a rule by
+name or kind; the kind, the order (most objects, highest score, most objects
+it alone matched, name) and **Muted only** narrow the list. The view opens
+on the rule with most objects.
+
+On the right is the chosen rule:
+
+- its kind, its score, its objects and rows, its hosts, how many of its
+  objects no other rule with a score matched (**alone on 99 %**) and when
+  they were seen; then its objects by THOR's score: Alerts, Warnings,
+  Notices, Info and Low. A rule that alone matched many objects of one
+  folder is often noise; one that matched a few objects with other rules
+  rarely is.
+- **Mute in the whole case**, with what that would do: how many objects
+  would lose their score, how many keep one because another rule matched
+  them or because their score comes from more than their reasons, and how
+  many get a lower one. A warning names the Alerts and Warnings that would
+  lose their score. In a case of several hosts, **One host** and a host
+  mute the rule there alone, and the line says what that would do on that
+  host. A muted rule shows **Unmute** for each of its entries.
+- **Objects**: one row per object, THOR's highest score first, with its score
+  now (THOR's struck through beside it where a mute changed it), host, type,
+  rows, the other rules that matched it and when it was last seen. The
+  headings sort. A row opens the row with THOR's highest score of that
+  object in the evidence details.
+- **Where**: the folders of its objects, grouped as deep as most of them
+  stay together (all of `C:\Windows\WinSxS\<component>` is one folder),
+  Windows paths without regard to case; the objects without a path by type;
+  its hosts, each of which narrows the view to that host; its types of
+  object.
+- **Also matched**: the other rules that matched its objects, with the number
+  of objects they share; a click shows that rule.
+- **About the rule**: what THOR's log says about it, such as its
+  description, author, date, references, tags and known false positives.
+
+In a case of several hosts, the host above the list narrows the whole view
+to one host: its rules, their objects and every count. The counts are made on
+THOR's scores, so a muted rule keeps its place; **Muted only** finds the
+muted ones and counts them. **Apply the muted rules** in the bar above the
+list is there while a rule is muted: switched off, every view shows THOR's own
+scores and the list is kept.
+
+The view reads the case once after an import or a receiver publication
+(about two seconds for 80,000 scored rows) and is quick after that; a mute
+does not read it again. The address holds the rule and the host, so a link
+opens the view at the same rule.
 
 ## System
 

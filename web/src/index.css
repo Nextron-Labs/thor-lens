@@ -855,6 +855,313 @@ button.process-view-open:disabled.system-tree-unlogged {
   padding: 0;
 }
 
+/* The Rules view: the rules on the left, the chosen one beside them. */
+.rules-view {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  background: var(--mantine-color-dark-7);
+}
+
+.rules-view-main {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+}
+
+.rules-nav {
+  display: flex;
+  width: 320px;
+  flex: none;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--mantine-color-dark-5);
+  background: var(--mantine-color-dark-8);
+}
+
+.rules-nav--narrow {
+  width: 250px;
+}
+
+.rules-nav-tools {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-bottom: 1px solid var(--mantine-color-dark-5);
+}
+
+.rules-nav-list {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  padding: 2px 0 10px;
+}
+
+.rules-item {
+  display: flex;
+  width: 100%;
+  min-height: 36px;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 10px 3px 8px;
+  border: 0;
+  background: none;
+  color: var(--mantine-color-text);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
+.rules-item:hover,
+.rules-item:focus-visible {
+  background: var(--mantine-color-dark-6);
+}
+
+.rules-item[aria-current='page'] {
+  background: color-mix(in srgb, var(--mantine-color-forensicBlue-9) 26%, transparent);
+  box-shadow: inset 2px 0 0 var(--mantine-color-forensicBlue-5);
+}
+
+.rules-item-score {
+  display: inline-flex;
+  width: 30px;
+  flex: none;
+  justify-content: center;
+}
+
+.rules-item-text {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+.rules-item-name {
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rules-item[aria-current='page'] .rules-item-name {
+  font-weight: 700;
+}
+
+.rules-item-meta {
+  overflow: hidden;
+  color: var(--mantine-color-dimmed);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rules-item-muted {
+  flex: none;
+  color: var(--mantine-color-dimmed);
+}
+
+.rules-item-count {
+  flex: none;
+  color: var(--mantine-color-dimmed);
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 11px;
+}
+
+.rules-panel {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+.rules-panel-head {
+  flex: none;
+  padding: 10px 12px 8px;
+  border-bottom: 1px solid var(--mantine-color-dark-5);
+}
+
+.rules-panel-title {
+  overflow-wrap: anywhere;
+}
+
+.rules-band {
+  background: var(--mantine-color-dark-6);
+  color: var(--mantine-color-text);
+  font-weight: 500;
+}
+
+.rules-band-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.rules-mute {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--mantine-color-dark-6);
+}
+
+.rules-tabs {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+.rules-tab-panel {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+.rules-panel-scroll {
+  min-height: 0;
+  flex: 1;
+}
+
+.rules-section-title {
+  margin-bottom: 4px;
+  color: var(--mantine-color-dimmed);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+/* A count with a bar of its share: a folder, a host, another rule. */
+.rules-count {
+  display: grid;
+  width: 100%;
+  min-height: 22px;
+  align-items: center;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr) 120px 64px;
+  padding: 1px 6px;
+  border: 0;
+  background: none;
+  color: var(--mantine-color-text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+}
+
+.rules-count--link {
+  cursor: pointer;
+}
+
+.rules-count--link:hover,
+.rules-count--link:focus-visible {
+  background: var(--mantine-color-dark-6);
+}
+
+.rules-count-label {
+  overflow: hidden;
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rules-count-bar {
+  display: block;
+  height: 6px;
+  border-radius: 1px;
+  background: var(--mantine-color-dark-6);
+}
+
+.rules-count-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 1px;
+  background: var(--mantine-color-dark-2);
+}
+
+.rules-count-value {
+  color: var(--mantine-color-dimmed);
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 11px;
+  text-align: right;
+}
+
+/* A rule of the overview. */
+.rules-related {
+  display: grid;
+  width: 100%;
+  min-height: 24px;
+  align-items: center;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr) auto 64px;
+  padding: 2px 6px;
+  border: 0;
+  background: none;
+  color: var(--mantine-color-text);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+}
+
+.rules-related:hover,
+.rules-related:focus-visible {
+  background: var(--mantine-color-dark-6);
+}
+
+.rules-related-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rules-related-meta {
+  color: var(--mantine-color-dimmed);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.rules-related-count {
+  color: var(--mantine-color-dimmed);
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 11px;
+  text-align: right;
+}
+
+.rules-about-grid {
+  display: grid;
+  gap: 2px 14px;
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+
+.rules-reference {
+  overflow-wrap: anywhere;
+}
+
+.rules-object-score {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* THOR's score beside the score now, where a muted rule changed it. */
+.rules-thor-score {
+  color: var(--mantine-color-dimmed);
+  font-size: 10px;
+  text-decoration: line-through;
+}
+
+.rules-no-score {
+  color: var(--mantine-color-dimmed);
+  font-size: 10px;
+}
+
 /* A tree of a system: a toolbar and the tree as a table. */
 .process-view {
   display: flex;

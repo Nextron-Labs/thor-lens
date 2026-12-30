@@ -14,14 +14,16 @@ import {
 import {
   IconActivity,
   IconArrowsExchange,
-  IconDeviceDesktopSearch,
   IconBriefcase,
   IconChevronDown,
+  IconDeviceDesktopSearch,
   IconFolderOff,
   IconListSearch,
   IconRobot,
   IconSettings,
+  IconZoomCode,
 } from '@tabler/icons-react';
+import type { ViewMode } from '../App';
 import type { CaseMeta, MCPInfo } from '../api/types';
 import type { OperatingMode } from '../utils/operatingMode';
 import { useOperatingMode } from '../utils/operatingModeContext';
@@ -37,6 +39,7 @@ const VIEWS = [
   { view: 'timeline', label: 'Timeline', Icon: IconListSearch },
   { view: 'case', label: 'Case', Icon: IconBriefcase },
   { view: 'system', label: 'System', Icon: IconDeviceDesktopSearch },
+  { view: 'rules', label: 'Rules', Icon: IconZoomCode },
   { view: 'agents', label: 'Agents', Icon: IconRobot },
   { view: 'operations', label: 'Operations', Icon: IconActivity },
 ] as const;
@@ -51,13 +54,14 @@ interface HeaderProps {
   onNavigateTimeline: () => void;
   onNavigateCase: () => void;
   onNavigateSystem: () => void;
+  onNavigateRules: () => void;
   onNavigateAgents: () => void;
   onNavigateOperations: () => void;
   onRefreshServiceState?: () => Promise<void>;
   onCloseCase: (caseActivationID: string) => Promise<void>;
   // Closes the case with this activation ID and opens the named case.
   onSwitchCase: (caseActivationID: string, caseName: string) => Promise<void>;
-  currentView?: 'timeline' | 'case' | 'system' | 'agents' | 'operations';
+  currentView?: ViewMode;
 }
 
 export function Header({
@@ -68,6 +72,7 @@ export function Header({
   onNavigateTimeline,
   onNavigateCase,
   onNavigateSystem,
+  onNavigateRules,
   onNavigateAgents,
   onNavigateOperations,
   onRefreshServiceState,
@@ -90,6 +95,7 @@ export function Header({
     timeline: onNavigateTimeline,
     case: onNavigateCase,
     system: onNavigateSystem,
+    rules: onNavigateRules,
     agents: onNavigateAgents,
     operations: onNavigateOperations,
   };

@@ -7,6 +7,7 @@ import {
   Button,
   Group,
   Loader,
+  Menu,
   Stack,
   Text,
   ThemeIcon,
@@ -17,6 +18,7 @@ import {
   IconAlertTriangle,
   IconArrowRight,
   IconCheck,
+  IconChevronDown,
   IconChevronRight,
   IconCopy,
   IconExternalLink,
@@ -25,6 +27,7 @@ import {
   IconListDetails,
   IconLink,
   IconVolumeOff,
+  IconZoomCode,
 } from '@tabler/icons-react';
 import type { ReferenceTargetMatch } from '../api/types';
 import { useReferenceResolution } from '../hooks/useReferenceResolution';
@@ -991,15 +994,16 @@ function descriptionFromSummary(
   return undefined;
 }
 
-// Mutes the rule of a reason for the whole case, or lets it count again. A
-// muted rule stays on every event that carries it; its score no longer
-// counts. Without the case's list (MutedReasonsContext) there is no control.
-function ReasonMute({ identity }: { identity: ReasonIdentity | null }) {
+// Mutes the rule of a reason for the whole case or, in a case of several
+// hosts, for the event's host alone; or lets it count again. A muted rule
+// stays on every event that carries it; its score no longer counts. Without
+// the case's list (MutedReasonsContext) there is no control.
+function ReasonMute({ identity, host }: { identity: ReasonIdentity | null; host?: string }) {
   const control = useMutedReasonsControl();
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   if (!control || !identity) return null;
-  const muted = control.find(identity);
+  const muted = control.find(identity, host);
   const run = async (change: () => Promise<void>) => {
     setBusy(true);
     setFailure(null);
@@ -1011,38 +1015,89 @@ function ReasonMute({ identity }: { identity: ReasonIdentity | null }) {
       setBusy(false);
     }
   };
+  const showRule = control.showRule ? (
+    <Button
+      size="compact-xs"
+      variant="subtle"
+      color="gray"
+      leftSection={<IconZoomCode size={13} />}
+      title="Every object this rule matched, and what muting it would do"
+      onClick={() => control.showRule?.(identity)}
+    >
+      Rules view
+    </Button>
+  ) : null;
+  // A choice of where to mute only where it makes a difference.
+  const onHost = Boolean(host?.trim()) && control.hosts.length > 1;
   return (
     <Box mt={6}>
       {muted ? (
         <Group gap={6} wrap="wrap" {...tourAnchor('reason-mute')}>
           <Badge size="xs" variant="light" color="gray" tt="none">
-            {control.paused ? 'Muted, paused' : 'Muted'}
+            {control.paused ? 'Muted, paused' : muted.host ? `Muted on ${muted.host}` : 'Muted'}
           </Badge>
           <Text size="xs" c="dimmed">
             {control.paused
               ? 'The list of muted rules is paused: this rule counts.'
-              : 'This rule does not count towards the scores of this case.'}
+              : muted.host
+                ? 'This rule does not count towards the scores of this host.'
+                : 'This rule does not count towards the scores of this case.'}
           </Text>
           <Button size="compact-xs" variant="subtle" color="gray" loading={busy} onClick={() => void run(() => control.unmute(muted))}>
             Unmute
           </Button>
-          <Button size="compact-xs" variant="subtle" color="gray" onClick={control.openList}>
-            Muted rules…
+          {showRule}
+          <Button
+            size="compact-xs"
+            variant="subtle"
+            color="gray"
+            title="Every muted rule of the case, in the Rules view"
+            onClick={control.openList}
+          >
+            Muted rules
           </Button>
         </Group>
       ) : (
-        <Button
-          size="compact-xs"
-          variant="subtle"
-          color="gray"
-          leftSection={<IconVolumeOff size={13} />}
-          title="Leave this rule out of the scores of the whole case. Every event keeps it, and no row disappears."
-          loading={busy}
-          onClick={() => void run(() => control.mute(identity))}
-          {...tourAnchor('reason-mute')}
-        >
-          Mute this rule
-        </Button>
+        <Group gap={6} wrap="wrap">
+          {onHost && host ? (
+            <Menu position="bottom-start" withinPortal>
+              <Menu.Target>
+                <Button
+                  size="compact-xs"
+                  variant="subtle"
+                  color="gray"
+                  leftSection={<IconVolumeOff size={13} />}
+                  rightSection={<IconChevronDown size={12} />}
+                  title="Leave this rule out of the scores. Every event keeps it, and no row disappears."
+                  loading={busy}
+                  {...tourAnchor('reason-mute')}
+                >
+                  Mute this rule
+                </Button>
+              </Menu.Target>
+              <Menu.Dropdown>
+                <Menu.Item onClick={() => void run(() => control.mute(identity))}>In the whole case</Menu.Item>
+                <Menu.Item onClick={() => void run(() => control.mute(identity, host.trim()))}>
+                  Only on {host.trim()}
+                </Menu.Item>
+              </Menu.Dropdown>
+            </Menu>
+          ) : (
+            <Button
+              size="compact-xs"
+              variant="subtle"
+              color="gray"
+              leftSection={<IconVolumeOff size={13} />}
+              title="Leave this rule out of the scores of the whole case. Every event keeps it, and no row disappears."
+              loading={busy}
+              onClick={() => void run(() => control.mute(identity))}
+              {...tourAnchor('reason-mute')}
+            >
+              Mute this rule
+            </Button>
+          )}
+          {showRule}
+        </Group>
       )}
       {failure ? <Text size="xs" c="red" role="alert" mt={4}>{failure}</Text> : null}
     </Box>
@@ -1052,14 +1107,17 @@ function ReasonMute({ identity }: { identity: ReasonIdentity | null }) {
 function ReasonCard({
   reason,
   index,
+  host,
 }: {
   reason: StructuredRecord;
   index: number;
+  // The event's host: a rule may be muted on it alone.
+  host?: string;
 }) {
   const identity = reasonIdentity(reason);
   const control = useMutedReasonsControl();
   // Muted and applied: the score of this reason does not count.
-  const silenced = Boolean(control && identity && !control.paused && control.find(identity));
+  const silenced = Boolean(control && identity && !control.paused && control.find(identity, host));
   const {
     scalars: reasonFields,
     values,
@@ -1147,7 +1205,7 @@ function ReasonCard({
           {scalarText(description)}
         </Text>
       ) : null}
-      <ReasonMute identity={identity} />
+      <ReasonMute identity={identity} host={host} />
     </EvidenceCard>
   );
 }
@@ -1158,7 +1216,7 @@ function listEntries(parsed: ParsedData): StructuredValue[] {
   return Array.isArray(parsed.value) ? parsed.value : [parsed.value];
 }
 
-export const ReasonsDetails = memo(function ReasonsDetails({ raw }: { raw: string | undefined }) {
+export const ReasonsDetails = memo(function ReasonsDetails({ raw, host }: { raw: string | undefined; host?: string }) {
   const parsed = useMemo(() => parseStructuredData(raw), [raw]);
   const entries = listEntries(parsed);
 
@@ -1184,7 +1242,7 @@ export const ReasonsDetails = memo(function ReasonsDetails({ raw }: { raw: strin
       />
       {entries.map((entry, index) =>
         isRecord(entry) ? (
-          <ReasonCard key={index} reason={entry} index={index} />
+          <ReasonCard key={index} reason={entry} index={index} host={host} />
         ) : (
           <ValueCard key={index} className="reason-card" eyebrow={`Finding ${index + 1}`} value={entry} />
         )

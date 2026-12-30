@@ -437,6 +437,9 @@ func registerCaseAPIRoutes(mux *http.ServeMux, api *APIHandler, agentsAvailable 
 	// Exclusion filters.
 	mux.HandleFunc("GET /api/muted-reasons", api.HandleGetMutedReasons)
 	mux.HandleFunc("GET /api/reason-rules", api.HandleReasonRules)
+	mux.HandleFunc("GET /api/rules", api.HandleRules)
+	mux.HandleFunc("GET /api/rules/objects", api.HandleRuleObjects)
+	mux.HandleFunc("GET /api/rules/detail", api.HandleRuleDetail)
 	mux.HandleFunc("GET /api/exclusion-filters", api.HandleGetExclusionFilters)
 	mux.HandleFunc("POST /api/exclusion-filters", api.HandleAddExclusionFilter)
 	mux.HandleFunc("DELETE /api/exclusion-filters/{id}", api.HandleRemoveExclusionFilter)

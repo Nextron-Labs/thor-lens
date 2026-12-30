@@ -25,7 +25,7 @@ const builtInScenarios = [
 ];
 
 const timelineTour = [
-  'Five views of one case',
+  'Six views of one case',
   'Evidence over time',
   'Filters',
   'Evidence table',
@@ -33,7 +33,7 @@ const timelineTour = [
   'Status bar',
 ];
 
-test('imports a log and opens the timeline, case, agents and operations views', async ({ page }, testInfo) => {
+test('imports a log and opens the timeline, case, rules, agents and operations views', async ({ page }, testInfo) => {
   const pageErrors: string[] = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
   const fixture = `${testInfo.project.testDir}/../../testdata/${fixtureName}`;
@@ -104,9 +104,9 @@ test('imports a log and opens the timeline, case, agents and operations views', 
     await expect(page.getByRole('button', { name: 'Mute this rule' }).first()).toBeVisible();
     await expect(tour('Mute a noisy rule')).toContainText('Muted rules tour1 of 2');
     await tour('Mute a noisy rule').getByRole('button', { name: 'Next' }).click();
-    await expect(tour('The list of muted rules')).toContainText('Muted rules tour2 of 2');
+    await expect(tour('The muted rules')).toContainText('Muted rules tour2 of 2');
     await expect(page.locator('.lens-tour-ring')).toBeVisible();
-    await tour('The list of muted rules').getByRole('button', { name: 'Done' }).click();
+    await tour('The muted rules').getByRole('button', { name: 'Done' }).click();
     await expect(anyTour).toHaveCount(0);
 
     await page.getByRole('button', { name: 'Add human bookmark' }).click();
@@ -121,6 +121,20 @@ test('imports a log and opens the timeline, case, agents and operations views', 
     await expect(page.getByRole('radio', { name: 'Actionable (1)' })).toBeChecked();
     await expect(page.getByText('1 timeline point', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: `Open case event ${hotfixTitle}` })).toBeVisible();
+  });
+
+  await test.step('the rules view shows each rule and what it matched', async () => {
+    await page.getByRole('button', { name: 'Rules', exact: true }).click();
+    // The fixture's three reasons: a heuristic and two filename IOCs.
+    const rules = page.getByRole('navigation', { name: 'Rules' });
+    await expect(rules.locator('[data-rule-key]')).toHaveCount(3);
+    await rules.getByRole('button', { name: /No Windows hotfix was installed/ }).click();
+    await expect(page.locator('.rules-panel-title')).toHaveText('No Windows hotfix was installed for the last 90 days.');
+    await expect(page.getByRole('tab', { name: 'Objects 1' })).toBeVisible();
+
+    // "Muted rules" in the status bar shows the muted rules alone.
+    await page.getByRole('contentinfo', { name: 'Status' }).getByRole('button', { name: 'Muted rules: none' }).click();
+    await expect(page.getByText('No rule is muted in this case.')).toBeVisible();
   });
 
   await test.step('the agents page lists the built-in scenarios', async () => {
@@ -155,7 +169,7 @@ test('imports a log and opens the timeline, case, agents and operations views', 
   await test.step('Tour in the status bar shows the tour of the open view on request', async () => {
     await expect(anyTour).toHaveCount(0);
     await page.getByRole('contentinfo', { name: 'Status' }).getByRole('button', { name: 'Tour' }).click();
-    await expect(tour('Five views of one case')).toContainText('Operations tour1 of 5');
+    await expect(tour('Six views of one case')).toContainText('Operations tour1 of 5');
     await page.keyboard.press('Escape');
     await expect(anyTour).toHaveCount(0);
   });

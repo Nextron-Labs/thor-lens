@@ -293,6 +293,7 @@
   ],
   "MutedReason": [
     "created_at",
+    "host",
     "id",
     "kind",
     "name"
@@ -300,23 +301,6 @@
   "MutedReasonsResponse": [
     "paused",
     "reasons"
-  ],
-  "ReasonRule": [
-    "events",
-    "hosts",
-    "kind",
-    "max_score",
-    "muted_id",
-    "name",
-    "objects"
-  ],
-  "ReasonRulesResponse": [
-    "muted_max_score",
-    "rules",
-    "scored_objects",
-    "thor_scored_objects",
-    "total",
-    "truncated"
   ],
   "NetworkIngestResponse": [
     "accepting",
@@ -585,5 +569,108 @@
     "scan",
     "scan_id",
     "system"
+  ],
+  "RuleBands": [
+    "alert",
+    "info",
+    "low",
+    "notice",
+    "warning"
+  ],
+  "RuleHost": [
+    "host",
+    "key",
+    "objects"
+  ],
+  "RuleRef": [
+    "kind",
+    "name"
+  ],
+  "Rule": [
+    "bands",
+    "first_seen",
+    "hosts",
+    "kind",
+    "last_seen",
+    "muted",
+    "name",
+    "objects",
+    "only_rule",
+    "rows",
+    "score",
+    "score_min",
+    "scored"
+  ],
+  "RulesResponse": [
+    "hosts",
+    "objects",
+    "paused",
+    "rules",
+    "scored",
+    "truncated"
+  ],
+  "RuleObject": [
+    "entity",
+    "event_id",
+    "first_seen",
+    "host",
+    "last_seen",
+    "object_id",
+    "object_type",
+    "other_rules",
+    "rows",
+    "score",
+    "thor_score",
+    "title"
+  ],
+  "RuleObjectsResponse": [
+    "has_more",
+    "objects",
+    "offset",
+    "total"
+  ],
+  "RuleImpact": [
+    "host",
+    "keep_other",
+    "keep_unexplained",
+    "loses",
+    "lowered",
+    "objects",
+    "unscored"
+  ],
+  "RuleFolder": [
+    "folder",
+    "objects"
+  ],
+  "RuleCount": [
+    "kind",
+    "name",
+    "objects"
+  ],
+  "RuleTypeCount": [
+    "objects",
+    "type"
+  ],
+  "RuleAbout": [
+    "author",
+    "date",
+    "description",
+    "false_positives",
+    "id",
+    "origin",
+    "references",
+    "tags"
+  ],
+  "RuleDetail": [
+    "about",
+    "also_matched",
+    "folders",
+    "hosts",
+    "impact",
+    "kind",
+    "name",
+    "types",
+    "with_path",
+    "without_path"
   ]
 }

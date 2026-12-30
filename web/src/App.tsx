@@ -20,9 +20,8 @@ import { TextSelectionMenu } from './components/TextSelectionMenu';
 import { EventContextMenu } from './components/EventContextMenu';
 import { AgentManagementPage } from './components/AgentManagementPage';
 import { EventInvestigationModal } from './components/EventInvestigationModal';
-import { MutedRulesDialog } from './components/MutedRulesDialog';
 import { useMutedReasons } from './hooks/useMutedReasons';
-import { MutedReasonsContext, type MutedReasonsControl } from './utils/mutedReasons';
+import { distinctHosts, MutedReasonsContext, type MutedReasonsControl } from './utils/mutedReasons';
 import { CaseView, type CaseRunFilter } from './components/CaseView';
 import { CompactDetailDrawer } from './components/CompactDetailDrawer';
 import { CaseWarnings } from './components/CaseWarnings';
@@ -32,6 +31,7 @@ import { PageShell, type UndoNotice } from './components/PageShell';
 import { ServiceOperationsView } from './components/ServiceOperationsView';
 import type { SystemTreeReveal } from './components/SystemPathTree';
 import { SystemView } from './components/SystemView';
+import { RulesView } from './components/RulesView';
 import { ViewRouter, WhileShown } from './components/ViewRouter';
 import { RoleAlert } from './components/RoleAlert';
 import * as api from './api/client';
@@ -43,6 +43,7 @@ import type {
   EventDetail,
   EventSummary,
   MCPInfo,
+  RuleRef,
   ServerAppState,
 } from './api/types';
 import {
@@ -78,7 +79,7 @@ import {
 } from './utils/urlState';
 import { DEFAULT_OPERATIONS_TAB, type OperationsTab } from './utils/operationsTabs';
 
-export type ViewMode = 'timeline' | 'case' | 'system' | 'agents' | 'operations';
+export type ViewMode = 'timeline' | 'case' | 'system' | 'rules' | 'agents' | 'operations';
 
 type TimelineSelectionSnapshot = {
   from: string | null;
@@ -236,6 +237,20 @@ function App({
   const timelineShown = viewMode === 'timeline';
   const caseShown = viewMode === 'case';
   const systemShown = viewMode === 'system';
+  const rulesShown = viewMode === 'rules';
+  // The rule the Rules view shows, and the host it is narrowed to.
+  const [shownRule, setShownRule] = useState<RuleRef | null>(initialUrlState?.rule ?? null);
+  const [ruleHost, setRuleHost] = useState<string | null>(initialUrlState?.ruleHost ?? null);
+  // Each time the Rules view is opened it lists the rules again.
+  const [rulesVisit, setRulesVisit] = useState(0);
+  // Counts the requests to show the muted rules alone, from the status bar
+  // and the Reasons tab.
+  const [mutedRulesRequest, setMutedRulesRequest] = useState(0);
+  const [rulesWasShown, setRulesWasShown] = useState(rulesShown);
+  if (rulesShown !== rulesWasShown) {
+    setRulesWasShown(rulesShown);
+    if (rulesShown) setRulesVisit((visit) => visit + 1);
+  }
   // What the System view shows: the section (a tree or a list), the system (null: the one with the
   // highest score), the process event its process tree is about, and the
   // entry its file or registry tree is asked to show.
@@ -273,9 +288,8 @@ function App({
   const [exclusionRequest, setExclusionRequest] = useState<ExclusionRequest | null>(null);
   const [undoNotice, setUndoNotice] = useState<UndoNotice | null>(null);
   const [caseRefreshVersion, setCaseRefreshVersion] = useState(0);
-  // The rules the case leaves out of its scores, and their dialog.
+  // The rules the case leaves out of its scores.
   const mutedReasons = useMutedReasons();
-  const [mutedRulesOpen, setMutedRulesOpen] = useState(false);
   const [importWarningDismissed, setImportWarningDismissed] = useState(false);
   const [ingestionWarningDismissed, setIngestionWarningDismissed] = useState(false);
   const [mcpInfo, setMCPInfo] = useState<MCPInfo | undefined>();
@@ -440,6 +454,8 @@ function App({
     operationsTab,
     systemSection,
     systemKey,
+    rule: shownRule,
+    ruleHost,
     filters: { ...filters, search: debouncedSearch },
     fullCase: forceIncludeOutliers,
   }), [
@@ -450,8 +466,10 @@ function App({
     filters,
     forceIncludeOutliers,
     operationsTab,
+    ruleHost,
     selectedEvent?.event_id,
     showDetailPanel,
+    shownRule,
     systemKey,
     systemSection,
     viewMode,
@@ -727,6 +745,30 @@ function App({
     setSystemReveal({ kind: 'files', path, displayPath, token: systemRevealToken.current });
     setSystemSection('files');
   }, [requestHistoryEntry]);
+  // A rule and a host of the Rules view are places an analyst returns to
+  // with Back.
+  const showRule = useCallback((rule: RuleRef | null) => {
+    requestHistoryEntry();
+    setShownRule(rule);
+  }, [requestHistoryEntry]);
+  const showRuleHost = useCallback((host: string | null) => {
+    requestHistoryEntry();
+    setRuleHost(host);
+  }, [requestHistoryEntry]);
+  // Rules view in the Reasons tab: the rule in the Rules view.
+  const openRule = useCallback((rule: RuleRef) => {
+    requestHistoryEntry();
+    setShownRule({ kind: rule.kind, name: rule.name });
+    setViewMode('rules');
+  }, [requestHistoryEntry]);
+  // Muted rules in the status bar: the Rules view with the muted rules
+  // alone, at the first of them.
+  const openMutedRules = useCallback(() => {
+    requestHistoryEntry();
+    setShownRule(null);
+    setMutedRulesRequest((request) => request + 1);
+    setViewMode('rules');
+  }, [requestHistoryEntry]);
   // A section of a system is a place an analyst returns to with Back.
   const showSystemSection = useCallback((section: string) => {
     requestHistoryEntry();
@@ -819,6 +861,10 @@ function App({
       setSystemSection(address.systemSection ?? DEFAULT_SYSTEM_SECTION);
       if (address.systemKey) setSystemKey(address.systemKey);
     }
+    if (address.view === 'rules') {
+      setShownRule(address.rule);
+      setRuleHost(address.ruleHost);
+    }
     setCaseLane(address.lane ?? DEFAULT_CASE_LANE);
     setOperationsTab(address.operationsTab ?? DEFAULT_OPERATIONS_TAB);
     const shownFilters = filterParams({ ...filters, search: debouncedSearch }, forceIncludeOutliers).toString();
@@ -841,7 +887,7 @@ function App({
   }, [showAddress]);
 
   // The title names the shown event, the view and the case.
-  const titledEvent = (timelineShown || caseShown || systemShown) && showDetailPanel ? selectedEvent : null;
+  const titledEvent = (timelineShown || caseShown || systemShown || rulesShown) && showDetailPanel ? selectedEvent : null;
   const title = documentTitle(viewMode, activeCaseName, titledEvent && (titledEvent.title || titledEvent.entity));
   useEffect(() => {
     document.title = title;
@@ -897,6 +943,8 @@ function App({
     unmute: unmuteReason,
     setPaused: setMutedPaused,
   } = mutedReasons;
+  // The hosts of the case, each once: with several, a rule can be muted on one.
+  const caseHosts = useMemo(() => distinctHosts(availableHostnames), [availableHostnames]);
   const mutedReasonsControl = useMemo<MutedReasonsControl>(() => {
     const afterChange = () => {
       setCaseRefreshVersion((version) => version + 1);
@@ -905,9 +953,10 @@ function App({
     return {
       reasons: mutedList,
       paused: mutedPaused,
+      hosts: caseHosts,
       find: findMuted,
-      mute: async (identity) => {
-        await muteReason(identity);
+      mute: async (identity, host) => {
+        await muteReason(identity, host);
         afterChange();
       },
       unmute: async (reason) => {
@@ -918,9 +967,10 @@ function App({
         await setMutedPaused(paused);
         afterChange();
       },
-      openList: () => setMutedRulesOpen(true),
+      openList: openMutedRules,
+      showRule: openRule,
     };
-  }, [findMuted, inspectedEventId, muteReason, mutedList, mutedPaused, refreshAnnotatedEvent, setMutedPaused, unmuteReason]);
+  }, [caseHosts, findMuted, inspectedEventId, muteReason, mutedList, mutedPaused, openMutedRules, openRule, refreshAnnotatedEvent, setMutedPaused, unmuteReason]);
 
   const handleToggleBookmark = useCallback(async () => {
     const change = await toggleBookmark().catch((error: unknown) => {
@@ -1851,10 +1901,10 @@ function App({
     onClearAllTags: () => void handleClearAllTags(),
     onDismissUndo: () => setUndoNotice(null),
     mutedRules: { count: mutedReasons.reasons.length, paused: mutedReasons.paused },
-    onOpenMutedRules: () => setMutedRulesOpen(true),
+    onOpenMutedRules: openMutedRules,
   };
 
-  const detailsShown = timelineShown || caseShown || systemShown;
+  const detailsShown = timelineShown || caseShown || systemShown || rulesShown;
   const filtersDrawerShown = compactLayout && timelineShown && filtersDrawerOpen;
 
   const timelineHistogram = <WhileShown shown={timelineShown}>{histogramPanel}</WhileShown>;
@@ -1958,15 +2008,39 @@ function App({
     />
   );
 
+  const rulesPanel = (
+    <WhileShown shown={rulesShown}>
+      <RulesView
+        rule={shownRule}
+        onRuleChange={showRule}
+        host={ruleHost}
+        onHostChange={showRuleHost}
+        visit={rulesVisit}
+        mutedOnlyRequest={mutedRulesRequest}
+        scoreRevision={mutedReasons.revision}
+        selectedEventId={showDetailPanel ? selectedEvent?.event_id ?? null : null}
+        onSelectEvent={selectEvent}
+      />
+    </WhileShown>
+  );
+  const rulesView = compactLayout ? (
+    <Box style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
+      {rulesPanel}
+    </Box>
+  ) : (
+    <ResizableLayout
+      centerPanel={rulesPanel}
+      rightPanel={rulesShown ? rightPanel : undefined}
+      rightPanelLabel="Evidence details"
+      defaultRightWidth={430}
+      minRightWidth={340}
+      maxRightWidth={720}
+    />
+  );
+
   return (
     <MutedReasonsContext.Provider value={mutedReasonsControl}>
     <PageShell currentView={viewMode} {...shellProps}>
-      <MutedRulesDialog
-        opened={mutedRulesOpen}
-        onClose={() => setMutedRulesOpen(false)}
-        control={mutedReasonsControl}
-        revision={mutedReasons.revision}
-      />
       {notice ? (
         <RoleAlert
           key={notice.id}
@@ -1998,6 +2072,7 @@ function App({
         timeline={timelineView}
         caseView={caseView}
         system={systemView}
+        rules={rulesView}
         agents={(
           <AgentManagementPage
             onAnnotationsChanged={handleAgentAnnotationsChanged}

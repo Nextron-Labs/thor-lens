@@ -77,8 +77,20 @@ func TestAPIContractKeysMatchTheGoEncoding(t *testing.T) {
 		// GET /api/muted-reasons and GET /api/reason-rules.
 		"MutedReasonsResponse": encodedKeys(t, mutedReasonsResponse{}),
 		"MutedReason":          encodedKeys(t, storage.MutedReason{}),
-		"ReasonRulesResponse":  encodedKeys(t, reasonRulesResponse{}),
-		"ReasonRule":           encodedKeys(t, reasonRuleDTO{}),
+		// GET /api/rules, GET /api/rules/objects and GET /api/rules/detail.
+		"RulesResponse":       encodedKeys(t, rulesResponse{}),
+		"Rule":                encodedKeys(t, ruleDTO{}),
+		"RuleBands":           encodedKeys(t, storage.RuleBands{}),
+		"RuleHost":            encodedKeys(t, storage.RuleHost{}),
+		"RuleRef":             encodedKeys(t, storage.RuleRef{}),
+		"RuleObjectsResponse": encodedKeys(t, storage.RuleObjects{}),
+		"RuleObject":          encodedKeys(t, storage.RuleObject{}),
+		"RuleDetail":          encodedKeys(t, storage.RuleDetail{}),
+		"RuleImpact":          encodedKeys(t, storage.RuleImpact{}),
+		"RuleFolder":          encodedKeys(t, storage.RuleFolder{}),
+		"RuleCount":           encodedKeys(t, storage.RuleCount{}),
+		"RuleTypeCount":       encodedKeys(t, storage.RuleTypeCount{}),
+		"RuleAbout":           encodedKeys(t, storage.RuleAbout{}),
 		// GET /api/event/{id}/investigation.
 		"EventInvestigation":          encodedKeys(t, eventInvestigationResponse{}),
 		"EventInvestigationDimension": encodedKeys(t, eventInvestigationDimension{}),

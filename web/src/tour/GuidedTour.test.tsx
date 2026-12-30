@@ -156,8 +156,8 @@ describe('the first visit of a view', () => {
     wait(1);
 
     expect(tourHead()).toBe('Timeline tour1 of 6');
-    expect(screen.getByRole('dialog', { name: 'Five views of one case' }).getAttribute('aria-modal')).toBe('false');
-    expect(walk()).toEqual(['Five views of one case', ...TIMELINE_TITLES, 'Status bar']);
+    expect(screen.getByRole('dialog', { name: 'Six views of one case' }).getAttribute('aria-modal')).toBe('false');
+    expect(walk()).toEqual(['Six views of one case', ...TIMELINE_TITLES, 'Status bar']);
     expect(tourHead()).toBe('Timeline tour6 of 6');
 
     press('Done');
@@ -198,7 +198,7 @@ describe('the first visit of a view', () => {
     wait();
 
     expect(tourHead()).toBe('Timeline tour1 of 4');
-    expect(walk()).toEqual(['Five views of one case', 'Evidence over time', 'Evidence table', 'Status bar']);
+    expect(walk()).toEqual(['Six views of one case', 'Evidence over time', 'Evidence table', 'Status bar']);
   });
 
   it('waits while a dialog is open', () => {
@@ -209,7 +209,7 @@ describe('the first visit of a view', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Open a dialog' }));
     wait(1);
-    expect(tourTitle()).toBe('Five views of one case');
+    expect(tourTitle()).toBe('Six views of one case');
   });
 
   it('starts no tour by itself while the browser refuses storage, and still shows it on request', () => {
@@ -221,7 +221,7 @@ describe('the first visit of a view', () => {
     expect(tour()).toBeNull();
 
     fireEvent.click(tourButton());
-    expect(tourTitle()).toBe('Five views of one case');
+    expect(tourTitle()).toBe('Six views of one case');
   });
 
   it('shows the tour of the next view without the frame steps it has shown', () => {
@@ -239,7 +239,7 @@ describe('the first visit of a view', () => {
   it('ends with its view', () => {
     render(<Harness />);
     wait();
-    expect(tourTitle()).toBe('Five views of one case');
+    expect(tourTitle()).toBe('Six views of one case');
 
     fireEvent.click(screen.getByRole('button', { name: 'Case' }));
     expect(tour()).toBeNull();
@@ -282,7 +282,7 @@ describe('"Tour" in the status bar', () => {
     fireEvent.click(tourButton());
     expect(tourHead()).toBe('Timeline tour1 of 6');
     expect(inTour().queryByRole('button', { name: 'Skip all tours' })).toBeNull();
-    expect(walk()).toEqual(['Five views of one case', ...TIMELINE_TITLES, 'Status bar']);
+    expect(walk()).toEqual(['Six views of one case', ...TIMELINE_TITLES, 'Status bar']);
   });
 
   it('includes the details of an event while they are open', () => {
@@ -291,7 +291,7 @@ describe('"Tour" in the status bar', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open details' }));
 
     fireEvent.click(tourButton());
-    expect(walk()).toEqual(['Five views of one case', ...TIMELINE_TITLES, ...DETAILS_TITLES, 'Status bar']);
+    expect(walk()).toEqual(['Six views of one case', ...TIMELINE_TITLES, ...DETAILS_TITLES, 'Status bar']);
   });
 
   it('starts from the first step when the tour is open', () => {
@@ -371,7 +371,7 @@ describe('the tour of the muted rules', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open the Reasons tab' }));
     wait();
     expect(tourHead()).toBe('Muted rules tour1 of 2');
-    expect(seen()['muted-rules']).toBe(1);
+    expect(seen()['muted-rules']).toBe(2);
     expect(walk()).toEqual(MUTED_RULES_TITLES);
     press('Done');
 
@@ -389,7 +389,7 @@ describe('the tour of the muted rules', () => {
 
     fireEvent.click(tourButton());
     wait(1);
-    expect(walk()).toEqual(['Five views of one case', ...TIMELINE_TITLES, MUTED_RULES_TITLES[1], 'Status bar']);
+    expect(walk()).toEqual(['Six views of one case', ...TIMELINE_TITLES, MUTED_RULES_TITLES[1], 'Status bar']);
     press('Done');
     // No finding was on screen: its tour still starts with the first one.
     expect(seen()['muted-rules']).toBeUndefined();
@@ -397,8 +397,8 @@ describe('the tour of the muted rules', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open the Reasons tab' }));
     fireEvent.click(tourButton());
     wait(1);
-    expect(walk()).toEqual(['Five views of one case', ...TIMELINE_TITLES, ...MUTED_RULES_TITLES, 'Status bar']);
-    expect(seen()['muted-rules']).toBe(1);
+    expect(walk()).toEqual(['Six views of one case', ...TIMELINE_TITLES, ...MUTED_RULES_TITLES, 'Status bar']);
+    expect(seen()['muted-rules']).toBe(2);
   });
 });
 
@@ -418,7 +418,7 @@ describe('the tour and the keyboard', () => {
     expect(tourTitle()).toBe('Evidence over time');
     fireEvent.keyDown(next, { key: 'ArrowLeft' });
     fireEvent.keyDown(next, { key: 'ArrowLeft' });
-    expect(tourTitle()).toBe('Five views of one case');
+    expect(tourTitle()).toBe('Six views of one case');
 
     fireEvent.keyDown(next, { key: 'Escape' });
     expect(tour()).toBeNull();
@@ -445,7 +445,7 @@ describe('the tour and the keyboard', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open a dialog' }));
 
     fireEvent.keyDown(screen.getByRole('button', { name: 'Open a dialog' }), { key: 'Escape' });
-    expect(tourTitle()).toBe('Five views of one case');
+    expect(tourTitle()).toBe('Six views of one case');
     expect(heard).toHaveBeenCalledTimes(1);
     document.removeEventListener('keydown', heard);
   });
@@ -471,7 +471,7 @@ describe('the tour and the keyboard', () => {
     search.focus();
     wait();
 
-    expect(tourTitle()).toBe('Five views of one case');
+    expect(tourTitle()).toBe('Six views of one case');
     expect(document.activeElement).toBe(search);
   });
 });
@@ -484,7 +484,7 @@ describe('the tour and the view behind it', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'A control of the view' }));
     expect(onClick).toHaveBeenCalledTimes(1);
-    expect(tourTitle()).toBe('Five views of one case');
+    expect(tourTitle()).toBe('Six views of one case');
     // Only the explanation takes the pointer: the layer above the view does not.
     expect(document.querySelector('.lens-tour-ring')?.getAttribute('aria-hidden')).toBe('true');
   });
@@ -502,7 +502,7 @@ describe('the tour and the view behind it', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open a dialog' }));
     wait(1);
     expect(layer().hasAttribute('data-covered')).toBe(false);
-    expect(tourTitle()).toBe('Five views of one case');
+    expect(tourTitle()).toBe('Six views of one case');
   });
 
   it('counts the steps again when a part of the view opens', () => {

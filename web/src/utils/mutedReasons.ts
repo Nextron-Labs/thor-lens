@@ -33,18 +33,57 @@ export function reasonIdentity(reason: unknown): ReasonIdentity | null {
   return { kind: text(kind), name };
 }
 
+// A host as the server compares hosts (storage.HostKey): a rule muted on
+// "WS-01" is muted on "ws-01 ".
+export function hostKey(host: string | null | undefined): string {
+  return (host ?? '').trim().toLowerCase();
+}
+
+// The entry of the list that mutes a rule on host: the one of the whole
+// case, else the one of that host. Without host, the one of the whole case.
+export function findMutedReason(
+  reasons: readonly MutedReason[],
+  identity: ReasonIdentity,
+  host?: string | null,
+): MutedReason | undefined {
+  const key = reasonKey(identity);
+  const own = hostKey(host);
+  let onHost: MutedReason | undefined;
+  for (const reason of reasons) {
+    if (reasonKey(reason) !== key) continue;
+    if (!reason.host) return reason;
+    if (own && hostKey(reason.host) === own) onHost = reason;
+  }
+  return onHost;
+}
+
+// The hosts a case names, each once, as its log first names it.
+export function distinctHosts(hosts: readonly string[] | null | undefined): string[] {
+  const seen = new Map<string, string>();
+  for (const host of hosts ?? []) {
+    const key = hostKey(host);
+    if (key && !seen.has(key)) seen.set(key, host.trim());
+  }
+  return [...seen.values()];
+}
+
 // What the views need of the case's muted rules.
 export interface MutedReasonsControl {
   reasons: MutedReason[];
   // The case shows THOR's own scores while it keeps the list.
   paused: boolean;
-  // The entry of the list that mutes a rule, if one does.
-  find: (identity: ReasonIdentity) => MutedReason | undefined;
-  mute: (identity: ReasonIdentity) => Promise<void>;
+  // The hosts of the case: with more than one, a rule can be muted on one.
+  hosts: string[];
+  // The entry of the list that mutes a rule on host (see findMutedReason).
+  find: (identity: ReasonIdentity, host?: string | null) => MutedReason | undefined;
+  // Mutes a rule in the whole case, or with host on that host alone.
+  mute: (identity: ReasonIdentity, host?: string) => Promise<void>;
   unmute: (reason: MutedReason) => Promise<void>;
   setPaused: (paused: boolean) => Promise<void>;
-  // Opens the list of muted rules and of the rules that reach most.
+  // Shows the muted rules alone in the Rules view.
   openList: () => void;
+  // Shows a rule in the Rules view, where there is one.
+  showRule?: (identity: ReasonIdentity) => void;
 }
 
 // Null where rules cannot be muted, such as in a component test.
