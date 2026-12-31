@@ -199,6 +199,17 @@ repeated-pattern handling. Missing or zero limits use runtime defaults;
 whose limits are negative, above their maximum, or (for `max_runtime`) not a
 whole number of seconds does not start.
 
+The built-in scenarios set this budget for a run:
+
+| Limit | Built-in scenarios | Score-shadow correlation | One-event investigation |
+|---|---|---|---|
+| `max_runtime`: active time, pauses excluded | 240 minutes | 240 minutes | 30 minutes |
+| `max_llm_calls`: requests to the provider, retries included | 400 | 600 | 100 |
+| `max_llm_tokens`: input and output tokens, checked before each request | 3 million | 4.5 million | 1 million |
+
+At most four runs are active at once
+([`--max-agent-runs`](../serving.md#options)).
+
 Model retries count against `max_llm_calls`, and every request, a retry
 included, must fit `max_llm_tokens` with its estimate before it is sent; time
 a run spends paused does not count against `max_runtime`. A run fails at once,
@@ -531,6 +542,9 @@ annotations**).
 Ctrl-C or `SIGTERM` stops a run: the CLI cancels it, ends its registration,
 prints the summary as **Investigation Interrupted**, and exits with `130`
 (`SIGINT`) or `143` (`SIGTERM`). A second Ctrl-C or `SIGTERM` exits at once.
+Other exit codes are those of `thorlens`: `1` when a command fails, such as a
+scenario that does not validate or a failed run, and `2` for a command-line
+mistake.
 Earlier versions ended at once on the first signal and left the run without a
 summary.
 

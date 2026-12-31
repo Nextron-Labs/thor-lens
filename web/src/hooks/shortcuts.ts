@@ -1,7 +1,7 @@
 // The timeline keyboard shortcuts: useKeyboard runs them, and the details
 // pane goes back on the keys that close the details. The settings list them,
 // KeyboardHints shows those that have a hint, and shortcutDocs.test.ts keeps
-// the tables of README.md and docs/timeline-ui.md to them.
+// the table of docs/timeline-ui.md to them.
 
 export interface KeyboardHandlers {
   onNext: () => void;

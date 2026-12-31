@@ -130,7 +130,7 @@ func TestSameNamedInputsAreNamedByTheShortestDistinguishingSuffix(t *testing.T) 
 	}
 }
 
-// The IDs of same-named inputs are what the README promises: a re-import of
+// The IDs of same-named inputs are what docs/importing.md promises: a re-import of
 // the same files under the same case name gives the same IDs, so carried-over
 // notes match.
 func TestSameNamedInputsKeepTheirIDsAcrossReimports(t *testing.T) {

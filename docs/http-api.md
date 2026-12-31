@@ -41,7 +41,7 @@ older build then refuses the case instead of writing to it:
 | `GET /api/access-token` | The access token ([Request checks](#request-checks)). |
 | `GET /api/cases` | Stored cases ([Case list](#case-list)). |
 | `GET /api/cases/{name}/system-info` | A case's scanned system and scan. |
-| `GET /api/cases/{name}/removal-preview` | Saved work for the delete dialog ([Managing cases](../README.md#managing-cases)). |
+| `GET /api/cases/{name}/removal-preview` | Saved work for the delete dialog ([Managing cases](timeline-ui.md#managing-cases)). |
 | `POST /api/cases/{name}/activate`, `POST /api/case/close` | Opens or closes a case ([Closing a case](#closing-a-case-and-stale-tabs)). |
 | `DELETE /api/cases/{name}` | Deletes a case. |
 | `GET /api/operations` | Service operations (**Operations**). |
@@ -121,7 +121,7 @@ Details in [network-ingestion.md](network-ingestion.md#local-api).
 | `GET /api/case-events/export` | A lane as `format=csv` or `format=html` (default) ([Case events](#case-events-and-export)). |
 | `POST /api/export/selection/{id}`, `/api/export/query` | Not implemented: `501`. |
 | `GET/POST /api/config` | Timeline settings ([Configuration](#configuration)). |
-| `GET/HEAD /healthz` | Outside `/api`; with or without a case ([Monitoring](../README.md#monitoring-the-service)). |
+| `GET/HEAD /healthz` | Outside `/api`; with or without a case ([Monitoring](serving.md#monitoring-the-service)). |
 
 ### Agents
 
@@ -152,7 +152,7 @@ The web UI polls the summaries, so they leave out large lists: `ingestion.scans`
 - **`include`** brings lists back: comma-separated `scans`, `sources`, `hostnames`, `source_files` (`include=scans,sources`).
 - **`exclusion_filters_version`** in `GET /api/app-state` (case active) changes when a filter is added or removed, so open tabs reload the list.
 
-- **`cases_elsewhere`** in `GET /api/app-state` is there when a workstation had no case at start and a release folder next to its data directory has some: up to three of `data_dir`, `cases` (their number) and `command`, which starts THOR Lens with them ([Upgrade](../README.md#install-and-upgrade)).
+- **`cases_elsewhere`** in `GET /api/app-state` is there when a workstation had no case at start and a release folder next to its data directory has some: up to three of `data_dir`, `cases` (their number) and `command`, which starts THOR Lens with them ([Upgrade](../README.md#upgrade)).
 
 ### Case list
 
@@ -161,7 +161,7 @@ The web UI polls the summaries, so they leave out large lists: `ingestion.scans`
 | Field | Meaning |
 |-------|---------|
 | `last_opened` | When a service last opened the case, UTC: the modification time of `.thorlens.lock`, which every service writes on open. An open failing after taking the lock and `import --replace` (which locks too) also set it. Absent if no service that locks cases opened it. |
-| `saved_work` | `tags`, `comments`, `verdicts`, `bookmarks`, `agent_runs` left on the evidence, counted as the [removal preview](../README.md#managing-cases) does: without deleted comments and the tag and comment that record a verdict. All `0` if never worked on. Read read-only, kept until a database file changes. Absent while this or another THOR Lens process has the case open, or if not countable. |
+| `saved_work` | `tags`, `comments`, `verdicts`, `bookmarks`, `agent_runs` left on the evidence, counted as the [removal preview](timeline-ui.md#managing-cases) does: without deleted comments and the tag and comment that record a verdict. All `0` if never worked on. Read read-only, kept until a database file changes. Absent while this or another THOR Lens process has the case open, or if not countable. |
 
 ### Closing a case and stale tabs
 
@@ -439,7 +439,7 @@ A run's `limits` and a scenario's `effective_limits` carry `max_llm_tokens`, the
 Without an access token THOR Lens has no authentication and is reached on
 loopback only. Both listeners, the web port and a separate `--mcp-port`,
 refuse requests a web page in the analyst's browser could send by itself. An
-[access token](../README.md#serving-on-a-network) changes some checks.
+[access token](serving.md#serving-on-a-network) changes some checks.
 
 | Check | Without token | With token |
 |-------|---------------|------------|

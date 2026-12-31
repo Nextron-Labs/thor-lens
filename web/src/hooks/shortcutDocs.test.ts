@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import readme from '../../../README.md?raw';
 import timelineGuide from '../../../docs/timeline-ui.md?raw';
 import { SHORTCUTS } from './shortcuts';
 
@@ -29,7 +28,6 @@ const sorted = (rows: string[][]) => rows.map((keys) => keys.join(' ')).sort();
 
 describe('the documented shortcuts', () => {
   it.each([
-    ['README.md', readme, '### Keyboard shortcuts'],
     ['docs/timeline-ui.md', timelineGuide, '## Keyboard shortcuts'],
   ])('%s lists every timeline shortcut once', (_, markdown, heading) => {
     expect(sorted(documentedShortcutKeys(markdown, heading))).toEqual(sorted(SHORTCUT_KEYS));

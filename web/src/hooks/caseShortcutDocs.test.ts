@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import readme from '../../../README.md?raw';
 import timelineGuide from '../../../docs/timeline-ui.md?raw';
 import { CASE_SHORTCUTS } from './useCaseKeyboard';
 
@@ -28,7 +27,6 @@ const sorted = (rows: string[][]) => rows.map((keys) => keys.join(' ')).sort();
 
 describe('the documented Case view shortcuts', () => {
   it.each([
-    ['README.md', readme, 'Case view shortcuts'],
     ['docs/timeline-ui.md', timelineGuide, '### Case view'],
   ])('%s lists every Case view shortcut once', (_, markdown, heading) => {
     expect(markdown).toContain(heading);

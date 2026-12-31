@@ -1,13 +1,13 @@
 # Web interface
 
-THOR Lens separates the case launcher from the five views of an open case.
+THOR Lens separates the case launcher from the six views of an open case.
 Without an open case, the launcher offers **Import logs**, **Open case** and
 **Connect AI**, and in a service **Network receiver** as well: a workstation
 works on imported files and has no receiver (see
-[Two modes](../README.md#two-modes)). Once a case is open, the persistent
+[Two modes](serving.md#two-modes)). Once a case is open, the persistent
 case header names the **Current case** and switches between **Timeline**,
-**Case**, **System**, **Agents**, and **Operations** without leaving or
-closing that case.
+**Case**, **System**, **Rules**, **Agents**, and **Operations** without
+leaving or closing that case.
 Its case-name menu has **Switch case…**, which lists the other stored cases,
 the most recently opened first, and closes this case and opens the chosen one
 in one step, and **Close case…**, which closes the case for the whole service
@@ -143,53 +143,104 @@ title and its text, and an element of the interface takes that place with
 
 ## Case setup
 
-Starting `./thorlens serve` without `--case` opens the setup page. It can:
+Starting `./thorlens serve` without `--case` opens the start page. It imports
+logs into a new case, opens and deletes saved cases, and connects AI clients;
+in a service it shows the network receiver as well. For scripts and whole
+directories, use the [command line](importing.md).
 
-- import one or more JSONL, JSON, LOG, Gzip, or Zstandard-compressed THOR logs into one
-  atomic case;
-- show and edit the selected file set, its combined size, and the per-file
-  completion results;
-- set the case name and timezone for zone-less log-line timestamps;
-- show aggregate upload progress, the current file, processing outcomes, and
-  diagnostics, cancel an upload until its last byte is sent, and cancel the
-  import until the service opens the new case;
-- open a valid case below the configured `--cases-dir`;
-- display receiver configuration, live received-scan state, and scan controls;
-- show MCP availability, client-specific setup snippets, and remote connection
-  guidance; and
-- permanently delete a saved case while no case is open, after a confirmation
-  that names the case.
+### Browser imports
 
-In **Open an existing case**, expand **System & scan details** on a case with
-one known host to inspect its latest recorded `Init` information. The panel
-shows the operating system, processor and memory, uptime at scan, network
-addresses, THOR and signature versions, scan identity, limits, and active
-modules when available. Expanding the row reads the imported evidence without
-opening the case. System and scan information are paired from the same
-startup; they are not combined across different scans. Multi-host and
-unknown-host cases have no system disclosure, and older cases without these
-records show a brief explanation when expanded.
+The start page imports one or more THOR log files (`.jsonl`, `.json`, `.log`,
+Gzip or Zstandard) into one case, atomically, so several hosts share one
+timeline.
 
-The command-line importer remains useful for scripted and whole-directory
-imports. Switching to Operations keeps the case open and preserves MCP
-availability, AI runs, and the current analysis state. **Close case…** keeps
-the case's files but interrupts MCP requests and cancels
-active built-in AI runs. Receiver ingestion
-continues, but automatic receiver binding stays paused for the rest of the
-process. Open a case manually to restore MCP access, or restart the service to
-restore automatic receiver binding.
-Deleting a saved case deletes its case directory and cannot be undone; see
-[`../README.md`](../README.md#managing-cases) for the complete distinction.
+- **Selection.** Shows each file with its size; files can be added and
+  removed. The case name is prefilled from the first file and keeps your
+  edits. File names must be unique, and plain and compressed copies of one
+  file cannot be selected together.
+- **Advanced settings.** A log timezone for timestamps without an offset.
+- **Checked first.** A taken or [invalid](importing.md#case-names) case name and an
+  unknown timezone are refused before any file is sent.
+- **While an upload runs**, opening or deleting a case and another import are
+  refused at once. A full disk ends the upload with `not enough disk space in
+  the cases directory to store the upload`.
+- **Cancel upload** ends a transfer that is still running. The service deletes
+  what it received; the files and settings stay selected.
+- **Cancel import** works until the service starts to open the new case: no
+  case is created, and the upload and the partial import are deleted. A cancel
+  that arrives while the case is being created does not undo it; delete the
+  case under **Open case**.
+- **After a restart** the page says the service no longer knows the import and
+  offers **Back to import**. The case exists only if the import finished
+  before the restart.
+- **Report.** Records imported normally, imported with warnings, unparsed,
+  lost and to review, per file. Diagnostics show source file, line, error and
+  a raw preview before the timeline opens.
+- **A whole directory:** use `thorlens import --log-dir`.
 
-To identify an incomplete network scan, open **Operations** and review the
-**Received scans** table of the receiver's case, or the **Scans in this case**
-table of a case received earlier. The
-coverage banner inside a case is an aggregate summary; that table is the
-authoritative place to find the **Completion not observed** row (or a reported
-error state), including its hostname, scan ID, last receipt time, record count,
-and latest THOR error.
-See
-[Network ingestion](network-ingestion.md#identify-an-incomplete-attempt).
+### Managing cases
+
+The start page lists the cases below `--cases-dir`: the most recently opened
+first, then cases never opened, newest first.
+
+- **Search and sort.** With two or more cases: a search by case name, host or
+  source file, and **Sort by** last opened, name, creation time or records.
+- **Card.** Records, hosts (when the metadata lists them), creation time, and
+  last opened if recorded, in UTC. Long names are shortened on screen only.
+- **Badge.** **No annotations** when nobody tagged, commented, bookmarked or
+  assessed anything and no agent ran. Otherwise the number of annotations; the
+  tooltip lists each count and the agent runs. No badge while another THOR
+  Lens process has the case open.
+- **System & scan details**, for a case with one known host. Expand it to see
+  what THOR recorded when the scan started (its `Init` record): operating
+  system, processor and memory, uptime, network addresses, THOR and signature
+  versions, scan ID, limits and active modules. This reads the evidence
+  without opening the case and never mixes two scans. Cases with several or
+  unknown hosts have no such row; logs without startup information show an
+  explanation.
+
+| Action | Where | Result |
+|---|---|---|
+| Open | **Open** beside a saved case | Opens the case and its timeline. Refused while another THOR Lens process has it open |
+| Switch | **Switch case…** in the case-name menu | Lists the other cases, most recently opened first (with a search above eight), and marks the receiver's case. **Switch** closes the current case, as **Close** does, and opens the other one. If the close fails, the current case stays open; if the open fails, **Open case** says why |
+| Operations | **Operations** in the case header | Dashboard: case and volume capacity, receiver and scans, MCP binding, requests, workers. For a received case, the [Live view](network-ingestion.md#live-view) and each scan's [system and start details](network-ingestion.md#system-and-scan-details). The receiver's controls when the case is its destination |
+| Close | **Close case…** in the case-name menu | Closes the case for the whole service, interrupts MCP requests and cancels built-in AI runs. Nothing is deleted, and the receiver keeps running. Opening a case restores MCP; automatic receiver binding resumes only after a restart |
+| Delete | Trash button beside a saved case | A confirmation that names the case, repeats its facts with the time range of its events and counts its saved work. Then the case is deleted for good |
+
+**Deleting cannot be undone.** It removes the case folder with:
+
+- the timeline events, import metadata and diagnostics;
+- tags, comments, bookmarks, selections and exclusion filters;
+- AI assessments, evidence references and human dispositions;
+- agent run history, traces, logs and status;
+- for a case received over the network, its receive session with the raw
+  records in `<cases-dir>/.incoming/<case>/`.
+
+Rules of the delete dialog:
+
+- An original log outside the case folder stays. Back up the case directory
+  first if you need any of its data.
+- With saved work, or when it cannot be counted, type the case name to
+  confirm. The counts are read read-only, and not while another process has
+  the case open.
+- Refused while a case is open or an import runs: close the current case
+  first. A case that changed meanwhile asks for a new confirmation.
+- The case and its receive session are moved aside together first, so a
+  failed deletion leaves neither half.
+- Another THOR Lens process can share the cases directory. A case it has open,
+  or whose receive session its receiver uses, is not deleted
+  (`409 Conflict`, naming the other process).
+
+**Operations keeps the case open.** Switching to **Operations** changes nothing
+about MCP, AI runs or the current analysis. **Close case…** does: see the table
+above.
+
+**Incomplete network scans.** Open **Operations** and look at the **Received
+scans** table of the receiver's case, or at **Scans in this case** for a case
+received earlier. The row **Completion not observed**, or a reported error,
+names the host, the scan ID, the time of the last record, the number of records
+and THOR's latest error. The coverage banner inside a case is only a summary.
+See [Network ingestion](network-ingestion.md#identify-an-incomplete-attempt).
 
 ### Connect AI
 
@@ -238,7 +289,7 @@ THOR Lens uses the browser hostname as a suggestion only when the page was
 opened through a non-loopback address. It does not guess a LAN address from
 local interfaces because VPN, NAT, Docker, and multi-interface systems can make
 that address unreachable. For the
-[container image](../README.md#container-image), the Docker host and its
+[container image](serving.md#container-image), the Docker host and its
 published port, rather than a container-internal address, are the SSH
 destination. See the
 [MCP remote-access guide](MCP.md#remote-access-through-ssh) for complete
@@ -558,7 +609,9 @@ the details stay, and the notice's **Undo** reverts that event's change. Only
 While the menu is open, those four keys act on its event, the arrow keys move
 through it, and `Esc` closes it and returns the focus. On a touch screen the
 menu opens where the browser turns a long press into a right click (Chrome on
-Android does; Safari on iOS does not). `Command/Ctrl+C` on a focused row copies
+Android does; Safari on iOS does not). Selecting text in the evidence opens a
+small menu with **Search for this**, **Copy string** and **Add to exclusion
+filters**. `Command/Ctrl+C` on a focused row copies
 its visible cells, separated by tabs, unless text is selected. Selecting useful
 text also offers **Search for this** and **Copy string**, and below them
 **Add to exclusion filters** and, for a path, **Add parent path to exclusions**.
@@ -1400,4 +1453,4 @@ Cases whose Parquet schema predates `raw_record` remain usable, but their **Raw
 JSON** tab shows a re-import notice. Re-import the original log with the current
 THOR Lens version to preserve complete source records and current import
 diagnostics. `thorlens import --replace` keeps the previous case, with its notes,
-in a hidden directory; see [Replacing a case](../README.md#replacing-a-case).
+in a hidden directory; see [Replacing a case](importing.md#replacing-a-case).

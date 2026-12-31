@@ -741,7 +741,7 @@ func TestCalculateScoreMatchesThorScoreForCompleteReasonLists(t *testing.T) {
 	}
 
 	// THOR's rule for negative (false-positive filter) reason scores is not
-	// documented, so the derived score leaves them out (see README).
+	// documented, so the derived score leaves them out (docs/importing.md).
 	if got := calculateScore(json.RawMessage(`[{"signature":{"score":75}},{"signature":{"score":-30}},{"signature":{"score":0}}]`)); got != 75 {
 		t.Fatalf("calculateScore with a negative reason = %d, want 75", got)
 	}

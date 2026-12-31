@@ -10,7 +10,7 @@ their own address, loopback unless `--bind-address` names another one.
 Exposing the receiver does not expose case data or MCP. An AI client on
 another system can reach MCP through the separate
 [SSH-tunnel workflow](MCP.md#remote-access-through-ssh), or directly at a
-service that [listens on the network with its access token](../README.md#serving-on-a-network).
+service that [listens on the network with its access token](serving.md#serving-on-a-network).
 
 The receiver stores accepted records in a durable, append-only receive session
 and incrementally projects committed records into a queryable case. As soon as
@@ -19,10 +19,22 @@ open the case and investigate those records while further scan output arrives.
 Finalization is still explicit, but it seals the live case; it is not the point
 at which the already received evidence first becomes visible.
 
+## From the first record to the seal
+
+| Stage | What happens |
+|---|---|
+| Receiving | Records can be queried within seconds, before the scans finish. Each event is valid evidence at once; only the set of scans is still provisional ([status](#what-the-status-means)) |
+| First batch | Without `--case`, the case opens by itself and MCP clients can start. The receiver never replaces a case that is already open |
+| Restart | Lens resumes the unfinished case, also on a later date, or starts one with the day's name. With several unfinished ones it asks for `--ingest-case` ([details](#session-and-storage-model)) |
+| Review | Scans are grouped by host. Keep a failed attempt as context, or delete it for good. A finding that is missing from an incomplete scan does not prove that the host is clean |
+| Seal | Receiving stops for every sender, and the case is closed to new records; its events and IDs stay. Receiving starts again only after a restart, into a new case |
+
+Every receiver option is listed under [Options](serving.md#options).
+
 ## Start a receiver
 
 Turning the receiver on makes THOR Lens a service (see
-[Two modes](../README.md#two-modes)): a workstation works on imported
+[Two modes](serving.md#two-modes)): a workstation works on imported
 files and has no receiver. On a single system, the normal local-network
 command is intentionally short:
 
@@ -355,7 +367,7 @@ A received v2 scan therefore reaches the same states as a v3 scan, and a
 complete one is eligible for population analysis. What the events hold is
 limited as for a v2 file import: one event per record at the time THOR logged
 it, with the module as its object type (see
-[Supported log formats](../README.md#supported-log-formats)).
+[THOR 10 logs](importing.md#thor-10-logs)).
 
 This follows the v2 logs that THOR 11 writes in its legacy format. It has not
 been tested against a THOR 10 installation; if THOR 10 counts its totals
@@ -535,8 +547,6 @@ the old one is removed. Lens upgrades a session that an earlier version wrote
 (manifest version 1, one file) the first time it opens it. An earlier version
 refuses an upgraded session with `unsupported ingestion manifest version 2`
 and changes nothing in it.
-
-Stopping the service, or a receive failure, ends the connections of senders
 
 Stopping the service, **Stop receiving**, or a receive failure, ends the connections of senders
 that are still connected. These are not counted as transport errors, and a

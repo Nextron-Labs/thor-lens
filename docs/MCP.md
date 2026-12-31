@@ -197,7 +197,7 @@ opened under. It names the kind of authentication and never the token.
 `thorlens-agents run` and the built-in AI workers send the token as well; the
 former reads `THORLENS_AUTH_TOKEN`. The token is one shared secret: every
 client that has it has the same access as the web interface, and MCP over HTTP
-is not encrypted. See [Serving on a network](../README.md#serving-on-a-network)
+is not encrypted. See [Serving on a network](serving.md#serving-on-a-network)
 for where the token comes from and for TLS.
 
 A request body may take at most 1 MiB (1,048,576 bytes), on `POST /mcp` and
@@ -289,7 +289,7 @@ port. When the page itself was opened through a non-loopback hostname, that
 hostname is offered as a starting value. Lens deliberately does not enumerate
 interfaces and claim one address is reachable: VPNs, NAT, multiple interfaces,
 and containers make that inference unreliable. For the
-[container image](../README.md#container-image), use the Docker host's
+[container image](serving.md#container-image), use the Docker host's
 reachable name or address and its published port rather than a
 container-internal IP.
 
