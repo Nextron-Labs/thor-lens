@@ -102,4 +102,4 @@ the **Raw JSON** event-detail tab. Older cases without that Parquet column still
 open, but complete Raw JSON cannot be reconstructed from the normalized fields.
 Re-import the original source log with the current version when that view is
 required. `thorlens import --replace` keeps the previous case, with its notes, in
-a hidden directory; see [Replacing a case](../README.md#replacing-a-case).
+a hidden directory; see [Replacing a case](importing.md#replacing-a-case).

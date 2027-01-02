@@ -309,6 +309,23 @@ same scenario and case with `qwen3.5:9b` in Ollama 0.40.26 took 22 minutes, with
 35 calls of 33 seconds each (median) and 75 seconds at most. Unlike in the oMLX
 run, the model reasoned before each answer, which took most of that time.
 
+## Choosing a model
+
+- **Leaderboards mislead.** Security triage has asymmetric costs: benign
+  findings sent to review waste analyst time, while a suppressed threat can
+  hide an incident.
+- **Benchmark.** The
+  [Nextron THOR AI Benchmarks](https://nextron-labs.github.io/thor-ai-benchmarks/#explorer?preset=cw-vs-balanced-ots)
+  compare models on enriched THOR findings: critical miss rate, false review
+  load, threat capture rate and the Balanced Operational Triage Score (OTS).
+- **No best model.** Weigh the safety level, the acceptable analyst workload,
+  deployment and data control, cost and speed.
+- **A baseline only.** The benchmark rates one finding at a time, without
+  tools, memory, feedback or customer context. In THOR Lens, results also
+  depend on the scenario, the tools and the case.
+- **Background:**
+  [Why I Built My Own LLM Benchmark for THOR Finding Triage](https://cyb3rops.medium.com/why-i-built-my-own-llm-benchmark-for-thor-finding-triage-c8492e3997dc).
+
 ## Default-provider migration
 
 If a configuration from an older release enables providers but omits

@@ -11,16 +11,26 @@ mode (`thorlens serve` on loopback, no login, imported files only) and the
 interface behind an access token). THOR Lens is a service as soon as the
 network receiver is on (`--ingest-listen`) or the web interface listens beyond
 loopback (`--bind-address`); a workstation's interface shows no receiver. See
-"Two Modes" in the README. Do not fork behavior by mode; a mode is a
+"Two modes" in `docs/serving.md`. Do not fork behavior by mode; a mode is a
 set of `serve` options.
 
 ## Source of truth
 
-- [`README.md`](README.md) covers installation, imports, serving, the case
-  layout, the web UI, an overview of the HTTP API, and troubleshooting. It is
-  written as tables and short lists, not long prose.
+- [`README.md`](README.md) is the start for new users: what THOR Lens is,
+  installation and upgrade, a first import, receiving scans, connecting AI,
+  and links. Keep it short, in tables and short lists; details go into a
+  guide. It links to `docs/` with full addresses, because a release archive
+  holds it without `docs/`.
+- [`docs/importing.md`](docs/importing.md) covers the `import` command,
+  timestamps, scores, event IDs and replacing a case.
+- [`docs/serving.md`](docs/serving.md) covers the two modes, every `serve`
+  option, network access, the container image and health checks.
+- [`docs/troubleshooting.md`](docs/troubleshooting.md) lists messages and
+  symptoms with their fixes.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) covers building, tests and releases.
 - [`docs/http-api.md`](docs/http-api.md) is the complete HTTP API reference.
-- [`docs/README.md`](docs/README.md) indexes the focused documentation.
+- [`docs/README.md`](docs/README.md) indexes the focused documentation and
+  explains its terms.
 - [`docs/MCP.md`](docs/MCP.md) is the canonical MCP transport and tool reference.
 - [`scenarios/README.md`](scenarios/README.md) is the canonical scenario-schema
   reference.
@@ -84,7 +94,7 @@ in `internal/server/static/placeholder/` and logs a warning.
 `make build-release` builds what the Release workflow builds for this
 platform (archive, SBOM, notices, `SHA256SUMS`) into the ignored `dist/`.
 Windows and macOS build and test only in `.github/workflows/platforms.yml`, on
-master, tags and nightly; see the README's Releases section.
+master, tags and nightly; see the Releases section of `CONTRIBUTING.md`.
 
 ## Running the application
 

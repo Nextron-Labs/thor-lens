@@ -64,6 +64,39 @@ Other commands resolve their own paths:
   in its working directory, and does not read `~/.thorlens-agents/config.yaml`.
   `thorlens-agents list` and `validate` need `--scenario-dir` or `--scenario`.
 
+## Case layout
+
+```text
+cases/<name>/
+├── meta.json                # Import metadata
+├── events/                  # Partitioned Parquet timeline events
+│   ├── month=2024-11-01/
+│   │   └── part-0000.parquet
+│   └── ...
+├── annotations.sqlite       # Analyst work, dispositions, and structured AI assessments
+├── agent_status.sqlite      # Agent runs, traces, steps, and statistics
+├── ui_config.json           # Timeline settings, once saved in the Settings dialog
+├── .thorlens.lock           # Advisory lock held while a THOR Lens service has the case open; its modification time is when a service last opened the case
+└── import_diagnostics.jsonl # Import diagnostics when needed
+```
+
+- **Received cases** keep their events in immutable batches,
+  `events/batches/<batch>/month=<month>/part-0000.parquet`, and their
+  projection state in `.live/`. The receive session stays in
+  `cases/.incoming/<name>/`, with one THOR log per scan in `sources/`
+  ([details](network-ingestion.md#session-and-storage-model)).
+  `thorlens export-logs` and **Operations**
+  [hand these logs out](network-ingestion.md#getting-the-received-logs-out).
+- **Replaced cases.** `import --replace` keeps the previous case, with the
+  same layout, in `cases/.replaced-<name>-<UTC time>/`
+  ([Replacing a case](importing.md#replacing-a-case)).
+- **The lock.** A case is open in one THOR Lens service at a time. The
+  service holds an advisory lock on `.thorlens.lock` from opening the case
+  until it closes it or exits. The operating system releases the lock even
+  when the process is killed, so the file is never stale. Do not delete it
+  while a service runs. For file systems that cannot lock, see
+  [Troubleshooting](troubleshooting.md#case-is-already-open-by-another-thor-lens-process).
+
 ## Upgrade and downgrade
 
 Every file THOR Lens writes for a case records the format it has, or has the
@@ -81,7 +114,7 @@ writes to a format it does not know.
 
 Event IDs depend on the import, not on the build: a case keeps its IDs until it
 is imported again, and a newer build that imports a record differently gives it
-a new ID (see [Replacing a case](../README.md#replacing-a-case)).
+a new ID (see [Event IDs](importing.md#event-ids)).
 
 To upgrade:
 
@@ -131,7 +164,7 @@ A case is its directory below the cases directory. Back up:
 
 Leave out `.thorlens.lock`, and the other hidden directories of the cases
 directory unless you mean to keep them (see
-[Hidden directories in the cases directory use disk space](../README.md#hidden-directories-in-the-cases-directory-use-disk-space)).
+[Hidden directories in the cases directory use disk space](troubleshooting.md#hidden-directories-in-the-cases-directory-use-disk-space)).
 
 **With the service stopped**, copy the case directory as it is.
 
@@ -276,9 +309,9 @@ MCP clients at once, and a Linux server with a physical disk.
 
 ## Hardening
 
-- **Loopback only.** The web interface, the HTTP API and MCP listen on
-  `127.0.0.1`; there is no flag to change that. Reach them from another host
-  through an SSH tunnel ([MCP remote access](MCP.md#remote-access-through-ssh)).
+- **Loopback by default.** The web interface, the HTTP API and MCP listen on
+  `127.0.0.1` unless `--bind-address` names another address. Reach them from
+  another host through an SSH tunnel ([MCP remote access](MCP.md#remote-access-through-ssh)).
 - **The request checks are not authentication.** They refuse requests a web page
   could send from the analyst's browser (see
   [Request checks](http-api.md#request-checks)), but every user and process on
@@ -290,7 +323,7 @@ MCP clients at once, and a Linux server with a physical disk.
   the token file (`<data-dir>/config/auth-token`) readable by the service
   account only, and use a TLS reverse proxy or an SSH tunnel on a network that
   is not trusted (see
-  [Serving on a network](../README.md#serving-on-a-network)).
+  [Serving on a network](serving.md#serving-on-a-network)).
 - **MCP.** Every MCP client on the host has the same access as the web
   interface. `--mcp-port 0` turns MCP off, and with it built-in agent runs; the
   legacy SSE routes are off unless `--mcp-legacy-sse` turns them on.

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -208,6 +209,7 @@ func TestCommittedGenerationAnnouncesOnlyPublishedManifests(t *testing.T) {
 	}
 	stop := make(chan struct{})
 	observed := make(chan []observation, 1)
+	var reads atomic.Int64
 	go func() {
 		var seen []observation
 		for {
@@ -220,6 +222,7 @@ func TestCommittedGenerationAnnouncesOnlyPublishedManifests(t *testing.T) {
 			generation := receiver.CommittedGeneration()
 			checkpoint, err := receiver.CommittedCheckpoint()
 			seen = append(seen, observation{generation: generation, records: checkpoint.Summary.Records, err: err})
+			reads.Add(1)
 		}
 	}()
 	finish := func() []observation {
@@ -246,6 +249,15 @@ func TestCommittedGenerationAnnouncesOnlyPublishedManifests(t *testing.T) {
 		if after[k] == after[k-1] {
 			finish()
 			t.Fatalf("publication %d did not change the committed generation", k)
+		}
+		// On a fast disk and a busy machine the publications outrun the
+		// reader, so wait for one read per publication. The reader itself
+		// never waits: its next read overlaps the next publication.
+		for deadline := time.Now().Add(30 * time.Second); reads.Load() < int64(k); time.Sleep(50 * time.Microsecond) {
+			if time.Now().After(deadline) {
+				finish()
+				t.Fatalf("reader made only %d observations during %d publications", reads.Load(), k)
+			}
 		}
 	}
 	seen := finish()

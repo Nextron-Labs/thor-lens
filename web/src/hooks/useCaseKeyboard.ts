@@ -25,8 +25,7 @@ export const CASE_RESTORE_KEY = '0';
 export interface CaseShortcut {
   // The keys, as KeyboardEvent.key names them; Shift+F10 is F10 with Shift.
   keys: string[];
-  // The keys as docs/timeline-ui.md and README.md list them, when they are a
-  // range.
+  // The keys as docs/timeline-ui.md lists them, when they are a range.
   documented?: string[];
   label: string;
 }

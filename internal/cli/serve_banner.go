@@ -450,7 +450,7 @@ func printMCPSection(b banner, cfg server.Config, connection server.Connection, 
 	for _, command := range mcpClientCommands(connection.MCPEndpoint, cfg.Access.Required) {
 		b.row(command[0], command[1])
 	}
-	other := "any client that speaks Streamable HTTP; see docs/MCP.md"
+	other := "any client that speaks Streamable HTTP; see https://github.com/Nextron-Labs/thor-lens/blob/master/docs/MCP.md"
 	if cfg.Access.Required {
 		other = `any client that speaks Streamable HTTP and sends "Authorization: Bearer <access token>"`
 	}
